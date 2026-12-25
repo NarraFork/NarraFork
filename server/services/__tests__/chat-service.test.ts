@@ -34,6 +34,8 @@
  *      bun test server/services/__tests__/chat-service.test.ts
  */
 import { beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -67,6 +69,7 @@ import {
 	listMessages,
 	loadChatAttachmentForRead,
 	markRead,
+	materializeAttachmentsForNarrator,
 	postMessage,
 	probeRoomUnreadForUser,
 	resolveDmRoom,
@@ -1284,4 +1287,57 @@ describe("summarize rate limit", () => {
 		}
 		expect(chatSummarizeRateLimitTesting.consume(second, now)).toBe(0);
 	});
+});
+
+describe("materializing forwarded attachments for a remote-device narrator", () => {
+	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"copies the files into the server-local worktree, not the device path",
+		async () => {
+			const localWorktree = mkdtempSync(
+				join(process.env.NARRAFORK_HOME as string, "chat-remote-local-"),
+			);
+			const remoteDeviceId = generateId();
+			const remoteCwd = "/remote-chat-workspace";
+			const remoteNarrator = generateId();
+			await db.insert(narrators).values({
+				id: remoteNarrator,
+				title: `remote-chat-${TAG}`,
+				visibility: "public",
+				writeAudience: "public",
+				ownerUserId: alice,
+				cwd: remoteCwd,
+				defaultDeviceId: remoteDeviceId,
+				workspaceDirectories: {
+					[remoteDeviceId]: { cwd: remoteCwd, pathFlavor: "posix" },
+					local: { cwd: localWorktree, pathFlavor: "posix" },
+				},
+				createdAt: new Date().toISOString(),
+				updatedAt: new Date().toISOString(),
+			});
+			const room = await resolveNarratorRoom(remoteNarrator, alice);
+			const draft = await createChatAttachment(
+				room.id,
+				alice,
+				textFile("remote-notes.md", "# Remote notes"),
+			);
+			await postMessage({
+				roomId: room.id,
+				senderUserId: alice,
+				text: "see file",
+				attachmentIds: [draft.id],
+			});
+			const result = await materializeAttachmentsForNarrator({
+				roomId: room.id,
+				userId: alice,
+				narratorId: remoteNarrator,
+				attachmentIds: [draft.id],
+			});
+			expect(result.files).toHaveLength(1);
+			expect(result.hint).toContain(join(localWorktree, ".narrafork", "attached"));
+			expect(result.hint).toContain("remote-notes.md");
+			const copies = readdirSync(join(localWorktree, ".narrafork", "attached"));
+			expect(copies).toHaveLength(1);
+			expect(readFileSync(result.files[0]?.filePath ?? "", "utf-8")).toBe("# Remote notes");
+		},
+	);
 });
