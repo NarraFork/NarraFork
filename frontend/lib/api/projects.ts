@@ -4,6 +4,7 @@ import type {
 } from "@shared/project-directory";
 import type {
 	KnowledgeCanvasResponse,
+	KnowledgeLinksResponse,
 	KnowledgeListResponse,
 	KnowledgePageResponse,
 	KnowledgeSearchResponse,
@@ -59,6 +60,10 @@ export const projectsApi = {
 	/** The project's `knowledge/` files, read-only (members only). */
 	listProjectKnowledge: (projectId: string, signal?: AbortSignal) =>
 		request<KnowledgeListResponse>(`/projects/${encodeURIComponent(projectId)}/knowledge`, {
+			signal,
+		}),
+	listProjectKnowledgeLinks: (projectId: string, signal?: AbortSignal) =>
+		request<KnowledgeLinksResponse>(`/projects/${encodeURIComponent(projectId)}/knowledge/links`, {
 			signal,
 		}),
 	searchProjectKnowledge: (projectId: string, query: string, signal?: AbortSignal) =>

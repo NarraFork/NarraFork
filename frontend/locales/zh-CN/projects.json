@@ -732,6 +732,20 @@
 		"backlinks": "链接到这里的",
 		"code": "描述的代码",
 		"canvas": "画布",
-		"html": "网页"
+		"html": "网页",
+		"view": "查看方式",
+		"outline": "大纲",
+		"map": "导图",
+		"document": "文档",
+		"fold": "收起「{{title}}」",
+		"unfold": "展开「{{title}}」",
+		"more": "还有 {{count}} 项",
+		"read": "看文档",
+		"centre": "以它为中心",
+		"linked": "有链接往来的（{{count}}）",
+		"zoomIn": "放大",
+		"zoomOut": "缩小",
+		"zoomReset": "恢复原大小",
+		"notSplit": "这一篇只能在「文档」里看。"
 	}
 }

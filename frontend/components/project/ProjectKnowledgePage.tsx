@@ -1,9 +1,13 @@
 /**
- * Browse a project's `knowledge/` files (`shared/project-knowledge.ts`): the directory tree and a
- * search on the left, the open file on the right with what links to it and the code it describes.
+ * Browse a project's `knowledge/` files (`shared/project-knowledge.ts`), three ways: as one outline
+ * that unfolds from the directories down to a text's list items, as a map of the same nodes with
+ * the links between them, or as documents beside a file list. The address holds the place and the
+ * view, so switching the view keeps the place.
+ *
  * Read-only: files are changed where they always are, in the repository.
  *
- * On a phone the list and the file take turns: the list shows until a file is open.
+ * In the document view on a phone the list and the file take turns: the list shows until a file is
+ * open.
  */
 import { ArtifactPreview } from "@frontend/components/artifacts/ArtifactPreview";
 import { KnowledgePage } from "@frontend/components/gen-ui/KnowledgePage";
@@ -15,11 +19,13 @@ import {
 	Anchor,
 	Badge,
 	Box,
+	Breadcrumbs,
 	Button,
 	Code,
 	Divider,
 	Group,
 	NavLink,
+	SegmentedControl,
 	Skeleton,
 	Stack,
 	Text,
@@ -28,21 +34,46 @@ import {
 } from "@mantine/core";
 import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import type { KnowledgeFile, KnowledgePageResponse } from "@shared/project-knowledge";
-import { IconArrowLeft, IconBrush, IconSearch, IconWorld } from "@tabler/icons-react";
-import { useQuery } from "@tanstack/react-query";
+import type {
+	KnowledgeFile,
+	KnowledgeListedFile,
+	KnowledgePageResponse,
+} from "@shared/project-knowledge";
+import { IconArrowLeft, IconSearch } from "@tabler/icons-react";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import {
+	lazy,
+	type ReactNode,
+	Suspense,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { FileReferenceScopeProvider } from "../narrator/composer/FileReferenceScope";
+import {
+	knowledgeBlocks,
+	knowledgeOutline,
+	type KnowledgeOutlineNode,
+	knowledgeTrail,
+	openKnowledgeTexts,
+	OUTLINE_TEXT_MAX,
+	type OutlineSource,
+} from "./knowledge-outline-model";
 import {
 	buildKnowledgeTree,
 	firstKnowledgeFile,
 	knowledgeAncestors,
 	knowledgeFileAt,
 	knowledgeNodeId,
+	knowledgeRoot,
 	type KnowledgeTreeNode,
 } from "./knowledge-tree-model";
+import { KnowledgeMap } from "./KnowledgeMap";
+import { KindIcon, KnowledgeOutline } from "./KnowledgeOutline";
 
 const MarkdownContent = lazy(() =>
 	import("../narrator/markdown/MarkdownContent").then((m) => ({ default: m.MarkdownContent })),
@@ -52,21 +83,27 @@ const statusOf = (error: unknown) => (error as { status?: unknown } | null)?.sta
 const retry = (count: number, error: unknown) => typeof statusOf(error) !== "number" && count < 1;
 const keys = {
 	list: (projectId: string) => ["project-knowledge", projectId, "list"] as const,
+	links: (projectId: string) => ["project-knowledge", projectId, "links"] as const,
 	search: (projectId: string, query: string) =>
 		["project-knowledge", projectId, "search", query] as const,
 	page: (projectId: string, path: string) =>
 		["project-knowledge", projectId, "page", path] as const,
 };
 
+export const KNOWLEDGE_VIEWS = ["outline", "map", "document"] as const;
+export type KnowledgeView = (typeof KNOWLEDGE_VIEWS)[number];
+
 export function ProjectKnowledgePage({
 	projectId,
 	path,
+	view = "outline",
 	onOpen,
 }: {
 	projectId: string;
-	/** The open file; the first page when absent (on a phone: the list). */
+	/** The file or directory on show; everything (or, as a document, the first page) when absent. */
 	path?: string;
-	onOpen: (path: string | null) => void;
+	view?: KnowledgeView;
+	onOpen: (path: string | null, view: KnowledgeView) => void;
 }) {
 	const { t } = useTranslation("projects");
 	const navigate = useNavigate();
@@ -77,59 +114,320 @@ export function ProjectKnowledgePage({
 		retry,
 	});
 	const files = list.data?.files;
-	const shown = path ?? (phone || !files ? undefined : firstKnowledgeFile(files)?.path);
+	const root = useMemo(() => files && knowledgeRoot(files), [files]);
+	const reading = view === "document";
+	const open = useCallback((next: string) => onOpen(next, view), [onOpen, view]);
+	const toList = phone && reading && !!path;
 	const back = () =>
-		phone && path
-			? onOpen(null)
+		toList
+			? onOpen(null, view)
 			: void navigate({ to: "/projects/$projectId", params: { projectId } });
 	return (
 		<Stack gap="md" pb="xl" data-testid="project-knowledge">
-			<Group gap={8} wrap="nowrap">
+			<Group gap={8}>
 				<MobileNavButton />
 				<ActionIcon
 					variant="subtle"
 					color="gray"
 					onClick={back}
-					aria-label={phone && path ? t("knowledgeFiles.title") : t("knowledgeFiles.back")}
+					aria-label={toList ? t("knowledgeFiles.title") : t("knowledgeFiles.back")}
 				>
 					<IconArrowLeft size={18} aria-hidden />
 				</ActionIcon>
-				<Title order={3}>{t("knowledgeFiles.title")}</Title>
+				<Title order={3} style={{ flex: "1 1 8em", minWidth: 0 }}>
+					{t("knowledgeFiles.title")}
+				</Title>
+				{root && (
+					<SegmentedControl
+						size="xs"
+						aria-label={t("knowledgeFiles.view")}
+						value={view}
+						onChange={(next) => onOpen(path ?? null, next as KnowledgeView)}
+						data={KNOWLEDGE_VIEWS.map((value) => ({
+							value,
+							label: t(`knowledgeFiles.${value}`),
+						}))}
+					/>
+				)}
 			</Group>
 			{list.isError ? (
 				<Failed onRetry={() => void list.refetch()} />
 			) : !files ? (
 				<Skeleton height={240} />
-			) : files.length === 0 ? (
+			) : !root ? (
 				<Text c="dimmed">{t("knowledgeFiles.empty")}</Text>
+			) : reading ? (
+				<KnowledgeDocuments
+					projectId={projectId}
+					files={files}
+					truncated={list.data?.truncated === true}
+					path={path}
+					phone={phone}
+					onOpen={open}
+				/>
 			) : (
-				<Group align="flex-start" wrap="nowrap" gap="xl">
-					{(!phone || !shown) && (
-						<Box w={phone ? "100%" : 280} style={{ flexShrink: 0 }}>
-							<KnowledgeList
-								projectId={projectId}
-								files={files}
-								truncated={list.data?.truncated === true}
-								shown={shown}
-								onOpen={onOpen}
-							/>
-						</Box>
-					)}
-					{shown && (
-						<Box style={{ flex: 1, minWidth: 0 }}>
-							<KnowledgeView
-								key={shown}
-								projectId={projectId}
-								path={shown}
-								files={files}
-								onOpen={onOpen}
-							/>
-						</Box>
-					)}
-				</Group>
+				<KnowledgeNodes
+					projectId={projectId}
+					files={files}
+					truncated={list.data?.truncated === true}
+					root={root}
+					path={path}
+					view={view}
+					onOpen={onOpen}
+				/>
 			)}
 		</Stack>
 	);
+}
+
+/** The file list with the open file beside it. */
+function KnowledgeDocuments({
+	projectId,
+	files,
+	truncated,
+	path,
+	phone,
+	onOpen,
+}: {
+	projectId: string;
+	files: KnowledgeListedFile[];
+	truncated: boolean;
+	path?: string;
+	phone: boolean;
+	onOpen: (path: string) => void;
+}) {
+	const shown = path ?? (phone ? undefined : firstKnowledgeFile(files)?.path);
+	return (
+		<Group align="flex-start" wrap="nowrap" gap="xl">
+			{(!phone || !shown) && (
+				<Box w={phone ? "100%" : 280} style={{ flexShrink: 0 }}>
+					<KnowledgeSearch projectId={projectId} shown={shown} onOpen={onOpen}>
+						<KnowledgeTree files={files} shown={shown} onOpen={onOpen} />
+					</KnowledgeSearch>
+					<Truncated truncated={truncated} />
+				</Box>
+			)}
+			{shown && (
+				<Box style={{ flex: 1, minWidth: 0 }}>
+					<KnowledgeFileView
+						key={shown}
+						projectId={projectId}
+						path={shown}
+						files={files}
+						onOpen={onOpen}
+					/>
+				</Box>
+			)}
+		</Group>
+	);
+}
+
+/** The outline or the map of one directory or file. What is folded holds for both. */
+function KnowledgeNodes({
+	projectId,
+	files,
+	truncated,
+	root,
+	path,
+	view,
+	onOpen,
+}: {
+	projectId: string;
+	files: KnowledgeListedFile[];
+	truncated: boolean;
+	root: KnowledgeTreeNode;
+	path?: string;
+	view: Exclude<KnowledgeView, "document">;
+	onOpen: (path: string | null, view: KnowledgeView) => void;
+}) {
+	const { t } = useTranslation("projects");
+	/** Every directory and file of the tree by its own path and by its file's. */
+	const nodes = useMemo(() => {
+		const out = new Map<string, KnowledgeTreeNode>();
+		const visit = (node: KnowledgeTreeNode) => {
+			out.set(node.id, node);
+			if (node.file) out.set(node.file.path, node);
+			for (const child of node.children) visit(child);
+		};
+		visit(root);
+		return out;
+	}, [root]);
+	const nodeOf = useCallback((at: string) => nodes.get(at), [nodes]);
+	const top = path ? nodes.get(path) : root;
+
+	const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
+	/**
+	 * Closed until opened: files and directories; headings on the map, which has no room, and in a
+	 * directory's own text, which would push what the directory holds out of sight.
+	 */
+	const isOpen = useCallback<OutlineSource["open"]>(
+		(node) =>
+			folds.get(node.id) ??
+			(view === "outline" && !!node.block && !nodes.get(node.block.path)?.children.length),
+		[folds, nodes, view],
+	);
+	const toggle = useCallback(
+		(node: KnowledgeOutlineNode) =>
+			setFolds((before) => {
+				const open = node.children.length > 0 || node.loading === true;
+				return new Map(before).set(node.id, !open);
+			}),
+		[],
+	);
+
+	const texts = useMemo(() => (top ? openKnowledgeTexts(top, isOpen) : []), [top, isOpen]);
+	const pages = useQueries({
+		queries: texts.map((text) => ({
+			queryKey: keys.page(projectId, text),
+			queryFn: ({ signal }: { signal: AbortSignal }) =>
+				api.getProjectKnowledgePage(projectId, text, signal),
+			retry,
+		})),
+		combine: useCallback(
+			(results: Array<{ data?: KnowledgePageResponse; isError: boolean }>) =>
+				results.map(({ data, isError }) => data?.content ?? (isError ? null : undefined)),
+			[],
+		),
+	});
+	const parsed = useRef(new Map<string, { text: string; blocks: KnowledgeOutlineNode[] }>());
+	const outline = useMemo(() => {
+		if (!top) return undefined;
+		const read = new Map(texts.map((text, index) => [text, pages[index]]));
+		return knowledgeOutline(top, {
+			open: isOpen,
+			blocks: (at) => {
+				const text = read.get(at);
+				if (text === undefined) return undefined;
+				if (text === null || text.length > OUTLINE_TEXT_MAX)
+					return [
+						{
+							id: `${at}#note`,
+							title: t("knowledgeFiles.notSplit"),
+							block: { content: t("knowledgeFiles.notSplit"), heading: false, path: at },
+							children: [],
+							folds: false,
+						},
+					];
+				const known = parsed.current.get(at);
+				if (known?.text === text) return closeBlocks(known.blocks, isOpen);
+				const blocks = knowledgeBlocks(at, text);
+				parsed.current.set(at, { text, blocks });
+				return closeBlocks(blocks, isOpen);
+			},
+		});
+	}, [top, texts, pages, isOpen, t]);
+
+	const links = useQuery({
+		queryKey: keys.links(projectId),
+		queryFn: ({ signal }) => api.listProjectKnowledgeLinks(projectId, signal),
+		enabled: view === "map",
+		retry,
+	});
+	const goTo = useCallback(
+		(page: KnowledgeTreeNode) => onOpen(page === root ? null : (page.file?.path ?? page.id), view),
+		[onOpen, root, view],
+	);
+	const read = useCallback(
+		(page: KnowledgeTreeNode) => page.file && onOpen(page.file.path, "document"),
+		[onOpen],
+	);
+	/** A canvas or web page holds no outline: its row goes to the page itself. */
+	const follow = useCallback(
+		(page: KnowledgeTreeNode) =>
+			page.children.length === 0 && page.file && page.file.kind !== "text"
+				? read(page)
+				: goTo(page),
+		[goTo, read],
+	);
+	const openPath = useCallback(
+		(next: string) => {
+			const node = nodes.get(next);
+			if (node) follow(node);
+		},
+		[follow, nodes],
+	);
+	const scope = useCallback(
+		(at: string, children: ReactNode) => (
+			<KnowledgeScope path={at} files={files} onOpen={openPath}>
+				{children}
+			</KnowledgeScope>
+		),
+		[files, openPath],
+	);
+	return (
+		<KnowledgeSearch projectId={projectId} onOpen={openPath}>
+			{!top || !outline ? (
+				<Text c="dimmed">{t("knowledgeFiles.notFound")}</Text>
+			) : (
+				<Stack gap="xs">
+					<Breadcrumbs separatorMargin={6}>
+						{knowledgeTrail(root, top.id).map((node) =>
+							node === top ? (
+								<Text key={node.id} size="sm" fw={600} truncate>
+									{node.title}
+								</Text>
+							) : (
+								<Anchor key={node.id} component="button" size="sm" onClick={() => goTo(node)}>
+									{node.title}
+								</Anchor>
+							),
+						)}
+					</Breadcrumbs>
+					{view === "map" ? (
+						<KnowledgeMap
+							root={outline}
+							links={links.data?.links ?? NO_LINKS}
+							nodeOf={nodeOf}
+							onToggle={toggle}
+							onPage={follow}
+							onRead={read}
+						/>
+					) : (
+						<>
+							{top.file?.summary && (
+								<Text size="sm" c="dimmed">
+									{top.file.summary}
+								</Text>
+							)}
+							{outline.loading ? (
+								<Skeleton height={240} />
+							) : outline.children.length === 0 && top.file ? (
+								<Button size="xs" w="fit-content" onClick={() => read(top)}>
+									{t("knowledgeFiles.read")}
+								</Button>
+							) : (
+								<KnowledgeOutline root={outline} onToggle={toggle} onPage={follow} scope={scope} />
+							)}
+						</>
+					)}
+					<Truncated truncated={truncated} />
+				</Stack>
+			)}
+		</KnowledgeSearch>
+	);
+}
+
+const NO_LINKS: never[] = [];
+
+/** The blocks with what is inside closed ones left out. */
+function closeBlocks(
+	blocks: KnowledgeOutlineNode[],
+	open: OutlineSource["open"],
+): KnowledgeOutlineNode[] {
+	return blocks.map((node) =>
+		node.children.length === 0
+			? node
+			: { ...node, children: open(node) ? closeBlocks(node.children, open) : [] },
+	);
+}
+
+function Truncated({ truncated }: { truncated: boolean }) {
+	const { t } = useTranslation("projects");
+	return truncated ? (
+		<Text size="xs" c="dimmed">
+			{t("knowledgeFiles.truncated")}
+		</Text>
+	) : null;
 }
 
 function Failed({ onRetry }: { onRetry: () => void }) {
@@ -143,25 +441,17 @@ function Failed({ onRetry }: { onRetry: () => void }) {
 	);
 }
 
-function KindIcon({ kind }: { kind: KnowledgeFile["kind"] }) {
-	const { t } = useTranslation("projects");
-	if (kind === "canvas") return <IconBrush size={14} aria-label={t("knowledgeFiles.canvas")} />;
-	if (kind === "html") return <IconWorld size={14} aria-label={t("knowledgeFiles.html")} />;
-	return null;
-}
-
-function KnowledgeList({
+/** A search box over `children`, which the hits stand in for while something is typed. */
+function KnowledgeSearch({
 	projectId,
-	files,
-	truncated,
 	shown,
 	onOpen,
+	children,
 }: {
 	projectId: string;
-	files: KnowledgeFile[];
-	truncated: boolean;
 	shown?: string;
 	onOpen: (path: string) => void;
+	children: ReactNode;
 }) {
 	const { t } = useTranslation("projects");
 	const [text, setText] = useState("");
@@ -180,9 +470,10 @@ function KnowledgeList({
 				placeholder={t("knowledgeFiles.search")}
 				aria-label={t("knowledgeFiles.search")}
 				leftSection={<IconSearch size={14} aria-hidden />}
+				maw={420}
 			/>
 			{!query ? (
-				<KnowledgeTree files={files} shown={shown} onOpen={onOpen} />
+				children
 			) : search.isError ? (
 				<Failed onRetry={() => void search.refetch()} />
 			) : !search.data ? (
@@ -205,15 +496,14 @@ function KnowledgeList({
 							}
 							rightSection={<KindIcon kind={hit.kind} />}
 							active={hit.path === shown}
-							onClick={() => onOpen(hit.path)}
+							onClick={() => {
+								// The outline and the map come back at the hit; the file list keeps its hits.
+								if (!shown) setText("");
+								onOpen(hit.path);
+							}}
 						/>
 					))}
 				</Box>
-			)}
-			{truncated && (
-				<Text size="xs" c="dimmed">
-					{t("knowledgeFiles.truncated")}
-				</Text>
 			)}
 		</Stack>
 	);
@@ -224,7 +514,7 @@ function KnowledgeTree({
 	shown,
 	onOpen,
 }: {
-	files: KnowledgeFile[];
+	files: KnowledgeListedFile[];
 	shown?: string;
 	onOpen: (path: string) => void;
 }) {
@@ -268,7 +558,7 @@ function KnowledgeTree({
 	return <Box data-testid="knowledge-tree">{tree.map(row)}</Box>;
 }
 
-function KnowledgeView({
+function KnowledgeFileView({
 	projectId,
 	path,
 	files,
@@ -334,19 +624,19 @@ function KnowledgeView({
 	);
 }
 
-function KnowledgeContent({
-	projectId,
-	page,
+/** Links in a text written at `path` open the file they name, when the tree has it. */
+function KnowledgeScope({
+	path,
 	files,
 	onOpen,
+	children,
 }: {
-	projectId: string;
-	page: KnowledgePageResponse;
+	path: string;
 	files: KnowledgeFile[];
 	onOpen: (path: string) => void;
+	children: ReactNode;
 }) {
 	const { t } = useTranslation("projects");
-	const { path, kind, title } = page;
 	const scope = useMemo(
 		() => ({
 			context: { deviceId: "local", cwd: `/${path.slice(0, path.lastIndexOf("/"))}` },
@@ -362,6 +652,22 @@ function KnowledgeContent({
 		}),
 		[path, files, onOpen, t],
 	);
+	return <FileReferenceScopeProvider value={scope}>{children}</FileReferenceScopeProvider>;
+}
+
+function KnowledgeContent({
+	projectId,
+	page,
+	files,
+	onOpen,
+}: {
+	projectId: string;
+	page: KnowledgePageResponse;
+	files: KnowledgeFile[];
+	onOpen: (path: string) => void;
+}) {
+	const { t } = useTranslation("projects");
+	const { path, kind, title } = page;
 	const canvas = useMemo(
 		() => ({
 			content: async (signal: AbortSignal) => ({
@@ -375,11 +681,11 @@ function KnowledgeContent({
 	);
 	if (kind === "text")
 		return (
-			<FileReferenceScopeProvider value={scope}>
+			<KnowledgeScope path={path} files={files} onOpen={onOpen}>
 				<Suspense fallback={<Skeleton height={240} />}>
 					<MarkdownContent text={page.content} />
 				</Suspense>
-			</FileReferenceScopeProvider>
+			</KnowledgeScope>
 		);
 	return (
 		<Stack gap="xs">

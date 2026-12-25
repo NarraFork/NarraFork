@@ -735,6 +735,20 @@
 		"backlinks": "Linked from",
 		"code": "Code it describes",
 		"canvas": "Canvas",
-		"html": "Web page"
+		"html": "Web page",
+		"view": "View",
+		"outline": "Outline",
+		"map": "Map",
+		"document": "Document",
+		"fold": "Fold “{{title}}”",
+		"unfold": "Unfold “{{title}}”",
+		"more": "{{count}} more",
+		"read": "Read",
+		"centre": "Centre here",
+		"linked": "Linked with ({{count}})",
+		"zoomIn": "Zoom in",
+		"zoomOut": "Zoom out",
+		"zoomReset": "Actual size",
+		"notSplit": "This one is shown as a document only."
 	}
 }
