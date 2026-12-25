@@ -36,6 +36,7 @@ let result: ReturnType<typeof usePromptOptimize>;
 let applied: string[];
 let requests: {
 	text: string;
+	options: Parameters<typeof narratorsApi.optimizePrompt>[3];
 	signal: AbortSignal;
 	resolve: (value: { text: string; reasoningSummary?: string }) => void;
 	reject: (error: Error) => void;
@@ -81,6 +82,7 @@ beforeEach(async () => {
 			new Promise((resolve, reject) =>
 				requests.push({
 					text: _text,
+					options,
 					signal: options?.signal as AbortSignal,
 					resolve: (value) => resolve({ ...value, model: "test" }),
 					reject,
@@ -124,6 +126,15 @@ test("cancel immediately clears loading and ignores a late successful response",
 	await flush();
 	expect(applied).toEqual([]);
 	expect(notifications.show).not.toHaveBeenCalled();
+});
+
+test("the request carries the number of messages shown in the menu", async () => {
+	await act(async () => result.toggleContext());
+	await act(async () => result.handleOptimize("clarify"));
+	expect(requests[0].options).toMatchObject({ withContext: true, contextMessageCount: 10 });
+	await act(async () => result.setContextMessageCount(20));
+	await act(async () => result.handleOptimize("clarify"));
+	expect(requests[1].options).toMatchObject({ withContext: true, contextMessageCount: 20 });
 });
 
 test("a superseded request cannot deliver after a newer one starts", async () => {

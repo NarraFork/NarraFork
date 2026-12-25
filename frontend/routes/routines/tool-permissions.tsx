@@ -12,6 +12,7 @@ import {
 	TextInput,
 	Title,
 } from "@mantine/core";
+import { looksLikeRegexCommandPattern } from "@shared/command-pattern";
 import { IconArrowLeft, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -66,6 +67,7 @@ const BUILTIN_TOOLS: ToolMeta[] = [
 	{ name: "Notification", descKey: "tpToolDescNotification", category: "optional" },
 	{ name: "Terminal", descKey: "tpToolDescTerminal", category: "optional" },
 	{ name: "Browser", descKey: "tpToolDescBrowser", category: "optional" },
+	{ name: "ComputerUse", descKey: "tpToolDescComputerUse", category: "optional" },
 	{ name: "Recall", descKey: "tpToolDescRecall", category: "optional" },
 	{ name: "ScheduledTask", descKey: "tpToolDescScheduledTask", category: "optional" },
 ];
@@ -363,6 +365,7 @@ function ToolPermissionsPage() {
 								onChange={setCmdWl}
 								showDenyPrompt={false}
 								patternPlaceholder={t("tpPatternPlaceholder")}
+								regexHint={t("tpPatternRegexHint")}
 								t={t}
 							/>
 							<PatternListEditor
@@ -372,6 +375,7 @@ function ToolPermissionsPage() {
 								onChange={setCmdBl}
 								showDenyPrompt
 								patternPlaceholder={t("tpPatternPlaceholder")}
+								regexHint={t("tpPatternRegexHint")}
 								t={t}
 							/>
 						</>
@@ -666,6 +670,7 @@ function PatternListEditor({
 	onChange,
 	showDenyPrompt,
 	patternPlaceholder,
+	regexHint,
 	t,
 }: {
 	title: string;
@@ -674,6 +679,8 @@ function PatternListEditor({
 	onChange: (items: Array<{ pattern: string; denyPrompt?: string; enabled?: boolean }>) => void;
 	showDenyPrompt: boolean;
 	patternPlaceholder: string;
+	/** Shown under a pattern written as a regular expression; command lists only. */
+	regexHint?: string;
 	t: (key: string) => string;
 }) {
 	const handleAdd = () => {
@@ -726,28 +733,35 @@ function PatternListEditor({
 			<Stack gap={6}>
 				{items.map((item, i) => (
 					// dynamic list without stable IDs
-					<Group key={i} gap="xs" wrap="nowrap">
-						<TextInput
-							placeholder={patternPlaceholder}
-							value={item.pattern}
-							onChange={(e) => handlePatternChange(i, e.currentTarget.value)}
-							size="xs"
-							style={{ flex: 1 }}
-							styles={{ input: { fontFamily: "monospace" } }}
-						/>
-						{showDenyPrompt && (
+					<Stack key={i} gap={2}>
+						<Group gap="xs" wrap="nowrap">
 							<TextInput
-								placeholder={t("tpDenyPromptPlaceholder")}
-								value={item.denyPrompt ?? ""}
-								onChange={(e) => handleDenyPromptChange(i, e.currentTarget.value)}
+								placeholder={patternPlaceholder}
+								value={item.pattern}
+								onChange={(e) => handlePatternChange(i, e.currentTarget.value)}
 								size="xs"
 								style={{ flex: 1 }}
+								styles={{ input: { fontFamily: "monospace" } }}
 							/>
+							{showDenyPrompt && (
+								<TextInput
+									placeholder={t("tpDenyPromptPlaceholder")}
+									value={item.denyPrompt ?? ""}
+									onChange={(e) => handleDenyPromptChange(i, e.currentTarget.value)}
+									size="xs"
+									style={{ flex: 1 }}
+								/>
+							)}
+							<ActionIcon variant="subtle" color="red" size="sm" onClick={() => handleRemove(i)}>
+								<IconTrash size={12} />
+							</ActionIcon>
+						</Group>
+						{regexHint && looksLikeRegexCommandPattern(item.pattern) && (
+							<Text size="xs" c="orange">
+								{regexHint}
+							</Text>
 						)}
-						<ActionIcon variant="subtle" color="red" size="sm" onClick={() => handleRemove(i)}>
-							<IconTrash size={12} />
-						</ActionIcon>
-					</Group>
+					</Stack>
 				))}
 			</Stack>
 		</Paper>

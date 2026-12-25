@@ -11,7 +11,6 @@ import { withFileWrite } from "../../../../services/file-write-queue";
 import * as capture from "../../../../services/narrator-tree-snapshot-hooks";
 import { worktreeTreeSnapshot } from "../../../../services/worktree-tree-snapshot";
 import { generateId } from "../../../id";
-import { settings } from "../../../settings";
 import { localBackend } from "../../execution/local-backend";
 import type { ToolContext } from "../../types";
 import { bashTool } from "../bash";
@@ -154,9 +153,7 @@ test("snapshot observation failure leaves the command result intact", async () =
 });
 
 for (const background of [false, true]) {
-	test(`local ${background ? "background" : "foreground"} Bash never enters capture with the legacy setting enabled`, async () => {
-		const previous = settings.workspace.treeSnapshotsEnabled;
-		settings.workspace.treeSnapshotsEnabled = true;
+	test(`local ${background ? "background" : "foreground"} Bash never enters capture`, async () => {
 		const window = spyOn(capture, "beginBashCaptureWindow");
 		const hot = spyOn(worktreeTreeSnapshot, "tryCaptureHot");
 		const tree = spyOn(worktreeTreeSnapshot, "capture");
@@ -180,7 +177,6 @@ for (const background of [false, true]) {
 			window.mockRestore();
 			hot.mockRestore();
 			tree.mockRestore();
-			settings.workspace.treeSnapshotsEnabled = previous;
 		}
 	});
 }

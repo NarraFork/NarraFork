@@ -12,8 +12,9 @@
  *
  *   - `db/backend/sqlite-lifecycle.ts` — the server's own connection.
  *   - `services/narrator-prefix-snapshots-worker.ts` (the store file, with the main database
- *     attached for its reference scans) and `services/token-recalculation-worker.ts` — background
- *     Worker connections beside the server's, each with a short busy timeout.
+ *     attached for its reference scans), `services/token-recalculation-worker.ts` and
+ *     `services/block-index-rewrite-worker.ts` — background Worker connections beside the
+ *     server's, each with a short busy timeout.
  *   - `db/migrate.ts`, `scripts/repair-plugin-authority.ts` — offline operator tools. They open
  *     through `openOfflineDatabase()` (db/offline-connection.ts), which first takes the data
  *     directory's instance lock: they refuse while a live service holds it.
@@ -39,6 +40,11 @@
  * The top-level `scripts/` directory (outside `server/`) has its own repair and smoke tools;
  * `scripts/repair-file-history.ts` runs under its own offline maintenance guard.
  *
+ * A worker thread closes such a connection before it is terminated
+ * (`lib/worker-runtime/close-connection.ts`): Bun otherwise runs a TRUNCATE checkpoint on the way
+ * out and holds the main database's write lock for all of it. The WAL checkpointer is terminated
+ * directly, but only around VACUUM and shutdown, which run that checkpoint themselves.
+ *
  * Adding a writable main-DB connection anywhere else needs this guard applied too, not
  * a copy of the PRAGMA block.
  */
@@ -46,6 +52,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { logger } from "../lib/logger";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { instrumentSqliteConnection } from "../lib/sql-trace";
 import { installImmediateTransactionDefault } from "./immediate-transactions";
@@ -128,17 +135,25 @@ export function openDatabase(dbPath?: string): Database {
 	assertNotRealDatabaseInTests(target);
 	mkdirSync(getNarraforkHome(), { recursive: true, mode: 0o700 });
 	const conn = new Database(target);
+	// Keep SQLite lock waits short: bun:sqlite executes synchronously on the JS thread,
+	// so multi-second busy waits make the whole HTTP/WS server appear frozen.
+	// SQLITE_BUSY is handled at the application layer via withDbRetry (async backoff).
+	// Set first: the pragmas below touch the file and would otherwise not wait at all.
+	conn.run("PRAGMA busy_timeout = 250");
 	// WAL: concurrent readers + single writer; readers don't block the writer.
-	conn.run("PRAGMA journal_mode = WAL");
+	const journal = conn.query("PRAGMA journal_mode = WAL").get() as { journal_mode?: string } | null;
+	if (journal?.journal_mode !== "wal") {
+		// SQLite answers with the mode it kept instead of failing, e.g. on a network share. Then
+		// every write locks readers out and the other way round: "database is locked" everywhere.
+		logger.warn("The database could not switch to WAL; expect lock errors", {
+			journalMode: journal?.journal_mode ?? null,
+		});
+	}
 	// NORMAL is crash-safe under WAL (only fsyncs at checkpoint, not every commit).
 	// Committed transactions can only be lost on power loss, never on app crash —
 	// a worthwhile trade for avoiding an fsync on every write.
 	conn.run("PRAGMA synchronous = NORMAL");
 	conn.run("PRAGMA foreign_keys = ON");
-	// Keep SQLite lock waits short: bun:sqlite executes synchronously on the JS thread,
-	// so multi-second busy waits make the whole HTTP/WS server appear frozen.
-	// SQLITE_BUSY is handled at the application layer via withDbRetry (async backoff).
-	conn.run("PRAGMA busy_timeout = 250");
 	// 16 MB page cache (negative value = KiB) to reduce disk reads on hot pages.
 	conn.run("PRAGMA cache_size = -16000");
 	// Keep temp tables / indexes in memory instead of spilling to disk.

@@ -6,10 +6,6 @@ import { AgentSection } from "../../components/settings/AgentSection";
 import { TraitLayerEditor } from "../../components/settings/TraitLayerEditor";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
-import {
-	useUpdateUserPreferencesDetail as useUpdateUserPreferences,
-	useUserPreferencesDetail as useUserPreferences,
-} from "../../hooks/useUserPreferences";
 
 export const Route = createFileRoute("/settings/agent")({
 	component: SettingsAgentPage,
@@ -18,9 +14,7 @@ export const Route = createFileRoute("/settings/agent")({
 function SettingsAgentPage() {
 	const { t } = useTranslation("settings");
 	const is = useInstanceSettingsContext();
-	const { data: userPrefs } = useUserPreferences();
 	const { data: currentUser } = useCurrentUser();
-	const updateUserPref = useUpdateUserPreferences();
 	const hash = useRouterState({ select: (s) => s.location.hash });
 
 	useEffect(() => {
@@ -40,6 +34,10 @@ function SettingsAgentPage() {
 				isAdmin={currentUser?.role === "admin"}
 				permissionRuleAutoApprove={is.permissionRuleAutoApprove}
 				setPermissionRuleAutoApprove={is.setPermissionRuleAutoApprove}
+				computerUseEnabled={is.computerUseEnabled}
+				setComputerUseEnabled={is.setComputerUseEnabled}
+				computerUseBinaryPath={is.computerUseBinaryPath}
+				setComputerUseBinaryPath={is.setComputerUseBinaryPath}
 				permissionMode={is.permissionMode}
 				setPermissionMode={is.setPermissionMode}
 				maxTurns={is.maxTurns}
@@ -80,8 +78,6 @@ function SettingsAgentPage() {
 				setDangerReflectionLevel={is.setDangerReflectionLevel}
 				dangerReflectionRules={is.dangerReflectionRules}
 				setDangerReflectionRules={is.setDangerReflectionRules}
-				dangerReflectionEnabled={is.dangerReflectionEnabled}
-				setDangerReflectionEnabled={is.setDangerReflectionEnabled}
 				dangerSkipReadOnlyConfirmations={is.dangerSkipReadOnlyConfirmations}
 				setDangerSkipReadOnlyConfirmations={is.setDangerSkipReadOnlyConfirmations}
 				autoContinuationMode={is.autoContinuationMode}
@@ -124,8 +120,6 @@ function SettingsAgentPage() {
 				setGlobalCommandWhitelist={is.setGlobalCommandWhitelist}
 				globalCommandBlacklist={is.globalCommandBlacklist}
 				setGlobalCommandBlacklist={is.setGlobalCommandBlacklist}
-				userPrefs={userPrefs}
-				updateUserPref={updateUserPref}
 			/>
 			{currentUser?.id ? (
 				<>

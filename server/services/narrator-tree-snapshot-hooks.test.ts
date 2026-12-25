@@ -16,7 +16,6 @@ import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { eventBus, type NarraForkEvent } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { normalizePathForComparison } from "../lib/platform-path";
-import { settings } from "../lib/settings";
 import { safeSpawn } from "../lib/spawn";
 import {
 	abandonSessionTreeSnapshots,
@@ -34,16 +33,13 @@ import { peekClaim } from "./worktree-write-claims";
 
 // Exercise retained capture/attribution algorithms under an explicitly injected
 // policy. Production local policy is tested separately below.
-const previousSetting = settings.workspace.treeSnapshotsEnabled;
 let restorePolicy = () => {};
 beforeEach(() => {
 	const policy = spyOn(fileHistoryPolicy, "isFileHistoryEnabledForDevice").mockReturnValue(true);
 	restorePolicy = () => policy.mockRestore();
-	settings.workspace.treeSnapshotsEnabled = true;
 });
 afterEach(() => {
 	restorePolicy();
-	settings.workspace.treeSnapshotsEnabled = previousSetting;
 });
 
 const createdNarrators: string[] = [];
@@ -366,39 +362,6 @@ describe("narrator tree snapshot hooks", () => {
 		await recordTreeSnapshotBefore(session, narratorId, toolUseId);
 		const result = await recordTreeSnapshotAfter(session, narratorId, toolUseId);
 		expect(result.changedFiles).toEqual([]);
-	});
-
-	test("the treeSnapshotsEnabled setting turns every capture into a null boundary", async () => {
-		const repo = await createRepo("nf-hook-setting-off-");
-		const narratorId = await createNarrator(repo);
-		const session = makeSession(repo);
-		writeFileSync(join(repo, "a.txt"), "one\n");
-
-		// The escape hatch for worktrees whose whole-tree scan is not viable: with
-		// the setting off, the tool path records no boundaries and never spawns git.
-		const previous = settings.workspace.treeSnapshotsEnabled;
-		settings.workspace.treeSnapshotsEnabled = false;
-		try {
-			const { toolUseId } = await seedToolCall(narratorId, "Write", 1);
-			await recordTreeSnapshotBefore(session, narratorId, toolUseId);
-			writeFileSync(join(repo, "a.txt"), "two\n");
-			const result = await recordTreeSnapshotAfter(session, narratorId, toolUseId);
-
-			expect(result.before).toBeNull();
-			expect(result.after).toBeNull();
-			expect(result.changedFiles).toEqual([]);
-			expect(session._lastTreeHash).toBeUndefined();
-		} finally {
-			settings.workspace.treeSnapshotsEnabled = previous;
-		}
-
-		// Re-enabled, the same session captures again (the cache was never poisoned
-		// by the disabled window).
-		const second = await seedToolCall(narratorId, "Write", 2);
-		await recordTreeSnapshotBefore(session, narratorId, second.toolUseId);
-		const result = await recordTreeSnapshotAfter(session, narratorId, second.toolUseId);
-		expect(result.before).toMatch(/^[0-9a-f]{40}$/);
-		expect(result.after).toMatch(/^[0-9a-f]{40}$/);
 	});
 });
 
@@ -777,7 +740,6 @@ describe("workspace path change broadcast", () => {
 		"history-disabled %s invalidates listings without capturing history",
 		async (toolName) => {
 			restorePolicy();
-			settings.workspace.treeSnapshotsEnabled = false;
 			const cwd = mkdtempSync(join(tmpdir(), "nf-hook-disabled-broadcast-"));
 			tempDirs.push(cwd);
 			const narratorId = await createNarrator(cwd);
@@ -896,20 +858,17 @@ describe("workspace path change broadcast", () => {
 });
 
 describe("local tree history disabled", () => {
-	const previousSetting = settings.workspace.treeSnapshotsEnabled;
 	let cwd: string;
 	beforeEach(() => {
 		restorePolicy();
 		cwd = mkdtempSync(join(tmpdir(), "nf-local-tree-disabled-"));
-		settings.workspace.treeSnapshotsEnabled = true;
 	});
 	afterEach(() => {
-		settings.workspace.treeSnapshotsEnabled = previousSetting;
 		rmSync(cwd, { recursive: true, force: true });
 	});
 
 	for (const deviceId of [undefined, null, "", LOCAL_DEVICE_ID]) {
-		test(`legacy enabled setting cannot capture ${String(deviceId)} or retain old hashes`, async () => {
+		test(`${String(deviceId)} is never captured and retains no old hashes`, async () => {
 			const session: TreeSnapshotSession = {
 				cwd,
 				_defaultDeviceId: deviceId,

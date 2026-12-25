@@ -812,7 +812,6 @@
 		"frontend/components/providers/ProviderKeysPanel.test.tsx": 531,
 		"frontend/components/providers/auto-participation.test.ts": 156,
 		"frontend/components/providers/channel-health.test.ts": 331,
-		"frontend/components/providers/credential-page-selection.test.ts": 385,
 		"frontend/components/providers/provider-add-draft.test.ts": 694,
 		"frontend/components/providers/provider-add-routing.test.tsx": 8333,
 		"frontend/components/providers/provider-catalog.test.ts": 450,

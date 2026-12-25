@@ -79,6 +79,7 @@ import {
 	type NarratorSearchRow,
 	orderSessionAggregates,
 	PREVIEW_CHARS,
+	RECALL_FRESHNESS,
 	RECALL_SNIPPET,
 	type RecallMessageResult,
 	type RecallMessageRow,
@@ -490,7 +491,22 @@ export function createSqliteSearchStore(
 	function recallOrder(query: RecallSearchQuery, rank?: string): string {
 		if (query.sort === "oldest") return "m.created_at ASC, m.id ASC";
 		if (query.sort === "newest" || !rank) return "m.created_at DESC, m.id ASC";
-		return `${rank} IS NULL, ${rank} ASC, m.created_at DESC, m.id ASC`;
+		// FTS5 ranks are negative, best lowest, so a smaller factor pushes a match back.
+		const { floor, halfLifeDays } = RECALL_FRESHNESS;
+		const ageDays = "max(0.0, julianday('now') - coalesce(julianday(m.created_at), 0.0))";
+		const freshness = `(${floor} + ${1 - floor} * ${halfLifeDays} / (${halfLifeDays} + ${ageDays}))`;
+		return `${rank} IS NULL, ${rank} * ${freshness} ASC, m.created_at DESC, m.id ASC`;
+	}
+
+	/** Messages strictly after the cursor in the sort's order. */
+	function recallKeyset(query: RecallSearchQuery): Bound {
+		const { createdAt, id } = query.cursor ?? {};
+		if (createdAt === undefined || id === undefined) return NONE;
+		const beyond = query.sort === "oldest" ? ">" : "<";
+		return {
+			sql: ` AND (m.created_at ${beyond} ? OR (m.created_at = ? AND m.id > ?))`,
+			values: [createdAt, createdAt, id],
+		};
 	}
 
 	/** How global Recall reaches a message's narrator; see {@link recallStmt}. */
@@ -659,7 +675,11 @@ export function createSqliteSearchStore(
 	 * every term in their message text.
 	 *
 	 * Either path sets `scanTruncated` when its bound was reached, so older (or newer)
-	 * matches may exist outside what was examined.
+	 * matches may exist outside what was examined. A paged search continues there: its cursor
+	 * names the window to examine, and the window after a full one starts past its last row.
+	 * Every match belongs to exactly one window, and storage order follows time except for rows
+	 * written late (imports, envelopes converted to blocks), so only those can appear in a later
+	 * window than their time suggests.
 	 */
 	async function scopedRecall(
 		query: RecallSearchQuery,
@@ -674,6 +694,15 @@ export function createSqliteSearchStore(
 		const blockOnly = useIndex && mode.blockOnly();
 		const dialogue = query.dialogue ? ` AND ${recallDialogueTextSql()}` : "";
 		const direction = query.sort === "oldest" ? "ASC" : "DESC";
+		const paged = query.paged === true && (query.sort === "newest" || query.sort === "oldest");
+		const start = paged ? query.cursor?.window : undefined;
+		/** Rows of the window `start` opens, on the far side of everything already examined. */
+		const inWindow = (position: string): Bound =>
+			start === undefined
+				? NONE
+				: { sql: ` AND ${position} ${direction === "ASC" ? ">=" : "<="} ?`, values: [start] };
+		const [first, last] = direction === "ASC" ? ["min", "max"] : ["max", "min"];
+		const keyset = paged ? recallKeyset(query) : NONE;
 		// A ref of one of the lineage's sources (`recall_ref_sources`, the target at depth 0)
 		// that the source's fork cursor still covers. A message is in scope when it has one;
 		// `effective_recall_refs` additionally keeps only the closest, which only matters for
@@ -711,23 +740,36 @@ export function createSqliteSearchStore(
 				: `SELECT min(x.rowid) AS lo, max(x.rowid) AS hi FROM probe CROSS JOIN ${sourceRefs}
 					CROSS JOIN narrator_messages x ON x.id = rr.message_id`;
 			const candidates = blockOnly
-				? `SELECT b.message_id AS id, b.id AS block_id, ${rank} AS r
+				? `SELECT f.rowid AS pos, b.message_id AS id, b.id AS block_id, ${rank} AS r
 					 FROM narrator_blocks_fts f
 					 CROSS JOIN narrator_blocks b ON b.rowid = f.rowid
 					 CROSS JOIN narrator_messages m ON m.id = b.message_id`
-				: `SELECT m.id, NULL AS block_id, ${rank} AS r
+				: `SELECT f.rowid AS pos, m.id, NULL AS block_id, ${rank} AS r
 					 FROM narrator_messages_fts f
 					 CROSS JOIN narrator_messages m ON m.rowid = f.rowid`;
 			// Restrict the matching block itself before ranking or deduplicating: an output
 			// elsewhere in this message must not let a tool/reasoning match through.
 			const candidateFilter =
 				query.dialogue && blockOnly ? ` AND ${recallDialogueTextSql(false, true)}` : dialogue;
+			const window = inWindow("f.rowid");
+			// A message whose matching blocks straddle two windows was shown with the first one.
+			const straddler: Bound =
+				blockOnly && start !== undefined
+					? {
+							sql: ` AND NOT EXISTS (SELECT 1 FROM narrator_blocks sb
+								CROSS JOIN narrator_blocks_fts sf ON sf.rowid = sb.rowid
+								WHERE sb.message_id = m.id AND sb.rowid ${direction === "ASC" ? "<" : ">"} ?
+								 AND sf.narrator_blocks_fts MATCH ?)`,
+							values: [start, matchExpr],
+						}
+					: NONE;
 			const legacyPred = foldedContainsAll("m.content_text", terms);
-			// Legacy envelopes (no blocks yet) are what `idx_messages_legacy_body` holds.
+			// Legacy envelopes (no blocks yet) are what `idx_messages_legacy_body` holds. They have
+			// no place in the block index's order, so a paged search adds them to its last window.
 			const legacy = blockOnly
 				? `UNION ALL SELECT * FROM (SELECT m.id, NULL AS block_id, NULL AS r
 					 FROM narrator_messages m
-					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${dialogue}
+					 WHERE ${paged ? `(SELECT n FROM scanned) < ${SCOPED_CANDIDATES} AND ` : ""}m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${dialogue}
 					 LIMIT ${SCOPED_CANDIDATES})`
 				: "";
 			ctes = `probe AS MATERIALIZED (SELECT
@@ -739,17 +781,21 @@ export function createSqliteSearchStore(
 				 WHERE ${fts} MATCH ?
 				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
 				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
-				   AND ${inScope("m.id")}${candidateFilter} AND ${shortPred.sql}${filters.sql}
+				   AND ${inScope("m.id")}${candidateFilter} AND ${shortPred.sql}${filters.sql}${window.sql}${straddler.sql}
 				 ORDER BY f.rowid ${direction} LIMIT ${SCOPED_CANDIDATES}),
 				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
-				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked FROM cand),
-				hits AS (SELECT id, MIN(r) AS r, block_id FROM (SELECT * FROM cand ${legacy}) GROUP BY id)`;
+				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked,
+				 ${first}(pos) AS window_first, ${last}(pos) AS window_last FROM cand),
+				hits AS (SELECT id, MIN(r) AS r, block_id
+				 FROM (SELECT id, block_id, r FROM cand ${legacy}) GROUP BY id)`;
 			values = [
 				matchExpr,
 				...indexed.map((term) => prefixExpr(term)),
 				matchExpr,
 				...shortPred.values,
 				...filters.values,
+				...window.values,
+				...straddler.values,
 				...(blockOnly ? [...legacyPred.values, ...filters.values] : []),
 			];
 		} else {
@@ -757,18 +803,23 @@ export function createSqliteSearchStore(
 			// Limit raw refs *before* any per-message check. Tool-only histories must
 			// not turn a two-character query into an unbounded scan.
 			// Own refs use `idx_narrator_refs_seq`; a lineage uses its effective refs.
-			const window = refs.ownOnly
-				? `SELECT rr.message_id FROM ${sourceRefs} WHERE ${sourceRef}
-					ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`
-				: `SELECT rr.message_id FROM effective_recall_refs rr
-					ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+			const from = inWindow("rr.seq");
+			const scan = `${refs.ownOnly ? `FROM ${sourceRefs} WHERE ${sourceRef}` : "FROM effective_recall_refs rr WHERE 1 = 1"}${from.sql}`;
+			const bounded = `ORDER BY rr.seq ${direction} LIMIT`;
+			// A paged window ends on a whole seq: refs that share the last one all belong to it,
+			// or the next window, which starts past that seq, would miss them.
+			const window = paged
+				? `SELECT rr.message_id, rr.seq AS pos ${scan} AND rr.seq ${direction === "ASC" ? "<=" : ">="} coalesce(
+					(SELECT rr.seq ${scan} ${bounded} 1 OFFSET ${SCOPED_SUBSTRING_SCAN - 1}),
+					${direction === "ASC" ? "9223372036854775807" : "-9223372036854775808"})`
+				: `SELECT rr.message_id, rr.seq AS pos ${scan} ${bounded} ${SCOPED_SUBSTRING_SCAN}`;
 			ctes = `win AS MATERIALIZED (${window}),
-				scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked
-				 FROM win),
+				scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked,
+				 ${first}(pos) AS window_first, ${last}(pos) AS window_last FROM win),
 				hits AS (SELECT m.id, NULL AS r, NULL AS block_id
 				 FROM win w CROSS JOIN narrator_messages m ON m.id = w.message_id
 				 WHERE ${pred.sql}${filters.sql}${dialogue})`;
-			values = [...pred.values, ...filters.values];
+			values = [...from.values, ...(paged ? from.values : []), ...pred.values, ...filters.values];
 		}
 		const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 		const excerpt = blockExcerptSql(query);
@@ -776,6 +827,7 @@ export function createSqliteSearchStore(
 			top AS (
 				SELECT h.id, h.block_id, h.r AS recall_rank
 				 FROM hits h JOIN narrator_messages m ON m.id = h.id
+				 WHERE 1 = 1${keyset.sql}
 				 ORDER BY ${recallOrder(query, "h.r")} LIMIT ?
 			),
 			found AS (
@@ -794,14 +846,17 @@ export function createSqliteSearchStore(
 				 LEFT JOIN narrator_blocks bb ON bb.id = t.block_id
 			)
 			SELECT found.*, scanned.n AS scanned_rows, scanned.cap AS scan_cap,
-			  scanned.unranked AS scan_unranked
+			  scanned.unranked AS scan_unranked, scanned.window_first, scanned.window_last,
+			  EXISTS (SELECT 1 FROM narrators n WHERE n.id = ? ${narratorScopeSql()}) AS in_scope
 			 FROM scanned LEFT JOIN found ON 1 = 1`;
 		const params = [
 			...values,
+			...keyset.values,
 			query.limit,
 			...window.values,
 			...excerpt.values,
 			query.previewChars,
+			narratorId,
 			narratorId,
 		];
 		const outerOrder = recallOrder(query, "recall_rank").replaceAll("m.", "");
@@ -819,6 +874,13 @@ export function createSqliteSearchStore(
 			query.sort !== "oldest"
 		)
 			result.unranked = true;
+		const opened = start ?? stats?.window_first ?? undefined;
+		// A conversation search hides reports no position either.
+		if (paged && stats?.in_scope && opened !== undefined) {
+			result.window = { start: Number(opened) };
+			if (result.scanTruncated)
+				result.window.next = Number(stats.window_last) + (direction === "ASC" ? 1 : -1);
+		}
 		return result;
 	}
 
@@ -1448,7 +1510,11 @@ export function createSqliteSearchStore(
 			const options = { signal: query.signal, operation: "searchRecallMessages" };
 			const { match, likes } = globalNeedles(query);
 			const filters = recallFilters(query);
-			if (query.narratorId !== null) {
+			if (query.narratorId === null) {
+				const keyset = recallKeyset(query);
+				filters.sql += keyset.sql;
+				filters.values.push(...keyset.values);
+			} else {
 				const plan = recallEffectiveRefsQueries(query.narratorId);
 				const first = plan.next();
 				if (first.done) throw new Error("Recall lineage query was not yielded");

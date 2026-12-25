@@ -15,6 +15,7 @@ import {
 	startPromptOptimizeTask,
 } from "@frontend/lib/prompt-optimize-tasks";
 import { notifications } from "@mantine/notifications";
+import { promptOptimizeContextCount } from "@shared/prompt-optimize";
 import type { RefObject } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -69,7 +70,9 @@ export interface UsePromptOptimizeResult {
 export function usePromptOptimize(options: UsePromptOptimizeOptions): UsePromptOptimizeResult {
 	const { t } = useTranslation("narrator");
 	const { data: settings } = useRuntimeSettings();
-	const defaultContextMessageCount = settings?.agent.promptOptimizeContextMaxMessages ?? 3;
+	const defaultContextMessageCount = promptOptimizeContextCount(
+		settings?.agent.promptOptimizeContextMaxMessages,
+	);
 	const [contextMessageCount, setContextMessageCount] = useState(defaultContextMessageCount);
 
 	// Sync with settings when it changes
@@ -270,9 +273,10 @@ export function usePromptOptimize(options: UsePromptOptimizeOptions): UsePromptO
 				snapshot: target?.snapshot,
 				style,
 				withContext: useContext,
+				...(useContext && { contextMessageCount }),
 			});
 		},
-		[withContext],
+		[withContext, contextMessageCount],
 	);
 
 	/**

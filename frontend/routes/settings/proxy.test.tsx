@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import type { SystemProxyStatus } from "@shared/proxy-settings";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
@@ -9,6 +10,7 @@ import locale from "../../locales/en/settings.json";
 const notices: { message: string; color: string }[] = [];
 const patches: Record<string, unknown>[] = [];
 let failSave = false;
+let systemProxy: SystemProxyStatus = { status: "none" };
 let settingsData = makeSettings();
 function makeSettings() {
 	return {
@@ -57,8 +59,10 @@ mock.module("@tanstack/react-router", () => ({
 }));
 mock.module("react-i18next", () => ({
 	useTranslation: () => ({
-		t: (key: string, vars?: { error?: string }) =>
-			String(locale[key as keyof typeof locale] ?? key).replace("{{error}}", vars?.error ?? ""),
+		t: (key: string, vars?: { error?: string; address?: string }) =>
+			String(locale[key as keyof typeof locale] ?? key)
+				.replace("{{error}}", vars?.error ?? "")
+				.replace("{{address}}", vars?.address ?? ""),
 	}),
 }));
 mock.module("../../hooks/useAuth", () => ({ useCurrentUser: () => ({ data: { role: "admin" } }) }));
@@ -68,6 +72,7 @@ mock.module("../../hooks/useUserPreferences", () => ({
 mock.module("../../lib/api", () => ({
 	api: {
 		getSettings: async () => structuredClone(settingsData),
+		getSystemProxy: async () => systemProxy,
 		getUserPreferences: async () => ({}),
 		updateSettings: async (patch: Record<string, unknown>) => {
 			patches.push(JSON.parse(JSON.stringify(patch)));
@@ -189,6 +194,33 @@ async function clickCodex(action: string) {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	});
 }
+
+describe("following the system proxy", () => {
+	const cases: [SystemProxyStatus, string][] = [
+		[{ status: "none" }, locale.proxySystemNone],
+		[{ status: "detected", address: "http://10.0.0.1:7890" }, "http://10.0.0.1:7890"],
+		[{ status: "unsupported", address: "socks5://10.0.0.1:1080" }, "cannot be used"],
+	];
+	for (const [result, text] of cases) {
+		test(`shows what the server found: ${result.status}`, async () => {
+			systemProxy = result;
+			settingsData = { ...settingsData, proxy: { mode: "system" } };
+			client.setQueryData(["admin", "settings"], structuredClone(settingsData));
+			await renderPage();
+			// The detection query starts only once the first render has settled.
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			});
+			expect(container.textContent).toContain(text);
+			expect(container.textContent).toContain(locale.proxySystemHint);
+		});
+	}
+
+	test("other modes do not ask", async () => {
+		await renderPage();
+		expect(container.textContent).not.toContain(locale.proxySystemHint);
+	});
+});
 
 describe("codex proxy override wiring", () => {
 	test("inheriting the global policy persists explicit default instead of dropping the field", async () => {

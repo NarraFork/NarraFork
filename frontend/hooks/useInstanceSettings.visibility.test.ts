@@ -151,6 +151,23 @@ describe("permission rule auto-approval settings wiring", () => {
 	});
 });
 
+describe("ComputerUse switch wiring", () => {
+	test("defaults off, is an administrator control, and saves the switch with its path", () => {
+		expect(hook).toContain("computerUseEnabled: false");
+		expect(hook).toContain("computerUseEnabled: settings.agent?.computerUse?.enabled ?? false");
+		expect(hook).toContain("enabled: state.computerUseEnabled");
+		expect(hook).toContain("binaryPath: state.computerUseBinaryPath.trim()");
+		expect(page).toContain("computerUseEnabled={is.computerUseEnabled}");
+		expect(page).toContain("setComputerUseEnabled={is.setComputerUseEnabled}");
+		const control = section.slice(
+			section.indexOf('label={t("computerUseEnabled")}'),
+			section.indexOf('label={t("computerUseBinaryPath")}'),
+		);
+		expect(control).toContain("disabled={!props.isAdmin}");
+		expect(control).toContain("props.setComputerUseEnabled(e.currentTarget.checked)");
+	});
+});
+
 describe("default narrator write audience settings wiring", () => {
 	test("has an independent type and defaults missing settings to auto", () => {
 		expect(hook).toContain(
@@ -259,7 +276,7 @@ describe("compaction-only context settings", () => {
 		).toEqual(DEFAULT_CONTEXT_THRESHOLDS);
 		expect(hook).toContain("cloneDefaultContextThresholds()");
 		for (const size of ["standard", "large"]) {
-			expect(section).toContain(`DEFAULT_CONTEXT_THRESHOLDS.${size}.compactStart`);
+			expect(section).toContain(`props.contextThresholds.${size}.compactStart`);
 			expect(panel).toContain(`DEFAULT_CONTEXT_THRESHOLDS_DRAFT.${size}.compactStart`);
 			expect(modal).toContain(`DEFAULT_CONTEXT_THRESHOLDS_DRAFT.${size}.compactStart`);
 		}

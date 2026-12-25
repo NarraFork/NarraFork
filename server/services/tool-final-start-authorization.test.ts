@@ -15,11 +15,18 @@ import { localBackend } from "../lib/agent/execution/registry";
 import { executeTool } from "../lib/agent/tool-executor";
 import { toolRegistry } from "../lib/agent/tool-registry";
 import { bashTool } from "../lib/agent/tools/bash";
+import { computerUseTool } from "../lib/agent/tools/computer-use";
 import { modelRoutingTool } from "../lib/agent/tools/model-routing";
 import { readTool } from "../lib/agent/tools/read";
 import { webFetchTool } from "../lib/agent/tools/web-fetch";
 import { writeTool } from "../lib/agent/tools/write";
 import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../lib/agent/types";
+import {
+	callComputerUseTool,
+	closeAllComputerUseSessions,
+	getComputerUseSessionStatus,
+	setComputerUseSpawnOverrideForTests,
+} from "../lib/computer-use/session";
 import { generateId } from "../lib/id";
 import { withRuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { getSettingsRevision, saveSettings, settings } from "../lib/settings";
@@ -50,6 +57,7 @@ toolRegistry.register(bashTool);
 toolRegistry.register(readTool);
 toolRegistry.register(webFetchTool);
 toolRegistry.register(modelRoutingTool);
+toolRegistry.register(computerUseTool);
 let cwd: string, owner: string, parentId: string;
 let actorIds: string[] = [],
 	messageIds: string[] = [],
@@ -114,7 +122,7 @@ async function actor(kind: "primary" | "subagent") {
 }
 async function fixture(
 	kind: "primary" | "subagent" | { narratorId: string },
-	toolName: "Write" | "Bash" | "Read" | "WebFetch" | "ModelRouting",
+	toolName: "Write" | "Bash" | "Read" | "WebFetch" | "ModelRouting" | "ComputerUse",
 	explicitGuard = true,
 ) {
 	const id = typeof kind === "string" ? await actor(kind) : kind.narratorId,
@@ -133,6 +141,7 @@ async function fixture(
 			rule: { mode: "smart", factors: [] },
 			revision: "initial",
 		},
+		ComputerUse: { action: "list_apps" },
 	}[toolName];
 	const tu: AgentToolUse = { name: toolName, toolUseId, input };
 	messageIds.push(messageId);
@@ -343,6 +352,89 @@ describe("ModelRouting personal approval", () => {
 			const result = await running;
 			expect(result.isError).toBe(true);
 			expect(settings.agent.modelRouting).toBeUndefined();
+		});
+	}
+});
+
+describe("ComputerUse runs for an administrator while its switch is on", () => {
+	let original: typeof settings;
+	beforeEach(async () => {
+		original = structuredClone(settings);
+		settings.agent.computerUse = { enabled: true };
+		await db.update(users).set({ role: "admin" }).where(eq(users.id, owner));
+		setComputerUseSpawnOverrideForTests({
+			command: process.execPath,
+			args: [join(import.meta.dir, "../lib/computer-use/__tests__/fixtures/fake-ocu.ts"), "mcp"],
+		});
+	});
+	afterEach(async () => {
+		await closeAllComputerUseSessions();
+		setComputerUseSpawnOverrideForTests(null);
+		saveSettings(original);
+	});
+
+	test.each([
+		["their own message", {}],
+		["a scheduled task", { scheduledTaskId: "task" }],
+		["a bot", { bot: true }],
+		["a subagent", { parentNarratorId: "parent" }],
+		["another session or a background notice", { getPersonalInputUserId: () => undefined }],
+	] satisfies Array<[string, Partial<AgentConfig>]>)(
+		"a run by %s goes straight to the desktop",
+		async (_name, extra) => {
+			const f = await fixture("primary", "ComputerUse");
+			Object.assign(f.config, extra);
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.isError, result.output).toBeFalsy();
+			expect(result.output).toContain("pid=");
+		},
+	);
+
+	test("other roles are refused", async () => {
+		await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
+		const user = await fixture("primary", "ComputerUse");
+		const refused = await executeTool(user.tu, user.config, { toolCallBinding: user.binding });
+		expect(refused.output).toContain("restricted to administrators");
+	});
+
+	for (const revoke of ["switch off", "role change", "read-only", "tool unload"] as const) {
+		test(`waiting for the desktop cannot outlive ${revoke}`, async () => {
+			const f = await fixture("primary", "ComputerUse");
+			const tools = new Set(["ComputerUse"]);
+			f.config.toolLoading = { managed: tools, current: tools, base: tools, loaded: [] };
+			let loaded = true;
+			f.config.isToolLoaded = () => loaded;
+			const queued = Promise.withResolvers<void>();
+			f.config.onToolExecutionInvoking = () => queued.resolve();
+			// Another session holds the desktop until it is stopped.
+			const holder = new AbortController();
+			const held = callComputerUseTool("holder", "hang", {}, { signal: holder.signal }).catch(
+				() => undefined,
+			);
+			const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			try {
+				await Promise.race([
+					queued.promise,
+					running.then((result) => {
+						throw new Error(`Did not wait for the desktop: ${result.output}`);
+					}),
+				]);
+				if (revoke === "tool unload") loaded = false;
+				else if (revoke === "switch off") settings.agent.computerUse = { enabled: false };
+				else if (revoke === "role change")
+					await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
+				else
+					await db
+						.update(narrators)
+						.set({ permissionMode: "readOnly" })
+						.where(eq(narrators.id, parentId));
+			} finally {
+				holder.abort();
+				await held;
+			}
+			const result = await running;
+			expect(result.isError).toBe(true);
+			expect(getComputerUseSessionStatus(f.id).running).toBe(false);
 		});
 	}
 });

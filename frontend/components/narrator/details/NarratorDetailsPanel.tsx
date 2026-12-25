@@ -48,6 +48,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import React, { createContext, useContext, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../../hooks/useAuth";
 import { invalidateAvatarCache } from "../../../hooks/useAvatarBlobUrl";
 import { useBrowserSessions } from "../../../hooks/useBrowserSessions";
 import { useMobileDrawerHistory } from "../../../hooks/useMobileDrawerHistory";
@@ -529,6 +530,8 @@ function NarratorDetailsContent({
 	const updateReflectionOverridesMutation = useUpdateReflectionOverrides();
 	const qc = useQueryClient();
 	const updateSettingsMutation = useUpdateRuntimeSettings();
+	const { data: currentUser } = useCurrentUser();
+	const isAdmin = currentUser?.role === "admin";
 	// Custom narrator avatar. Without one the UI falls back to the identicon derived
 	// from the narrator id, so deleting is a real "revert to procedural" action rather
 	// than leaving the narrator with no visual identity.
@@ -1589,26 +1592,33 @@ function NarratorDetailsContent({
 										>
 											{t("override_followDefault")}
 										</Anchor>
-										<Anchor
-											component="button"
-											type="button"
-											size="xs"
-											c="dimmed"
-											style={{ textDecoration: "underline" }}
-											onClick={() => {
-												updateSettingsMutation.mutate({
-													agent: {
-														planReflectionAutoApprove: planReflectionAutoApproveEffective,
-													},
-												});
-												updateReflectionOverridesMutation.mutate({
-													id: narratorId,
-													planReflectionAutoApproveOverride: "inherit",
-												});
-											}}
-										>
-											{t("override_setAsDefault")}
-										</Anchor>
+										{isAdmin && (
+											<Anchor
+												component="button"
+												type="button"
+												size="xs"
+												c="dimmed"
+												style={{ textDecoration: "underline" }}
+												onClick={() => {
+													void updateSettingsMutation
+														.mutateAsync({
+															agent: {
+																planReflectionAutoApprove: planReflectionAutoApproveEffective,
+															},
+														})
+														.then(
+															() =>
+																updateReflectionOverridesMutation.mutate({
+																	id: narratorId,
+																	planReflectionAutoApproveOverride: "inherit",
+																}),
+															() => {},
+														);
+												}}
+											>
+												{t("override_setAsDefault")}
+											</Anchor>
+										)}
 									</Group>
 								)}
 							</Stack>
@@ -1653,27 +1663,34 @@ function NarratorDetailsContent({
 										>
 											{t("override_followDefault")}
 										</Anchor>
-										<Anchor
-											component="button"
-											type="button"
-											size="xs"
-											c="dimmed"
-											style={{ textDecoration: "underline" }}
-											onClick={() => {
-												updateSettingsMutation.mutate({
-													agent: {
-														dangerReflectionLevel: dangerReflectionEffectiveLevel,
-														dangerReflectionEnabled: dangerReflectionEffectiveLevel !== "off",
-													},
-												});
-												updateReflectionOverridesMutation.mutate({
-													id: narratorId,
-													dangerReflectionOverride: "inherit",
-												});
-											}}
-										>
-											{t("override_setAsDefault")}
-										</Anchor>
+										{isAdmin && (
+											<Anchor
+												component="button"
+												type="button"
+												size="xs"
+												c="dimmed"
+												style={{ textDecoration: "underline" }}
+												onClick={() => {
+													void updateSettingsMutation
+														.mutateAsync({
+															agent: {
+																dangerReflectionLevel: dangerReflectionEffectiveLevel,
+																dangerReflectionEnabled: dangerReflectionEffectiveLevel !== "off",
+															},
+														})
+														.then(
+															() =>
+																updateReflectionOverridesMutation.mutate({
+																	id: narratorId,
+																	dangerReflectionOverride: "inherit",
+																}),
+															() => {},
+														);
+												}}
+											>
+												{t("override_setAsDefault")}
+											</Anchor>
+										)}
 									</Group>
 								)}
 							</Stack>

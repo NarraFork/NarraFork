@@ -11,7 +11,7 @@ import {
 } from "@server/services/workspace-context-service";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
 import type { WorkspaceContext } from "@shared/workspace-context";
-import { resolveLiveGenUiReference } from "./live-reference";
+import { resolveKnowledgeCanvas, resolveLiveGenUiReference } from "./live-reference";
 import { buildGenUiPreview, type PreviewDependencies, resetPreviewCacheForTest } from "./preview";
 
 const roots: string[] = [];
@@ -254,6 +254,54 @@ describe("current-file UI previews", () => {
 			await expect(buildGenUiPreview("n", "actor", live, signal(), f.deps)).rejects.toMatchObject({
 				statusCode: 409,
 			});
+		} finally {
+			get.mockRestore();
+		}
+	});
+	test("a knowledge/ canvas opens by path, only from its own directory in this workspace", async () => {
+		const f = await fixture();
+		const directory = join(f.root, "knowledge/git/graph");
+		await mkdir(directory, { recursive: true });
+		await writeFile(join(directory, "App.tsx"), "export default ()=>'graph'");
+		await writeFile(join(f.root, "knowledge/App.tsx"), "export default ()=>null");
+		await symlink(directory, join(f.root, "knowledge/alias"));
+		const get = spyOn(workspaceContextService, "get").mockResolvedValue(f.workspace);
+		let canRead = true;
+		f.deps.authorize = async (_n, _u, _d, path) => {
+			if (!canRead) throw new Error("Read denied");
+			return path;
+		};
+		const app = createGenUiRoutes({
+			authorize: async () => "actor",
+			preview: (id, user, ref, signal) => buildGenUiPreview(id, user, ref, signal, f.deps),
+		});
+		const open = (path: string, deviceId = "local") =>
+			app.request(`/n/gen-ui/knowledge?${new URLSearchParams({ deviceId, path })}`);
+		try {
+			for (const path of [directory, join(directory, "App.tsx"), "knowledge/git/graph"]) {
+				const response = await open(path);
+				expect(response.status).toBe(200);
+				expect(await response.json()).toMatchObject({
+					directory,
+					files: ["App.tsx"],
+					js: expect.stringContaining("graph"),
+				});
+			}
+			for (const path of [
+				join(f.root, "knowledge"),
+				f.directory,
+				"knowledge/../.narrafork/gen_ui/demo-id",
+				"knowledge/alias",
+			])
+				expect((await open(path)).status).toBe(403);
+			expect((await open(directory, "remote")).status).toBe(409);
+			expect((await app.request("/n/gen-ui/knowledge?path=x")).status).toBe(400);
+			canRead = false;
+			expect((await open(directory)).status).toBe(422);
+			// The same reference shape can never act on the chat or be published.
+			expect(
+				await resolveKnowledgeCanvas({ narratorId: "n", deviceId: "local", path: directory }),
+			).toMatchObject({ previewOnly: true, knowledge: true, toolCallId: "" });
 		} finally {
 			get.mockRestore();
 		}

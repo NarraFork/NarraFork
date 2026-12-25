@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { isCompiledRuntime } from "./runtime-target";
-import { WorkerCleanupError, WorkerHandle } from "./worker-runtime/lifecycle";
+import { trackWorkerThread, WorkerCleanupError, WorkerHandle } from "./worker-runtime/lifecycle";
 
 /**
  * How to load a worker inside `bun build --compile`.
@@ -177,7 +177,11 @@ export function connectCompiledWorker(
 		specifiers,
 		options,
 		"node",
-		(specifier) => WorkerHandle.thread(workerEntryFromSpecifier(specifier), options.workerOptions),
+		(specifier) =>
+			trackWorkerThread(
+				WorkerHandle.thread(workerEntryFromSpecifier(specifier), options.workerOptions),
+				specifier,
+			),
 		(worker, listener) => {
 			worker.on("message", listener);
 			return () => {
@@ -196,7 +200,8 @@ export function connectCompiledBunWorker(
 		specifiers,
 		options,
 		"bun",
-		(specifier) => WorkerHandle.bunThread(specifier, options.workerOptions),
+		(specifier) =>
+			trackWorkerThread(WorkerHandle.bunThread(specifier, options.workerOptions), specifier),
 		(worker, listener) => {
 			const receive = (event: MessageEvent<unknown>) => listener(event.data);
 			worker.addEventListener("message", receive);

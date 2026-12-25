@@ -34,6 +34,7 @@ const injectedSession: AuthSessionStore = {
 	findSessionProfile: () => Promise.resolve(null),
 	findPasswordHash: () => Promise.resolve(null),
 	bumpTokenVersion: () => Promise.resolve(0),
+	changeOwnPassword: () => Promise.resolve(null),
 	createSession: () => Promise.resolve(),
 	findSessionByTokenHash: () => Promise.resolve(null),
 	findSessionById: () => Promise.resolve(null),

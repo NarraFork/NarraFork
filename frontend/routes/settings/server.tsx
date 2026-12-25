@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DataDirectorySecurityCheckButton } from "../../components/DataDirectorySecurityAlert";
 import { MainThreadProfilerCard } from "../../components/settings/MainThreadProfilerCard";
+import { MemoryDiagnosticsCard } from "../../components/settings/MemoryDiagnosticsCard";
 import { ServerSystemSection } from "../../components/settings/ServerSystemSection";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 
@@ -50,6 +51,9 @@ function SettingsServerPage() {
 				setTlsPassphrase={is.setTlsPassphrase}
 				tlsCaFile={is.tlsCaFile}
 				setTlsCaFile={is.setTlsCaFile}
+				onTlsCertIssued={(tlsCertFile, tlsKeyFile) =>
+					is.acceptSaved({ tlsEnabled: true, tlsCertFile, tlsKeyFile })
+				}
 				encryptSecrets={is.encryptSecrets}
 				setEncryptSecrets={is.setEncryptSecrets}
 				updateSource={is.updateSource}
@@ -61,14 +65,13 @@ function SettingsServerPage() {
 				setUpdateServerUrl={is.setUpdateServerUrl}
 				updateChannel={is.updateChannel}
 				setUpdateChannel={is.setUpdateChannel}
-				updateAutoDownload={is.updateAutoDownload}
-				setUpdateAutoDownload={is.setUpdateAutoDownload}
 				brandName={is.brandName}
 				setBrandName={is.setBrandName}
 				brandIconColor={is.brandIconColor}
 				setBrandIconColor={is.setBrandIconColor}
 			/>
 			<MainThreadProfilerCard />
+			<MemoryDiagnosticsCard />
 		</Stack>
 	);
 }

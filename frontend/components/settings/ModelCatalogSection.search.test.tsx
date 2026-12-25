@@ -394,9 +394,13 @@ describe("session model actions with real model hooks", () => {
 			});
 			for (const host of ["desktop", "mobile"]) {
 				const trigger = button(`[data-model-trigger="${host}"]`);
-				expect(trigger.textContent).toContain("Expected: Example Cloud");
+				expect(trigger.getAttribute("aria-label")).toContain("Expected: Example Cloud");
 				expect(trigger.querySelector(".tabler-icon-pin")).toBeNull();
 			}
+			expect(button('[data-model-trigger="desktop"]').textContent).toContain(
+				"Expected: Example Cloud",
+			);
+			expect(button('[data-model-trigger="mobile"]').textContent).toBe("D");
 			expect(projected.mock.calls[0]?.slice(0, 2)).toEqual(["gpt-6-astra", "session"]);
 			expect(autoSpy).not.toHaveBeenCalled();
 			expect(selections).toEqual([]);
@@ -447,7 +451,10 @@ describe("session model actions with real model hooks", () => {
 	});
 	test("a regular click still opens the model picker rather than quick actions", async () => {
 		await statusBar("user", value, false);
-		await act(async () => button('[data-model-trigger="mobile"]').click());
+		const trigger = button('[data-model-trigger="mobile"]');
+		expect(trigger.textContent).toHaveLength(1);
+		expect(trigger.getAttribute("aria-label")).toContain("Example Cloud");
+		await act(async () => trigger.click());
 		expect(document.querySelector("[data-model-menu-scroll]")).not.toBeNull();
 		expect(document.querySelector("[data-model-role-actions]")).toBeNull();
 		expect(selections).toEqual([]);
@@ -460,14 +467,14 @@ describe("session model actions with real model hooks", () => {
 			});
 			await statusBar("user", settings.agent.defaultModel, false);
 			const trigger = button('[data-model-trigger="mobile"]');
-			expect(trigger.textContent).toContain(narratorEn.autoSourceAuto);
-			expect(trigger.textContent).not.toContain("Example Cloud");
+			expect(trigger.getAttribute("aria-label")).toContain(narratorEn.autoSourceAuto);
+			expect(trigger.getAttribute("aria-label")).not.toContain("Example Cloud");
 			expect(autoSpy).not.toHaveBeenCalled();
 			await act(async () => trigger.dispatchEvent(makeEvent("contextmenu")));
 			await act(async () => {
 				await new Promise((resolve) => setTimeout(resolve, 0));
 			});
-			expect(button('[data-model-trigger="mobile"]').textContent).toContain(
+			expect(button('[data-model-trigger="mobile"]').getAttribute("aria-label")).toContain(
 				available ? "Expected: Example Cloud" : narratorEn.autoReasonNoneAvailable,
 			);
 			expect(document.querySelector('[data-quick="details"]')).not.toBeNull();

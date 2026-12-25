@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ReactDefault, * as React from "react";
 import * as JsxRuntime from "react/jsx-runtime";
+import { GEN_UI_EXPORTS_FILE, renderGenUiExports } from "../../../scripts/generate-gen-ui-exports";
 import { compilePreview } from "./compiler";
 
 const signal = () => new AbortController().signal;
@@ -19,6 +20,20 @@ function compile(app: string, files: Record<string, string> = {}) {
 }
 
 describe("memory-only UI compiler", () => {
+	test("the recorded runtime export names match the installed packages", async () => {
+		// After an upgrade: bun scripts/generate-gen-ui-exports.ts
+		expect(await Bun.file(GEN_UI_EXPORTS_FILE).text()).toBe(await renderGenUiExports());
+	});
+	test("the compiler does not load the runtime it compiles for", async () => {
+		const build = await Bun.build({
+			entrypoints: [join(import.meta.dir, "compiler.ts")],
+			target: "bun",
+			metafile: true,
+		});
+		const inputs = Object.keys(build.metafile?.inputs ?? {});
+		expect(inputs.length).toBeGreaterThan(5);
+		expect(inputs.filter((path) => /node_modules\/(@mantine|react)/.test(path))).toEqual([]);
+	});
 	test("uses the runtime's exact React default and named exports without mounting", async () => {
 		const result = await compile(
 			'import React, {useState} from "react"; globalThis.observed=[React,useState]; export default function App(){return <div>Continue with NF</div>}',

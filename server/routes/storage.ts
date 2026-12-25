@@ -3,7 +3,9 @@ import { isStorageCategoryKey, type StorageCategoryKey } from "@shared/storage-c
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod/v4";
+import { diskSafetySettings, diskSpaceMonitor } from "../lib/disk-safety";
 import { AppError } from "../lib/errors";
+import { getNarraforkHome } from "../lib/narrafork-home";
 import { requireAdmin } from "../middleware/auth";
 import {
 	databaseCleanupService,
@@ -15,6 +17,11 @@ import {
 	startProjectionJob,
 	stopProjectionJobs,
 } from "../services/narrator-block-backfill";
+import {
+	cancelSessionCleanup,
+	getSessionCleanupJob,
+	startSessionCleanup,
+} from "../services/session-cleanup-job";
 import {
 	cancelStorageScan,
 	getStorageScanJob,
@@ -120,6 +127,22 @@ storageRoutes.post("/blocks/projection", requireAdmin, async (c) => {
 });
 
 /**
+ * GET /api/storage/disk-space — Free and total bytes of the volume holding the data directory
+ * (admin only): the disk guard's own cached, time-limited statfs, never a scan. `space` is null
+ * when the volume cannot be read.
+ */
+storageRoutes.get("/disk-space", requireAdmin, async (c) => {
+	const { space } = await diskSpaceMonitor.assess(getNarraforkHome(), {
+		...diskSafetySettings(),
+		// The probe answers nothing while the guard is off, and the page still shows the space.
+		mode: "warn",
+	});
+	return c.json({
+		space: space && { freeBytes: space.freeBytes, totalBytes: space.totalBytes },
+	});
+});
+
+/**
  * GET /api/storage/cached — Return cached scan result if available (admin only).
  */
 storageRoutes.get("/cached", requireAdmin, (c) => {
@@ -144,6 +167,8 @@ const databasePreviewSchema = z.object({
 	target: databaseCleanupTargetSchema,
 	olderThanDays: z.coerce.number().int().positive().max(3650).optional(),
 	sampleLimit: z.coerce.number().int().min(0).max(25).optional(),
+	// Sessions only: false answers at once with the plan, without measuring sizes.
+	statistics: z.boolean().optional(),
 });
 
 const databaseCleanupSchema = z.object({
@@ -177,8 +202,8 @@ storageRoutes.post("/cleanup", requireAdmin, async (c) => {
 			return c.json({ ok: true, ...result });
 		}
 		case "worktrees": {
-			const result = await storageService.repackTreeSnapshots();
-			return c.json({ ok: true, ...result });
+			// Older pages still offer this button. Worktrees are only removed one by one, from a session.
+			return c.json({ ok: true, removed: 0, freedBytes: 0 });
 		}
 		case "containers": {
 			const result = await storageService.pruneContainerImages();
@@ -211,13 +236,15 @@ storageRoutes.post("/database/preview", requireAdmin, async (c) => {
 	const result = await databaseCleanupService.previewCleanup(parsed.data.target, {
 		olderThanDays: parsed.data.olderThanDays,
 		sampleLimit: parsed.data.sampleLimit,
+		statistics: parsed.data.statistics,
 		signal: c.req.raw.signal,
 	});
 	return c.json(result);
 });
 
 /**
- * POST /api/storage/database/cleanup — Execute database cleanup (admin only).
+ * POST /api/storage/database/cleanup — Start a database cleanup job (admin only). Answers 202
+ * with the job at once; the cleanup goes on when the page is closed.
  */
 storageRoutes.post("/database/cleanup", requireAdmin, async (c) => {
 	const body = await c.req.json().catch(() => ({}));
@@ -233,11 +260,23 @@ storageRoutes.post("/database/cleanup", requireAdmin, async (c) => {
 		const job = await getStorageHistoryService().start("toolCallPayloads", cutoffAt);
 		return c.json({ job }, 202);
 	}
-	const result = await databaseCleanupService.executeCleanup(parsed.data.target, {
-		olderThanDays: parsed.data.olderThanDays,
-	});
-	storageService.invalidateStorageCache();
-	return c.json(result);
+	return c.json(startSessionCleanup(parsed.data.target, parsed.data.olderThanDays), 202);
+});
+
+/**
+ * GET /api/storage/database/session-cleanup — The running or last session cleanup of this server
+ * process, or null (admin only).
+ */
+storageRoutes.get("/database/session-cleanup", requireAdmin, (c) => {
+	return c.json({ job: getSessionCleanupJob() });
+});
+
+/**
+ * POST /api/storage/database/session-cleanup/cancel — Stop the running session cleanup after the
+ * session it is deleting (admin only).
+ */
+storageRoutes.post("/database/session-cleanup/cancel", requireAdmin, (c) => {
+	return c.json({ job: cancelSessionCleanup() });
 });
 
 /**
@@ -294,20 +333,6 @@ export function createDatabaseIntegrityRoutes(backend?: "sqlite" | "postgres") {
 }
 
 storageRoutes.route("/database/integrity", createDatabaseIntegrityRoutes());
-
-/**
- * GET /api/storage/database/lock-diagnostics — What the server knows about write-lock contention
- * since it started: the write-lock probe's verdict, retry loops that gave up, and lock errors no
- * retry handled. For pasting into a bug report (admin only).
- */
-storageRoutes.get("/database/lock-diagnostics", requireAdmin, async (c) => {
-	const [{ activeDatabaseBackend }, { databaseLockDiagnostics }] = await Promise.all([
-		import("../db"),
-		import("../services/database-lock-diagnostics"),
-	]);
-	c.header("Cache-Control", "private, no-store");
-	return c.json(databaseLockDiagnostics(activeDatabaseBackend));
-});
 
 /**
  * POST /api/storage/database/vacuum — Run SQLite VACUUM to release reusable free pages.

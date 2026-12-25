@@ -51,6 +51,8 @@ export interface MfaStatus {
 	totpEnabled: boolean;
 	backupCodesRemaining: number;
 	passkeyCount: number;
+	/** The account was created by an SSO or LDAP login and has no password of its own. */
+	passwordManaged?: boolean;
 }
 
 export interface TotpSetupResult {
@@ -161,6 +163,14 @@ export interface AdminAuthConfig {
 	webauthn: AdminWebauthnConfig | null;
 	/** `null` when the instance has no directory configured. */
 	ldap?: AdminLdapConfig | null;
+	/** IPs or CIDRs of reverse proxies; omitted on write = keep the stored list. */
+	trustedProxyCidrs?: string[];
+}
+
+/** What the server answers: the config plus what it noticed about this very request. */
+export interface AdminAuthConfigView extends AdminAuthConfig {
+	/** This request came through a proxy at this address, and the list does not cover it. */
+	untrustedProxyPeer?: string | null;
 }
 
 /** A single-use registration code as shown in the admin list (never the plaintext). */
@@ -246,6 +256,12 @@ export const authApi = {
 
 	// MFA — management (settings → security)
 	getSecurityStatus: () => request<MfaStatus>("/auth/me/security"),
+	/** Change one's own password. Every other session of the account ends. */
+	changePassword: (data: { currentPassword: string; newPassword: string }) =>
+		request<{ ok: boolean }>("/auth/me/password", {
+			method: "POST",
+			body: JSON.stringify(data),
+		}),
 	/** Toggle the login-time second-factor requirement. */
 	setMfaEnabled: (enabled: boolean) =>
 		request<{ ok: boolean; mfaEnabled: boolean }>("/auth/me/mfa", {
@@ -375,9 +391,9 @@ export const authApi = {
 
 	// === Admin: instance auth configuration (LDAP + OIDC + WebAuthn) ===
 
-	getAuthConfig: () => request<AdminAuthConfig>("/admin/auth-config"),
+	getAuthConfig: () => request<AdminAuthConfigView>("/admin/auth-config"),
 	updateAuthConfig: (config: AdminAuthConfig) =>
-		request<AdminAuthConfig>("/admin/auth-config", {
+		request<AdminAuthConfigView>("/admin/auth-config", {
 			method: "PATCH",
 			body: JSON.stringify(config),
 		}),
@@ -447,6 +463,9 @@ export const authApi = {
 		id: string,
 		data: { username?: string; password?: string; role?: "admin" | "user" },
 	) => request<ApiEntity>(`/admin/users/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+	/** End every session of one user. */
+	revokeUserSessions: (id: string) =>
+		request<{ ok: boolean }>(`/admin/users/${id}/revoke-sessions`, { method: "POST" }),
 	createUser: (data: {
 		username: string;
 		password: string;

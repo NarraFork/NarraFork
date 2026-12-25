@@ -4,6 +4,7 @@
  */
 import { DEFAULT_COMPACT_RETRY_LIMIT } from "@shared/compact-settings";
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
+import { PROMPT_OPTIMIZE_CONTEXT_MESSAGES } from "@shared/prompt-optimize";
 import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
 	DEFAULT_RECORDING_RESPONSE_BYTES,
@@ -84,7 +85,7 @@ export const DEFAULTS: NarraForkSettings = {
 		summaryModel: "",
 		translationModel: "__summary__",
 		promptOptimizeModel: "__summary__",
-		promptOptimizeContextMaxMessages: 3,
+		promptOptimizeContextMaxMessages: PROMPT_OPTIMIZE_CONTEXT_MESSAGES.default,
 		customModels: [],
 		hiddenModels: [],
 		maxTurns: 1000,
@@ -111,6 +112,7 @@ export const DEFAULTS: NarraForkSettings = {
 		planReflectionAllowAutoCompact: false,
 		questionReflectionEnabled: false,
 		permissionRuleAutoApprove: false,
+		computerUse: { enabled: false },
 		questionReflectionTimeoutMs: 300_000,
 		dangerReflectionLevel: "standard",
 		dangerReflectionRules: [],
@@ -139,7 +141,6 @@ export const DEFAULTS: NarraForkSettings = {
 		contextThresholds: cloneDefaultContextThresholds(),
 	},
 	workspace: {
-		treeSnapshotsEnabled: false,
 		localExecutor: true,
 	},
 	narratorBlocks: {
@@ -148,9 +149,6 @@ export const DEFAULTS: NarraForkSettings = {
 		compactJson: true,
 		singleCopyDefaultsVersion: 1,
 		singleCopyBackfillResumeVersion: 0,
-	},
-	editor: {
-		type: "vscode",
 	},
 	auth: {
 		jwtSecret: "",
@@ -192,8 +190,6 @@ export const DEFAULTS: NarraForkSettings = {
 	codex: {
 		loadBalancingMode: "tier-balanced",
 		tierOrder: [...DEFAULT_CODEX_TIER_ORDER],
-		// codex-reversed 显示官方默认 reasoning level 为 medium，避免默认 high 过快消耗额度。
-		defaultReasoningEffort: "medium",
 		useWebSocket: true,
 		useWebSearch: true,
 		useImageGeneration: true,
@@ -241,7 +237,6 @@ export const DEFAULTS: NarraForkSettings = {
 		maxFileSizeMb: 4096,
 	},
 	devices: {
-		globalDefaultDeviceId: null,
 		rpcTimeoutMs: 120_000,
 		maxRpcBytes: 10 * 1024 * 1024,
 		maxConcurrentRpcPerDevice: 64,
@@ -250,7 +245,6 @@ export const DEFAULTS: NarraForkSettings = {
 		transferConcurrency: 4,
 		maxConcurrentTransfersPerDevice: 2,
 		transferVerify: "crc32c",
-		transfersDir: null,
 		allowPlaintextEnrollmentOnPrivateNetwork: false,
 	},
 };
@@ -327,11 +321,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 	// ── server ──────────────────────────────────────────────────────────
 	"server.port": {
-		desc: "服务器监听端口。重启后生效。",
+		desc: "服务器监听端口。在设置页保存后立即切换；直接改配置文件时重启后生效。",
 		type: "number",
 	},
 	"server.host": {
-		desc: '服务器监听地址。"localhost" 仅本机访问，"auto-lan" 每次启动自动取第一个局域网 IP，失败回退本机；"0.0.0.0" 监听所有 IPv4 网卡。重启后生效。',
+		desc: '服务器监听地址。"localhost" 仅本机访问，"auto-lan" 每次启动自动取第一个局域网 IP，失败回退本机；"0.0.0.0" 监听所有 IPv4 网卡。在设置页保存后立即切换；直接改配置文件时重启后生效。',
 		type: "string",
 	},
 	"server.openBrowser": {
@@ -370,7 +364,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 
 	// ── database ────────────────────────────────────────────────────────
 	"database.backend": {
-		desc: '数据库后端选择。默认 "sqlite"；设为 "postgres" 时必须同时在环境变量中提供 NF_DATABASE_URL（或 DATABASE_URL），连接串不允许写入本文件（设置接口对所有登录用户可见）。缺失或未知的值会在启动时报错拒绝，不会静默回退。重启后生效。',
+		desc: '数据库后端选择。默认 "sqlite"；设为 "postgres" 时必须同时在环境变量中提供 NF_DATABASE_URL（或 DATABASE_URL），连接串不允许写入本文件（设置接口对所有登录用户可见）。缺失时使用 sqlite；未知的值会在启动时报错。重启后生效。',
 		type: "string",
 		valid: '"sqlite" | "postgres"',
 	},
@@ -385,7 +379,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 
 	// ── proxy ───────────────────────────────────────────────────────────
 	"proxy.mode": {
-		desc: '统一出站代理模式，作用于所有出站网络请求（Codex/Anthropic/OpenAI/NUG/WebFetch/浏览器）。默认 "direct" 直连不走代理，"system" 跟随系统代理（读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量），"custom" 使用手动配置的 URL。本地/回环目标始终豁免。',
+		desc: 'NarraFork 服务端访问外网时的默认代理模式，不影响终端、git 等命令。默认 "direct" 直连不走代理，"system" 跟随系统代理（读取启动时的 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量，Windows 上没有时读系统设置），"custom" 使用手动配置的 URL。本地/回环目标始终豁免。',
 		type: "string",
 		valid: '"direct" | "system" | "custom"',
 	},
@@ -529,10 +523,6 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 
 	// ── devices（远程设备上的执行器）───────────────────────────────────────────
-	"devices.globalDefaultDeviceId": {
-		desc: "全局默认执行设备 id。为空/null 表示在本地服务器执行。叙述者可用 SwitchDevice 覆盖。",
-		type: "string",
-	},
 	"devices.rpcTimeoutMs": {
 		desc: "远端工具操作（文件/命令/git）单次 RPC 的超时时间（毫秒）。",
 		type: "number",
@@ -565,10 +555,6 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: '文件传输的整文件校验策略。"sha256" 仅在上传方向（服务器→设备）做端到端强校验；下载方向（设备→服务器）依赖传输层可靠性 + 精确字节数校验（crc32c 为逐块尽力校验，不触发重传）。',
 		type: "string",
 		valid: '"crc32c" | "sha256" | "none"',
-	},
-	"devices.transfersDir": {
-		desc: "下载文件的默认落盘根目录。为空则使用 ~/.narrafork/transfers。",
-		type: "string",
 	},
 	"devices.allowPlaintextEnrollmentOnPrivateNetwork": {
 		desc: "允许在内网明文 http 下使用一键安装命令自动领取设备密钥。默认关闭：一键安装会让安装命令本身成为凭据，https 下该交换是加密的，明文 http 下不是——开启表示你接受设备密钥在注册那一次以明文经过内网。无论此项如何设置，公网可路由地址上的明文 http 一律拒绝发放密钥；关闭时可改用「手动粘贴密钥」方式安装。内网判定仅限字面 IP 地址，主机名一律不适用（服务器无法验证域名实际解析到哪个网络）。",
@@ -621,9 +607,9 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "string",
 	},
 	"agent.promptOptimizeContextMaxMessages": {
-		desc: "提示词优化时包含的最大上下文消息数量。默认 10 条。",
+		desc: "优化提示词时附带的历史消息数。默认 3 条。",
 		type: "number",
-		valid: "1-50, 默认 10",
+		valid: "1-50, 默认 3",
 	},
 	"agent.customModels": {
 		desc: '自定义模型列表，添加到 UI 模型选择器。每项包含 value("provider:modelId")、label(显示名)、provider(可选)。',
@@ -639,19 +625,19 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		valid: "1-1000, 默认 1000",
 	},
 	"agent.subagentModels.explore": {
-		desc: "explore 子代理的默认模型。空字符串表示使用全局 defaultModel。",
+		desc: "explore 子代理的默认模型。空字符串表示跟随父会话的模型。",
 		type: "string",
 	},
 	"agent.subagentModels.plan": {
-		desc: "plan 子代理默认模型。空字符串表示继承父叙述者/全局默认模型。",
+		desc: "plan 子代理默认模型。空字符串表示跟随父会话的模型。",
 		type: "string",
 	},
 	"agent.subagentModels.search": {
-		desc: "search 子代理默认模型。空字符串表示继承父叙述者/全局默认模型。",
+		desc: "search 子代理默认模型。空字符串表示跟随父会话的模型。",
 		type: "string",
 	},
 	"agent.subagentModels.review": {
-		desc: "review 子代理默认模型。空字符串表示继承父叙述者/全局默认模型。",
+		desc: "review 子代理默认模型。空字符串表示跟随父会话的模型。",
 		type: "string",
 	},
 	"agent.subagentAllowedModels.explore": {
@@ -765,12 +751,12 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	"agent.behaviorFenceInterval": {
 		desc: "行为护栏定期注入的全局默认间隔：每隔 N 个已完成工具调用，通过 sidecar 注入一次行为护栏内容。护栏内容为空时不注入。-1 表示关闭。叙述者可单独覆盖此默认值。",
 		type: "number",
-		valid: "-1 = 关闭，或正整数，默认 -1",
+		valid: "-1 = 关闭，或 5-1000，默认 -1",
 	},
 	"agent.tasksReminderInterval": {
 		desc: "大纲（tasks.json）定期注入的全局默认间隔：每隔 N 个已完成工具调用，通过 sidecar 注入一次大纲内容。-1 表示关闭。叙述者可单独覆盖此默认值。",
 		type: "number",
-		valid: "-1 = 关闭，或正整数，默认 15",
+		valid: "-1 = 关闭，或 5-1000，默认 15",
 	},
 	"agent.behaviorFenceAttachTasks": {
 		desc: "行为护栏是否附着到 tasks.json 提醒的全局默认值：开启后，每当 tasks.json 任务提醒注入时一并注入行为护栏内容（护栏内容为空时不注入）。叙述者可单独覆盖此默认值。",
@@ -778,14 +764,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		valid: "true / false，默认 true",
 	},
 	"agent.defaultReasoningEffort": {
-		desc: "全局默认思考强度，作为所有模型的唯一默认值。叙述者自身设置为非空时覆盖此值；否则该默认值应用于所有模型，并在请求时就近降级到模型支持的档位。默认 max。",
+		desc: "全局默认思考强度。叙述者自己的设置优先，其次是模型自己的默认强度，都没有时用这个值；请求时就近降级到模型支持的档位。默认 max。",
 		type: "string",
 		valid: '"none" | "low" | "medium" | "high" | "xhigh" | "max"，默认 max',
 	},
 	"agent.retryBackoffCeilMs": {
 		desc: "可恢复错误重试退避时间上限（毫秒）。指数退避不会超过此值。默认 20000（20 秒）。",
 		type: "number",
-		valid: "正整数，默认 20000",
+		valid: "1000-300000，默认 20000",
 	},
 	"agent.firstTokenTimeoutMs": {
 		desc: "首 token 超时时间（毫秒）。AI API 请求发起后，若在此时间内未收到 text/tool/reasoning/web_search/image_generation/queueEvent 等实质事件，则中断本次请求并按可恢复错误规则重试。0 表示禁用。默认 300000（5 分钟）。",
@@ -821,6 +807,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "object",
 		valid: "mode: default | direct | system | custom; url: HTTP(S) 代理地址",
 	},
+	"agent.computerUse.enabled": {
+		desc: "桌面控制（ComputerUse）的唯一开关，默认关闭。管理员打开后一直有效，管理员账号下的会话查看和操作 NarraFork 宿主机的真实桌面时不再审批或反思；关闭时运行中的进程会立即结束。只能由管理员本人在设置页的 Agent 安全防护或会话里弹出的开关上修改，不能通过 NarraForkAdmin 修改。",
+		type: "boolean",
+	},
+	"agent.computerUse.binaryPath": {
+		desc: "ComputerUse 工具使用的 open-computer-use 可执行文件绝对路径。留空则依次在 PATH（open-computer-use、ocu）和常见安装位置自动查找；填写后只用该路径，路径无效时直接报错不回退。与开关一样，只能由管理员在设置页修改。",
+		type: "string",
+	},
 	"agent.webFetchPolicy.proxy": {
 		desc: "Web Fetch 独立代理覆盖，同时用于 HTTP 抓取与浏览器渲染。省略或 default 跟随全局网络代理。",
 		type: "object",
@@ -847,11 +841,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "array",
 	},
 	"agent.contextThresholds.standard.compactStart": {
-		desc: "标准模型开始压缩的上下文使用百分比(0-100)。达到此阈值时触发压缩检查。",
+		desc: "标准模型开始压缩的上下文使用百分比(50-100)。达到此阈值时触发压缩检查。",
 		type: "number",
 	},
 	"agent.contextThresholds.large.compactStart": {
-		desc: "大模型开始压缩的上下文使用百分比(0-100)。达到此阈值时触发压缩检查。",
+		desc: "大模型开始压缩的上下文使用百分比(10-100)。达到此阈值时触发压缩检查。",
 		type: "number",
 	},
 	"agent.autoCompactKeepPairs": {
@@ -875,11 +869,6 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 
 	// ── workspace ───────────────────────────────────────────────────────
-	"workspace.treeSnapshotsEnabled": {
-		desc: "历史兼容字段，默认 false。本地文件历史与整树快照已停用，此字段不改变本地捕获策略。",
-		type: "boolean",
-		valid: "true / false，默认 false",
-	},
 	"workspace.localExecutor": {
 		desc: "本地终端和本地后台命令是否经本机执行器的持久会话运行（Linux/macOS）：NarraFork 重启、执行器原地升级都不中断它们。执行器不可用或关闭本项时，新终端在 NarraFork 进程里直接开 PTY、后台命令由 NarraFork 直接启动，都不跨重启（不再使用 dtach）；已有终端不受影响。默认 true。",
 		type: "boolean",
@@ -965,13 +954,6 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "后台清理：每个定时任务一定保留的最新运行记录条数，默认 1000。",
 		type: "number",
 		valid: "整数 10..10000",
-	},
-
-	// ── editor ──────────────────────────────────────────────────────────
-	"editor.type": {
-		desc: '默认编辑器类型。用于"在编辑器中打开"功能。',
-		type: "string",
-		valid: '"vscode" | "cursor" | "windsurf" | "zed"',
 	},
 
 	// ── auth ────────────────────────────────────────────────────────────
@@ -1070,11 +1052,6 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "string[]",
 		valid: '"pro" | "prolite" | "plus" | "team" | "k12" | "free" | "other"',
 	},
-	"codex.defaultReasoningEffort": {
-		desc: "Codex 模型默认推理努力级别。越高推理越深入但消耗更多 token。",
-		type: "string",
-		valid: '"none" | "low" | "medium" | "high" | "xhigh"',
-	},
 	"codex.useWebSocket": {
 		desc: "使用 Responses WebSocket 而非 HTTP 连接到 Codex（实验性功能，默认开启，失败时会自动回退 HTTP）。",
 		type: "boolean",
@@ -1116,7 +1093,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 
 	// ── pricing ─────────────────────────────────────────────────────────
 	"pricing.overrides": {
-		desc: '官方参考价覆盖（USD / 1M tokens），用于修正内置价格表。键是裸模型 ID（如 "gpt-5.6-sol"，不带 provider 前缀），值可只填要覆盖的字段：{ input, output, cacheRead, cacheWrite }。未填字段沿用内置值；为内置表里没有的模型新增条目即可给它定价。订阅制渠道（Codex 等）算出的金额是"按官方 API 价折算的等价消耗"，不是实付金额。',
+		desc: "旧版的手工价格（USD / 1M tokens）。只在从旧版升级、首次建立模型目录时导入一次，之后修改不再生效。现在请在「设置 > 模型」里打开某个模型的参数，修改「参考价格」。",
 		type: "object",
 	},
 
@@ -1171,14 +1148,6 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: '更新通道。"stable" 稳定版，"beta" 测试版。',
 		type: "string",
 		valid: '"stable" | "beta"',
-	},
-	"update.checkIntervalMinutes": {
-		desc: "自动检查更新的间隔（分钟）。0 表示禁用自动检查。",
-		type: "number",
-	},
-	"update.autoDownload": {
-		desc: "检测到新版本时是否自动下载。下载后仍需用户确认安装。",
-		type: "boolean",
 	},
 
 	// ── shares ──────────────────────────────────────────────────────────

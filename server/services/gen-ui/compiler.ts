@@ -1,7 +1,7 @@
 import parserSource from "@babel/parser" with { type: "text" };
 import { PLUGIN_UI_SHARED_MODULES } from "@frontend/plugin-runtime/contract";
 import { hotSafe } from "@server/lib/hot-safe";
-import { WorkerHandle } from "@server/lib/worker-runtime/lifecycle";
+import { trackWorkerThread, WorkerHandle } from "@server/lib/worker-runtime/lifecycle";
 import {
 	type PoolWorker,
 	WorkerPool,
@@ -10,6 +10,7 @@ import {
 import { TaskQueueError } from "@server/lib/worker-runtime/queue";
 import { GEN_UI_FILE_LIMITS as LIMITS } from "@shared/gen-ui-files";
 import { GEN_UI_KIT_GLOBAL, GEN_UI_KIT_MODULE } from "@shared/gen-ui-kit";
+import { BUILTIN_EXPORTS } from "./builtin-exports";
 import { type SourceFile, uiError } from "./files";
 
 // Inline source is embedded by Bun --compile. The worker has no filesystem module
@@ -115,37 +116,20 @@ self.onmessage = async ({data}) => {
 };
 `;
 
-let exportsPromise: Promise<Record<string, string[]>> | undefined;
-function builtinExports(): Promise<Record<string, string[]>> {
-	exportsPromise ??= Promise.all([
-		import("react"),
-		import("react-dom/client"),
-		import("react/jsx-runtime"),
-		import("@mantine/core"),
-		import("@mantine/hooks"),
-	]).then((modules) =>
-		Object.fromEntries(
-			modules.map((module, index) => [
-				["React", "ReactDOMClient", "JsxRuntime", "MantineCore", "MantineHooks"][index],
-				Object.keys(module).filter(
-					(name) =>
-						/^[A-Za-z_$][\w$]*$/.test(name) &&
-						!(index === 0 && ["act", "captureOwnerStack"].includes(name)),
-				),
-			]),
-		),
-	);
-	return exportsPromise;
-}
+/** Names only: importing the modules would keep all of Mantine in the main thread. */
+const builtinExports: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
+	Object.entries(BUILTIN_EXPORTS).map(([module, names]) => [module, names.trim().split(/\s+/)]),
+);
+
 /** Capitalised exports of the built-in Mantine runtime: the tags inline UI may use without a kit. */
-export async function builtinComponentNames(): Promise<string[]> {
-	return ((await builtinExports()).MantineCore ?? []).filter((name) => /^[A-Z]/.test(name));
+export function builtinComponentNames(): string[] {
+	return builtinExports.MantineCore.filter((name) => /^[A-Z]/.test(name));
 }
 
 /** A module the bundle does not contain: it reads a global the preview shell loaded first. */
 interface SharedModule {
 	expression: string;
-	exports: string[];
+	exports: readonly string[];
 }
 
 /**
@@ -153,28 +137,25 @@ interface SharedModule {
  * NarraFork's Mantine; with one it is the kit's own React (a second copy would break
  * hooks) plus the `kit` module exporting the project's components.
  */
-async function sharedModules(kit?: {
-	components: string[];
-}): Promise<Record<string, SharedModule>> {
-	const exports = await builtinExports();
+function sharedModules(kit?: { components: string[] }): Record<string, SharedModule> {
 	if (!kit) {
 		return Object.fromEntries(
 			Object.entries(PLUGIN_UI_SHARED_MODULES).map(([specifier, name]) => [
 				specifier,
 				{
 					expression: `globalThis.__nfPluginRuntime[${JSON.stringify(name)}]`,
-					exports: exports[name] ?? [],
+					exports: builtinExports[name] ?? [],
 				},
 			]),
 		);
 	}
 	const global = `globalThis.${GEN_UI_KIT_GLOBAL}`;
 	return {
-		react: { expression: `${global}.React`, exports: exports.React ?? [] },
-		"react/jsx-runtime": { expression: `${global}.JsxRuntime`, exports: exports.JsxRuntime ?? [] },
+		react: { expression: `${global}.React`, exports: builtinExports.React },
+		"react/jsx-runtime": { expression: `${global}.JsxRuntime`, exports: builtinExports.JsxRuntime },
 		"react-dom/client": {
 			expression: `${global}.ReactDOMClient`,
-			exports: exports.ReactDOMClient ?? [],
+			exports: builtinExports.ReactDOMClient,
 		},
 		[GEN_UI_KIT_MODULE]: {
 			expression: `${global}.components`,
@@ -196,13 +177,11 @@ interface CompileResult {
 async function compilerWorker(
 	context: WorkerTaskContext,
 ): Promise<PoolWorker<CompileRequest, CompileResult>> {
-	// Keep the original phase boundary: loading trusted runtime exports is not compilation.
-	await builtinExports();
 	context.signal.throwIfAborted();
 	const url = URL.createObjectURL(new Blob([COMPILER_SOURCE], { type: "application/javascript" }));
 	let handle: WorkerHandle<Worker>;
 	try {
-		handle = WorkerHandle.bunThread(url);
+		handle = trackWorkerThread(WorkerHandle.bunThread(url), url);
 	} catch (error) {
 		URL.revokeObjectURL(url);
 		throw error;
@@ -217,7 +196,7 @@ async function compilerWorker(
 			URL.revokeObjectURL(url);
 		},
 		async run({ files, kit }, { signal }) {
-			const modules = await sharedModules(kit);
+			const modules = sharedModules(kit);
 			signal.throwIfAborted();
 			return new Promise<CompileResult>((resolve, reject) => {
 				const finish = (result?: CompileResult, error?: unknown) => {

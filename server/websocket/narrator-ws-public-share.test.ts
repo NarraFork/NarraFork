@@ -329,10 +329,14 @@ describe("public-share WebSocket scoping", () => {
 		expect(regular.sent).toEqual([{ type: "execution_devices_changed" }]);
 	});
 
-	it("refuses stats and unrelated workspace subscriptions", async () => {
-		const { ws } = openShareWs(await shareFixture());
+	it("ignores messages outside the transcript and room protocol", async () => {
+		const { ws, sent } = openShareWs(await shareFixture());
+		sent.length = 0;
+		// Accepted messages refresh the heartbeat; ignored ones return before that.
+		ws.data.lastPongAt = 1;
 		await handleNarratorWS.message(ws, { type: "subscribe_stats" });
-		expect(ws.data.subscribedStats).not.toBe(true);
+		expect(ws.data.lastPongAt).toBe(1);
+		expect(sent).toEqual([]);
 	});
 
 	it("releases the upgrade lease on socket close without double decrement", async () => {

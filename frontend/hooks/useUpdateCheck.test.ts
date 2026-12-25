@@ -331,7 +331,7 @@ describe("update source behavior", () => {
 
 	test("settings default to GitHub and preserve unselected endpoints when saving", async () => {
 		api.getSettings = async () => ({
-			update: { serverUrl: "https://old.example", channel: "beta", autoDownload: true },
+			update: { serverUrl: "https://old.example", channel: "beta" },
 		});
 		let saved: Record<string, unknown> | undefined;
 		api.updateSettings = async (data) => {
@@ -352,13 +352,8 @@ describe("update source behavior", () => {
 		await settle();
 		settingsState?.save();
 		await settle();
-		expect(saved?.update).toEqual({
-			source: "github",
-			githubRepository: "fork/project",
-			serverUrl: "https://old.example",
-			channel: "beta",
-			autoDownload: true,
-		});
+		// Only the edited field is sent, so the server keeps the other endpoint as it is.
+		expect(saved).toEqual({ update: { githubRepository: "fork/project" } });
 		expect(queryClient?.getQueryData(["update-check"])).toBeUndefined();
 		expect(queryClient?.getQueryData<typeof prepared>(["update-status", "1.1.0"])).toEqual(
 			prepared,
@@ -763,7 +758,6 @@ describe("first GitHub check mirror prompt", () => {
 				source: "github",
 				githubRepository: "NarraFork/NarraFork",
 				channel: "beta",
-				autoDownload: false,
 				proxy: { mode: "direct" },
 			},
 		});

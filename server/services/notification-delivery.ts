@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { logger } from "@server/lib/logger";
+import { endpointFetch } from "@server/lib/net/proxied-fetch";
 
 export type NotificationChannel = "dingtalk" | "feishu";
 export type NotificationDeliveryResult = {
@@ -157,7 +158,7 @@ export async function deliverNotification(input: {
 					.digest("base64");
 			}
 		}
-		const response = await fetch(url, {
+		const response = await endpointFetch(url, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(body),

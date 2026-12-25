@@ -1027,10 +1027,11 @@ function NarratorPanelBody({
 	// Reading-width preference, needed here only so the lazy-chunk fallback lays its
 	// skeleton out in the same column the list will use (no width step on mount).
 	const [narratorCenteredColumn] = useLocalPref("narrafork_narrator_centered_column");
-	// TEMPORARY: the mock-stream harness (see ./mock/README-REMOVAL.md). The pref
-	// gates both the toolbar entry and the store read, so with it off this costs
-	// one constant-false subscription and nothing else.
-	const [mockStreamEnabled] = useLocalPref("narrafork_mock_stream");
+	// TEMPORARY: the mock-stream harness (see ./mock/README-REMOVAL.md), development builds
+	// only. The pref gates both the toolbar entry and the store read, so with it off this
+	// costs one constant-false subscription and nothing else.
+	const [mockStreamPref] = useLocalPref("narrafork_mock_stream");
+	const mockStreamEnabled = Boolean(import.meta.env?.DEV) && mockStreamPref;
 	const mockStreamActive = useMockStreamActive(narratorId, mockStreamEnabled);
 	const isAtBottomRef = useRef(isAtBottom);
 	isAtBottomRef.current = isAtBottom;
@@ -2872,21 +2873,25 @@ function NarratorPanelBody({
 						compactUsePrimaryModelOverride: "inherit",
 					});
 				}}
-				onSetAsDefault={() => {
-					void updateSettingsMutation
-						.mutateAsync({
-							agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
-						})
-						.then(
-							() => {
-								reflectionOverridesMutation.mutate({
-									id: narratorId,
-									compactUsePrimaryModelOverride: "inherit",
-								});
-							},
-							() => {},
-						);
-				}}
+				onSetAsDefault={
+					currentUser?.role !== "admin"
+						? undefined
+						: () => {
+								void updateSettingsMutation
+									.mutateAsync({
+										agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
+									})
+									.then(
+										() => {
+											reflectionOverridesMutation.mutate({
+												id: narratorId,
+												compactUsePrimaryModelOverride: "inherit",
+											});
+										},
+										() => {},
+									);
+							}
+				}
 				t={t}
 			/>
 			<Menu.Divider />

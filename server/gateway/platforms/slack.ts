@@ -100,15 +100,13 @@ export class SlackAdapter extends BaseAdapter {
 			this.connected = true;
 			return true;
 		} catch (err) {
-			logger.error("[slack] Connection failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+			this.lastError = err instanceof Error ? err.message : String(err);
+			logger.error("[slack] Connection failed", { error: this.lastError });
 			return false;
 		}
 	}
 
 	async disconnect(): Promise<void> {
-		this.cancelReconnect();
 		if (this.app) {
 			await this.app.stop();
 			this.app = null;

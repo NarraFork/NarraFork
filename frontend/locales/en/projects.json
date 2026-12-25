@@ -719,5 +719,22 @@
 			"heldBy": "Held by {{agent}} · {{team}}",
 			"release": "Release"
 		}
+	},
+	"knowledgeFiles": {
+		"title": "Knowledge files",
+		"back": "Back to project",
+		"search": "Search knowledge files",
+		"noHits": "Nothing found.",
+		"empty": "This project has no knowledge/ directory yet. Add knowledge/index.md to the repository and it shows up here.",
+		"truncated": "Too many files: only some are listed.",
+		"loadFailed": "Could not load.",
+		"retry": "Retry",
+		"notFound": "This file is not in knowledge/, or it was removed.",
+		"tooLarge": "This file is too large to show here.",
+		"outside": "{{path}} is outside knowledge/ and cannot be opened here.",
+		"backlinks": "Linked from",
+		"code": "Code it describes",
+		"canvas": "Canvas",
+		"html": "Web page"
 	}
 }

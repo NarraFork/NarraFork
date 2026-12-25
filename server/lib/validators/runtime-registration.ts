@@ -1,4 +1,10 @@
 import { z } from "zod";
+import { RUNTIME_REGISTRATION_MAX_BYTES } from "../runtime-registration-limits";
+
+export {
+	MAX_POLICY_SOURCE_DEPTH,
+	RUNTIME_REGISTRATION_MAX_BYTES,
+} from "../runtime-registration-limits";
 
 /**
  * Runtime registration of one narrator: who may control it, which model pool it follows
@@ -7,10 +13,6 @@ import { z } from "zod";
  * own columns, and the policy source in the indexed `policy_source_narrator_id` column.
  * Nothing here names a role; any two narrators can be related.
  */
-
-/** Hard ceiling on the serialized registration (UTF-8 bytes). */
-export const RUNTIME_REGISTRATION_MAX_BYTES = 64 * 1024;
-export const MAX_POLICY_SOURCE_DEPTH = 16;
 
 const narratorId = z.string().min(1).max(64);
 const recordId = z.string().min(1).max(128);

@@ -521,6 +521,58 @@ test("scoped multi-query CJK+ASCII search avoids global FTS scan and stays fast 
 	expect(elapsedMs).toBeLessThan(1000);
 });
 
+test("relevance puts a recent match above a somewhat stronger one from months ago", async () => {
+	const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+	const created = { createdAt: daysAgo(200), updatedAt: daysAgo(200) };
+	fixture.db
+		.insert(narrators)
+		.values({ id: "scoped-recency", title: "Scoped Recency", type: "primary", ...created })
+		.run();
+	const messages = [
+		{ id: "m-rec-old", text: "tariff tariff tariff exceeded once more", at: daysAgo(120) },
+		{ id: "m-rec-new", text: "the tariff limit was raised for everyone", at: daysAgo(1) },
+	];
+	for (const [index, { id, text, at }] of messages.entries()) {
+		fixture.db
+			.insert(narratorMessages)
+			.values({
+				id,
+				narratorId: "scoped-recency",
+				role: "assistant",
+				origin: "assistant",
+				contentJson: [],
+				contentText: text,
+				createdAt: at,
+				bodyFormat: 2,
+			})
+			.run();
+		fixture.db
+			.insert(narratorMessageRefs)
+			.values({ id: `ref-${id}`, narratorId: "scoped-recency", messageId: id, seq: index + 1 })
+			.run();
+		fixture.db
+			.insert(narratorBlocks)
+			.values({
+				id: `blk-${id}`,
+				messageId: id,
+				ordinal: 0,
+				kind: "output",
+				payload: JSON.stringify({ raw: [{ type: "text", text }] }),
+				createdAt: at,
+			})
+			.run();
+	}
+	for (const input of [
+		{ action: "search", query: "tariff" },
+		{ action: "search", query: "tariff", all_narrators: true },
+	]) {
+		const found = await run(input, "scoped-recency");
+		expect(
+			(found.metadata as { results: Array<{ id: string }> }).results.map((row) => row.id),
+		).toEqual(["m-rec-new", "m-rec-old"]);
+	}
+});
+
 test("scoped search honours relevance ranking, literal underscore/Unicode case, and avoids JSON key false hits", async () => {
 	fixture.db
 		.insert(narrators)

@@ -184,6 +184,18 @@ function inlineGapOf(element: HTMLElement): number {
 }
 
 /**
+ * The leading controls shrink as a last resort, so their painted width can already
+ * be squeezed. Lift the shrink for one synchronous read; nothing is painted between.
+ */
+function unsqueezedWidthOf(element: HTMLElement): number {
+	const previous = element.style.flexShrink;
+	element.style.flexShrink = "0";
+	const width = element.getBoundingClientRect().width;
+	element.style.flexShrink = previous;
+	return width;
+}
+
+/**
  * A flex item that grows absorbs whatever space the toolbar does not use, so
  * its measured width is a function of the toolbar's own layout. Such siblings
  * must be budgeted by policy, never by measurement.
@@ -398,7 +410,7 @@ export function NarratorStatusToolbar({
 			const budgetWidth = budgetSource
 				? resolveNarratorStatusToolbarBudget(container, budgetSource, reservedTextWidth)
 				: 0;
-			const leadingWidth = leadingElement.getBoundingClientRect().width;
+			const leadingWidth = unsqueezedWidthOf(leadingElement);
 			if (budgetWidth <= 0 || leadingWidth <= 0) return;
 
 			for (const [key, element] of actionRefs.current) {
@@ -515,7 +527,10 @@ export function NarratorStatusToolbar({
 				data-toolbar-leading
 				gap={DEFAULT_GAP_PX}
 				wrap="nowrap"
-				style={{ flexShrink: 0 }}
+				// Actions collapse first and measurement ignores the squeeze. Shrinking only
+				// takes effect once nothing else can give way, instead of the controls
+				// painting over the context ring on their left.
+				style={{ flexShrink: 1, minWidth: 0 }}
 			>
 				{leading}
 			</Group>

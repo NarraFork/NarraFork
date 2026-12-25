@@ -202,6 +202,7 @@ import { backfillIntegrationResourceBindingsOnStartup } from "./services/integra
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
 import { mainThreadProfiler } from "./services/main-thread-profiler";
+import { startMemorySampling } from "./services/memory-diagnostics";
 import { setMigrationPgHandle } from "./services/migration-db";
 import { startModelLibrary } from "./services/model-library";
 import {
@@ -326,6 +327,8 @@ const applyMainThreadProfilerSettings = () =>
 	void mainThreadProfiler.configure(settings.diagnostics?.mainThreadProfiler);
 applyMainThreadProfilerSettings();
 subscribeSettingsChanges(applyMainThreadProfilerSettings);
+// One sample every five minutes: a memory report can then show growth, not just a moment.
+startMemorySampling();
 // Pre-warm the Windows WinINET proxy cache off the request path so system mode never blocks.
 void warmWindowsSystemProxy();
 
@@ -2249,6 +2252,10 @@ async function performGracefulShutdown(
 		await step("commandCode.models.stop", stopCommandCodeModelCatalog);
 		unregisterExternalProviderResolver();
 		await step("mcpManager.shutdown", () => mcpManager.shutdown());
+		// open-computer-use children are not MCP-manager servers; close them on their own.
+		await step("computerUse.close", () =>
+			import("./lib/computer-use/session").then((owner) => owner.closeAllComputerUseSessions()),
+		);
 		// Checkpoint-backed update/system shutdown: persist active browser sessions and flip the
 		// pool into preserve-on-close mode so browserPool.close disconnects (keeps Chrome alive)
 		// for recovery. A normal shutdown skips this and closes the browser as usual.

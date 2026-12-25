@@ -2,7 +2,7 @@
  * The project page's header (R2): the project's name with 「固定到侧栏」, then the repository path
  * (its tail; the whole path on hover), the default branch and 「N 位成员」 (a count from the server;
  * it opens the settings page's 成员与可见性); on the right 「新团队」 (secondary),
- * 「新会话」 (primary) and the 「…」 menu (项目设置, and with the outline on: open the outline, the
+ * 「新会话」 (primary) and the 「…」 menu (知识文件 for members, 项目设置, and with the outline on: open the outline, the
  * task board).
  *
  * On a phone: the page's own menu button starts the title row (so the shell's floating one never
@@ -25,6 +25,7 @@ import {
 } from "@mantine/core";
 import type { ProjectMemberCount } from "@shared/project-overview";
 import {
+	IconBook2,
 	IconDots,
 	IconEdit,
 	IconGitBranch,
@@ -52,6 +53,8 @@ export interface ProjectHeaderProps {
 	onNewSession: () => void;
 	onNewTeam: () => void;
 	onOpenSettings: () => void;
+	/** Members only: browse the project's `knowledge/` files. */
+	onOpenKnowledge?: () => void;
 	/** 「N 位成员」; nothing while unknown (or when the count could not be read). */
 	memberCount?: ProjectMemberCount | null;
 	/** Opens the settings page at 成员与可见性. */
@@ -76,6 +79,7 @@ export function ProjectHeader({
 	onNewSession,
 	onNewTeam,
 	onOpenSettings,
+	onOpenKnowledge,
 	memberCount,
 	onOpenMembers,
 	outline,
@@ -171,6 +175,15 @@ export function ProjectHeader({
 				</ActionIcon>
 			</Menu.Target>
 			<Menu.Dropdown>
+				{onOpenKnowledge && (
+					<Menu.Item
+						leftSection={<IconBook2 size={14} />}
+						onClick={onOpenKnowledge}
+						data-testid="project-open-knowledge"
+					>
+						{t("knowledgeFiles.title")}
+					</Menu.Item>
+				)}
 				<Menu.Item
 					leftSection={<IconSettings size={14} />}
 					onClick={onOpenSettings}

@@ -13,6 +13,7 @@ import {
 	MIN_HANDLE_LENGTH,
 } from "@shared/narrator-handle";
 import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
+import { PROMPT_OPTIMIZE_CONTEXT_MESSAGES } from "@shared/prompt-optimize";
 import {
 	QUESTION_ANSWER_MAX_BYTES,
 	QUESTION_TOOL_CALL_BATCH_LIMIT,
@@ -922,6 +923,13 @@ export const optimizePromptSchema = z.object({
 	text: z.string().min(1).max(MAX_NARRATOR_DRAFT_CHARS),
 	style: z.enum(["clarify", "concise", "structured", "translate_en"]),
 	withContext: z.boolean().optional().default(false),
+	/** Overrides `agent.promptOptimizeContextMaxMessages` for this request. */
+	contextMessageCount: z
+		.number()
+		.int()
+		.min(PROMPT_OPTIMIZE_CONTEXT_MESSAGES.min)
+		.max(PROMPT_OPTIMIZE_CONTEXT_MESSAGES.max)
+		.optional(),
 	messageId: z.string().optional(),
 });
 

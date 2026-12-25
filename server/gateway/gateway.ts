@@ -13,6 +13,7 @@ import {
  *   - Inbound:  IM message → find/create narrator → sendMessage()
  *   - Outbound: eventBus narrator events → stream / send back to IM platform
  */
+import type { GatewayPlatformStatus, GatewayRuntimeStatus } from "@shared/gateway-status";
 import { formatOriginLabel } from "@shared/message-origin";
 import { and, desc, eq, inArray, like, ne } from "drizzle-orm";
 import { DrizzleQueryError } from "drizzle-orm/errors";
@@ -24,16 +25,16 @@ import {
 	narrators,
 	projects,
 	projectTeams,
-	users,
 } from "../db/schema";
 import { eventBus, type NarraForkEvent, type NarraForkEventType } from "../lib/event-bus";
 import type { Locale } from "../lib/i18n";
 import { getUserLanguage, t } from "../lib/i18n";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
-import { resolveProxyForUrl } from "../lib/net/proxy";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
+import type { ProxyOverride } from "../lib/settings/types";
 import type { ImageRef } from "../lib/uploads";
 import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
 import { messageCountOf } from "../services/narrator-runtime-counters";
@@ -44,7 +45,8 @@ import { defaultTaskBackendForNewSession } from "../services/task-source";
 import { teamIdOfNarrator } from "../services/teams/team-membership";
 import { isTeamSessionCached } from "../services/teams/team-session-memo";
 import { RateLimiter } from "./base-adapter";
-import { loadGatewayConfig } from "./config";
+import { loadGatewayConfig, resolveGatewayConfigOwner } from "./config";
+import { describeConnectionError } from "./connection-error";
 import { GatewayStreamConsumer } from "./stream-consumer";
 import type {
 	DiscordConfig,
@@ -84,15 +86,52 @@ import type {
  * account on the mapping) rather than reusing this one.
  */
 export async function resolveGatewayAppUserId(): Promise<string | null> {
-	const allUsers = await readQuery(
-		db.select({ id: users.id, role: users.role }).from(users).orderBy(users.createdAt).limit(5),
-		{ executionPolicy: "worker-required", maxRows: 5 },
-	);
-	if (allUsers.length === 0) return null;
-	if (allUsers.length === 1) return allUsers[0].id;
-	// Multi-user: prefer admin
-	const admin = allUsers.find((u) => u.role === "admin");
-	return admin?.id ?? allUsers[0].id;
+	return (await resolveGatewayConfigOwner())?.id ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Platform connections
+// ---------------------------------------------------------------------------
+
+/** One attempt may take this long before it is reported as failed. */
+const CONNECT_TIMEOUT_MS = 30_000;
+/** Failed connections are retried after 5 s, 10 s, … up to 60 s apart, then given up. */
+const MAX_CONNECT_ATTEMPTS = 10;
+const RETRY_BASE_DELAY_MS = 5_000;
+const RETRY_MAX_DELAY_MS = 60_000;
+
+const REQUIRED_CREDENTIALS: Record<GatewayPlatform, readonly string[]> = {
+	telegram: ["token"],
+	discord: ["token"],
+	slack: ["botToken", "appToken"],
+	feishu: ["appId", "appSecret"],
+	webhook: ["secret"],
+	weixin: ["token", "accountId"],
+	qqbot: ["appId", "clientSecret"],
+};
+
+interface PlatformRuntime {
+	readonly config: PlatformConfigUnion;
+	/** The connecting or connected adapter; messages from any other one are dropped. */
+	adapter: PlatformAdapter | null;
+	status: GatewayPlatformStatus;
+	attempts: number;
+	retryTimer: ReturnType<typeof setTimeout> | null;
+}
+
+/** Enabled platforms by key; the first entry wins, as each platform has one connection. */
+function enabledPlatforms(config: GatewayConfig): Map<GatewayPlatform, PlatformConfigUnion> {
+	const enabled = new Map<GatewayPlatform, PlatformConfigUnion>();
+	for (const platform of config.platforms) {
+		if (platform.enabled && !enabled.has(platform.platform)) {
+			enabled.set(platform.platform, platform);
+		}
+	}
+	return enabled;
+}
+
+function sameGlobalOptions(a: GatewayConfig, b: GatewayConfig): boolean {
+	return Bun.deepEquals({ ...a, platforms: [] }, { ...b, platforms: [] });
 }
 
 // ---------------------------------------------------------------------------
@@ -101,7 +140,12 @@ export async function resolveGatewayAppUserId(): Promise<string | null> {
 
 class Gateway {
 	private config: GatewayConfig | null = null;
+	/** Connected adapters only. */
 	private adapters = new Map<GatewayPlatform, PlatformAdapter>();
+	/** Every enabled platform, connected or not. */
+	private runtimes = new Map<GatewayPlatform, PlatformRuntime>();
+	/** Tail of the start/stop/reload queue: they run one at a time. */
+	private lifecycle: Promise<unknown> = Promise.resolve();
 	private started = false;
 	private stopping = false;
 	private shutdownRequested = false;
@@ -131,7 +175,8 @@ class Gateway {
 
 	async shutdown(): Promise<void> {
 		this.shutdownRequested = true;
-		await this.stop();
+		// Not queued: a start that is still connecting must not hold up shutdown.
+		await this.stopNow();
 	}
 	private rateLimiter: RateLimiter | null = null;
 	private cleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -162,66 +207,59 @@ class Gateway {
 	// Lifecycle
 	// -----------------------------------------------------------------------
 
-	async start(): Promise<void> {
-		if (this.started || this.shutdownRequested) return;
+	private exclusive<T>(run: () => Promise<T>): Promise<T> {
+		const result = this.lifecycle.then(run);
+		this.lifecycle = result.catch(() => {});
+		return result;
+	}
+
+	start(): Promise<void> {
+		return this.exclusive(async () => {
+			if (this.started || this.shutdownRequested) return;
+			await this.startWith(await loadGatewayConfig());
+		});
+	}
+
+	stop(): Promise<void> {
+		return this.exclusive(() => this.stopNow());
+	}
+
+	/** Callers have made sure nothing is running. Leaves `started` false when nothing should run. */
+	private async startWith(config: GatewayConfig): Promise<void> {
+		if (this.shutdownRequested) return;
 		this.stopping = false;
-		this.config = await loadGatewayConfig();
-		if (this.stopping || this.shutdownRequested) return;
-		if (!this.config.enabled) {
+		this.config = config;
+		if (!config.enabled) {
 			logger.info("[gateway] Gateway disabled by configuration");
 			return;
 		}
 
-		const enabledPlatforms = this.config.platforms.filter((p) => p.enabled);
-		if (enabledPlatforms.length === 0) {
+		const platforms = enabledPlatforms(config);
+		if (platforms.size === 0) {
 			logger.info("[gateway] No platforms configured");
 			return;
 		}
 
-		logger.info(`[gateway] Starting with ${enabledPlatforms.length} platform(s)`);
+		logger.info(`[gateway] Starting with ${platforms.size} platform(s)`);
 
 		// Initialize rate limiter
-		const rateLimit = this.config.rateLimitPerMinute ?? 20;
+		const rateLimit = config.rateLimitPerMinute ?? 20;
 		if (rateLimit > 0) {
 			this.rateLimiter = new RateLimiter(rateLimit);
 			// Periodic cleanup every 5 minutes
 			this.cleanupTimer = setInterval(() => this.rateLimiter?.cleanup(), 300_000);
 		}
 
-		// Create and connect adapters
-		for (const pConfig of enabledPlatforms) {
-			try {
-				const adapter = await this.createAdapter(pConfig);
-				if (!adapter) continue;
-
-				adapter.onMessage((msg) => this.trackWork(() => this.handleInboundMessage(msg)));
-
-				const ok = await adapter.connect();
-				if (this.stopping || this.shutdownRequested) {
-					await adapter.disconnect();
-					return;
-				}
-				if (ok) {
-					this.adapters.set(pConfig.platform, adapter);
-					logger.info(`[gateway] ${pConfig.platform} connected`);
-				} else {
-					logger.warn(`[gateway] ${pConfig.platform} failed to connect`);
-				}
-			} catch (err) {
-				logger.error(`[gateway] ${pConfig.platform} init error`, {
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
-		}
-
-		// Subscribe to narrator events for outbound delivery
+		// Subscribe to narrator events for outbound delivery. Done before connecting: the
+		// first platform to connect may get a message while another is still connecting.
 		this.subscribeToEvents();
-
 		this.started = true;
+
+		await Promise.all([...platforms.values()].map((p) => this.addPlatform(p)));
 		logger.info(`[gateway] Started with ${this.adapters.size} active adapter(s)`);
 	}
 
-	async stop(): Promise<void> {
+	private async stopNow(): Promise<void> {
 		this.stopping = true;
 		for (const unsubscribe of this.unsubscribeEvents.splice(0)) unsubscribe();
 
@@ -235,16 +273,12 @@ class Gateway {
 			clearInterval(this.cleanupTimer);
 			this.cleanupTimer = null;
 		}
+		this.rateLimiter = null;
 
+		for (const runtime of this.runtimes.values()) this.dropConnecting(runtime);
+		this.runtimes.clear();
 		for (const [platform, adapter] of this.adapters) {
-			try {
-				await adapter.disconnect();
-				logger.info(`[gateway] ${platform} disconnected`);
-			} catch (err) {
-				logger.error(`[gateway] ${platform} disconnect error`, {
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
+			await this.disconnectAdapter(platform, adapter);
 		}
 
 		while (this.pendingWork.size) await Promise.allSettled([...this.pendingWork]);
@@ -253,10 +287,10 @@ class Gateway {
 		logger.info("[gateway] Stopped");
 	}
 
-	getStatus() {
+	getStatus(): GatewayRuntimeStatus {
 		return {
 			started: this.started,
-			platforms: Array.from(this.adapters.keys()),
+			platforms: [...this.runtimes.values()].map((runtime) => runtime.status),
 		};
 	}
 
@@ -265,79 +299,213 @@ class Gateway {
 	}
 
 	/**
-	 * Reload the gateway — optionally only the specified platforms.
-	 * If `platforms` is empty/undefined, does a full stop → start cycle.
-	 * Otherwise, only the listed platforms are disconnected and reconnected
-	 * with the latest config (new platforms are added, removed ones are cleaned up).
+	 * Apply the saved configuration.
+	 *
+	 * What has to restart is decided here, by comparing it with the running one. Any
+	 * change to the switch or to a global option restarts everything, and so does an
+	 * empty `platforms`. Otherwise only changed platforms reconnect, plus the ones
+	 * listed in `platforms` (to retry a connection whose settings did not change).
 	 */
-	async reload(platforms?: GatewayPlatform[]): Promise<{ reloaded: GatewayPlatform[] }> {
-		const newConfig = await loadGatewayConfig();
+	reload(platforms?: GatewayPlatform[]): Promise<GatewayRuntimeStatus> {
+		return this.exclusive(async () => {
+			// Read first: when this fails, the running gateway stays as it is.
+			const next = await loadGatewayConfig();
+			const current = this.config;
+			const nextPlatforms = enabledPlatforms(next);
 
-		// Full reload
-		if (!platforms || platforms.length === 0) {
-			await this.stop();
-			// Reset started so start() can proceed
-			this.config = null;
-			await this.start();
-			return { reloaded: Array.from(this.adapters.keys()) };
-		}
-
-		// Partial reload — only the specified platforms
-		const reloaded: GatewayPlatform[] = [];
-
-		for (const p of platforms) {
-			// Disconnect existing adapter if any
-			const existing = this.adapters.get(p);
-			if (existing) {
-				try {
-					await existing.disconnect();
-					logger.info(`[gateway] ${p} disconnected for reload`);
-				} catch (err) {
-					logger.error(`[gateway] ${p} disconnect error during reload`, {
-						error: err instanceof Error ? err.message : String(err),
-					});
-				}
-				this.adapters.delete(p);
+			if (
+				!this.started ||
+				!current ||
+				!platforms?.length ||
+				!next.enabled ||
+				nextPlatforms.size === 0 ||
+				!sameGlobalOptions(current, next)
+			) {
+				await this.stopNow();
+				await this.startWith(next);
+				return this.getStatus();
 			}
 
-			// Find the new config for this platform
-			const pConfig = newConfig.platforms.find((c) => c.platform === p);
-			if (!pConfig?.enabled) {
-				// Platform removed or disabled — already disconnected above
-				reloaded.push(p);
-				continue;
+			const currentPlatforms = enabledPlatforms(current);
+			const affected = new Set(platforms);
+			for (const p of [...currentPlatforms.keys(), ...nextPlatforms.keys()]) {
+				if (!Bun.deepEquals(currentPlatforms.get(p), nextPlatforms.get(p))) affected.add(p);
 			}
 
-			// Create and connect new adapter
-			try {
-				const adapter = await this.createAdapter(pConfig);
-				if (adapter) {
-					adapter.onMessage((msg) => this.trackWork(() => this.handleInboundMessage(msg)));
-					const ok = await adapter.connect();
-					if (ok) {
-						this.adapters.set(p, adapter);
-						logger.info(`[gateway] ${p} reconnected after reload`);
-					} else {
-						logger.warn(`[gateway] ${p} failed to reconnect after reload`);
-					}
-				}
-			} catch (err) {
-				logger.error(`[gateway] ${p} reload error`, {
-					error: err instanceof Error ? err.message : String(err),
-				});
+			this.config = next;
+			await Promise.all(
+				[...affected].map(async (p) => {
+					await this.removePlatform(p);
+					const config = nextPlatforms.get(p);
+					if (config) await this.addPlatform(config);
+				}),
+			);
+			return this.getStatus();
+		});
+	}
+
+	// -----------------------------------------------------------------------
+	// Platform connections
+	// -----------------------------------------------------------------------
+
+	private isCurrent(runtime: PlatformRuntime): boolean {
+		return (
+			!this.stopping &&
+			!this.shutdownRequested &&
+			this.runtimes.get(runtime.config.platform) === runtime
+		);
+	}
+
+	private async addPlatform(config: PlatformConfigUnion): Promise<void> {
+		const runtime: PlatformRuntime = {
+			config,
+			adapter: null,
+			status: { platform: config.platform, connected: false, reason: "connecting" },
+			attempts: 0,
+			retryTimer: null,
+		};
+		this.runtimes.set(config.platform, runtime);
+		await this.connectPlatform(runtime);
+	}
+
+	private async removePlatform(platform: GatewayPlatform): Promise<void> {
+		const runtime = this.runtimes.get(platform);
+		const adapter = this.adapters.get(platform);
+		this.runtimes.delete(platform);
+		this.adapters.delete(platform);
+		if (runtime) this.dropConnecting(runtime);
+		if (adapter) await this.disconnectAdapter(platform, adapter);
+	}
+
+	/** Cancel a pending retry and close an adapter that has not connected yet. */
+	private dropConnecting(runtime: PlatformRuntime): void {
+		if (runtime.retryTimer) clearTimeout(runtime.retryTimer);
+		runtime.retryTimer = null;
+		if (runtime.adapter && !runtime.status.connected) {
+			void this.disconnectAdapter(runtime.config.platform, runtime.adapter);
+		}
+	}
+
+	private async disconnectAdapter(
+		platform: GatewayPlatform,
+		adapter: PlatformAdapter,
+	): Promise<void> {
+		try {
+			await adapter.disconnect();
+			logger.info(`[gateway] ${platform} disconnected`);
+		} catch (err) {
+			logger.error(`[gateway] ${platform} disconnect error`, {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+	}
+
+	/** Make one connection attempt and record its result in `runtime.status`. Never throws. */
+	private async connectPlatform(runtime: PlatformRuntime): Promise<void> {
+		if (!this.isCurrent(runtime)) return;
+		const { config } = runtime;
+		const { platform } = config;
+
+		if (REQUIRED_CREDENTIALS[platform]?.some((field) => !config[field])) {
+			runtime.status = { platform, connected: false, reason: "missing_credentials" };
+			logger.warn(`[gateway] ${platform} is enabled but its credentials are incomplete`);
+			return;
+		}
+		if (platform === "webhook") {
+			// Driven by HTTP requests (routes/gateway.ts), so there is nothing to connect.
+			runtime.status = { platform, connected: true };
+			return;
+		}
+
+		runtime.attempts++;
+		let adapter: PlatformAdapter | null = null;
+		let outcome: "connected" | "failed" | "timeout" = "failed";
+		let error: string | undefined;
+		try {
+			adapter = await this.createAdapter(config);
+			if (!adapter) throw new Error("Unsupported platform");
+			if (!this.isCurrent(runtime)) return;
+			const candidate = adapter;
+			runtime.adapter = candidate;
+			candidate.onMessage((msg) => {
+				if (runtime.adapter !== candidate || !this.isCurrent(runtime)) return;
+				return this.trackWork(() => this.handleInboundMessage(msg));
+			});
+			outcome = await this.connectAdapter(platform, candidate);
+			error = candidate.lastError;
+		} catch (err) {
+			error = err instanceof Error ? err.message : String(err);
+		}
+
+		if (outcome === "connected" && adapter) {
+			if (!this.isCurrent(runtime)) {
+				// Stopped or reconfigured while connecting: nobody owns this connection.
+				await this.disconnectAdapter(platform, adapter);
+				return;
 			}
-			reloaded.push(p);
+			runtime.attempts = 0;
+			runtime.status = { platform, connected: true };
+			this.adapters.set(platform, adapter);
+			logger.info(`[gateway] ${platform} connected`);
+			return;
 		}
 
-		this.config = newConfig;
+		// A failed attempt can leave polling or sockets behind.
+		runtime.adapter = null;
+		if (adapter) void this.disconnectAdapter(platform, adapter);
+		if (!this.isCurrent(runtime)) return;
+		runtime.status =
+			outcome === "timeout"
+				? { platform, connected: false, reason: "timeout" }
+				: { platform, connected: false, error: describeConnectionError(error, config) };
+		this.scheduleRetry(runtime);
+	}
 
-		// If gateway wasn't started yet but now has enabled config, do a full start
-		if (!this.started && newConfig.enabled) {
-			await this.start();
-			return { reloaded: Array.from(this.adapters.keys()) };
+	private async connectAdapter(
+		platform: GatewayPlatform,
+		adapter: PlatformAdapter,
+	): Promise<"connected" | "failed" | "timeout"> {
+		const attempt = adapter
+			.connect()
+			.then((ok) => (ok ? ("connected" as const) : ("failed" as const)));
+		const deadline = Promise.withResolvers<"timeout">();
+		const timer = setTimeout(() => deadline.resolve("timeout"), CONNECT_TIMEOUT_MS);
+		try {
+			const outcome = await Promise.race([attempt, deadline.promise]);
+			if (outcome === "timeout") {
+				// The caller disconnects now; a connection that completes later is closed again.
+				attempt.then(
+					(late) => (late === "connected" ? this.disconnectAdapter(platform, adapter) : undefined),
+					() => {},
+				);
+			}
+			return outcome;
+		} finally {
+			clearTimeout(timer);
 		}
+	}
 
-		return { reloaded };
+	private scheduleRetry(runtime: PlatformRuntime): void {
+		const { platform, reason, error } = runtime.status;
+		const cause = { error: error ?? reason ?? "unknown" };
+		if (runtime.attempts >= MAX_CONNECT_ATTEMPTS) {
+			logger.error(
+				`[gateway] ${platform} did not connect after ${runtime.attempts} attempts; save the gateway settings to try again`,
+				cause,
+			);
+			return;
+		}
+		const delay =
+			Math.min(RETRY_BASE_DELAY_MS * 2 ** (runtime.attempts - 1), RETRY_MAX_DELAY_MS) *
+			(0.75 + Math.random() * 0.5);
+		logger.warn(
+			`[gateway] ${platform} did not connect; retrying in ${Math.round(delay / 1000)}s`,
+			cause,
+		);
+		runtime.retryTimer = setTimeout(() => {
+			runtime.retryTimer = null;
+			void this.connectPlatform(runtime);
+		}, delay);
 	}
 
 	// -----------------------------------------------------------------------
@@ -447,7 +615,11 @@ class Gateway {
 		// Forward to narrator
 		try {
 			// Convert IM images to ImageRef (download URL → save to uploads)
-			const imageRefs = await this.convertImages(mapping.narratorId, msg.images);
+			const imageRefs = await this.convertImages(
+				mapping.narratorId,
+				msg.images,
+				this.config?.platforms.find((p) => p.platform === msg.platform)?.proxy,
+			);
 
 			// Convert IM files to File objects for textFiles parameter
 			const textFiles = this.convertFiles(msg.files);
@@ -583,6 +755,8 @@ class Gateway {
 	private async convertImages(
 		narratorId: string,
 		images?: InboundMessage["images"],
+		/** The proxy set for the platform the message came from. */
+		proxy?: ProxyOverride,
 	): Promise<ImageRef[]> {
 		if (!images || images.length === 0) return [];
 
@@ -614,10 +788,7 @@ class Gateway {
 							/* non-fatal */
 						}
 					} else {
-						// Downloading user-referenced remote content (not a platform API
-						// call); follows the global outbound proxy policy.
-						const imgProxy = resolveProxyForUrl(img.url);
-						const resp = await fetch(img.url, imgProxy ? { proxy: imgProxy } : undefined);
+						const resp = await proxiedFetch(img.url, undefined, proxy);
 						if (!resp.ok) {
 							logger.warn("[gateway] Failed to download image", {
 								url: img.url,
@@ -965,8 +1136,11 @@ class Gateway {
 		if (!isApprove && !isDeny) return false;
 
 		if (await this.refuseTeamDecision(pending.narratorId, msg.chatId, adapter, locale)) return true;
-		const { resolvePermission } = await import("../services/narrator-permission");
-		if (isApprove) {
+		const { isComputerUseSwitchRequest, resolvePermission } =
+			await import("../services/narrator-permission");
+		if (isApprove && isComputerUseSwitchRequest(requestId)) {
+			await adapter.send(msg.chatId, t("gateway.desktopSwitchOnly", locale));
+		} else if (isApprove) {
 			await resolvePermission(requestId, "allow");
 			await adapter.send(msg.chatId, t("gateway.permissionApproved", locale));
 		} else {
@@ -1614,7 +1788,12 @@ class Gateway {
 					await adapter.send(msg.chatId, t("gateway.noPermissionPending", locale));
 					break;
 				}
-				const { resolvePermission } = await import("../services/narrator-permission");
+				const { isComputerUseSwitchRequest, resolvePermission } =
+					await import("../services/narrator-permission");
+				if (isComputerUseSwitchRequest(pending.requestId)) {
+					await adapter.send(msg.chatId, t("gateway.desktopSwitchOnly", locale));
+					break;
+				}
 				await resolvePermission(pending.requestId, "allow");
 				await adapter.send(msg.chatId, t("gateway.permissionApproved", locale));
 				break;

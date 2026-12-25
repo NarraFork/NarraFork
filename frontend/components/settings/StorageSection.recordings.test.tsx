@@ -11,6 +11,7 @@ import {
 	type BlockBackfillStatus,
 	type DatabaseCleanupPreviewResult,
 	type DatabaseStorageBreakdown,
+	type SessionCleanupJob,
 	type StorageScanResult,
 } from "../../lib/api";
 import en from "../../locales/en/settings.json";
@@ -32,7 +33,7 @@ mock.module("../../hooks/usePlatform", () => ({
 	}),
 	useStorageCleanupOperationCapabilities: () =>
 		Object.fromEntries(
-			["uploads", "chatAttachments", "shares", "worktrees", "containers"].map((key) => [
+			["uploads", "chatAttachments", "shares", "containers"].map((key) => [
 				key,
 				{ supported: true },
 			]),
@@ -65,6 +66,7 @@ let client: QueryClient;
 let cached: ReturnType<typeof spyOn<typeof api, "getCachedStorage">>;
 let status: ReturnType<typeof spyOn<typeof api, "getStorageScanStatus">>;
 let cleanup: ReturnType<typeof spyOn<typeof api, "cleanupStorage">>;
+let sessionCleanup: ReturnType<typeof spyOn<typeof api, "getSessionCleanup">>;
 
 class TestObserver {
 	observe() {}
@@ -123,11 +125,12 @@ beforeEach(() => {
 		},
 	});
 	cleanup = spyOn(api, "cleanupStorage");
+	sessionCleanup = spyOn(api, "getSessionCleanup").mockResolvedValue({ job: null });
 });
 afterEach(async () => {
 	await act(async () => root.unmount());
 	client.clear();
-	for (const spy of [cached, status, cleanup]) spy.mockRestore();
+	for (const spy of [cached, status, cleanup, sessionCleanup]) spy.mockRestore();
 	for (const [key, descriptor] of globals) {
 		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 		else Reflect.deleteProperty(globalThis, key);
@@ -215,6 +218,26 @@ test.each(["en", "zh-CN"])(
 	},
 );
 
+test.each(["en", "zh-CN"])(
+	"the worktree card says where to remove one and has no cleanup button in %s",
+	async (language) => {
+		const labels = language === "en" ? en : zh;
+		cached.mockResolvedValue({
+			cached: true,
+			data: {
+				...result,
+				categories: [{ key: "worktrees", sizeBytes: 4096, details: { worktreeCount: 2 } }],
+			},
+		});
+		await render(<StorageSection />, language);
+		await click(document.querySelector<HTMLElement>('[data-storage-category="worktrees"]'));
+		const card = document.querySelector('[data-storage-detail="worktrees"]');
+		expect(card?.textContent).toContain(labels.storageWorktreesDesc);
+		expect(card?.textContent).toContain(labels.storageWorktreesRemoveHint);
+		expect(card?.querySelector("button")).toBeNull();
+	},
+);
+
 function sessionPreview(
 	target: "archivedSessions" | "staleSessions",
 ): DatabaseCleanupPreviewResult {
@@ -277,49 +300,141 @@ async function showSessionMaintenance(supported = true) {
 	return previewButtons;
 }
 
+function cleanupJob(
+	target: SessionCleanupJob["target"],
+	patch: Partial<SessionCleanupJob> = {},
+): SessionCleanupJob {
+	return {
+		id: 1,
+		target,
+		status: "running",
+		cancelling: false,
+		done: 0,
+		total: null,
+		removed: 0,
+		kept: 0,
+		error: null,
+		startedAt: 1_760_000_000_000,
+		finishedAt: null,
+		...patch,
+	};
+}
+
 test.each(["archivedSessions", "staleSessions"] as const)(
-	"session maintenance previews and cleans %s without tool-payload UI",
+	"session maintenance previews %s and hands its cleanup to a server job",
 	async (target) => {
 		const response = sessionPreview(target);
 		const preview = spyOn(api, "previewDatabaseCleanup").mockResolvedValue(response);
-		const execute = spyOn(api, "cleanupDatabase").mockResolvedValue({
-			...response,
-			ok: true,
-			beforeBytes: 4096,
-			afterBytes: 2048,
-			freedBytes: 2048,
-			vacuumRan: false,
-			changed: true,
+		const start = spyOn(api, "startSessionCleanup").mockResolvedValue({
+			started: true,
+			job: cleanupJob(target),
 		});
 		try {
 			const previewButtons = await showSessionMaintenance();
 			await click(previewButtons[target === "archivedSessions" ? 0 : 1]);
-			expect(preview).toHaveBeenCalledWith({
+			const input = {
 				target,
 				olderThanDays: target === "staleSessions" ? 90 : undefined,
 				sampleLimit: 8,
-			});
+			};
+			expect(preview.mock.calls.map(([data]) => data)).toEqual([
+				{ ...input, statistics: false },
+				input,
+			]);
 			const dialog = document.querySelector('[role="dialog"]');
 			expect(dialog).not.toBeNull();
 			if (!dialog) throw new Error("Missing session cleanup dialog");
-			expect(dialog?.textContent).toContain(`${target} sample`);
-			expect(dialog?.textContent).toContain(en.storageDatabaseSampleSessions);
-			expect(dialog?.textContent).not.toContain(en.storageDatabaseSampleToolCalls);
-			expect(dialog?.querySelector("input") !== null).toBe(target === "staleSessions");
+			expect(dialog.textContent).toContain(`${target} sample`);
+			expect(dialog.textContent).toContain(en.storageDatabaseSampleSessions);
+			expect(dialog.querySelector("input") !== null).toBe(target === "staleSessions");
 			const cleanupButton = button(en.storageDatabaseCleanupAction, dialog);
 			expect(cleanupButton.disabled).toBe(false);
 			await click(cleanupButton);
-			expect(execute).toHaveBeenCalledWith({
+			expect(start).toHaveBeenCalledWith({
 				target,
 				olderThanDays: target === "staleSessions" ? 90 : undefined,
 			});
 			expect(document.querySelector('[role="dialog"]')).toBeNull();
+			const card = document.querySelector('[data-session-cleanup="running"]');
+			expect(card?.textContent).toContain(en.storageSessionCleanupLeaveHint);
 		} finally {
 			preview.mockRestore();
-			execute.mockRestore();
+			start.mockRestore();
 		}
 	},
 );
+
+test("a preview can be confirmed while its sizes are still being measured", async () => {
+	const plan = { ...sessionPreview("archivedSessions"), approxBytes: 0 };
+	let finish!: (preview: DatabaseCleanupPreviewResult) => void;
+	const preview = spyOn(api, "previewDatabaseCleanup")
+		.mockResolvedValueOnce(plan)
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+		);
+	try {
+		const previewButtons = await showSessionMaintenance();
+		await click(previewButtons[0]);
+		const dialog = document.querySelector('[role="dialog"]');
+		if (!dialog) throw new Error("Missing session cleanup dialog");
+		expect(dialog.textContent).toContain(en.storageDatabasePreviewMeasuring);
+		// Unmeasured sizes are absent, never shown as zero.
+		expect(dialog.textContent).not.toContain("0 B");
+		expect(button(en.storageDatabaseCleanupAction, dialog).disabled).toBe(false);
+		await act(async () => finish(sessionPreview("archivedSessions")));
+		await flush();
+		expect(dialog.textContent).not.toContain(en.storageDatabasePreviewMeasuring);
+		expect(dialog.textContent).toContain("2.0 KB");
+	} finally {
+		preview.mockRestore();
+	}
+});
+
+test("a cleanup found running on the server shows its progress and can be stopped", async () => {
+	databaseSupported = true;
+	const running = cleanupJob("staleSessions", { done: 12, total: 40, removed: 12 });
+	sessionCleanup.mockResolvedValue({ job: running });
+	const cancel = spyOn(api, "cancelSessionCleanup").mockResolvedValue({
+		job: { ...running, cancelling: true },
+	});
+	try {
+		await render();
+		const card = () => document.querySelector("[data-session-cleanup]");
+		expect(card()?.textContent).toContain("12 / 40");
+		await click(button(en.storageSessionCleanupStop, card() ?? undefined));
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(button(en.storageSessionCleanupStopping, card() ?? undefined).disabled).toBe(true);
+	} finally {
+		cancel.mockRestore();
+	}
+});
+
+test("a result from before this visit is shown without starting a new scan", async () => {
+	databaseSupported = true;
+	sessionCleanup.mockResolvedValue({
+		job: cleanupJob("archivedSessions", {
+			status: "complete",
+			done: 40,
+			total: 40,
+			removed: 38,
+			kept: 2,
+			finishedAt: 1_760_000_100_000,
+		}),
+	});
+	const scan = spyOn(api, "startStorageScan");
+	try {
+		await render();
+		const card = document.querySelector('[data-session-cleanup="complete"]');
+		expect(card?.textContent).toContain("Deleted 38 session(s).");
+		expect(card?.textContent).toContain("2 session(s)");
+		expect(scan).not.toHaveBeenCalled();
+	} finally {
+		scan.mockRestore();
+	}
+});
 
 test("session maintenance retains preview capability checks", async () => {
 	const preview = spyOn(api, "previewDatabaseCleanup");

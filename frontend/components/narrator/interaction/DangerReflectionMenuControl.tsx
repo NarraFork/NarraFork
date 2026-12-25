@@ -25,7 +25,7 @@ export function DangerReflectionMenuControl({
 	disabled: boolean;
 	onChange: (value: DangerReflectionOverride) => void;
 	onFollowDefault: () => void;
-	onSetAsDefault: () => void;
+	onSetAsDefault?: () => void;
 	t: (key: string) => string;
 }) {
 	if (!visible) return null;

@@ -18,12 +18,20 @@ import {
 	Transition,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import type { GatewayPlatformStatus } from "@shared/gateway-status";
 import { IconDeviceFloppy, IconPlus, IconQrcode, IconTrash } from "@tabler/icons-react";
-import type { UseMutationResult } from "@tanstack/react-query";
+import { type UseMutationResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { type GatewayPlatform, useGatewayCapability } from "../../hooks/usePlatform";
 import { miscApi } from "../../lib/api/misc";
+import {
+	effectiveGatewayPermissionMode,
+	failedGatewayPlatforms,
+	GATEWAY_PERMISSION_MODES,
+	newGatewayPlatform,
+} from "../../lib/gateway-config";
 import type { ProxyOverride } from "../../lib/proxy";
 import { normalizeUrlProtocol } from "../../lib/url";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
@@ -72,15 +80,30 @@ export interface GatewaySectionProps {
 	updateUserPref: UseMutationResult<unknown, unknown, Record<string, unknown>, unknown>;
 }
 
-const PLATFORM_LABELS: Record<Platform, string> = {
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+const PLATFORM_LABELS: Record<Exclude<Platform, "feishu">, string> = {
 	telegram: "Telegram",
 	discord: "Discord",
 	slack: "Slack",
-	feishu: "Feishu / Lark",
 	webhook: "Webhook",
 	weixin: "WeChat",
 	qqbot: "QQ Bot",
 };
+
+function platformLabel(platform: Platform, t: Translate): string {
+	return platform === "feishu" ? t("gatewayPlatformFeishu") : PLATFORM_LABELS[platform];
+}
+
+function notConnectedText(status: GatewayPlatformStatus, t: Translate): string {
+	return t("gatewayNotConnected", {
+		reason: status.reason
+			? t(`gatewayConnectReason_${status.reason}`)
+			: (status.error ?? t("gatewayConnectReason_unknown")),
+	});
+}
+
+const GATEWAY_STATUS_QUERY_KEY = ["gateway", "status"] as const;
 
 const ALL_PLATFORMS: Platform[] = [
 	"telegram",
@@ -91,24 +114,6 @@ const ALL_PLATFORMS: Platform[] = [
 	"weixin",
 	"qqbot",
 ];
-
-const GATEWAY_PERMISSION_MODES = [
-	"default",
-	"acceptEdits",
-	"bypassPermissions",
-	"readOnly",
-	"dontAsk",
-] as const;
-
-const GATEWAY_DEFAULT_PERMISSION_MODE = "bypassPermissions";
-
-function normalizeGatewayPermissionMode(value: unknown): string {
-	if (typeof value !== "string") return GATEWAY_DEFAULT_PERMISSION_MODE;
-	if ((GATEWAY_PERMISSION_MODES as readonly string[]).includes(value)) return value;
-	if (value === "allowByDefault") return "acceptEdits";
-	if (value === "denyByDefault") return "dontAsk";
-	return GATEWAY_DEFAULT_PERMISSION_MODE;
-}
 
 function normalizeGatewayConfigUrls(config: GatewayConfig): GatewayConfig {
 	return {
@@ -145,6 +150,21 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 			: webhookSupported
 				? (["webhook"] as Platform[])
 				: [];
+	const { data: currentUser } = useCurrentUser();
+	const queryClient = useQueryClient();
+	const { data: status, isError: statusFailed } = useQuery({
+		queryKey: GATEWAY_STATUS_QUERY_KEY,
+		queryFn: miscApi.gatewayStatus,
+		staleTime: 0,
+		// Failed connections are retried in the background, so follow them while there are any.
+		refetchInterval: (query) =>
+			query.state.data?.platforms.some((platform) => !platform.connected) ? 10_000 : false,
+	});
+	// The gateway runs with one administrator's configuration; another one's has no effect.
+	const otherOwner =
+		currentUser && status?.configOwner && status.configOwner.id !== currentUser.id
+			? status.configOwner.username
+			: null;
 	const [config, setConfig] = useState<GatewayConfig>({});
 	const [inited, setInited] = useState(false);
 	const [saving, setSaving] = useState(false);
@@ -154,13 +174,8 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 		if (userPrefs && !inited) {
 			const raw = userPrefs.gatewayConfig;
 			if (raw && typeof raw === "object") {
-				const parsed = raw as GatewayConfig;
-				const normalized = {
-					...parsed,
-					defaultPermissionMode: normalizeGatewayPermissionMode(parsed.defaultPermissionMode),
-				};
-				setConfig(normalized);
-				serverSnapshot.current = normalized;
+				setConfig(raw as GatewayConfig);
+				serverSnapshot.current = raw as GatewayConfig;
 			}
 			setInited(true);
 		}
@@ -208,28 +223,26 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 				);
 			});
 
-			// Determine which platforms need reload
-			const changedPlatforms = getChangedPlatforms(configToSave);
-
-			// Also check if global gateway settings changed (enabled, streaming, etc.)
-			const globalChanged =
-				serverSnapshot.current.enabled !== configToSave.enabled ||
-				serverSnapshot.current.streaming !== configToSave.streaming ||
-				serverSnapshot.current.defaultPermissionMode !== configToSave.defaultPermissionMode ||
-				serverSnapshot.current.defaultProjectId !== configToSave.defaultProjectId ||
-				serverSnapshot.current.sessionIdleMinutes !== configToSave.sessionIdleMinutes ||
-				serverSnapshot.current.rateLimitPerMinute !== configToSave.rateLimitPerMinute;
-
-			if (globalChanged && changedPlatforms.length === 0) {
-				// Global settings changed but no specific platform — full reload
-				await miscApi.gatewayReload();
-			} else if (changedPlatforms.length > 0) {
-				const reloadablePlatforms = changedPlatforms.filter(isPlatformSupported);
-				if (reloadablePlatforms.length > 0) await miscApi.gatewayReload(reloadablePlatforms);
-			}
+			// The server works out what else has to restart from the saved configuration.
+			const nextStatus = await miscApi.gatewayReload(
+				getChangedPlatforms(configToSave).filter(isPlatformSupported),
+			);
+			queryClient.setQueryData(GATEWAY_STATUS_QUERY_KEY, nextStatus);
 
 			serverSnapshot.current = configToSave;
-			notifications.show({ message: t("gatewaySaveSuccess"), color: "green" });
+			const failed = failedGatewayPlatforms(nextStatus.platforms);
+			if (failed.length === 0) {
+				notifications.show({ message: t("gatewaySaveSuccess"), color: "green" });
+			} else {
+				const details = failed.map(
+					(platform) =>
+						`${platformLabel(platform.platform as Platform, t)} ${notConnectedText(platform, t)}`,
+				);
+				notifications.show({
+					message: t("gatewaySavedNotConnected", { details: details.join(" · ") }),
+					color: "orange",
+				});
+			}
 		} catch (err) {
 			notifications.show({
 				message: err instanceof Error ? err.message : String(err),
@@ -238,7 +251,7 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 		} finally {
 			setSaving(false);
 		}
-	}, [config, updateUserPref, getChangedPlatforms, isPlatformSupported, t]);
+	}, [config, updateUserPref, getChangedPlatforms, isPlatformSupported, queryClient, t]);
 
 	const updateField = useCallback(
 		<K extends keyof GatewayConfig>(key: K, value: GatewayConfig[K]) => {
@@ -256,7 +269,7 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 			if (existing) return;
 			setConfig((prev) => ({
 				...prev,
-				platforms: [...(prev.platforms ?? []), { platform, enabled: true }],
+				platforms: [...(prev.platforms ?? []), newGatewayPlatform(platform)],
 			}));
 		},
 		[isPlatformSupported, platforms],
@@ -278,6 +291,8 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 		});
 	}, []);
 
+	const permissionMode = effectiveGatewayPermissionMode(config.defaultPermissionMode);
+
 	const availablePlatforms = addablePlatforms.filter(
 		(p) => !platforms.some((existing) => existing.platform === p),
 	);
@@ -287,6 +302,16 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 			<Text size="sm" c="dimmed">
 				{t("gatewayDesc")}
 			</Text>
+			{otherOwner && (
+				<Text size="sm" c="orange">
+					{t("gatewayConfiguredByOther", { name: otherOwner })}
+				</Text>
+			)}
+			{statusFailed && (
+				<Text size="xs" c="orange">
+					{t("gatewayStatusFailed")}
+				</Text>
+			)}
 			{!persistentRuntimes && (
 				<Text size="xs" c="orange">
 					{persistentRuntimeDisabledReason}
@@ -296,7 +321,7 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 				<Text size="xs" c="orange">
 					{t("gatewaySupportedPlatformsLimited", {
 						defaultValue: "Current backend supports only: {{platforms}}.",
-						platforms: supportedPlatforms.map((platform) => PLATFORM_LABELS[platform]).join(", "),
+						platforms: supportedPlatforms.map((platform) => platformLabel(platform, t)).join(", "),
 					})}
 				</Text>
 			) : null}
@@ -320,18 +345,26 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 					<Select
 						label={t("gatewayDefaultPermissionMode")}
 						description={t("gatewayDefaultPermissionModeDesc")}
-						value={normalizeGatewayPermissionMode(config.defaultPermissionMode)}
-						onChange={(v) =>
-							updateField("defaultPermissionMode", v ?? GATEWAY_DEFAULT_PERMISSION_MODE)
-						}
-						data={[
-							{ value: "default", label: t("gatewayPermDefault") },
-							{ value: "acceptEdits", label: t("gatewayPermAcceptEdits") },
-							{ value: "bypassPermissions", label: t("gatewayPermBypass") },
-							{ value: "readOnly", label: t("gatewayPermReadOnly") },
-							{ value: "dontAsk", label: t("gatewayPermDontAsk") },
-						]}
+						value={permissionMode}
+						allowDeselect={false}
+						onChange={(v) => {
+							if (v) updateField("defaultPermissionMode", v);
+						}}
+						data={GATEWAY_PERMISSION_MODES.map((mode) => ({
+							value: mode,
+							label: t(`narrator:perm_${mode}`),
+						}))}
 					/>
+					{permissionMode === "bypassPermissions" && (
+						<Text size="xs" c="orange">
+							{t("gatewayPermBypassNote")}
+						</Text>
+					)}
+					{permissionMode === "dontAsk" && (
+						<Text size="xs" c="dimmed">
+							{t("gatewayPermDontAskNote")}
+						</Text>
+					)}
 
 					<Group grow>
 						<NumberInput
@@ -371,7 +404,7 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 								<Menu.Dropdown>
 									{availablePlatforms.map((p) => (
 										<Menu.Item key={p} onClick={() => addPlatform(p)}>
-											{PLATFORM_LABELS[p]}
+											{platformLabel(p, t)}
 										</Menu.Item>
 									))}
 								</Menu.Dropdown>
@@ -392,6 +425,11 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 							index={index}
 							onUpdate={updatePlatform}
 							onRemove={removePlatform}
+							status={
+								status && !otherOwner
+									? (status.platforms.find((s) => s.platform === platform.platform) ?? null)
+									: undefined
+							}
 							disabledReason={
 								!isPlatformSupported(platform.platform)
 									? (platformUnsupportedReason(platform.platform) ??
@@ -412,6 +450,7 @@ export function GatewaySection({ userPrefs, updateUserPref }: GatewaySectionProp
 							leftSection={<IconDeviceFloppy size={16} />}
 							onClick={handleSave}
 							loading={saving}
+							disabled={!!otherOwner}
 						>
 							{t("gatewaySave")}
 						</Button>
@@ -431,12 +470,15 @@ function PlatformCard({
 	index,
 	onUpdate,
 	onRemove,
+	status,
 	disabledReason,
 }: {
 	platform: PlatformConfig;
 	index: number;
 	onUpdate: (index: number, patch: Partial<PlatformConfig>) => void;
 	onRemove: (index: number) => void;
+	/** null: the gateway is not running this platform; undefined: not known. */
+	status: GatewayPlatformStatus | null | undefined;
 	disabledReason?: string;
 }) {
 	const { t } = useTranslation("settings");
@@ -446,7 +488,8 @@ function PlatformCard({
 			<Stack gap="sm">
 				<Group justify="space-between">
 					<Group gap="sm">
-						<Title order={6}>{PLATFORM_LABELS[platform.platform]}</Title>
+						<Title order={6}>{platformLabel(platform.platform, t)}</Title>
+						<ConnectionStatus status={status} />
 						<Switch
 							size="xs"
 							checked={platform.enabled}
@@ -475,14 +518,63 @@ function PlatformCard({
 				{platform.enabled && !disabledReason && (
 					<>
 						<PlatformFields platform={platform} index={index} onUpdate={onUpdate} />
-						<ProxyOverrideField
-							value={platform.proxy}
-							onChange={(next) => onUpdate(index, { proxy: next })}
-						/>
+						{platform.platform !== "webhook" && (
+							<Stack gap={4}>
+								<ProxyOverrideField
+									value={platform.proxy}
+									onChange={(next) => onUpdate(index, { proxy: next })}
+								/>
+								<Text size="xs" c="dimmed">
+									{t(`gatewayProxyScope_${platform.platform}`)}
+								</Text>
+							</Stack>
+						)}
 					</>
 				)}
 			</Stack>
 		</Paper>
+	);
+}
+
+function ConnectionStatus({ status }: { status: GatewayPlatformStatus | null | undefined }) {
+	const { t } = useTranslation("settings");
+	if (status === undefined) return null;
+	if (status === null) {
+		return (
+			<Badge size="sm" variant="light" color="gray">
+				{t("gatewayStatusOff")}
+			</Badge>
+		);
+	}
+	if (status.connected) {
+		return (
+			<Badge size="sm" variant="light" color="green">
+				{t("gatewayStatusConnected")}
+			</Badge>
+		);
+	}
+	if (status.reason === "connecting") {
+		return (
+			<Badge size="sm" variant="light" color="blue">
+				{t("gatewayStatusConnecting")}
+			</Badge>
+		);
+	}
+	return (
+		<Text size="xs" c="orange">
+			{notConnectedText(status, t)}
+		</Text>
+	);
+}
+
+/** Who the allowlist lets in is easy to misread while it is empty, so say it. */
+function EmptyAllowlistNote({ value, textKey }: { value: string; textKey: string }) {
+	const { t } = useTranslation("settings");
+	if (value.split(",").some((entry) => entry.trim())) return null;
+	return (
+		<Text size="xs" c="orange">
+			{t(textKey)}
+		</Text>
 	);
 }
 
@@ -549,6 +641,7 @@ function PlatformFields({
 						onChange={(e) => setAllowedUsers(e.currentTarget.value)}
 						onBlur={() => saveAllowedUsers(allowedUsers)}
 					/>
+					<EmptyAllowlistNote value={allowedUsers} textKey="gatewayAllowedUsersEmpty" />
 				</Stack>
 			);
 
@@ -576,12 +669,16 @@ function PlatformFields({
 						onChange={(e) => setAllowedUsers(e.currentTarget.value)}
 						onBlur={() => saveAllowedUsers(allowedUsers)}
 					/>
+					<EmptyAllowlistNote value={allowedUsers} textKey="gatewayAllowedUsersEmpty" />
 				</Stack>
 			);
 
 		case "feishu":
 			return (
 				<Stack gap="xs">
+					<Text size="xs" c="dimmed">
+						{t("gatewayFeishuDesc")}
+					</Text>
 					<TextInput
 						label={t("gatewayPlatformAppId")}
 						value={appId}
@@ -602,6 +699,7 @@ function PlatformFields({
 						onChange={(e) => setAllowedUsers(e.currentTarget.value)}
 						onBlur={() => saveAllowedUsers(allowedUsers)}
 					/>
+					<EmptyAllowlistNote value={allowedUsers} textKey="gatewayAllowedUsersEmpty" />
 				</Stack>
 			);
 
@@ -696,7 +794,7 @@ function WeixinFields({
 		stopPolling();
 
 		try {
-			const res = await miscApi.gatewayWeixinQrStart();
+			const res = await miscApi.gatewayWeixinQrStart(platform.proxy);
 			setQrUrl(res.qrcodeUrl);
 
 			// Start polling
@@ -744,7 +842,7 @@ function WeixinFields({
 			setQrStatus("error");
 			setQrError(err instanceof Error ? err.message : String(err));
 		}
-	}, [index, onUpdate, qrDisabledReason, stopPolling, weixinQrSupported]);
+	}, [index, onUpdate, platform.proxy, qrDisabledReason, stopPolling, weixinQrSupported]);
 
 	const statusBadge = () => {
 		switch (qrStatus) {
@@ -852,6 +950,7 @@ function WeixinFields({
 				onChange={(e) => setAllowedUsers(e.currentTarget.value)}
 				onBlur={() => saveAllowedUsers(allowedUsers)}
 			/>
+			<EmptyAllowlistNote value={allowedUsers} textKey="gatewayAllowedUsersEmpty" />
 		</Stack>
 	);
 }
@@ -962,25 +1061,41 @@ function QQBotFields({
 					data={policyOptions}
 				/>
 			</Group>
+			{(platform.dmPolicy ?? "open") === "open" && (
+				<Text size="xs" c="orange">
+					{t("gatewayQQBotDmOpenNote")}
+				</Text>
+			)}
+			{(platform.groupPolicy ?? "open") === "open" && (
+				<Text size="xs" c="orange">
+					{t("gatewayQQBotGroupOpenNote")}
+				</Text>
+			)}
 
 			{platform.dmPolicy === "allowlist" && (
-				<TextInput
-					label={t("gatewayQQBotAllowedUsers")}
-					description={t("gatewayQQBotAllowedUsersDesc")}
-					value={allowedUsers}
-					onChange={(e) => setAllowedUsers(e.currentTarget.value)}
-					onBlur={() => saveCommaSeparated("allowedUsers", allowedUsers)}
-				/>
+				<Stack gap={4}>
+					<TextInput
+						label={t("gatewayQQBotAllowedUsers")}
+						description={t("gatewayQQBotAllowedUsersDesc")}
+						value={allowedUsers}
+						onChange={(e) => setAllowedUsers(e.currentTarget.value)}
+						onBlur={() => saveCommaSeparated("allowedUsers", allowedUsers)}
+					/>
+					<EmptyAllowlistNote value={allowedUsers} textKey="gatewayAllowedUsersEmpty" />
+				</Stack>
 			)}
 
 			{platform.groupPolicy === "allowlist" && (
-				<TextInput
-					label={t("gatewayQQBotAllowedGroups")}
-					description={t("gatewayQQBotAllowedGroupsDesc")}
-					value={allowedGroups}
-					onChange={(e) => setAllowedGroups(e.currentTarget.value)}
-					onBlur={() => saveCommaSeparated("allowedGroups", allowedGroups)}
-				/>
+				<Stack gap={4}>
+					<TextInput
+						label={t("gatewayQQBotAllowedGroups")}
+						description={t("gatewayQQBotAllowedGroupsDesc")}
+						value={allowedGroups}
+						onChange={(e) => setAllowedGroups(e.currentTarget.value)}
+						onBlur={() => saveCommaSeparated("allowedGroups", allowedGroups)}
+					/>
+					<EmptyAllowlistNote value={allowedGroups} textKey="gatewayAllowedGroupsEmpty" />
+				</Stack>
 			)}
 
 			<Group grow>

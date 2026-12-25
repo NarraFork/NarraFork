@@ -3,6 +3,12 @@ import type {
 	ResolveProjectDirectoryResponse,
 } from "@shared/project-directory";
 import type {
+	KnowledgeCanvasResponse,
+	KnowledgeListResponse,
+	KnowledgePageResponse,
+	KnowledgeSearchResponse,
+} from "@shared/project-knowledge";
+import type {
 	ProjectAttentionResponse,
 	ProjectListSummaryResponse,
 	ProjectMemberCount,
@@ -50,6 +56,26 @@ export const projectsApi = {
 			{ signal },
 		);
 	},
+	/** The project's `knowledge/` files, read-only (members only). */
+	listProjectKnowledge: (projectId: string, signal?: AbortSignal) =>
+		request<KnowledgeListResponse>(`/projects/${encodeURIComponent(projectId)}/knowledge`, {
+			signal,
+		}),
+	searchProjectKnowledge: (projectId: string, query: string, signal?: AbortSignal) =>
+		request<KnowledgeSearchResponse>(
+			`/projects/${encodeURIComponent(projectId)}/knowledge/search?${new URLSearchParams({ q: query })}`,
+			{ signal },
+		),
+	getProjectKnowledgePage: (projectId: string, path: string, signal?: AbortSignal) =>
+		request<KnowledgePageResponse>(
+			`/projects/${encodeURIComponent(projectId)}/knowledge/page?${new URLSearchParams({ path })}`,
+			{ signal },
+		),
+	getProjectKnowledgeCanvas: (projectId: string, path: string, signal?: AbortSignal) =>
+		request<KnowledgeCanvasResponse>(
+			`/projects/${encodeURIComponent(projectId)}/knowledge/canvas?${new URLSearchParams({ path })}`,
+			{ signal },
+		),
 	getProject: (id: string) => request<ApiEntity>(`/projects/${id}`),
 	/**
 	 * Which project a local directory belongs to (`create: true` makes the project of a git

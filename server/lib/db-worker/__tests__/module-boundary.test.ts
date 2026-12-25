@@ -47,12 +47,15 @@ const APPROVED_WORKER_MODULES = new Set([
 	"server/services/agent-runtime/publication-reader.ts",
 	"server/lib/runtime-target.ts",
 	"server/services/storage-scan-queries.ts",
+	// Import-free: cleanup planning runs beside the rows it plans over.
+	"server/services/database-cleanup-utils.ts",
+	"shared/project-teams.ts",
 	"server/lib/narrator-bodies.ts",
 	"shared/file-change-protocol.ts",
 	"server/lib/agent/recall-tool-summary.ts",
 	"server/lib/recall-contract.ts",
 	"server/lib/narrator-project-sql.ts",
-	"server/lib/validators/runtime-registration.ts",
+	"server/lib/runtime-registration-limits.ts",
 	"server/services/agent-runtime/limits.ts",
 	"server/services/agent-runtime/publication-result.ts",
 	"server/services/agent-runtime/publication-key.ts",
@@ -230,6 +233,14 @@ await drainDbWorkerPool({ timeoutMs: 5000 });
 		// would also bloat every worker thread with the full table definitions.
 		expect(bundled).not.toContain("drizzle-orm");
 		expect(bundled).not.toContain("sqliteTable");
+	}, 60_000);
+
+	test("worker graph loads no npm package, whose code every read thread would hold", async () => {
+		const build = await Bun.build({ entrypoints: [WORKER_ENTRY], target: "bun", metafile: true });
+		expect(build.success).toBe(true);
+		const inputs = Object.keys(build.metafile?.inputs ?? {});
+		expect(inputs.length).toBeGreaterThan(10);
+		expect(inputs.filter((path) => path.includes("node_modules/"))).toEqual([]);
 	}, 60_000);
 
 	test("the shared query module itself stays free of the db singleton", async () => {

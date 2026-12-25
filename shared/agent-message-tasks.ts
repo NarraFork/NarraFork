@@ -14,3 +14,6 @@ export interface AgentMessageTaskPage {
 	tasks: AgentMessageTaskSummary[];
 	nextCursor: string | null;
 }
+
+/** Injection sources of the system's own notices about a task without a receipt. */
+export type AgentDispatchNoticeSource = "dispatch_reminder" | "dispatch_undelivered";

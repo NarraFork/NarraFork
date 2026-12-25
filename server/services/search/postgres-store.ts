@@ -68,6 +68,7 @@ import {
 	type NarratorSearchRow,
 	orderSessionAggregates,
 	PREVIEW_CHARS,
+	RECALL_FRESHNESS,
 	RECALL_SNIPPET,
 	type RecallMessageRow,
 	type RecallSearchQuery,
@@ -839,6 +840,11 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					filterSuffix += ` AND ${ids.sql.replace(/\?/g, () => params.add(ids.params[pIdx++]))}`;
 				}
 			}
+			if (query.cursor?.createdAt && query.cursor.id) {
+				const createdAt = params.add(query.cursor.createdAt);
+				const id = params.add(query.cursor.id);
+				filterSuffix += ` AND (m.created_at ${query.sort === "oldest" ? ">" : "<"} ${createdAt} OR (m.created_at = ${createdAt} AND m.id > ${id}))`;
+			}
 			const seqExpr = global
 				? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
 				: "r.seq AS seq";
@@ -872,7 +878,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				const terms = queryTerms(query.text);
 				const where = termsClause(["f.content_text"], terms, "and", params);
 				const snippet = snippetSql("f.content_text", terms, RECALL_SNIPPET, params);
-				const rank = rankSql(["f.content_text"], params.add(query.text));
+				// Similarity (1 - rank) discounted by age, back in lower-is-better form.
+				const { floor, halfLifeDays } = RECALL_FRESHNESS;
+				const ageDays =
+					"GREATEST(0, EXTRACT(EPOCH FROM now() - m.created_at::timestamptz) / 86400)";
+				const freshness = `(${floor} + ${1 - floor} * ${halfLifeDays} / (${halfLifeDays} + ${ageDays}))`;
+				const rank = `(1 - (1 - ${rankSql(["f.content_text"], params.add(query.text))}) * ${freshness})`;
 				const order =
 					!query.sort || query.sort === "relevance"
 						? `rank_score ASC NULLS LAST, ${timeOrder}`

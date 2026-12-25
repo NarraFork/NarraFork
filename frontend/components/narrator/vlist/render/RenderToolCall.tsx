@@ -304,6 +304,7 @@ export const CATEGORY_COLOR: Record<ToolCategory, string> = {
 	recall: "cyan",
 	skill: "grape",
 	browser: "teal",
+	computerUse: "teal",
 	knowledge: "grape",
 	outline: "teal",
 	// Mirrors getCategoryColor's terminal yellow. A missing key here made the header

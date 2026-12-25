@@ -258,8 +258,6 @@ export async function nativeEditorFixture(root: string, workspace: string) {
 	settings.update = {
 		product: "narrafork",
 		channel: "stable",
-		checkIntervalMinutes: 60,
-		autoDownload: false,
 		...originalUpdate,
 		source: "update-server",
 		serverUrl: `http://127.0.0.1:${server.port}`,

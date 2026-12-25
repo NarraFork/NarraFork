@@ -94,6 +94,7 @@ export const api = {
 
 export {
 	type AdminAuthConfig,
+	type AdminAuthConfigView,
 	type AdminLdapConfig,
 	type AdminOidcProvider,
 	type AdminWebauthnConfig,
@@ -273,7 +274,6 @@ export type {
 	DatabaseCleanupBlockedItem,
 	DatabaseCleanupBlockedReasonCode,
 	DatabaseCleanupCandidateSummary,
-	DatabaseCleanupExecutionResult,
 	DatabaseCleanupNarratorSample,
 	DatabaseCleanupPreviewCounts,
 	DatabaseCleanupPreviewResult,
@@ -313,6 +313,7 @@ export type {
 	SearchSectionName,
 	SearchSectionPage,
 	SearchSectionsResponse,
+	SessionCleanupJob,
 	SessionHitsResponse,
 	SessionSearchHit,
 	SessionSearchResult,

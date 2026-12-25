@@ -2893,6 +2893,7 @@ export const narratorsApi = {
 		style: "clarify" | "concise" | "structured" | "translate_en",
 		options?: {
 			withContext?: boolean;
+			contextMessageCount?: number;
 			messageId?: string;
 			signal?: AbortSignal;
 		},
@@ -2905,6 +2906,7 @@ export const narratorsApi = {
 					text,
 					style,
 					withContext: options?.withContext,
+					contextMessageCount: options?.contextMessageCount,
 					messageId: options?.messageId,
 				}),
 				signal: options?.signal,

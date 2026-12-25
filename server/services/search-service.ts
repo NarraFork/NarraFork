@@ -378,8 +378,14 @@ export function sessionActivityAt(candidate: SessionCandidate): string | null {
  * best hit's rank mostly measures message length, and min-max scaling stretches even a tiny
  * spread to the full 0..1 range; given more weight it let one short old message outrank an
  * active session that matches throughout.
+ *
+ * Recency weighs most and hits saturate, because a long-lived session collects hits for any
+ * term by its size alone: with more weight on an open-ended count, months-old sessions kept
+ * outranking the recent one being looked for.
  */
-const SESSION_WEIGHTS = { relevance: 0.15, title: 0.3, hits: 0.3, recency: 0.25 } as const;
+const SESSION_WEIGHTS = { relevance: 0.15, title: 0.3, hits: 0.15, recency: 0.4 } as const;
+/** Hits past this many say how long a session is, not how well it matches. */
+const HITS_SATURATION = 10;
 /** Recency halves every this many days. */
 const RECENCY_HALF_LIFE_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -387,11 +393,11 @@ const DAY_MS = 86_400_000;
 /**
  * Rank sessions for one sort, returning each with its score.
  *
- * Relevance blends four signals, each scaled to 0..1 within this candidate set, so ranks
- * from different backends or indexes never have to be comparable in absolute terms:
+ * Relevance blends four signals, each scaled to 0..1. Message ranks are scaled within this
+ * candidate set, so different backends or indexes never have to be comparable:
  * - message relevance: the best hit's rank, min-max scaled (lower rank is better);
  * - title match: whether the session title contains the query;
- * - hit count: log-scaled against the most-hit session;
+ * - hit count: log-scaled, full at {@link HITS_SATURATION} hits;
  * - recency: halves every {@link RECENCY_HALF_LIFE_DAYS} days since the latest activity.
  * Time sorts by that latest activity, newest first. Ties break by narrator id.
  */
@@ -403,7 +409,6 @@ export function rankSessions(
 	const ranks = candidates.flatMap((c) => (c.bestRank === null ? [] : [c.bestRank]));
 	const minRank = Math.min(...ranks);
 	const maxRank = Math.max(...ranks);
-	const maxHits = Math.max(1, ...candidates.map((c) => c.hitCount));
 	const timeOf = (c: SessionCandidate) => Date.parse(sessionActivityAt(c) ?? "") || 0;
 	const scored = candidates.map((candidate) => {
 		const relevance =
@@ -412,7 +417,7 @@ export function rankSessions(
 				: maxRank > minRank
 					? (maxRank - candidate.bestRank) / (maxRank - minRank)
 					: 1;
-		const hits = Math.log1p(candidate.hitCount) / Math.log1p(maxHits);
+		const hits = Math.min(1, Math.log1p(candidate.hitCount) / Math.log1p(HITS_SATURATION));
 		const time = timeOf(candidate);
 		const ageDays = time ? Math.max(0, now - time) / DAY_MS : Number.POSITIVE_INFINITY;
 		const recency = 0.5 ** (ageDays / RECENCY_HALF_LIFE_DAYS);

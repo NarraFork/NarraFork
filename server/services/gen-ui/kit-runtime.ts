@@ -144,7 +144,7 @@ async function render(
 	const snapshot = await readKit(env.backend, env.workspace, authorizer(env), env.ctx.signal);
 	await env.check();
 	const project = snapshot.status.hash !== undefined;
-	const available = project ? snapshot.status.components : await builtinComponentNames();
+	const available = project ? snapshot.status.components : builtinComponentNames();
 	const known = new Set(available);
 	// Unknown tags are drawn as placeholders by the frame; refusing the whole UI for one
 	// misspelt name cost a full round trip and taught agents to avoid components.

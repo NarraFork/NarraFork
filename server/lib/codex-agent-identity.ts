@@ -17,6 +17,7 @@
 import crypto from "node:crypto";
 import { blake2b } from "@noble/hashes/blake2.js";
 import nacl from "tweetnacl";
+import { outboundFetch } from "./net/outbound-fetch";
 import { applyProxyExemptions } from "./net/proxy";
 
 export const CODEX_AGENT_IDENTITY_AUTH_MODE = "agent_identity";
@@ -126,11 +127,7 @@ function pfetch(url: string, init: RequestInit, proxy?: string): Promise<Respons
 	// global); exemptions are applied here so a target covered by
 	// `settings.proxy.noProxyRules` goes direct whichever mode produced the proxy.
 	const effective = proxy ? applyProxyExemptions(proxy, url) : undefined;
-	if (effective) {
-		// Bun-specific `proxy` extension on RequestInit
-		return fetch(url, { ...init, proxy: effective } as any);
-	}
-	return fetch(url, init);
+	return outboundFetch(url, init, { proxyUrl: effective, retryPolicy: "never" });
 }
 
 async function readLimitedText(response: Response): Promise<string> {

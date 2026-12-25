@@ -5,18 +5,23 @@
  * Supports message editing for progressive streaming.
  */
 
-import type { Dispatcher } from "undici";
+import type { RESTOptions } from "discord.js";
 import { logger } from "../../lib/logger";
-import {
-	closeUndiciDispatcher,
-	createUndiciProxyDispatcher,
-	resolveProxyForUrl,
-} from "../../lib/net/proxy";
+import { outboundFetch } from "../../lib/net/outbound-fetch";
+import { resolveProxyForUrl } from "../../lib/net/proxy";
 import { BaseAdapter } from "../base-adapter";
 import type { DiscordConfig, GatewayPlatform, InboundMessage, SendResult } from "../types";
 
 /** Discord REST endpoint; the proxy is resolved against it so no_proxy rules apply. */
 const DISCORD_API_ENDPOINT = "https://discord.com/api/v10/";
+
+/** `makeRequest` for discord.js REST that sends every request through `proxyUrl`. */
+export function createProxiedRequest(proxyUrl: string): RESTOptions["makeRequest"] {
+	const send = (url: string, init?: RequestInit) => outboundFetch(url, init, { proxyUrl });
+	// discord.js types this hook with undici's fetch types; under Bun its own default
+	// is the global fetch, whose init and response are the ones used here.
+	return send as unknown as RESTOptions["makeRequest"];
+}
 
 interface DiscordUserLike {
 	id: string;
@@ -60,8 +65,6 @@ export class DiscordAdapter extends BaseAdapter {
 	override readonly supportsEdit = true;
 
 	private client: DiscordClientLike | null = null;
-	/** undici ProxyAgent (dispatcher) for REST; closed on disconnect to avoid leaks. */
-	private restAgent: Dispatcher | null = null;
 	private config: DiscordConfig;
 
 	constructor(config: DiscordConfig) {
@@ -74,14 +77,14 @@ export class DiscordAdapter extends BaseAdapter {
 			const { Client, GatewayIntentBits } = await import("discord.js");
 
 			// Route Discord REST traffic through the resolved proxy (this platform's
-			// override, else the global policy). discord.js REST `agent` expects an
-			// undici Dispatcher. Resolved against the REST endpoint so
+			// override, else the global policy). Under Bun, discord.js sends REST
+			// requests with the global fetch, which ignores its `agent` option, so the
+			// proxy goes in through `makeRequest`. Resolved against the REST endpoint so
 			// `settings.proxy.noProxyRules` applies to this channel too (a matching
-			// rule yields no dispatcher, i.e. direct). NOTE: this covers REST
+			// rule yields no proxy, i.e. direct). NOTE: this covers REST
 			// (sending/editing messages); the Gateway WebSocket has no proxy entry
 			// point and is not routed.
 			const proxy = resolveProxyForUrl(DISCORD_API_ENDPOINT, this.config.proxy);
-			this.restAgent = (await createUndiciProxyDispatcher(proxy)) ?? null;
 			if (proxy) {
 				logger.warn(
 					"[discord] Outbound proxy applies to REST only; the Gateway WebSocket is not proxied. In a locked-down network the bot may send but not receive events.",
@@ -95,7 +98,7 @@ export class DiscordAdapter extends BaseAdapter {
 					GatewayIntentBits.DirectMessages,
 					GatewayIntentBits.MessageContent,
 				],
-				...(this.restAgent ? { rest: { agent: this.restAgent } } : {}),
+				...(proxy ? { rest: { makeRequest: createProxiedRequest(proxy) } } : {}),
 			}) as DiscordClientLike;
 
 			this.client.on("messageCreate", (msg) => this.handleDiscordMessage(msg));
@@ -112,21 +115,17 @@ export class DiscordAdapter extends BaseAdapter {
 			this.connected = true;
 			return true;
 		} catch (err) {
-			logger.error("[discord] Connection failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+			this.lastError = err instanceof Error ? err.message : String(err);
+			logger.error("[discord] Connection failed", { error: this.lastError });
 			return false;
 		}
 	}
 
 	async disconnect(): Promise<void> {
-		this.cancelReconnect();
 		if (this.client) {
 			await this.client.destroy();
 			this.client = null;
 		}
-		await closeUndiciDispatcher(this.restAgent);
-		this.restAgent = null;
 		this.connected = false;
 	}
 

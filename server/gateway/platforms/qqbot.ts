@@ -12,6 +12,7 @@
 
 import WebSocket from "ws";
 import { logger } from "../../lib/logger";
+import { proxiedFetch } from "../../lib/net/proxied-fetch";
 import { createProxyAgent, type GatewayProxyAgent, resolveProxyForUrl } from "../../lib/net/proxy";
 import { BaseAdapter } from "../base-adapter";
 import type { GatewayPlatform, InboundMessage, QQBotConfig, SendResult } from "../types";
@@ -134,16 +135,14 @@ export class QQBotAdapter extends BaseAdapter {
 			logger.info("[qqbot] Connected");
 			return true;
 		} catch (err) {
-			logger.error("[qqbot] Connection failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+			this.lastError = err instanceof Error ? err.message : String(err);
+			logger.error("[qqbot] Connection failed", { error: this.lastError });
 			this.cleanup();
 			return false;
 		}
 	}
 
 	async disconnect(): Promise<void> {
-		this.cancelReconnect();
 		this.listenActive = false;
 		this.cleanup();
 		this.connected = false;
@@ -196,17 +195,19 @@ export class QQBotAdapter extends BaseAdapter {
 	}
 
 	private async refreshToken(): Promise<string> {
-		const proxy = resolveProxyForUrl(TOKEN_URL, this.config.proxy);
-		const resp = await fetch(TOKEN_URL, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				appId: this.config.appId,
-				clientSecret: this.config.clientSecret,
-			}),
-			signal: AbortSignal.timeout(DEFAULT_API_TIMEOUT),
-			...(proxy ? { proxy } : {}),
-		});
+		const resp = await proxiedFetch(
+			TOKEN_URL,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					appId: this.config.appId,
+					clientSecret: this.config.clientSecret,
+				}),
+				signal: AbortSignal.timeout(DEFAULT_API_TIMEOUT),
+			},
+			this.config.proxy,
+		);
 
 		if (!resp.ok) {
 			throw new Error(`Token request failed: ${resp.status} ${resp.statusText}`);
@@ -226,15 +227,17 @@ export class QQBotAdapter extends BaseAdapter {
 	private async getGatewayUrl(): Promise<string> {
 		const token = await this.ensureToken();
 		const gwUrl = `${this.apiBase}${GATEWAY_URL_PATH}`;
-		const proxy = resolveProxyForUrl(gwUrl, this.config.proxy);
-		const resp = await fetch(gwUrl, {
-			headers: {
-				Authorization: `QQBot ${token}`,
-				"User-Agent": "NarraFork-QQBot/1.0",
+		const resp = await proxiedFetch(
+			gwUrl,
+			{
+				headers: {
+					Authorization: `QQBot ${token}`,
+					"User-Agent": "NarraFork-QQBot/1.0",
+				},
+				signal: AbortSignal.timeout(DEFAULT_API_TIMEOUT),
 			},
-			signal: AbortSignal.timeout(DEFAULT_API_TIMEOUT),
-			...(proxy ? { proxy } : {}),
-		});
+			this.config.proxy,
+		);
 
 		if (!resp.ok) {
 			throw new Error(`Gateway URL request failed: ${resp.status}`);
@@ -748,15 +751,17 @@ export class QQBotAdapter extends BaseAdapter {
 	private async downloadMedia(url: string): Promise<ArrayBuffer | null> {
 		try {
 			const token = await this.ensureToken();
-			const proxy = resolveProxyForUrl(url, this.config.proxy);
-			const resp = await fetch(url, {
-				headers: {
-					Authorization: `QQBot ${token}`,
-					"User-Agent": "NarraFork-QQBot/1.0",
+			const resp = await proxiedFetch(
+				url,
+				{
+					headers: {
+						Authorization: `QQBot ${token}`,
+						"User-Agent": "NarraFork-QQBot/1.0",
+					},
+					signal: AbortSignal.timeout(30_000),
 				},
-				signal: AbortSignal.timeout(30_000),
-				...(proxy ? { proxy } : {}),
-			});
+				this.config.proxy,
+			);
 			if (!resp.ok) {
 				logger.warn(`[qqbot] Media download failed: ${resp.status} for ${url.slice(0, 80)}`);
 				return null;
@@ -807,16 +812,18 @@ export class QQBotAdapter extends BaseAdapter {
 			formData.append("model", this.sttConfig.model);
 
 			const sttUrl = `${this.sttConfig.baseUrl}/audio/transcriptions`;
-			const proxy = resolveProxyForUrl(sttUrl, this.config.proxy);
-			const resp = await fetch(sttUrl, {
-				method: "POST",
-				headers: {
-					Authorization: `Bearer ${this.sttConfig.apiKey}`,
+			const resp = await proxiedFetch(
+				sttUrl,
+				{
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${this.sttConfig.apiKey}`,
+					},
+					body: formData,
+					signal: AbortSignal.timeout(30_000),
 				},
-				body: formData,
-				signal: AbortSignal.timeout(30_000),
-				...(proxy ? { proxy } : {}),
-			});
+				this.config.proxy,
+			);
 
 			if (!resp.ok) {
 				logger.warn(`[qqbot] STT API failed: ${resp.status}`);
@@ -1143,19 +1150,21 @@ export class QQBotAdapter extends BaseAdapter {
 	): Promise<Record<string, unknown>> {
 		const token = await this.ensureToken();
 		const url = `${this.apiBase}${path}`;
-		const proxy = resolveProxyForUrl(url, this.config.proxy);
 
-		const resp = await fetch(url, {
-			method,
-			headers: {
-				Authorization: `QQBot ${token}`,
-				"Content-Type": "application/json",
-				"User-Agent": "NarraFork-QQBot/1.0",
+		const resp = await proxiedFetch(
+			url,
+			{
+				method,
+				headers: {
+					Authorization: `QQBot ${token}`,
+					"Content-Type": "application/json",
+					"User-Agent": "NarraFork-QQBot/1.0",
+				},
+				body: body ? JSON.stringify(body) : undefined,
+				signal: AbortSignal.timeout(DEFAULT_API_TIMEOUT),
 			},
-			body: body ? JSON.stringify(body) : undefined,
-			signal: AbortSignal.timeout(DEFAULT_API_TIMEOUT),
-			...(proxy ? { proxy } : {}),
-		});
+			this.config.proxy,
+		);
 
 		const data = (await resp.json()) as Record<string, unknown>;
 		if (resp.status >= 400) {

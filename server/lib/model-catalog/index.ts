@@ -50,7 +50,9 @@ import { TOKENDANCE_PREFIX } from "@shared/tokendance";
 import { getCachedCommandCodeModels } from "../commandcode-models";
 import { COMMAND_CODE_PREFIX } from "../commandcode-protocol";
 import { logger } from "../logger";
+import { registerMemoryHolder } from "../memory/holders";
 import { getNarraforkHome } from "../narrafork-home";
+import { proxiedFetch } from "../net/proxied-fetch";
 import { resolveNugModelMeta } from "../nug-model-cache";
 import type { NarraForkSettings } from "../settings/types";
 import { sanitizeCatalogErrorText } from "./error-text";
@@ -138,6 +140,14 @@ function readJSON(path: string): unknown {
 const bundled = decodeBundledCatalog();
 let active = bundled;
 let pending: RawCatalog | undefined;
+registerMemoryHolder({
+	name: "Model catalog",
+	read: () => [
+		["bundled", bundled],
+		["active", active],
+		["pending", pending],
+	],
+});
 let lastCheckedAt: string | undefined;
 let lastError: string | undefined;
 let etag: string | undefined;
@@ -1097,7 +1107,7 @@ async function boundedDownload(
 	kind: "revision" | "archive",
 	headers?: Record<string, string>,
 ): Promise<{ bytes?: Uint8Array; etag?: string }> {
-	const response = await fetch(url, {
+	const response = await proxiedFetch(url, {
 		headers: { "User-Agent": "NarraFork", ...headers },
 		redirect: "error",
 		signal: AbortSignal.timeout(15_000),

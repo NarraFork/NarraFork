@@ -124,8 +124,14 @@ shareRoutes.get("/:shareId/preview", async (c) => {
 				413,
 				"SHARE_PREVIEW_TOO_LARGE",
 			);
-		const html = await renderShareHtml(record.storagePath, c.req.raw.signal);
-		return new Response(html, { headers: { ...PREVIEW_HEADERS, "Content-Type": preview.mime } });
+		const page = await renderShareHtml(record.storagePath, c.req.raw.signal);
+		return new Response(page.html, {
+			headers: {
+				...PREVIEW_HEADERS,
+				"Content-Type": preview.mime,
+				"X-Preview-Scripts-Removed": String(page.scriptsRemoved),
+			},
+		});
 	}
 	if (preview.kind === "text") {
 		const prefix = await textPrefix(file, SHARE_TEXT_MAX_BYTES, c.req.raw.signal);

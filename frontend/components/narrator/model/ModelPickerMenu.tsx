@@ -51,6 +51,7 @@ export function ModelPickerMenu({
 	const trigger = useRef<HTMLButtonElement>(null);
 	const inputMenu = useInputMenu();
 	const [panel, setPanel] = useState<"menu" | "quick">();
+	const size = label ? "sm" : "xs";
 	const { defaultModelValue, summaryModelValue, settingsData } = useModelRuntimeSettings();
 	const { data: summary } = useRuntimeModel({
 		model: value,
@@ -155,7 +156,7 @@ export function ModelPickerMenu({
 							ref={trigger}
 							type="button"
 							variant="default"
-							size={label ? "sm" : "xs"}
+							size={size}
 							fullWidth
 							px="xs"
 							data-draft-model={value}
@@ -174,7 +175,7 @@ export function ModelPickerMenu({
 						>
 							<Text
 								span
-								size="inherit"
+								size={size}
 								truncate
 								style={{ flex: 1, textAlign: "start" }}
 								data-draft-name

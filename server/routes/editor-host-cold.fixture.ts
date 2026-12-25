@@ -50,8 +50,6 @@ settings.auth.jwtSecret = config.secret;
 settings.update = {
 	product: "narrafork",
 	channel: "stable",
-	checkIntervalMinutes: 60,
-	autoDownload: false,
 	...settings.update,
 	source: "update-server",
 	serverUrl: config.distributionUrl ?? "https://host-must-not-download.invalid",

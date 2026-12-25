@@ -20,7 +20,6 @@ type Key =
 	| "narrafork_oled"
 	| "narrafork_wakelock"
 	| "narrafork_advanced_anim"
-	| "narrafork_expand_reasoning"
 	| "narrafork_narrator_centered_column"
 	| "narrafork_narrator_bottom_spacing_resize"
 	// Alt+wheel / pinch stepping of the render LOD, plus the Alt-held indicator.

@@ -4,6 +4,22 @@ import type { GenUiKitBundle } from "./gen-ui-kit";
 /** Ordinary workspace files, not a second document/revision store. */
 export const GEN_UI_DIRECTORY = ".narrafork/gen_ui";
 export const GEN_UI_ENTRY = "App.tsx";
+/** Repository knowledge: `.md` text that links to pages (a canvas directory or an HTML file). */
+export const KNOWLEDGE_DIRECTORY = "knowledge";
+
+/** The part of a path below a `knowledge/` directory, or undefined when it is not in one. */
+export function insideKnowledge(path: string): string | undefined {
+	return new RegExp(`(?:^|/)${KNOWLEDGE_DIRECTORY}/(.+)$`).exec(path.replaceAll("\\", "/"))?.[1];
+}
+
+/** Which files under `knowledge/` open as a page instead of source. A canvas needs a directory
+ * of its own, because everything beside its App.tsx belongs to the build. */
+export function knowledgePageKind(path: string): "canvas" | "html" | null {
+	const inside = insideKnowledge(path);
+	if (!inside) return null;
+	if (inside.endsWith(`/${GEN_UI_ENTRY}`)) return "canvas";
+	return /\.html?$/i.test(inside) ? "html" : null;
+}
 
 /** Compact receipts need only a header and, when applicable, a file history warning. */
 export const GEN_UI_CARD_HEADER = 28;
@@ -27,6 +43,8 @@ export interface GenUiFileReference {
 	version: 1;
 	/** Private non-published display. Never resolve it as a legacy publication. */
 	previewOnly?: true;
+	/** A canvas under `knowledge/`, opened by path. Built by the viewer, never read from a result. */
+	knowledge?: true;
 	/** Permanent artifact identity; absent on create, waiting renders, and legacy receipts. */
 	canvasId?: string;
 	toolUseId: string;

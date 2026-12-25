@@ -32,12 +32,12 @@ export function useGenUI(
 	const watcher = useRef<ReturnType<typeof watchPreviewUpdates> | null>(null);
 	const [revision, setRevision] = useState(0);
 	const [attempt, setAttempt] = useState(0);
-	const { canvasId, toolUseId, toolCallId, directory, deviceId, cwd } = file;
+	const { canvasId, toolUseId, toolCallId, directory, deviceId, cwd, knowledge } = file;
 	// A panel can follow a new receipt without remounting. Never pair the prior
 	// bundle (or its action version) with a different authorization source.
 	const source = useMemo(
-		() => ({ narratorId, canvasId, toolUseId, toolCallId, directory, deviceId, cwd }),
-		[narratorId, canvasId, toolUseId, toolCallId, directory, deviceId, cwd],
+		() => ({ narratorId, canvasId, toolUseId, toolCallId, directory, deviceId, cwd, knowledge }),
+		[narratorId, canvasId, toolUseId, toolCallId, directory, deviceId, cwd, knowledge],
 	);
 	const [result, setResult] = useState<{
 		source: typeof source;

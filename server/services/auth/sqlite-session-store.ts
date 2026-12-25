@@ -16,7 +16,7 @@
 import { db } from "@server/db";
 import { authSessions, userPreferences, users } from "@server/db/schema";
 import type { AuthReadOptions } from "@server/lib/auth-read-admission";
-import { and, eq, inArray, isNotNull, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import { updateLegacyGitIdentityProfile } from "../git-identities";
 import type { AccountRole } from "../registration/account-store";
 import type {
@@ -24,6 +24,7 @@ import type {
 	AuthSessionStore,
 	LoginCredential,
 	NewAuthSession,
+	OwnPasswordChange,
 	SessionProfile,
 	SessionState,
 } from "./session-store";
@@ -140,6 +141,35 @@ export const sqliteAuthSessionStore: AuthSessionStore = {
 			.where(eq(users.id, userId))
 			.returning({ tokenVersion: users.tokenVersion });
 		return row?.tokenVersion ?? 0;
+	},
+
+	async changeOwnPassword(change: OwnPasswordChange): Promise<number | null> {
+		return db.transaction((tx) => {
+			const [account] = tx
+				.update(users)
+				.set({ passwordHash: change.newHash, tokenVersion: sql`${users.tokenVersion} + 1` })
+				.where(
+					and(
+						eq(users.id, change.userId),
+						eq(users.passwordHash, change.verifiedHash),
+						lte(users.tokenVersion, change.sessionTokenVersion),
+					),
+				)
+				.returning({ tokenVersion: users.tokenVersion })
+				.all();
+			if (!account) return null;
+			tx.update(authSessions)
+				.set({ tokenVersion: account.tokenVersion })
+				.where(
+					and(
+						eq(authSessions.id, change.sessionId),
+						eq(authSessions.userId, change.userId),
+						isNull(authSessions.revokedAt),
+					),
+				)
+				.run();
+			return account.tokenVersion;
+		});
 	},
 
 	async createSession(session: NewAuthSession): Promise<void> {

@@ -88,7 +88,7 @@ async function execute(ctx: AdapterContext): Promise<SearchChannelResult> {
 	if (!headerExists(headers, "Authorization")) {
 		throw new Error("Zhipu Web Search requires an API key or Authorization header");
 	}
-	const response = await fetch(zhipuWebSearchUrl(provider), {
+	const response = await ctx.fetchEndpoint(zhipuWebSearchUrl(provider), {
 		method: "POST",
 		headers,
 		body: JSON.stringify(buildZhipuWebSearchPayload(request, provider)),

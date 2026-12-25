@@ -78,6 +78,8 @@ beforeEach(async () => {
 		);
 		CREATE TABLE narrator_runtime (narrator_id TEXT PRIMARY KEY, message_count INTEGER);
 		CREATE TABLE terminals (id TEXT PRIMARY KEY, narrator_id TEXT, status TEXT);
+		CREATE TABLE team_work_items (id TEXT PRIMARY KEY, team_id TEXT, state TEXT,
+			worktree_resource_id TEXT);
 		CREATE INDEX idx_terminals_narrator ON terminals (narrator_id);
 		CREATE TABLE narrator_messages (id TEXT PRIMARY KEY, narrator_id TEXT, content_json TEXT);
 		CREATE TABLE narrator_message_refs (narrator_id TEXT, message_id TEXT);
@@ -125,7 +127,7 @@ describe("tool payload cleanup read workers", () => {
 });
 
 describe("session cleanup read workers", () => {
-	test("preview reads beyond one context page and honors running terminals without inline scans", async () => {
+	test("preview plans on the worker and honors running terminals without inline scans", async () => {
 		sqlite.transaction(() => {
 			for (let i = 0; i < 258; i++) seedNarrator(`session-${String(i).padStart(3, "0")}`);
 			sqlite.run("INSERT INTO terminals VALUES ('live', 'session-257', 'running')");
@@ -139,13 +141,55 @@ describe("session cleanup read workers", () => {
 		expect(prepare).not.toHaveBeenCalled();
 	}, 30_000);
 
-	test("context byte cap fails the preview rather than returning plan counts", async () => {
-		seedNarrator("archived");
-		sqlite.prepare("UPDATE narrators SET title = ?").run("x".repeat(8 * 1024 * 1024));
-		const result = await databaseCleanupService
-			.previewCleanup("archivedSessions")
-			.catch((error: unknown) => error);
-		expect(result).toMatchObject({ code: "DATABASE_CLEANUP_CONTEXT_BUDGET_EXCEEDED" });
+	test("a large installation still gets its preview and storage breakdown", async () => {
+		// Past both former context caps (50,000 rows, 8 MiB of rows), which failed the preview and
+		// the whole database category with "Database cleanup context exceeds its budget".
+		const total = 50_001;
+		const title = "t".repeat(200);
+		sqlite.transaction(() => {
+			const insert = sqlite.prepare(
+				`INSERT INTO narrators (id, title, status, created_at, updated_at)
+				VALUES (?, ?, 'archived', ?, ?)`,
+			);
+			for (let i = 0; i < total; i++) insert.run(`session-${i}`, title, old, old);
+			sqlite.run("INSERT INTO terminals VALUES ('live', 'session-0', 'running')");
+		})();
+		forbidMainThreadPayloadReads();
+
+		const preview = await databaseCleanupService.previewCleanup("archivedSessions");
+		expect(preview.counts.sessions).toBe(total - 1);
+		expect(preview.counts.narrators).toBe(total - 1);
+		expect(preview.oldestAt).toBe(old);
+		expect(preview.samples).toHaveLength(10);
+		expect(preview.blockedCount).toBe(1);
+		expect(preview.blocked).toEqual([
+			expect.objectContaining({ narratorId: "session-0", reasonCode: "runningTerminal" }),
+		]);
+		expect(preview.warningCodes).toEqual(["deletesUsageHistory"]);
+		expect(preview.approxBytes).toBeGreaterThan((total - 1) * title.length);
+
+		sqlite.exec("ALTER TABLE api_requests DROP COLUMN raw_dump_json");
+		const { cleanupCandidates } = await databaseCleanupService.scanDatabaseBreakdown();
+		expect(cleanupCandidates.archivedSessions).toMatchObject({
+			count: total - 1,
+			blockedCount: 1,
+			oldestAt: old,
+		});
+		expect(cleanupCandidates.archivedSessions.approxBytes).toBeGreaterThan(total * title.length);
+		expect(cleanupCandidates.staleSessions).toMatchObject({ count: 0, retentionDays: 90 });
+	}, 60_000);
+
+	test("a preview without statistics answers with the plan and measures nothing", async () => {
+		seedNarrator("root");
+		seedNarrator("child", "archived", "root");
+		const shared = spyOn(pool, "runReadTask");
+		const preview = await databaseCleanupService.previewCleanup("archivedSessions", {
+			statistics: false,
+		});
+		expect(preview.counts).toMatchObject({ sessions: 1, narrators: 2, descendantNarrators: 1 });
+		// Not measured on request is not a failure to measure.
+		expect(preview.warningCodes).toEqual(["deletesUsageHistory"]);
+		expect(shared.mock.calls.map(([, params]) => params.kind)).toEqual(["databaseCleanupPlan"]);
 	}, 30_000);
 
 	test("cancelled preview skips both context and statistics reads", async () => {
@@ -157,7 +201,7 @@ describe("session cleanup read workers", () => {
 		await expect(
 			databaseCleanupService.previewCleanup("archivedSessions", { signal: controller.signal }),
 		).rejects.toThrow();
-		expect(shared.mock.calls.map(([, params]) => params.kind)).toEqual(["databaseCleanupContext"]);
+		expect(shared.mock.calls.map(([, params]) => params.kind)).toEqual(["databaseCleanupPlan"]);
 		expect(ephemeral).not.toHaveBeenCalled();
 		expect(mainReads).not.toHaveBeenCalled();
 	});
@@ -338,7 +382,7 @@ describe("session cleanup read workers", () => {
 		expect(result.changed).toBe(true);
 		expect(result.warningCodes).toContain("statisticsUnavailable");
 		expect(remove).toHaveBeenCalledTimes(1);
-		expect(shared.mock.calls.map(([, params]) => params.kind)).toEqual(["databaseCleanupContext"]);
+		expect(shared.mock.calls.map(([, params]) => params.kind)).toEqual(["databaseCleanupPlan"]);
 		expect(ephemeral).not.toHaveBeenCalled();
 	});
 
@@ -347,7 +391,7 @@ describe("session cleanup read workers", () => {
 		const mainReads = forbidMainThreadPayloadReads();
 		const run = pool.runReadTask;
 		spyOn(pool, "runReadTask").mockImplementation((...args) =>
-			args[1].kind === "databaseCleanupContext"
+			args[1].kind === "databaseCleanupPlan"
 				? run(...args)
 				: Promise.reject(new pool.WorkersUnavailableError("disabled")),
 		);
@@ -391,7 +435,7 @@ describe("session cleanup read workers", () => {
 		forbidMainThreadPayloadReads();
 		const run = pool.runReadTask;
 		const read = spyOn(pool, "runReadTask").mockImplementation((...args) =>
-			args[1].kind === "databaseCleanupContext"
+			args[1].kind === "databaseCleanupPlan"
 				? run(...args)
 				: Promise.reject(new pool.DbReadTaskTimeoutError("cleanup read timed out")),
 		);
@@ -400,7 +444,7 @@ describe("session cleanup read workers", () => {
 		expect(preview.warningCodes).toContain("statisticsUnavailable");
 		expect(preview.counts.sessions).toBe(1);
 		expect(read.mock.calls.map(([, params]) => params.kind)).toEqual([
-			"databaseCleanupContext",
+			"databaseCleanupPlan",
 			"storageScanSessionPreview",
 		]);
 		expect(ephemeral).not.toHaveBeenCalled();
@@ -413,14 +457,13 @@ describe("session cleanup read workers", () => {
 		forbidMainThreadPayloadReads();
 		let now = 1000;
 		spyOn(Date, "now").mockImplementation(() => now);
-		const read = spyOn(pool, "runReadTask").mockImplementation((_path, params) => {
-			if (params.kind === "databaseCleanupContext") return Promise.resolve([] as never);
+		const read = spyOn(pool, "runReadTask").mockImplementation(() => {
 			now += 40_000;
 			return Promise.reject(new pool.WorkersUnavailableError("disabled"));
 		});
 		const ephemeral = spyOn(pool, "runEphemeralReadTask").mockResolvedValue({
-			archivedApproxBytes: 0,
-			staleApproxBytes: 0,
+			archivedSessions: { count: 0, approxBytes: 0, blockedCount: 0, oldestAt: null },
+			staleSessions: { count: 0, approxBytes: 0, blockedCount: 0, oldestAt: null },
 			toolCalls: { count: 0, approxBytes: 0, oldestAt: null },
 		});
 		const objects = spyOn(scanRunner, "runParallelObjectStorageScan").mockResolvedValue({
@@ -437,7 +480,7 @@ describe("session cleanup read workers", () => {
 			readFailures: { tableCount: 0, tableNames: [] },
 		});
 		await databaseCleanupService.scanDatabaseBreakdown();
-		expect(read.mock.calls.map(([, , options]) => options?.timeoutMs)).toEqual([300_000, 300_000]);
+		expect(read.mock.calls.map(([, , options]) => options?.timeoutMs)).toEqual([300_000]);
 		expect(ephemeral.mock.calls[0][2]?.timeoutMs).toBe(260_000);
 		expect(objects.mock.calls[0][0].budgetMs).toBe(260_000);
 	});
@@ -574,6 +617,32 @@ describe("session cleanup read workers", () => {
 		expect(result.skippedSessions).toBe(1);
 		expect(result.changed).toBe(true);
 	}, 30_000);
+
+	test("stopping a cleanup keeps the sessions it has not reached and reports progress", async () => {
+		for (const id of ["a", "b", "c"]) seedNarrator(id);
+		spyOnMaintenance();
+		const controller = new AbortController();
+		const removed: string[] = [];
+		spyOn(narratorService, "remove").mockImplementation(async (id: string) => {
+			removed.push(id);
+			if (removed.length === 2) controller.abort();
+		});
+		const progress: Array<{ done: number; total: number }> = [];
+		const measure = spyOn(pool, "runReadTask");
+		const result = await databaseCleanupService.executeCleanup("archivedSessions", {
+			statistics: false,
+			signal: controller.signal,
+			onProgress: ({ done, total }) => progress.push({ done, total }),
+		});
+		expect(removed).toEqual(["a", "b"]);
+		expect(result.changed).toBe(true);
+		expect(progress).toEqual([
+			{ done: 0, total: 3 },
+			{ done: 1, total: 3 },
+			{ done: 2, total: 3 },
+		]);
+		expect(measure).not.toHaveBeenCalled();
+	});
 
 	test("stale preview caps blocked samples like narrator samples", async () => {
 		for (let i = 0; i < 12; i++) seedNarrator(`busy-${i}`, "running");

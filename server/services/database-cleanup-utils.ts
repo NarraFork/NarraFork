@@ -3,6 +3,10 @@
 export const STALE_SESSION_STATUSES = new Set(["idle", "done", "error", "interrupted"]);
 
 export type DatabaseCleanupTarget = "archivedSessions" | "staleSessions" | "toolCallPayloads";
+export type SessionCleanupTarget = Extract<
+	DatabaseCleanupTarget,
+	"archivedSessions" | "staleSessions"
+>;
 
 export type DatabaseCleanupBlockedReasonCode =
 	| "runningTerminal"
@@ -62,6 +66,35 @@ export interface BuildNarratorCleanupPlanOptions {
 export interface NarratorCleanupPlan {
 	safeRoots: CleanupPlanRoot[];
 	blockedRoots: CleanupPlanBlockedRoot[];
+}
+
+/** A plan reduced to what a preview shows: complete counts and ids, capped row samples. */
+export interface CleanupPlanSummary {
+	sessionCount: number;
+	blockedCount: number;
+	oldestAt: string | null;
+	/** Every session the plan deletes, descendants included, without repeats. */
+	narratorIds: string[];
+	samples: CleanupPlanRoot[];
+	blocked: CleanupPlanBlockedRoot[];
+}
+
+export function summarizeCleanupPlan(
+	plan: NarratorCleanupPlan,
+	sampleLimit: number,
+): CleanupPlanSummary {
+	let oldestAt: string | null = null;
+	for (const { lastActivityAt } of plan.safeRoots) {
+		if (lastActivityAt && (!oldestAt || lastActivityAt < oldestAt)) oldestAt = lastActivityAt;
+	}
+	return {
+		sessionCount: plan.safeRoots.length,
+		blockedCount: plan.blockedRoots.length,
+		oldestAt,
+		narratorIds: [...new Set(plan.safeRoots.flatMap((root) => root.deletedNarratorIds))],
+		samples: plan.safeRoots.slice(0, sampleLimit),
+		blocked: plan.blockedRoots.slice(0, sampleLimit),
+	};
 }
 
 interface EligibilityContext {

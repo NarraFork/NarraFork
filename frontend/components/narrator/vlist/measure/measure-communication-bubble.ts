@@ -77,12 +77,19 @@ export function measureCommunicationBubble(
 				body.textPreview?.buttonHeight || typographyMetrics().line.xs + TEXT_PREVIEW_BUTTON_GAP,
 		};
 	}
-	// Both the inline expansion and fullscreen can hydrate this message. In
-	// either state, scroll the real content *inside* the same disclosure frame.
+	// Fullscreen can hydrate this message behind a collapsed preview, which keeps its
+	// frame whatever arrives. An expansion is the reader asking for the text, so the
+	// frame grows to all of it (again when the full payload lands), never below the preview.
+	const contentHeight = body.frame.contentHeight;
 	const bodyHeight =
 		(fixedMessageFrame
-			? typographyMetrics().line.body * TEXT_PREVIEW_LINES
-			: body.frame.contentHeight) + (body.textPreview?.buttonHeight ?? 0);
+			? Math.max(typographyMetrics().line.body * TEXT_PREVIEW_LINES, contentHeight)
+			: contentHeight) + (body.textPreview?.buttonHeight ?? 0);
+	// Diagrams and display formulas paint across the whole wrap width but report little or
+	// no width of their own: a frame shrunk to the text beside them would cut them off.
+	const usedWidth = body.blocks.some((block) => block.kind === "unknown")
+		? body.contentWidth + INJECTION_BUBBLE_PADDING * 2
+		: body.usedWidth;
 	const hasError =
 		Boolean(input.error) ||
 		input.status === "fail" ||
@@ -106,7 +113,7 @@ export function measureCommunicationBubble(
 		blocks: body.blocks,
 		frame: body.frame,
 		contentWidth: body.contentWidth,
-		usedWidth: body.usedWidth,
+		usedWidth,
 		measuredMarkdown: body.measuredMarkdown,
 		bodyTop: body.bodyTop,
 		bodyHeight,

@@ -2925,6 +2925,8 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	knowledge_base_hint: "sidecarSourceKnowledgeBaseHint",
 	bg_agent: "sidecarSourceBgAgent",
 	bg_bash: "sidecarSourceBgBash",
+	dispatch_reminder: "sidecarSourceDispatchReminder",
+	dispatch_undelivered: "sidecarSourceDispatchUndelivered",
 	team_message: "sidecarSourceTeamMessage",
 	buffered_user: "sidecarSourceBufferedUser",
 	subagent_message: "sidecarSourceSubagentMessage",
@@ -4313,7 +4315,7 @@ export interface CommunicationBubbleData {
 	messageTruncated: boolean;
 	/** True upstream truncation, distinct from the bounded inline preview. */
 	sourceTruncated: boolean;
-	/** The original message requires an internally scrolling viewport, even after hydration. */
+	/** The page carried only a cut message: its collapsed preview keeps one frame, even after hydration. */
 	fixedMessageFrame?: boolean;
 	messageBody?: ToolCappedDetail;
 	labels?: Record<string, string>;

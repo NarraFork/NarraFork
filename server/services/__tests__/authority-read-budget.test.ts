@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { db } from "../../db";
+import { db, sqlite } from "../../db";
 import { aclGrants, narratorProjectLinks, narrators, projects, users } from "../../db/schema";
 import { toDatabaseReadUnavailablePayload } from "../../lib/app-error-response";
 import * as workerPool from "../../lib/db-worker/pool";
@@ -160,6 +160,23 @@ describe("authority read budgets", () => {
 			} finally {
 				reads.mockRestore();
 			}
+		}
+	});
+
+	test("execution-policy refuses a chain whose stored registration is invalid", async () => {
+		const store = (value: string | null) =>
+			sqlite
+				.query("UPDATE narrators SET runtime_registration_json = ? WHERE id = ?")
+				.run(value, id.root);
+		try {
+			for (const invalid of ['{"version":2}', "false", '{"version":1,"run":{}}']) {
+				store(invalid);
+				await expect(executionPolicyRepository.load(id.root)).rejects.toThrow();
+			}
+			store('{"version":1}');
+			expect((await executionPolicyRepository.load(id.root)).narratorId).toBe(id.root);
+		} finally {
+			store(null);
 		}
 	});
 

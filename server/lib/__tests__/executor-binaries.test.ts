@@ -32,8 +32,6 @@ const ORIGINAL_UPDATE = settings.update ?? {
 	serverUrl: "https://legacy.example",
 	product: "narrafork",
 	channel: "stable" as const,
-	checkIntervalMinutes: 60,
-	autoDownload: false,
 };
 const SOURCE = {
 	source: "update-server",

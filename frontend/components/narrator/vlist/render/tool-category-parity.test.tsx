@@ -71,6 +71,7 @@ const CLASSIFIER_CATEGORIES = Object.keys({
 	recall: 1,
 	skill: 1,
 	browser: 1,
+	computerUse: 1,
 	knowledge: 1,
 	outline: 1,
 	schedule: 1,

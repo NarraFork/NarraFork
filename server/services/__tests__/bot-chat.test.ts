@@ -417,6 +417,24 @@ describe("Send({ user })", () => {
 		},
 	);
 
+	test("blank task and resolve do not block a post; real ones say what to change", async () => {
+		const sent = await sendTool.execute(
+			{ user: aliceName, message: "Blank fields", task: "", resolve: " " },
+			ctx(openBot),
+		);
+		expect(sent.isError).toBeFalsy();
+		const refused = await sendTool.execute(
+			{ user: aliceName, message: "Not for a person", task: "Compare runs" },
+			ctx(openBot),
+		);
+		expect(refused.isError).toBe(true);
+		for (const part of ["Nothing was sent", "omit task and resolve", "call Send again"])
+			expect(String(refused.output)).toContain(part);
+		const room = await resolveBotRoom(openBot, alice);
+		const page = await listMessages({ roomId: room.id, userId: alice });
+		expect(page.messages.at(-1)?.contentText).toBe("Blank fields");
+	});
+
 	test("strips native-search citation markers before the person sees them", async () => {
 		const marker = "\ue200cite\ue202turn0search0\ue202turn0search3\ue201";
 		const result = await sendTool.execute(

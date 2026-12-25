@@ -4,23 +4,18 @@ title: 设置页与路由
 summary: 提供商设置页的组件分工与草稿保存、anthropic/openai/gemini 路由与模型列表缓存、本机导入。
 anchors:
   - frontend/components/providers/AddProviderPage.tsx
-  - frontend/components/providers/AnthropicProvidersSection.tsx
   - frontend/components/providers/ClientFingerprintFields.tsx
   - frontend/components/providers/CommandCodeSection.tsx
   - frontend/components/providers/CustomApiProviderSection.tsx
-  - frontend/components/providers/GeminiSection.tsx
   - frontend/components/providers/LocalProviderImport.tsx
   - frontend/components/providers/ModelList.tsx
   - frontend/components/providers/ModelRow.tsx
   - frontend/components/providers/provider-add-routing.test.tsx
   - frontend/components/providers/NUGProvidersSection.tsx
-  - frontend/components/providers/OpenAIProvidersSection.tsx
   - frontend/components/providers/PluginProviderSection.tsx
   - frontend/components/providers/ProviderCard.tsx
   - frontend/components/providers/ProviderConfigView.tsx
-  - frontend/components/providers/ProviderDetailPanel.tsx
   - frontend/components/providers/ProviderOverviewView.tsx
-  - frontend/components/providers/ProviderStatusBadge.tsx
   - frontend/components/providers/TokenDanceSection.tsx
   - frontend/components/providers/provider-add-context.ts
   - frontend/components/providers/provider-add-draft.ts
@@ -58,7 +53,7 @@ keywords:
   - CustomApiProviderSection
   - /providers/:id/models
 status: draft
-verified_at: 567af687c
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 设置页与路由
 
@@ -68,10 +63,11 @@ verified_at: 567af687c
 - 「保存并查看模型」：`AddProviderPage` 从 `GET /api/sourcing/templates` 取预设。`createProviderAndRefresh` 在最新已保存配置上只合并本次新建的连接，确认 ID 后再刷新模型，不提交其他供应商草稿。保存失败不前进；刷新失败则提示已保存，仍进入 `/settings/providers?provider=<id>&section=models`。
 - `ProviderConfigView` 通过 `data-provider-models` 定位自定义 API、NUG 的模型区；NUG OAuth 成功后也跳到该区。`ProviderOverviewView` 的可见数排除已禁用的组、隐藏和明确不可用的模型。
 - 协议族区块：`CustomApiProviderSection`（Anthropic/OpenAI/Gemini 等都是它的协议选项）、`NUGProvidersSection`、`CodexSection`、`CommandCodeSection`、`TokenDanceSection`、`PluginProviderSection`。
-- 已退役：`AnthropicProvidersSection.tsx`、`GeminiSection.tsx`、`OpenAIProvidersSection.tsx`、`ProviderDetailPanel.tsx` 的文件内容为空导出。
 - `ModelList` 按完整值合并手动与发现的模型，重复时展示发现元数据；TokenDance 只列上游模型。搜索匹配标签和完整值，隐藏项排在后，最多渲染 200 行；支持批量显隐的区块操作全部匹配项，不限于渲染行。
 - `ModelRow` 的上下文窗口只读；详情、测试和概览的模型设置入口经 `canManageModels` 检查，供应商草稿未保存或正在保存时先提示保存。供应商草稿管理连接、显隐与手动模型，不再写回协议表；逐模型协议在[模型详情](../model-catalog/catalog.md)里按来源保存。
 - 供应商页在设置布局中可从模型详情把当前来源或自动选择指定为默认、摘要模型：写共享实例草稿后跳转到模型页确认保存，不提交整份供应商配置。
+- 离开 `/settings/providers`（含其子路径）时未保存的供应商草稿由[设置的离开确认](../../platform/settings.md)拦下，可保存、放弃或继续编辑。
+- 接口地址缺 `/v1` 而自动补上后请求成功时，`anthropic-provider.ts` 发 `provider_baseurl_fix_suggested`（`broadcastToAdmins`，每个地址 30 秒内一次）；`ProviderBaseUrlFixHost` 只给管理员弹窗，确认后调用管理员接口 `POST /api/settings/fix-provider-baseurl`。
 - 草稿重放与保存见 `provider-settings-rebase.ts`、`provider-settings-save.ts`、`provider-create-flow.ts`。
 - 本机导入：`/api/provider-import/local/{detect,scan,resolve}`（管理员）扫描本机 claude、codex、opencode、deepseek-harness 的配置，`resolve` 一次最多 32 个 id（`local-provider-import.ts`、`shared/local-provider-import.ts`、`LocalProviderImport.tsx`）。
 - 模型列表路由：`/api/anthropic|openai|gemini|nug/models` 与 `/providers/:id/models(/refresh)` 缓存各连接发现的模型；其中 `GET /providers/:id/models` 经来源模板过滤缓存（`listCachedTemplateModels`，细节见 [模型目录与来源](../model-catalog/sourcing.md)），各路由文件在加载时用 `registerModelListReader` 登记自己的缓存读取器。NUG 另有的端点见 [网关类提供商](gateways.md)。

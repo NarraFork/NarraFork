@@ -51,7 +51,7 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 通用组件与主题
 
@@ -85,6 +85,7 @@ UI 基于 Mantine 10，使用原生 CSS 变量、语义表面和自动对比度�
 ## 改它时
 - 首页会话卡片复用 `--mantine-color-default`，不再有独立暗色调色板。`check:tokens` 从默认预览读取首页正文和元信息，检查对面板的对比度。`lib/mantine-theme.browser.test.tsx` 验证真实 Provider 下的明暗色、工具图标、侧栏目录、首页、OLED 与壁纸层叠。
 - 加一个外观偏好：在 `shared/appearance-preferences.ts:APPEARANCE_PREFERENCES` 登记（选 `local` 或 `account`；`account` 项的 `field` 要与用户偏好字段同名，`splitPatch` 按它把写入分流到账号），再在 `AppearanceSection`/`routes/settings/appearance.tsx` 里用 `AppearancePreferenceRow` 包装；读取走 `useLocalPref`/`appearanceStore`，不要直接读 `localStorage`。`lib/appearance-preference-store.test.ts` 覆盖作用域、同步与多标签竞态。
+- 去掉一个外观偏好的开关时，`APPEARANCE_PREFERENCES` 里的条目要留着并注明退役：账号同步值是整份校验的，少一个键会让其他同步偏好一起失效（`isAccountAppearanceValues`）；`AppearanceSyncControl.test.tsx` 列出不显示的键。
 - 加颜色：写成 `--nf-*`/`--mantine-*` 令牌，不要在 `frontend/` 里写十六进制字面量，否则 `bun run check:tokens` 失败；确属例外要进 `scripts/check-style-tokens.ts` 的允许清单并写理由。
 - 改 CSS 导入顺序（`main.tsx`）前先确认 `tokens.css` 仍在 `oled.css` 之前。`lib/mantine-theme.test.tsx` 断言 Modal 根与 Menu 下拉带 `nf-overlay-layer`。
 - 改插件主题编译：它是安全边界，值要在 `theme-compiler.ts` 里重新校验；前端侧的 `data-plugin-theme` 选择器与服务端 `buildThemeKey` 必须一致。

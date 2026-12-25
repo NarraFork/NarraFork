@@ -156,6 +156,8 @@ type SharedFragment = { tape: unknown[]; text: string };
  * identity alone is never trusted. Entries live exactly as long as their objects.
  */
 const sharedFragments = new WeakMap<object, SharedFragment>();
+/** For memory diagnostics: these are as large as the history they belong to. */
+export const sharedFragmentOf = (owner: object): unknown => sharedFragments.get(owner);
 
 type Clock = { mark: number };
 

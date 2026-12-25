@@ -5,7 +5,11 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import puppeteer from "puppeteer-core";
-import { classifySharePreview, type SharePreviewRef } from "../../shared/share-preview";
+import {
+	classifySharePreview,
+	SHARE_HTML_CSP,
+	type SharePreviewRef,
+} from "../../shared/share-preview";
 
 const cache = join(homedir(), ".cache/puppeteer");
 const cached = existsSync(cache)
@@ -19,6 +23,34 @@ const candidates = [
 ];
 const chrome = candidates.find((p): p is string => !!p && existsSync(p));
 const browserTest = chrome ? test : test.skip;
+
+/** Poll from here: a script-less sandboxed frame never runs Puppeteer's in-page pollers. */
+async function until(condition: () => Promise<boolean | undefined>, what: string) {
+	const deadline = Date.now() + 10_000;
+	while (!(await condition())) {
+		if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
+
+/** Every way a page could call out or run code without a click, each aimed at `origin`. */
+const hostilePage = (origin: string) => `<!doctype html><html><head>
+<meta http-equiv="refresh" content="0;url=${origin}/refresh"><base href="${origin}/">
+<link rel="stylesheet" href="${origin}/link.css"><link rel="prefetch" href="${origin}/prefetch">
+<style>@import url("${origin}/import.css");
+@font-face{font-family:remote;src:url("${origin}/font.woff")}
+h1{font-family:remote;color:rgb(1,2,3);background:url("${origin}/background.png")}
+#filtered{filter:url("${origin}/filter.svg#f");mask:url("${origin}/mask.svg#m")}
+#filtered::after{content:url("${origin}/content.png")}</style></head><body>
+<h1>Hostile</h1><div id="filtered" style="background:url('${origin}/inline.png')">x</div>
+<img src="${origin}/image.png" onerror="top.hacked=true"><script>top.hacked=true</script>
+<script src="${origin}/script.js"></script><iframe src="${origin}/frame"></iframe>
+<svg width="9" height="9" onload="top.hacked=true"><script>top.hacked=true</script>
+<image href="${origin}/svg-image.png" width="9" height="9"/><use href="${origin}/use.svg#a"/>
+<rect width="9" height="9" fill="url(${origin}/paint.svg#p)"/>
+<style><img src="${origin}/smuggled.png" onerror="top.hacked=true"></style></svg>
+<form action="${origin}/form"><button id="send">Send</button></form>
+<a id="leave" href="${origin}/leave">Leave</a></body></html>`;
 
 browserTest(
 	"share previews in Chromium: large media, native PDF, sandbox HTML, text, modal and unmount",
@@ -58,6 +90,16 @@ browserTest(
 			),
 		);
 		const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+		const outbound: string[] = [];
+		const outside = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch: (request) => {
+				outbound.push(new URL(request.url).pathname);
+				return new Response("outside");
+			},
+		});
+		const hostile = hostilePage(`http://127.0.0.1:${outside.port}`);
 		const browser = await puppeteer.launch({
 			executablePath: chrome,
 			headless: true,
@@ -160,8 +202,16 @@ browserTest(
 			await add(
 				"html",
 				"page.html",
-				'<h1>Safe HTML</h1><div id="layout-bar" style="width:100px;height:20px;background-color:red"></div><script>window.top.hacked=true</script><img src="https://evil.invalid/track">',
+				`<!doctype html><html data-theme="dark"><head><style>
+				[data-theme="dark"] body.page{--accent:rgb(10, 20, 30)}
+				.cards{display:grid;grid-template-columns:repeat(3,1fr)} button{background:var(--accent)}
+				</style></head><body class="page"><h1>Safe HTML</h1><div id="layout-bar" style="width:100px;height:20px;background-color:red"></div>
+				<div class="cards"><i>1</i><i>2</i><i>3</i></div><button>Buy</button><a id="jump" href="#end">End</a>
+				<svg viewBox="0 0 20 10" width="40" height="20"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs><rect width="20" height="10" fill="url(#g)"/></svg>
+				<div style="height:3000px"></div><p id="end">End</p>
+				<script>window.top.hacked=true</script><img src="https://evil.invalid/track"></body></html>`,
 			);
+			await add("hostile", "hostile.html", hostile);
 			await add("markdown", "note.md", "# Shared Markdown\n\n**Works**");
 			await add("json", "data.json", '{"answer":42}');
 			await add("zip", "archive.zip", "archive");
@@ -254,6 +304,88 @@ browserTest(
 			expect(
 				await page.$eval('[data-case="html"] iframe', (el) => el.getAttribute("sandbox")),
 			).toBe("");
+			expect(
+				await frame?.evaluate(() => {
+					const style = (selector: string) =>
+						getComputedStyle(document.querySelector(selector) as Element);
+					const rect = document.querySelector("rect")?.getBoundingClientRect();
+					return {
+						mode: document.compatMode,
+						columns: style(".cards").gridTemplateColumns.split(" ").length,
+						button: style("button").backgroundColor,
+						// 20x10 user units in a 40x20 box: proves viewBox survived its lower-casing.
+						svg: [rect?.width, rect?.height],
+						gradient: document.querySelector("linearGradient")?.namespaceURI,
+					};
+				}),
+			).toEqual({
+				mode: "CSS1Compat",
+				columns: 3,
+				button: "rgb(10, 20, 30)",
+				svg: [40, 20],
+				gradient: "http://www.w3.org/2000/svg",
+			});
+			// The script notice shares the reserved box with the page instead of growing the card.
+			const htmlBox = await page.$eval('[data-case="html"]', (el) => {
+				const box = el.querySelector("[data-share-preview]") as HTMLElement;
+				const iframe = el.querySelector("iframe") as HTMLElement;
+				return {
+					text: box.textContent,
+					overflow: box.scrollHeight - box.clientHeight,
+					height: box.clientHeight,
+					iframe: iframe.clientHeight,
+				};
+			});
+			expect(htmlBox.text).toContain("Scripts don't run in this preview");
+			expect(htmlBox).toMatchObject({ overflow: 0, height: 244 });
+			expect(htmlBox.iframe).toBeGreaterThan(180);
+			// An in-page link scrolls the preview; without the srcdoc base it would load the app.
+			await frame?.$eval("#jump", (el) => (el as HTMLAnchorElement).click());
+			await until(
+				async () => frame?.evaluate(() => scrollY > 1000),
+				"the in-page link to scroll the preview",
+			);
+			expect(frame?.url()).toBe("about:srcdoc#end");
+
+			await load("hostile");
+			await page.waitForSelector('[data-case="hostile"] iframe');
+			const hostileFrame = await (await page.$('[data-case="hostile"] iframe'))?.contentFrame();
+			expect(await hostileFrame?.$eval("h1", (el) => getComputedStyle(el).color)).toBe(
+				"rgb(1, 2, 3)",
+			);
+			await hostileFrame?.$eval("#send", (el) => (el as HTMLButtonElement).click());
+			await hostileFrame?.$eval("#leave", (el) => (el as HTMLAnchorElement).click());
+			// The same preview opened directly, where only the response headers protect it.
+			const direct = await browser.newPage();
+			const directUrl = `http://127.0.0.1:${server.port}/api/shares/browser-hostile/preview`;
+			await direct.goto(directUrl, { waitUntil: "networkidle0" });
+			await direct.$eval("#send", (el) => (el as HTMLButtonElement).click());
+			// The unfiltered source under the same sandbox and CSP: styles rest on this layer alone.
+			await page.evaluate(
+				(html, csp) => {
+					const raw = document.createElement("iframe");
+					raw.id = "raw";
+					raw.setAttribute("sandbox", "");
+					raw.srcdoc = `<meta http-equiv="Content-Security-Policy" content="${csp}">${html}`;
+					document.body.append(raw);
+				},
+				hostile,
+				SHARE_HTML_CSP,
+			);
+			const rawFrame = await (await page.waitForSelector("#raw"))?.contentFrame();
+			await until(
+				async () => rawFrame?.evaluate(() => !!document.querySelector("#send")),
+				"the unfiltered page to parse",
+			);
+			await rawFrame?.$eval("#send", (el) => (el as HTMLButtonElement).click());
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+			expect(outbound).toEqual([]);
+			expect(direct.url()).toBe(directUrl);
+			expect(hostileFrame?.url()).toBe("about:srcdoc");
+			expect(rawFrame?.url()).toBe("about:srcdoc");
+			expect(await page.evaluate(() => "hacked" in window)).toBe(false);
+			await direct.close();
+			await page.$eval("#raw", (el) => el.remove());
 			await page.$eval('[data-case="pdf"]', (el) => el.scrollIntoView());
 			await load("pdf");
 			await page.waitForSelector('[data-case="pdf"] iframe');
@@ -359,6 +491,7 @@ browserTest(
 		} finally {
 			await browser.close();
 			server.stop(true);
+			outside.stop(true);
 			for (const id of ids) revokeShareRegistry(id);
 			if (oldHome === undefined) delete process.env.NARRAFORK_HOME;
 			else process.env.NARRAFORK_HOME = oldHome;

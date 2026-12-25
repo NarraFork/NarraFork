@@ -237,43 +237,77 @@ describe("share preview HTTP", () => {
 		expect(csp).toContain("default-src 'none'");
 		expect(csp).not.toContain("allow-scripts");
 	});
-	test("HTML keeps safe layout CSS while dropping active and oversized CSS", async () => {
-		const f = await fixture(
-			"layout.html",
-			'<div id="bar" style="width:100px;height:20px;background-color:red;margin:2px 4px;padding:3px;border:1px solid #abc;text-decoration:underline;max-height:50vh;position:fixed;background-image:url(https://evil.test/track)"></div><p style="width:100000000px;height:expression(alert(1))">bounded</p><p style="color:rgba(255,0,0,0.5);background-color:hsl(0 100% 50%);margin-left:-2px">colors</p>',
-		);
+	const previewHtml = async (source: string) => {
+		const f = await fixture("page.html", source);
 		const response = await app.request(f.url);
 		expect(response.status).toBe(200);
-		const html = await response.text();
-		for (const declaration of [
-			"width:100px",
-			"height:20px",
-			"background-color:red",
-			"margin:2px 4px",
-			"padding:3px",
-			"border:1px solid #abc",
-			"text-decoration:underline",
-			"max-height:50vh",
-			"color:rgba(255,0,0,0.5)",
-			"background-color:hsl(0 100% 50%)",
-			"margin-left:-2px",
+		return { response, html: await response.text() };
+	};
+	test("HTML keeps its stylesheets, inline styles and the hooks they select on", async () => {
+		const css =
+			'@media (width<=600px){.card>p{display:grid}} [data-theme="dark"]{--bg:#111} a::after{content:"&<"}';
+		const { html } = await previewHtml(
+			`<!doctype html><html lang="en" data-theme="dark"><head><title>Demo</title><style media="screen">${css}</style></head><body class="page dark"><div style="display:grid;grid-template-columns:repeat(2,1fr);position:fixed;background:linear-gradient(red,blue)">x</div><table><tr><td colspan="2">cell</td></tr></table><p hidden>later</p></body></html>`,
+		);
+		for (const kept of [
+			'<html lang="en" data-theme="dark">',
+			"<title>Demo</title>",
+			`<style media="screen">${css}</style>`,
+			'<body class="page dark">',
+			"display:grid;grid-template-columns:repeat(2,1fr);position:fixed;background:linear-gradient(red,blue)",
+			'<td colspan="2">',
+			"<p hidden>",
 		])
-			expect(html).toContain(declaration);
-		for (const removed of [
-			"position",
-			"background-image",
-			"evil.test",
-			"expression",
-			"100000000px",
-		])
-			expect(html).not.toContain(removed);
+			expect(html).toContain(kept);
+	});
+	test("HTML keeps inline SVG and buttons without their active parts", async () => {
+		const { html } = await previewHtml(
+			'<svg viewBox="0 0 9 9" onload="evil()"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs><style>.a{fill:red}</style><rect class="a" width="9" height="9" fill="url(#g)"/><use href="#g"/><use href="https://evil.test/x.svg#a"/><image xlink:href="//evil.test/i.png"/><script>evil()</script><animate attributeName="href" to="javascript:evil()"/><foreignObject width="9" height="9"><div onclick="evil()">label</div></foreignObject></svg><button type="submit" class="primary" formaction="https://evil.test" onclick="evil()">Go</button>',
+		);
+		expect(html).toContain('<svg viewbox="0 0 9 9">');
+		expect(html).toContain('<linearGradient id="g"><stop offset="0" stop-color="red">');
+		expect(html).toContain("<style>.a{fill:red}</style>");
+		expect(html).toContain('fill="url(#g)"');
+		expect(html).toContain('<use href="#g">');
+		expect(html).toContain("<div>label</div></foreignObject>");
+		expect(html).toContain('<button type="submit" class="primary">Go</button>');
+		expect(html).not.toMatch(/evil|<script|<animate/);
+	});
+	test("markup inside an SVG stylesheet goes through the allow-list too", async () => {
+		const { html } = await previewHtml(
+			'<svg><style><a href="https://evil.test"><img src=x onerror=evil()></style></svg>',
+		);
+		// Browsers read this <style> as markup, not CSS, so its tags are filtered like any others.
+		expect(html).toBe('<svg><style><a><img src="x" /></a></style></svg>');
+	});
+	test("HTML drops everything that would leave the page or pull something in", async () => {
+		const { html } = await previewHtml(
+			'<meta http-equiv="refresh" content="0;url=https://evil.test"><base href="https://evil.test/"><link rel="stylesheet" href="https://evil.test/a.css"><iframe src="https://evil.test"></iframe><object data="https://evil.test"></object><a href="https://evil.test">out</a><a href="//evil.test">out</a><a href="other.html">out</a><a href="data:text/html,evil">out</a><a href="javascript:evil()">out</a><a href="#part">in</a><img src="data:image/png;base64,AA=="><template><p>evil</p></template>',
+		);
+		expect(html).toContain("<a>out</a><a>out</a><a>out</a><a>out</a><a>out</a>");
+		expect(html).toContain('<a href="#part">in</a>');
+		expect(html).toContain('<img src="data:image/png;base64,AA==" />');
+		expect(html).not.toMatch(/evil|<meta|<base|<link|<iframe|<object|other\.html/);
+	});
+	test.each([
+		["<script>draw()</script>", "true"],
+		['<script type="module" src="app.js"></script>', "true"],
+		['<script type="text/javascript">draw()</script>', "true"],
+		['<script type="application/ld+json">{}</script>', "false"],
+		["<style>p{color:red}</style><p>static</p>", "false"],
+	])("the response says whether scripts were removed: %s", async (source, removed) => {
+		const { response } = await previewHtml(source);
+		expect(response.headers.get("x-preview-scripts-removed")).toBe(removed);
 	});
 	test("worker respects cancellation and does not consume an admission slot", async () => {
 		const f = await fixture("x.html", "<p>ok</p>");
 		const controller = new AbortController();
 		controller.abort();
 		await expect(renderShareHtml(f.path, controller.signal)).rejects.toThrow();
-		expect(await renderShareHtml(f.path, new AbortController().signal)).toBe("<p>ok</p>");
+		expect(await renderShareHtml(f.path, new AbortController().signal)).toEqual({
+			html: "<p>ok</p>",
+			scriptsRemoved: false,
+		});
 	});
 });
 
@@ -342,8 +376,8 @@ describe("HTML worker admission and ownership", () => {
 			'parentPort.postMessage({ ready: true }); parentPort.postMessage({ html: "<p>native</p>" });',
 		);
 		for (let n = 0; n < 2; n++) {
-			const html = await renderShareHtml(f.path, new AbortController().signal);
-			expect(html).toBe("<p>native</p>");
+			const page = await renderShareHtml(f.path, new AbortController().signal);
+			expect(page).toEqual({ html: "<p>native</p>", scriptsRemoved: false });
 			// A successful preview returns its thread to the pool instead of closing it.
 			expect(injected.exited.size).toBe(0);
 		}
@@ -425,7 +459,10 @@ describe("HTML worker admission and ownership", () => {
 		await resetSharePreviewHtmlWorkersForTests();
 		await resetSharePreviewHtmlWorkersForTests();
 		const f = await fixture("reset.html", "<p>reset</p>");
-		expect(await renderShareHtml(f.path, new AbortController().signal)).toBe("<p>reset</p>");
+		expect(await renderShareHtml(f.path, new AbortController().signal)).toEqual({
+			html: "<p>reset</p>",
+			scriptsRemoved: false,
+		});
 	});
 });
 
@@ -516,6 +553,61 @@ describe("ShareFile preview output", () => {
 				expect(result.metadata?.preview).toBe(true);
 				expect((await app.request(result.metadata?.previewUrl as string)).status).toBe(200);
 			}
+		}
+	});
+
+	/** 1x1 PNG, so the header read that reserves the preview box has real dimensions. */
+	const PNG = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+		"base64",
+	);
+	async function share(args: Record<string, unknown>) {
+		const result = await shareFileTool.execute(args, {
+			cwd: home,
+			narratorId: "test",
+		} as Parameters<typeof shareFileTool.execute>[1]);
+		expect(result.isError).not.toBe(true);
+		ids.push(result.metadata?.shareId as string);
+		return result;
+	}
+
+	test("a single image previews when the agent does not say either way", async () => {
+		await writeFile(join(home, "default-shot.png"), PNG);
+		const result = await share({ path: "default-shot.png" });
+		expect(result.metadata).toMatchObject({
+			preview: true,
+			previewRequested: true,
+			previewType: "image",
+			width: 1,
+			height: 1,
+		});
+		expect(result.output).toContain("Preview: enabled (image)");
+		expect((await app.request(result.metadata?.previewUrl as string)).status).toBe(200);
+	});
+
+	test("shares without a default preview carry neither a preview nor an unavailable notice", async () => {
+		await writeFile(join(home, "opt-out.png"), PNG);
+		await writeFile(join(home, "archived.png"), PNG);
+		await writeFile(join(home, "notes.md"), "# hello");
+		await writeFile(join(home, "bundle.zip"), "archive");
+		await mkdir(join(home, "shots.png"), { recursive: true });
+		await writeFile(join(home, "shots.png", "inner.png"), PNG);
+		for (const args of [
+			{ path: "opt-out.png", preview: false },
+			{ path: "archived.png", compress: true },
+			{ path: "notes.md" },
+			{ path: "bundle.zip" },
+			// A directory whose name looks like an image is still an archive.
+			{ path: "shots.png" },
+			{ path: ["opt-out.png", "archived.png"] },
+		]) {
+			const { metadata, output } = await share(args);
+			const label = JSON.stringify(args);
+			expect(metadata?.previewRequested, label).toBe(false);
+			expect(metadata?.preview, label).toBeUndefined();
+			expect(metadata?.previewUrl, label).toBeUndefined();
+			expect(metadata?.previewReason, label).toBeUndefined();
+			expect(output, label).not.toContain("Preview");
 		}
 	});
 });

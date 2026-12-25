@@ -203,7 +203,8 @@ export interface NarratorInteractionStatusBarProps {
 		followsDefault: boolean;
 		mutation: PendingMutate<{ id: string; reasoningEffort: string | null }>;
 		onFollowDefault: () => void;
-		onSetAsDefault: () => void;
+		/** Set for administrators only: it changes the instance default. */
+		onSetAsDefault?: () => void;
 	};
 
 	permission: {
@@ -222,7 +223,7 @@ export interface NarratorInteractionStatusBarProps {
 			global: boolean;
 			onChange: (value: BooleanOverride) => void;
 			onFollowDefault: () => void;
-			onSetAsDefault: () => void;
+			onSetAsDefault?: () => void;
 		};
 		dangerReflection: {
 			supported: boolean;
@@ -231,7 +232,7 @@ export interface NarratorInteractionStatusBarProps {
 			globalLevel: DangerReflectionLevel;
 			onChange: (value: DangerReflectionOverride) => void;
 			onFollowDefault: () => void;
-			onSetAsDefault: () => void;
+			onSetAsDefault?: () => void;
 		};
 		questionReflection: {
 			supported: boolean;
@@ -240,7 +241,7 @@ export interface NarratorInteractionStatusBarProps {
 			global: boolean;
 			onChange: (value: BooleanOverride) => void;
 			onFollowDefault: () => void;
-			onSetAsDefault: () => void;
+			onSetAsDefault?: () => void;
 		};
 		reflectionSettingsDisabled: boolean;
 	};
@@ -487,6 +488,19 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 				? `${t(isDefault ? "modelGroupDefault" : "modelGroupSummary")} · ${modelName}`
 				: t(isDefault ? "followDefaultUnset" : "followSummaryUnset");
 	}
+	// The narrow trigger is one letter: D for the default, otherwise the first letter of the
+	// role or model. The tooltip and the menu carry the full name and source.
+	const letter =
+		(selected === FOLLOW_DEFAULT_MODEL
+			? "D"
+			: selected === FOLLOW_SUMMARY_MODEL
+				? t("modelGroupSummary")
+				: followsParent && !inheritance
+					? t("followParent")
+					: modelName
+		)
+			.charAt(0)
+			.toUpperCase() || "?";
 	const sourceName = (prefix: string) =>
 		menuCatalog.providerLabels[prefix] ||
 		model.providerLabels[prefix] ||
@@ -598,8 +612,23 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 		const triggers = small ? mobileTriggers : desktopTriggers;
 		const toggle = (menu: ModelMenu, next: boolean) =>
 			setOpenMenu((active) => (next ? menu : active === menu ? undefined : active));
+		const triggerProps = {
+			...inputMenu.targetProps,
+			"aria-label": tooltip,
+			"aria-haspopup": "menu",
+			"aria-expanded": opened,
+			"aria-keyshortcuts": hasQuick ? "Shift+F10" : undefined,
+			"data-model-trigger": variant,
+			onKeyDown(event: React.KeyboardEvent) {
+				inputMenu.targetProps.onKeyDown();
+				if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+					event.preventDefault();
+					toggle(variant, true);
+				}
+			},
+		} as const;
 		return (
-			<Group gap={2} wrap="nowrap">
+			<Group gap={small ? 0 : 2} wrap="nowrap" style={{ minWidth: 0 }}>
 				<Menu
 					{...inputMenu.menuProps}
 					{...MODEL_MENU_POSITIONING}
@@ -608,63 +637,66 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 					opened={opened}
 					onChange={(next) => toggle(variant, next)}
 				>
-					<div {...triggers}>
+					{/* The cap sits here so the button's own 100% limit follows a squeezed row. */}
+					<div {...triggers} style={{ minWidth: 0, maxWidth: 310 }}>
 						<Menu.Target>
 							<Tooltip label={tooltip} disabled={opened || quickOpened}>
-								<UnstyledButton
-									{...inputMenu.targetProps}
-									aria-label={tooltip}
-									aria-haspopup="menu"
-									aria-expanded={opened}
-									aria-keyshortcuts={hasQuick ? "Shift+F10" : undefined}
-									onKeyDown={(event) => {
-										inputMenu.targetProps.onKeyDown();
-										if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-											event.preventDefault();
-											toggle(variant, true);
-										}
-									}}
-									data-model-trigger={variant}
-									c={inheritance?.fallback ? "yellow" : undefined}
-									style={{
-										display: "flex",
-										alignItems: "center",
-										gap: small ? 4 : 7,
-										paddingInline: small ? 4 : 8,
-										height: small ? 24 : 30,
-										maxWidth: small ? "min(34vw, 158px)" : 310,
-										border: "1px solid var(--mantine-color-default-border)",
-										borderRadius: "var(--mantine-radius-sm)",
-										background: "var(--mantine-color-default)",
-										userSelect: "none",
-										WebkitTouchCallout: "none",
-									}}
-								>
-									<Text span size="xs" truncate>
-										{caption}
-									</Text>
-									{sourceLabel && (
-										<Group
-											component="span"
-											gap={3}
-											wrap="nowrap"
-											c="dimmed"
-											miw={0}
-											maw="48%"
-											pl={small ? 4 : 7}
-											style={{
-												borderInlineStart: "1px solid var(--mantine-color-default-border)",
-												flexShrink: 0,
-											}}
-										>
-											{pinned && <IconPin size={12} aria-hidden style={{ flexShrink: 0 }} />}
-											<Text span size="xs" truncate>
-												{sourceLabel}
-											</Text>
-										</Group>
-									)}
-									{!small && <IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />}
-								</UnstyledButton>
+								{small ? (
+									<ActionIcon
+										{...triggerProps}
+										variant="subtle"
+										color={inheritance?.fallback ? "yellow" : "gray"}
+										size="sm"
+										style={{ userSelect: "none", WebkitTouchCallout: "none" }}
+									>
+										<Text size="xs" fw={600}>
+											{letter}
+										</Text>
+									</ActionIcon>
+								) : (
+									<UnstyledButton
+										{...triggerProps}
+										c={inheritance?.fallback ? "yellow" : undefined}
+										style={{
+											display: "flex",
+											alignItems: "center",
+											gap: 7,
+											paddingInline: 8,
+											height: 30,
+											maxWidth: "100%",
+											border: "1px solid var(--mantine-color-default-border)",
+											borderRadius: "var(--mantine-radius-sm)",
+											background: "var(--mantine-color-default)",
+											userSelect: "none",
+											WebkitTouchCallout: "none",
+										}}
+									>
+										<Text span size="xs" truncate>
+											{caption}
+										</Text>
+										{sourceLabel && (
+											<Group
+												component="span"
+												gap={3}
+												wrap="nowrap"
+												c="dimmed"
+												miw={0}
+												maw="48%"
+												pl={7}
+												style={{
+													borderInlineStart: "1px solid var(--mantine-color-default-border)",
+													flexShrink: 0,
+												}}
+											>
+												{pinned && <IconPin size={12} aria-hidden style={{ flexShrink: 0 }} />}
+												<Text span size="xs" truncate>
+													{sourceLabel}
+												</Text>
+											</Group>
+										)}
+										<IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />
+									</UnstyledButton>
+								)}
 							</Tooltip>
 						</Menu.Target>
 					</div>
@@ -692,20 +724,28 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 						opened={quickOpened}
 						onChange={(next) => toggle(quick, next)}
 					>
-						<div {...triggers}>
+						{small ? (
+							// No dots on narrow rows: long press, right click and Shift+F10 on the letter
+							// open this popover, which only needs a place to anchor.
 							<Popover.Target>
-								<ActionIcon
-									{...inputMenu.targetProps}
-									variant="subtle"
-									color="gray"
-									size="sm"
-									aria-label={t("modelQuickActions", { model: caption })}
-									onClick={() => toggle(quick, !quickOpened)}
-								>
-									<IconDots size={16} />
-								</ActionIcon>
+								<Box component="span" aria-hidden h={22} />
 							</Popover.Target>
-						</div>
+						) : (
+							<div {...triggers} style={{ flexShrink: 0 }}>
+								<Popover.Target>
+									<ActionIcon
+										{...inputMenu.targetProps}
+										variant="subtle"
+										color="gray"
+										size="sm"
+										aria-label={t("modelQuickActions", { model: caption })}
+										onClick={() => toggle(quick, !quickOpened)}
+									>
+										<IconDots size={16} />
+									</ActionIcon>
+								</Popover.Target>
+							</div>
+						)}
 						<Popover.Dropdown p={0} style={{ maxHeight: "60dvh", overflowY: "auto" }}>
 							{quickOpened && (
 								<ModelQuickActions
@@ -798,11 +838,13 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 					)}
 				</Group>
 				{workIndicator.show && !isWorkspacePreview && workIndicator.turnElapsedText && (
-					<TurnElapsedTime
-						text={workIndicator.turnElapsedText}
-						startedAtLabel={workIndicator.turnStartedAtLabel}
-						isMobile={isMobileViewport}
-					/>
+					<Box style={{ display: "flex", flexShrink: 0 }}>
+						<TurnElapsedTime
+							text={workIndicator.turnElapsedText}
+							startedAtLabel={workIndicator.turnStartedAtLabel}
+							isMobile={isMobileViewport}
+						/>
+					</Box>
 				)}
 
 				{isWorkspacePreview ? (
@@ -871,7 +913,8 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 								<Box visibleFrom="sm" style={{ minWidth: 0 }}>
 									<NarratorStatusToolbar
 										leading={
-											<Group gap={6} wrap="nowrap">
+											// Only the model picker shrinks; the selects keep their labels.
+											<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
 												{renderModelPicker("desktop")}
 
 												{/* Reasoning Effort (Codex + Anthropic providers) */}
@@ -890,7 +933,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																value={reasoning.displayed}
 																onChange={() => {}}
 																onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-																style={{ pointerEvents: "auto" }}
+																style={{ pointerEvents: "auto", flexShrink: 0 }}
 															/>
 														</Menu.Target>
 														<Menu.Dropdown style={{ maxHeight: "60vh", overflowY: "auto" }}>
@@ -937,7 +980,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 															value="readOnly"
 															onChange={() => {}}
 															disabled
-															style={{ pointerEvents: "auto", opacity: 0.6 }}
+															style={{ pointerEvents: "auto", opacity: 0.6, flexShrink: 0 }}
 														/>
 													) : (
 														<Menu {...inputMenu.menuProps} position="top-end">
@@ -957,7 +1000,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																	value={narrator.permissionMode ?? "default"}
 																	onChange={() => {}}
 																	onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-																	style={{ pointerEvents: "auto" }}
+																	style={{ pointerEvents: "auto", flexShrink: 0 }}
 																/>
 															</Menu.Target>
 															<Menu.Dropdown style={{ maxHeight: "60vh", overflowY: "auto" }}>
@@ -1047,6 +1090,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 															color="teal"
 															loading={promote.pending}
 															onClick={promote.onPromote}
+															style={{ flexShrink: 0 }}
 														>
 															{t("promote")}
 														</Button>

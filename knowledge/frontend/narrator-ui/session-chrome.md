@@ -77,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
+verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
 ---
 # 会话外框
 
@@ -107,6 +107,7 @@ verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
 - `WorktreeRemovalDialog` 每次打开按会话、工作区和目标路径隔离状态；只有 `ready` 且带 `digest`、无需恢复并勾完确认的计划能提交。普通刷新仅在摘要及修订都相同时保留勾选；提交绑定 `planDigest`，强删附相同的 `confirmedLoss.digest`，忽略文件或隐藏索引单独勾选 `ignored` 后才传 `acknowledgeIgnored`。只撤记录（`rows`）不询问文件损失。
 - 删除失败后清空勾选和旧计划；无副作用且 409 附同目标的新计划时直接采用，否则保持忙碌并重取计划。失败原因和已执行的迁移、关闭等影响与预期影响分开；重取失败仍可单独重试检查，不能重放删除。
 - `recovery` 为 `pending` 或 `unknown` 时，弹窗提供核验而非删除。已恢复或无变更时再读计划；已完成退役时结束，不再请求删除。Git 清单已无该路径时，本机有删除能力的会话可在列表里按原路径单独核验。核验与创建回执对账走不同端点。
+- 输入框上方状态栏（`header/NarratorStatusToolbar.tsx`）的预算取整行宽度减去固定兄弟项，为状态文字留 96px，按优先级把动作收进「更多」。全收完仍放不下时，桌面的模型触发器收缩并省略，不越过左侧的用量圈；测量始终用未压缩的宽度。会话面板窄于 640px 用窄版控件，此时视口可能很宽，不能按 `vw` 估算剩余空间。
 - 额度/余额指示器按提供商分别实现（`model/`：Codex、OpenCode、Sub2Api 订阅、NUG、Kimi、DeepSeek、CommandCode、TokenDance、自定义 API 用量）；`use-narrator-quota.ts` 读取持久化的 `payment_required` 信息，`resumeAction` 只有 `continue` 否则为 `retry`。
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
@@ -134,7 +135,7 @@ verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
   - 全局用途：管理员且宿主提供相应操作时，可将可用模型设为默认或摘要；提交原自动值或固定值，不写跟随哨兵，不随来源设置下拉框切换。
   - 状态栏与草稿选择器共用 `ModelMenuDialog`，在菜单外打开[通用或来源参数](../../agent/model-catalog/catalog.md)、完整详情和归类弹窗。可从更多菜单重命名或添加已有来源，也可针对当前连接移动、拆分、刷新或打开供应商设置。来源操作保留完整绑定，修改参数与归属都不等于切换当前选择。
   - 纯手选组按 `libraryId` 收起；有多条手动绑定时主行只展开列表，不替用户挑首项。`ModelSourceBrowser` 只有存在自动候选时才给自动入口。手选绑定仍可逐条选，来源窗口按具体值读取。
-- 详情由菜单外的 `ModelPriceModal` 挂载；切换详情中的来源只改临时选择，确认使用才调用宿主 `onUseModel`。`modelMenuTriggerLabel` 只剥去首个匹配前缀、保留网关渠道；草稿 `ModelPickerMenu` 和状态栏都把来源独立显示，只有固定来源带固定标记。首页与 `CreateNarratorModal` 共用该草稿菜单，使用同一双布局列表与快捷操作，预测不改变草稿值（`ModelPickerMenu.browser.test.ts`）。
+- 详情由菜单外的 `ModelPriceModal` 挂载；切换详情中的来源只改临时选择，确认使用才调用宿主 `onUseModel`。`modelMenuTriggerLabel` 只剥去首个匹配前缀、保留网关渠道；草稿 `ModelPickerMenu` 和状态栏都把来源独立显示，只有固定来源带固定标记。首页与 `CreateNarratorModal` 共用该草稿菜单，使用同一双布局列表与快捷操作，预测不改变草稿值；模型名与触发按钮共用一个字号（首页 `xs`、表单 `sm`），`Text` 的 `size` 没有 `inherit` 这个值，写了会退回 16px（`ModelPickerMenu.browser.test.ts`）。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。
 - 团队标记（`header/NarratorTeamBadge.tsx`）：带 `team` trait 且有项目（`NarratorPanel` 的 `compatibilityProjectId`）的会话在标题后显示「团队」徽标，两种形式：在协调者自己的会话页（`TeamSessionProvider` 的团队就是这个会话）是弹层触发器（`mode: "popover"`，成员有等待项时写「团队 · N」并标琥珀色，宽度按「团队 · 99+」预留；弹层与其对话框懒加载，`NarratorPanel` 传 `teamBadgeActions`：有 dock 时 `dock.openToolPanel`/`openSubagentPanel`，手机上 `setMobileToolPanel` 与跳会话页，见[团队面板与审批](../../collaboration/teams/page.md)）；其他宿主（工作区等）是链接，点开协调者的会话页并铺开团队列 `/narrators/$teamId?team=open&project=…`（`team-session-link.ts:teamSessionLocation`，团队 id 就是协调者的叙述者 id）。`useNarratorTeamBadge` 决定显示与否并给出固定宽度：Remote Access 构建（`REMOTE_BUILD`，没有团队面板）、工作区预览、没有路由上下文时不显示；原生 `href` 用 `router.buildLocation` + `history.createHref`，反代子路径下带前缀。宽度由 `header-title-width.ts:headerBadgeLayoutWidth`（canvas 量完整文字 + sm 徽标固定外框）给出，徽标按该 px 宽度绘制，并作为 `titleBadgeWidth` 计入 `resolveHeaderLayoutAfterTitle` 预算：工具先收进溢出菜单，标题再缩；连最小标题宽度旁都放不下时 `showTitleBadge` 为 false，不显示徽标，溢出与关闭按钮不会被挤出标题行（`header-team-badge.browser.test.ts` 在 en / zh-CN 窄宽度下验证）。模型菜单触发器（`model/ModelPickerMenu.tsx`）的「默认（模型）」经 `followDefaultLabel`。
@@ -150,6 +151,7 @@ verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
 - 改模型菜单：`ModelMenuItems.browser.test.ts` 覆盖宽屏浮层边界与焦点、窄屏返回位置、输入法和供应商记忆、切换手选来源不影响全局用途。`ModelMenuItems.test.tsx`、`model-menu-selection.test.ts` 覆盖选择值与状态。
 - 后台任务的运行中、顺便提问、已结束分区各用一个带边框的 `Paper`，`BackgroundTasksDrawer.module.css` 给相邻任务画分隔线。普通任务、Watch 与顺便提问共用紧凑行样式，活动状态以圆点和文字同时标识；改布局跑 `background-tasks-layout.browser.test.ts`（含窄 dock、中英文长命令及按钮交互）。
 - `background-tasks-layout.browser.test.ts` 展开「其他消息任务」时，先等按钮可命中且位置稳定，再等 `aria-expanded` 和任务行实际出现。前一个折叠区展开会移动按钮，等待固定帧数不能保证点击命中或子项挂载。
+- 改状态栏布局：`interaction/NarratorInteractionStatusBar.browser.test.ts` 用真实 Chromium 检查手机宽度、窄分栏和桌面控件互不重叠，以及窄版字母上的快捷操作。
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。
 - 新增头部工具栏条目必须按 `ActionIcon size="sm"`（22px）渲染：容量计算用常量宽度而非测量，注释称有守卫测试保证该前提，但在 `narrator-header-toolbar-capacity.test.ts` 里未找到（未核实）。
 - 改工作树显示缓存：`header/worktree-query-cache.test.ts`、`NarratorWorktreeControls.pagination.test.tsx`、`NarratorGitBar.test.tsx` 钉住关闭零读、首页复用/过期、身份切换、取消先于裁页、updatedAt/invalidation 保留与创建 capability 的权威来源。

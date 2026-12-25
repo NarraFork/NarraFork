@@ -3,7 +3,6 @@ import {
 	Autocomplete,
 	Button,
 	Group,
-	NumberInput,
 	SegmentedControl,
 	Stack,
 	Switch,
@@ -26,6 +25,7 @@ import {
 	type UpdateSource,
 	type UpdateSourceSettings,
 } from "../../lib/update-source";
+import { DraftNumberInput } from "../common/DraftNumberInput";
 import { PathInput } from "../common/PathInput";
 import type { UpdateModalData } from "../UpdateModal";
 import { BrandingSection } from "./BrandingSection";
@@ -43,8 +43,8 @@ const UpdateModal = lazy(() =>
 );
 
 export interface ServerSystemSectionProps {
-	port: number | undefined;
-	setPort: (v: number | undefined) => void;
+	port: number;
+	setPort: (v: number) => void;
 	host: string;
 	setHost: (v: string) => void;
 	projectDir: string;
@@ -68,6 +68,8 @@ export interface ServerSystemSectionProps {
 	setTlsPassphrase: (v: string) => void;
 	tlsCaFile: string;
 	setTlsCaFile: (v: string) => void;
+	/** The server has already stored the new paths and turned HTTPS on. */
+	onTlsCertIssued: (certPath: string, keyPath: string) => void;
 	// Update source. Network proxy is managed through the shared settings/proxy page.
 	updateSource: UpdateSource;
 	setUpdateSource: (v: UpdateSource) => void;
@@ -78,8 +80,6 @@ export interface ServerSystemSectionProps {
 	setUpdateServerUrl: (v: string) => void;
 	updateChannel: "stable" | "beta";
 	setUpdateChannel: (v: "stable" | "beta") => void;
-	updateAutoDownload: boolean;
-	setUpdateAutoDownload: (v: boolean) => void;
 	// Instance identity
 	brandName: string;
 	setBrandName: (v: string) => void;
@@ -112,6 +112,7 @@ export function ServerSystemSection({
 	setTlsPassphrase,
 	tlsCaFile,
 	setTlsCaFile,
+	onTlsCertIssued,
 	updateSource,
 	setUpdateSource,
 	updateGithubRepository,
@@ -121,8 +122,6 @@ export function ServerSystemSection({
 	setUpdateServerUrl,
 	updateChannel,
 	setUpdateChannel,
-	updateAutoDownload,
-	setUpdateAutoDownload,
 	brandName,
 	setBrandName,
 	brandIconColor,
@@ -184,12 +183,13 @@ export function ServerSystemSection({
 				checked={encryptSecrets}
 				onChange={(e) => setEncryptSecrets(e.currentTarget.checked)}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("serverPort")}
 				value={port}
-				onChange={(v) => setPort(typeof v === "number" ? v : 7778)}
-				min={1024}
+				onCommit={setPort}
+				min={1}
 				max={65535}
+				allowDecimal={false}
 			/>
 			<Autocomplete
 				label={t("serverHost")}
@@ -255,13 +255,7 @@ export function ServerSystemSection({
 				/>
 			)}
 			{settingsFeatureCapability.tlsGeneration ? (
-				<TlsSection
-					onCertIssued={(certPath, keyPath) => {
-						setTlsCertFile(certPath);
-						setTlsKeyFile(keyPath);
-						setTlsEnabled(true);
-					}}
-				/>
+				<TlsSection onCertIssued={onTlsCertIssued} />
 			) : (
 				<Alert color="yellow" icon={<IconAlertTriangle size={16} />} variant="light" py={6}>
 					{tlsGenerationDisabledReason}
@@ -353,12 +347,6 @@ export function ServerSystemSection({
 					]}
 				/>
 			</div>
-			<Switch
-				label={t("updateAutoDownload")}
-				description={t("updateAutoDownloadDesc")}
-				checked={updateAutoDownload}
-				onChange={(e) => setUpdateAutoDownload(e.currentTarget.checked)}
-			/>
 			<Text size="xs" c={updateSourceDirty ? "orange" : "dimmed"}>
 				{t(updateSourceDirty ? "updateSaveBeforeCheck" : "updateCheckSavedConfig")}
 			</Text>

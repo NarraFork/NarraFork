@@ -33,6 +33,8 @@
 	"VALIDATION_FAILED": "Request validation failed: {{detail}}",
 	"FORBIDDEN_ACTION": "You are not allowed to perform this action",
 	"INTERNAL_ERROR": "The server ran into an internal error",
+	"NOTIFICATION_WEBHOOK_HTTPS_REQUIRED": "The webhook must be a complete address starting with https://",
+	"NOTIFICATION_WEBHOOK_LOCAL_ADDRESS": "This webhook points to this machine or its local network. Only an administrator can use such an address.",
 	"TUTORIAL_REMOVED": "The interactive tutorial has been removed. Saved conversations and sandbox files are unchanged. Use the learning guide instead.",
 	"GIT_NOT_INSTALLED": "Git is not installed. Install git and retry this action.",
 	"DEFAULT_MODEL_NOT_CONFIGURED": "No default model is configured. Choose one in Settings → Models, then retry.",
@@ -69,6 +71,7 @@
 	"ADMIN_REQUIRED": "This action requires administrator access",
 	"ADMIN_REQUIRES_SESSION": "Administrator actions require signing in directly, not an API token",
 	"LOGIN_THROTTLED": "Too many attempts. Try again later.",
+	"CURRENT_PASSWORD_INVALID": "The current password is incorrect.",
 
 	"showOriginal": "Show original message",
 	"hideOriginal": "Hide original message",

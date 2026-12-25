@@ -223,7 +223,7 @@ beforeEach(async () => {
 		return originalFetch(input, init);
 	}) as typeof fetch;
 	settings.update = {
-		...(originalUpdate ?? { channel: "stable", checkIntervalMinutes: 60, autoDownload: false }),
+		...(originalUpdate ?? { channel: "stable" }),
 		source: "update-server",
 		serverUrl: url,
 		product: "narrafork",

@@ -634,7 +634,6 @@ test.each(["en", "zh-CN"])(
 			await render(<BlockBackfillCard />);
 			expect(document.body.textContent).toContain(labels.storageBlocksOptimizing);
 			expect(document.querySelector("[data-storage-blocks] button")).toBeNull();
-			expect(document.body.textContent).not.toContain(labels.storageBlocksNeedsCompactJson);
 			await act(async () =>
 				client.setQueryData(["storage", "block-backfill"], {
 					...status,
@@ -849,6 +848,9 @@ describe("database lock diagnostics", () => {
 		pid: 10,
 		backend: "sqlite",
 		busyTimeoutMs: { firstAttempt: 250, retryAttempt: 20 },
+		journalMode: "wal",
+		walBytes: 4096,
+		otherProcesses: null,
 		probe: { state: "reported", holder: "outside_this_process" },
 		recentGiveUps: [
 			{
@@ -886,6 +888,17 @@ describe("database lock diagnostics", () => {
 		load.mockRestore();
 		if (clipboard) Object.defineProperty(globalThis.navigator, "clipboard", clipboard);
 		else Reflect.deleteProperty(globalThis.navigator, "clipboard");
+	});
+
+	test("says when the database is not in WAL mode and which programs have it open", async () => {
+		load.mockImplementation(async () => ({
+			...diagnostics,
+			journalMode: "delete",
+			otherProcesses: { status: "found", processes: [{ pid: 88, command: "sqlite3" }] },
+		}));
+		await render(<DatabaseLockDiagnosticsCard />);
+		expect(document.body.textContent).toContain("now: delete");
+		expect(document.body.textContent).toContain("sqlite3 (pid 88)");
 	});
 
 	test("names who held the lock last and copies what the card shows, with no request first", async () => {

@@ -9,11 +9,16 @@ anchors:
   - server/services/storage/
   - server/services/database-cleanup-service.ts
   - server/services/database-cleanup-utils.ts
+  - server/lib/db-worker/storage-cleanup-plan-query.ts
+  - server/services/session-cleanup-job.ts
+  - frontend/components/settings/SessionCleanupCard.tsx
   - server/services/storage-history-service.ts
   - server/db/backend/sqlite-maintenance.ts
   - frontend/components/settings/BlockBackfillCard.tsx
   - frontend/components/settings/DatabaseIntegrityCard.tsx
   - shared/database-integrity.ts
+  - frontend/components/settings/DiskSafetyCard.tsx
+  - frontend/lib/disk-safety-form.ts
   - frontend/components/settings/StorageRetentionSection.tsx
   - frontend/components/settings/StorageSection.tsx
   - frontend/routes/admin/storage.tsx
@@ -50,10 +55,12 @@ keywords:
   - StorageSection
   - BlockBackfillCard
   - /settings/storage
+  - 磁盘空间保护
+  - /api/storage/disk-space
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: 1277f7815766cdab3958acdb912f11584dfbd2c2
+verified_at: 6e80823229d1c99d331312caa3d855353cd97c3f
 ---
 # 存储管理与清理
 
@@ -62,14 +69,19 @@ verified_at: 1277f7815766cdab3958acdb912f11584dfbd2c2
 ## 关键规则
 - `DatabaseIntegrityCard` 是独立于占用统计的 SQLite 完整性检查。仅管理员手动 `POST /database/integrity/start`（`mode: quick|full`），`GET /database/integrity/status` 查看当前或本进程最近的结果，`POST /database/integrity/cancel` 按 `id` 取消。打开页面只读状态，运行期间每 2 秒刷新，离开页面不停止检查。两种模式都读全库且不限时；PG 状态为 `unsupported`、写请求 501。损坏标记与离线修复见[实例锁、完整性与重启恢复](../platform/instance-recovery.md)。
 - 修复标记无效时卡片显示 `verify`，建议完整检查而非恢复备份。数据库卷可用空间不足以保留 WAL 余量时停止检查，报告无法判断而非损坏。
+- 页顶的「磁盘空间保护」卡（`DiskSafetyCard.tsx`）改 `settings.diskSafety` 的 `mode`、`warningFreeMb`、`blockFreeMb`，保存只提交改过的字段，立即生效。校验在 `frontend/lib/disk-safety-form.ts:resolveDiskSafetyDraft`：拒绝值不低于 `criticalFreeMb`（更低时服务端照样拒绝），提醒值不低于拒绝值；当前模式用不到的阈值不显示、不校验、不提交。服务端 schema 只管单个字段的范围，不管两者大小。剩余空间来自 `GET /disk-space`：用磁盘保护自己的探针（有缓存和时限的异步 `statfs`）量数据目录所在卷，保护关闭时也能读；读不到返回 `space: null`，不返回 0。探针和拦截规则见[文件写入](../files/write-queue.md)。
 - 扫描按类别独立作业：`database`、`uploads`、`chatAttachments`、`shares`、`worktrees`、`treeSnapshots`、`requestRecordings`、`savedRequestRecordings`、`dormantIgnored`、`containers`（`shared/storage-categories.ts`）。每类有自己的槽和 abort；同类已在跑时返回当前状态而不叠加（`storage-scan-job.ts`）。路由 `/scan/start`、`/scan/status`、`/scan/cancel`。start/cancel 的 `categories` 收名字（`routes/storage.ts:parseStorageScanSelection`）：本服务器没有的类别（旧页面发来的已删类别，如 P5 删掉的 `coordinatorOutputs`）被丢掉，只剩这类名字时什么都不启动也不取消（不会变成「全部」）；格式不对仍 400。
 - 数据库体积测量走 `DatabaseStoragePort`：SQLite 由 worker 执行分片扫描；后端不能测量就拒绝（`DatabaseStorageUnsupportedError`），不返回零值（`storage/database-storage-port.ts`、`storage/store.ts`）。
 - SQLite 的 `database` 类别总量是整组文件：主库及其 `-wal`/`-shm`，加上主库旁前缀快照库 `narrafork-prefix-snapshots.db` 的三个文件（`storage/sqlite-database-storage.ts`）。快照库只用异步 `stat` 量大小，放在明细的 `prefixSnapshotStore` 里，不做 dbstat，也不计入 `categories`/`objectBytes`/`freelistBytes`（那些只描述主库）（`database-cleanup-service.ts:scanDatabaseBreakdown`）。前端在类别卡片的文件行后加「前缀快照 …」，并在内容分布里单列一行（`StorageSection.tsx`）。清理前后的体积对比仍只算主库。
-- 数据库清理目标只有三种：`archivedSessions`、`staleSessions`（默认 90 天）、`toolCallPayloads`（默认 180 天）。`/database/preview` 先预览，`/database/cleanup` 才执行（`database-cleanup-service.ts`）。
+- 数据库清理目标只有三种：`archivedSessions`、`staleSessions`（默认 90 天）、`toolCallPayloads`（默认 180 天）。`/database/preview` 先预览，`/database/cleanup` 启动作业才执行（`database-cleanup-service.ts`）。
 - 会话清理有阻断原因：运行中的终端、后台任务、非归档/非陈旧状态、近期活动、团队仍有活跃工作项（`database-cleanup-utils.ts:DatabaseCleanupBlockedReasonCode`）。
+- 会话清理的预览和存储统计里的可清理数量，都在读 Worker 里读全部未删除会话并算出计划（`lib/db-worker/storage-cleanup-plan-query.ts`），只把完整的计数、会话 ID 和最多 10 条样本传回主线程，所以不随会话总数设上限。
+- 预览分两步：页面先带 `statistics: false` 请求，立即得到准确的会话数和样本；再请求一次统计占用大小与消息等数量（最多 120 秒），没统计完也能确认清理。统计失败、超时或 ID（要删的会话加样本，含后代）超过 200,000 个时带 `statisticsUnavailable`，页面不显示这些数值。关掉对话框会取消统计。
+- 会话清理是进程内的后台作业（`session-cleanup-job.ts`，同时只有一个）：`POST /database/cleanup` 返回 202 与 `{ started, job }`，已有作业在跑时 `started` 为 false 并返回那个作业；`GET /database/session-cleanup` 查进度或最近结果，`POST /database/session-cleanup/cancel` 在删完当前会话后停止。离开页面不影响它，回来由 `SessionCleanupCard` 接着显示。状态不落库：服务器重启后作业消失，已删的会话保持删除，剩下的可以重新清理。执行时在主连接上重新算计划，删每个会话前再复核一次。
 - `toolCallPayloads` 走 `storage-history-service`：预览缓存 5 分钟（`PREVIEW_TTL_MS`），执行是异步作业（`/database/cleanup` 返回 202 与 job），而不是在请求里同步删。
 - `POST /api/storage/database/vacuum` 是显式的服务级维护窗口：同步执行，期间普通 HTTP/WS/Agent 活动可能暂停。`vacuumDatabase` 在进程内维护锁下先暂停 token 重算与 model-history worker、排空读 worker 池、暂停 WAL 检查点线程，截断式 checkpoint，再 VACUUM，之后恢复。后端不支持回收时抛 501 `DATABASE_VACUUM_UNSUPPORTED`。
 - 变更类操作之后调用 `storageService.invalidateStorageCache()`。
+- 存储页不删工作树，只提示到会话的 Git 栏里删除（见[工作树](../git/worktrees.md)）；`/cleanup` 仍接受旧页面发来的 `worktrees`，什么都不做并返回 0。
 - 孤儿上传目录清理（`storage-service.ts:cleanupOrphanedUploads`）：会话 ID 与“哪些会话的消息引用了图片”都在读 Worker 上按 ID 分页读取（每页 256，`worker-required`）；引用判断在 SQL 里做（`storage/upload-reference-predicate.ts:uploadReferencePredicate`，SQLite 用 json1、PG 用 jsonb），只有 owner ID 越过 Worker 边界。删目录前再按主键查一次会话是否存在（`narratorExistsNow`），分页读之后新建的会话保留目录。
 - 聊天附件清理（`storage-service.ts:cleanupOrphanedChatAttachments`）：过期草稿的删除语句自带草稿条件（`message_id IS NULL` 且超期），读之后被消息认领的草稿不删，只删实际删掉的行对应的文件；房间目录删除前按主键复查房间（`chatRoomExistsNow`）；没有行的附件文件若仍在发布中（`isChatAttachmentPublishing`）或删除前查到已入库（`chatAttachmentRecordedNow`）则保留。
 - 历史保留策略（`/api/storage/database/history`：`jobs`、`preview`、`cleanup`、`cancel`，请求体上限 8192 字节）有两个目标 `toolCallPayloads` 与 `messageHistory`（`shared/storage-retention.ts`），规则存 `settings.storageRetention.<target>`（`retentionDays` 1..36500 或 null，`autoCleanup` 默认关）；`storage-history-runtime.ts:startStorageHistoryRetention` 启动自动清理并在设置变化时重新对账；实际改写在 `storage-history-mutations.ts`，不删除 refs 和执行回执，`Write/Edit/StructSed/GenUI` 的输入不被清除，因为旧版首次触碰文件的重建还要用（`retainsStorageReplayInput`）。

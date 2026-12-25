@@ -419,6 +419,7 @@
 		"loadError": "Unable to load the preview. Please download the file or retry.",
 		"codec": "Your browser cannot decode this media. Please download it to play locally.",
 		"truncated": "Only part of the file is shown. Expand the preview or download the full file.",
+		"scriptsRemoved": "Scripts don't run in this preview, so parts of the page may be missing.",
 		"source": "Show source",
 		"rendered": "Show rendered Markdown",
 		"externalImage": "[Image omitted in shared Markdown preview]"
@@ -1251,6 +1252,7 @@
 	"cmd_blacklist_title": "Command Blacklist",
 	"cmd_blacklist_empty": "No command blacklist",
 	"cmd_blacklist_placeholder": "Enter command pattern...",
+	"cmd_pattern_regex_hint": "This is matched literally. Regular expressions are not supported, so it may never match.",
 	"cmd_deny_prompt_placeholder": "Deny prompt...",
 	"permissionTargetLabel": "Target",
 	"permissionTargetAll": "All targets",
@@ -2690,6 +2692,8 @@
 			"knowledge_base_hint": "Knowledge base hint",
 			"bg_agent": "Background agent",
 			"bg_bash": "Background command",
+			"dispatch_reminder": "Task without a receipt",
+			"dispatch_undelivered": "Task not delivered",
 			"team_message": "Team message",
 			"buffered_user": "Buffered user message",
 			"group_message": "Group message",
@@ -3770,5 +3774,11 @@
 		"reviewClear": "clear",
 		"reviewBlocker": "blocking issues",
 		"minutes": "in {{count}} min"
+	},
+	"computerUseSwitch": {
+		"label": "Turn on desktop control",
+		"decline": "Keep it off",
+		"adminOnly": "Only an administrator can turn this on",
+		"failed": "It was not turned on. Try again."
 	}
 }

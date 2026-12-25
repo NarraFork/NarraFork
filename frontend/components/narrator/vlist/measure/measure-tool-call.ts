@@ -224,6 +224,7 @@ export type ToolCategory =
 	| "recall"
 	| "skill"
 	| "browser"
+	| "computerUse"
 	| "knowledge"
 	| "outline"
 	| "schedule"

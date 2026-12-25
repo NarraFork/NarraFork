@@ -8,7 +8,12 @@ import {
 	resolveEffectiveSubagentModelPolicy,
 	resolveSubagentModelSelectionFromPolicy,
 } from "../lib/narrator-custom-traits";
-import { hasTrait, MODEL_PICKED_TRAIT, parseTraits } from "../lib/narrator-utils";
+import {
+	hasTrait,
+	MODEL_ASSIGNED_TRAIT,
+	MODEL_PICKED_TRAIT,
+	parseTraits,
+} from "../lib/narrator-utils";
 import { modelPoolKeyOf, policySourceIdOf } from "../lib/runtime-source";
 import {
 	expandAllowedPoolForDisplay,
@@ -131,7 +136,7 @@ export async function planSubagentModelSwitch(
 	};
 }
 
-// Explicit per-request model switches (Send `model`) that the next new run must keep.
+// Per-request model overrides (a slash command's) that the next new run must keep.
 // In memory only: a restart drops them, and the next run then re-selects normally.
 const EXPLICIT_PIN_TTL_MS = 10 * 60 * 1000;
 const explicitModelPins = hotSafe<Map<string, { model: string; expiresAt: number }>>(
@@ -192,7 +197,8 @@ export function isNewSubagentModelSelectionRun(req: {
  * the creation rule (`selectSubagentModel`) and persist through the ordinary switch.
  *
  * Kept as is: `__parent__` rows (they follow live), a model a person picked by hand
- * (`MODEL_PICKED_TRAIT`), same provider, a provider that cannot be determined on either
+ * (`MODEL_PICKED_TRAIT`), a model the delegator chose with Send that the pool still allows
+ * (`MODEL_ASSIGNED_TRAIT`), same provider, a provider that cannot be determined on either
  * side, a missing source, and a model explicitly requested for this run. Returns whether
  * the stored model changed. Never throws.
  */
@@ -206,7 +212,8 @@ export async function reselectSubagentModelForNewRun(
 		const currentModel = child.model || FOLLOW_DEFAULT_MODEL;
 		if (consumeExplicitSubagentModelPin(narratorId, currentModel)) return false;
 		if (currentModel === FOLLOW_PARENT_MODEL) return false;
-		if (hasTrait(parseTraits(child.traits), MODEL_PICKED_TRAIT)) return false;
+		const childTraits = parseTraits(child.traits);
+		if (hasTrait(childTraits, MODEL_PICKED_TRAIT)) return false;
 		const sourceId = policySourceIdOf(child);
 		if (!sourceId) return false;
 		const source = await narratorService.getById(sourceId).catch(() => null);
@@ -225,8 +232,18 @@ export async function reselectSubagentModelForNewRun(
 			actingUserId,
 			policySourceId: policySourceIdOf(source),
 		});
+		const policy = resolveEffectiveSubagentModelPolicy(traits.traits, poolKey);
+		if (
+			hasTrait(childTraits, MODEL_ASSIGNED_TRAIT) &&
+			resolveSubagentModelSelectionFromPolicy({
+				policy,
+				explicitModel: currentModel,
+				candidates: [],
+			})
+		)
+			return false;
 		const choice = selectSubagentModel({
-			policy: resolveEffectiveSubagentModelPolicy(traits.traits, poolKey),
+			policy,
 			parentId: source.id,
 			parentModel: source.model,
 			typePreference: await typePreferenceOf(child.subagentType),
@@ -256,15 +273,23 @@ export async function reselectSubagentModelForNewRun(
 	}
 }
 
-/** Persist a validated switch; a live session applies it at its next model request. */
+/**
+ * Persist a validated switch; a live session applies it at its next model request.
+ * `pickedBy` marks an explicit choice that later runs keep; a re-selection leaves it out.
+ */
 export async function applySubagentModelSwitch(
 	narratorId: string,
 	plan: SubagentModelSwitchPlan,
+	options: { pickedBy?: "delegator" } = {},
 ): Promise<void> {
-	await updateNarratorProfileForPlugin(narratorId, {
-		model: plan.model,
-		...(plan.reasoningEffort && { reasoningEffort: plan.reasoningEffort }),
-	});
+	await updateNarratorProfileForPlugin(
+		narratorId,
+		{
+			model: plan.model,
+			...(plan.reasoningEffort && { reasoningEffort: plan.reasoningEffort }),
+		},
+		{ modelPickedBy: options.pickedBy },
+	);
 	// A live session announces the change itself; an idle page still shows the old pick.
 	if (!activeNarrators.get(narratorId)?.alive)
 		broadcastToNarrator(narratorId, { type: "model_changed", narratorId, model: plan.model });

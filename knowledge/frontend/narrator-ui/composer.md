@@ -33,6 +33,7 @@ anchors:
   - frontend/lib/dashboard-composer-focus.ts
   - frontend/lib/image-actions.ts
   - frontend/lib/prompt-optimize-tasks.ts
+  - shared/prompt-optimize.ts
   - server/lib/composer-document.ts
   - server/lib/speech-settings.ts
   - server/lib/validators/speech-requests.ts
@@ -64,7 +65,7 @@ keywords:
   - 顺便提问
   - narrafork_selection_buttons
 status: draft
-verified_at: 3f26d1826f48ed439956d4a19a4236386a1a15dd
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 输入框与交互
 
@@ -113,10 +114,12 @@ verified_at: 3f26d1826f48ed439956d4a19a4236386a1a15dd
 - 每个发送快照有 `clientSubmissionId`；结果未知时保存 ID、时间与摘要并先查 receipt，不保存正文/凭据到这份对账记录。相关 ID 和有界元数据 SHA256 不依赖安全上下文限定的 randomUUID/subtle，因此局域网 HTTP 也能首发和对账；不全局伪造 secure API，附件大文件摘要仍由服务端 Worker 处理。仅明确未接收且仍在七天窗口内才以同 ID 重试；过期必须显式作为新消息发送，已接受的提交不因重新点击而再发送。POST 由 NarraFork 自己答复了 5xx（错误体带 `code`），且随后 receipt 证明未接收时，结果是已知的拒绝：显示服务端的真实错误（`describeApiError`），记录标 `refused`，同内容仍以同 ID 先查 receipt 再重试，改了内容则换新 ID；网关 502/504（无 `code`）或连接中断仍按未知处理。未知提示会附上背后的失败原因（`submissionReceipt_cause`）。未确认的旧提交遇到内容已改（`changed`）时与过期一样给出“明确作为新消息发送”按钮（`startNewSubmission`），不再只能等七天。队列/历史编辑不自动新增或解除联系。
 - `PendingAgentMessagesPanel`：显示其他 Agent 发给本会话、尚未被任何一轮读取的消息，用户选择恢复或丢弃（失败/被停止的会话不会被 Agent 消息自动重启）。`interaction/use-pending-agent-messages.ts` 保留服务端的 `running/blockedReason` 为权威；收 `agent_inbox_changed`、连接建立与控制面恢复时读快照，`status_change` 仅在运行/非运行边界、不同非运行终态或缺少基线时读，`working ↔ waiting` 不反复拉取。刷新先取消旧快照，合并同批通知并为读中发生的新变化补尾读；没有周期性收件箱 timer。
 - 没有会话写权限的查看者（`NarratorPanel` 从 ui-summary 得到 `canWrite: false`）看不到可编辑的输入框：`NarratorInteractionArea` 的 `readOnly` 把输入行换成一条只读提示（`composerReadOnly`）。服务端 `POST /narrators/:id/messages` 本来就要求写权限；团队的只读成员在协调者会话页上看到的也是这一句。能写协调者会话、但对项目只读的人，ui-summary 给 `teamProjectReadOnly: true`，`NarratorPanel` 同样传 `readOnly`，并带 `readOnlyReason="teamProject"`，提示换成 `composerReadOnlyTeamProject`（服务端对这类人发消息回 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）。这类人仍可中断协调者：协调者运行中（`composerRowProps.isActive` 且运行时允许中断）时，提示旁放输入框同一个停止按钮（`NarratorComposerRow.tsx:ComposerInterruptButton`，长按经 `useInterruptLongPress`），没有会话写权限的普通只读者不显示；队列面板只读时照常显示，撤回自己排队的那条可用，其余队列操作由服务端拒绝；摘要失败时与 `canWrite` 一样视为未知，不置只读。
-- `NarratorInteractionStatusBar` 桌面和手机共用 `renderModelPicker`，模型名与来源分栏；跟随引用优先取匹配选择的 `selection.target`，保留用途标签，不把显示名或预测来源当成选择值。主菜单和[紧凑快捷操作](session-chrome.md)互斥，打开任一个才启用完整目录读取。
+- `NarratorInteractionStatusBar` 桌面和手机共用 `renderModelPicker`。桌面触发器把模型名与来源分栏；窄版只显示一个字母（默认为 D，否则取用途或模型名首字母），完整名称与来源在悬停提示和菜单里，没有三点按钮，长按、右键或 Shift+F10 打开快捷操作。跟随引用优先取匹配选择的 `selection.target`，保留用途标签，不把显示名或预测来源当成选择值。主菜单和[紧凑快捷操作](session-chrome.md)互斥，打开任一个才启用完整目录读取。
   - 固定来源显示固定标记。自动模型只把选择匹配且 `state === "observed"` 的 `concreteValue` 标为上次使用。没有观测时，按会话请求[单模型冷预览](../../agent/model-catalog/sourcing.md)，尚无预览结果时可用当前行的自动来源缓存临时预估。未拿到预测显示「自动」，明确不可用时提示无可用来源，不把预测当作额度归属或使用历史。
   - 非远程构建的管理员可从强度菜单直达[参数面板](../../agent/model-catalog/catalog.md)的 `reasoningLevels`。固定来源编辑该绑定；自动模型编辑通用层，已知或预计绑定仅用于载入参数，不会将会话固定到该来源。
+- 会话里的「设置为默认」（权限菜单的危险/计划/问题反思、推理强度、上下文菜单的主模型压缩、会话详情、Spec 面板的续跑与注入）只给管理员：`use-status-bar-props.tsx` 对其他人不传 `onSetAsDefault`，`InlineOverrideActions` 随之不显示。先写实例设置，成功后才清掉会话自己的值；失败时会话的值不变（`use-permission-mode-control.test.tsx`）。
 - `use-model-selection.ts` 与新会话草稿共用 `modelReasoningDefaults` 和 `displayReasoningEffort`，按[实际来源的默认值](../../agent/model-catalog/catalog.md)和可用档位显示；会话显式值优先，跟随时先看继承值。恢复跟随只把会话 `reasoningEffort` 置空，不修改来源设置。固定强度但允许关闭时，`enabled` 只是显示状态，不是要提交的档位。
+- 优化提示词：`usePromptOptimize` 经 `prompt-optimize-tasks.ts` 发 `POST /api/narrators/:id/optimize-prompt`。勾选「包含上下文」时一并发送菜单里显示的条数 `contextMessageCount`（初值是 `agent.promptOptimizeContextMaxMessages`，范围见 `shared/prompt-optimize.ts`）；请求没带条数时服务端用实例设置。
 
 ## 从哪读起
 - `composer/NarratorComposer.tsx`（约 2000 行）：草稿同步、附件、发送入口；`composer/InlineComposerEditor.tsx`：编辑器。

@@ -274,7 +274,8 @@ export const shareFileTool: ToolDefinition = {
 					"When true, the shared file will be rendered directly in the chat " +
 					"(supports images, browser-playable video/audio, PDFs, sanitized HTML, and UTF-8 text/code/JSON/Markdown). Unsupported types return an explicit preview notice; media is streamed without transcoding. " +
 					"Ignored for compressed archives and multi-file shares. " +
-					"Default: false.",
+					"Default: true for a single uncompressed image, false for everything else; " +
+					"pass false to share an image without a preview.",
 			),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
@@ -509,9 +510,12 @@ async function handleSinglePath(
 
 		const downloadUrl = `/api/shares/${record.id}`;
 
-		// Determine preview capability: only for raw (uncompressed) single files
-		const canPreview = !isDir && !compress && !!preview;
+		// Determine preview capability: only for raw (uncompressed) single files.
+		// An omitted `preview` resolves here, once: images default to on because agents set the
+		// flag inconsistently, and everything below must agree on whether one was requested.
 		let capability = classifySharePreview(finalName);
+		const previewRequested = preview ?? (format === "raw" && capability.kind === "image");
+		const canPreview = format === "raw" && previewRequested;
 		if (canPreview && capability.kind === "text") {
 			const prefix = new Uint8Array(await Bun.file(storagePath).slice(0, 4096).arrayBuffer());
 			if (!isShareText(prefix, finalStat.size <= 4096))
@@ -522,7 +526,7 @@ async function handleSinglePath(
 			canPreview && !tooLarge && capability.kind !== "unsupported" ? capability.kind : null;
 		const previewUrl = previewType ? `/api/shares/${record.id}/preview` : null;
 		const previewReason =
-			preview && !previewUrl
+			previewRequested && !previewUrl
 				? !canPreview
 					? "compressed"
 					: tooLarge
@@ -578,7 +582,7 @@ async function handleSinglePath(
 				isDirectory: isDir,
 				compressed: isDir || !!compress,
 				format,
-				previewRequested: !!preview,
+				previewRequested,
 				...(previewReason ? { previewReason, previewType: "unsupported" } : {}),
 				...(previewUrl && {
 					previewMime: capability.mime,

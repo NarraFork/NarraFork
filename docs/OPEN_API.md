@@ -104,7 +104,7 @@ NarraFork 还返回扩展字段 `narrafork_external_api`：
 }
 ```
 
-客户端应使用 discovery 返回的地址，不要自行拼接固定端口或假设服务器是否启用 TLS。反向代理部署必须把代理直接地址加入 `auth.trustedProxyCidrs`；只有直连 peer 受信时，服务器才采用最靠近该代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`，并由同一公开 origin 派生全部 HTTP/WSS 地址。非可信来源的 forwarded header 会被忽略。
+客户端应使用 discovery 返回的地址，不要自行拼接固定端口或假设服务器是否启用 TLS。反向代理不在本机时（例如在 Docker 里或另一台机器上），必须把代理的直接地址填进「设置 > 认证 > 受信任的反向代理」（即 `auth.trustedProxyCidrs`，默认只含本机回环地址），保存后立即生效；只有直连 peer 受信时，服务器才采用最靠近该代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`，并由同一公开 origin 派生全部 HTTP/WSS 地址。非可信来源的 forwarded header 会被忽略。
 
 ---
 
@@ -231,7 +231,7 @@ Content-Type: application/x-www-form-urlencoded
 | `allowedPermissionModes` | 客户端可请求的权限模式集合（见 §6.3） | `["readOnly"]` |
 | `systemPromptMode` | `managed` 忽略客户端提示词；`append` 允许受限追加 | `managed` |
 | `maxSystemPromptChars` | 客户端提示词最大字符数 | `0` |
-| `allowGlobalDevice` | 是否允许创建全局设备 | `false` |
+| `allowGlobalDevice` | 保留字段：保存与导入时原样保留，管理页不显示；全局设备的访问级别由 `deviceAccess.global` 决定 | `false` |
 | `allowKnowledgeWrite` | OAuth 叙述者运行时是否允许知识库写入 | `false` |
 | `allowDangerReflectionPrompt` | 客户端是否可提供 danger reflection 附加提示词 | `false` |
 | `maxDangerReflectionPromptChars` | danger reflection 附加提示词最大字符数 | `0` |

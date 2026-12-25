@@ -171,6 +171,8 @@ export interface StartPromptOptimizeParams {
 	snapshot?: PromptOptimizeSnapshot;
 	style: OptimizeStyle;
 	withContext: boolean;
+	/** How many recent messages to include with `withContext`; the instance setting when absent. */
+	contextMessageCount?: number;
 	/** Injected so tests can drive the task without the network. */
 	request?: (params: {
 		narratorId: string;
@@ -178,6 +180,7 @@ export interface StartPromptOptimizeParams {
 		text: string;
 		style: OptimizeStyle;
 		withContext: boolean;
+		contextMessageCount?: number;
 		signal: AbortSignal;
 	}) => Promise<{ text: string; reasoningSummary?: string }>;
 }
@@ -231,6 +234,7 @@ async function runTask(
 			text: task.originalText,
 			style: params.style,
 			withContext: params.withContext,
+			contextMessageCount: params.contextMessageCount,
 			signal: controller.signal,
 		});
 		if (controller.signal.aborted) return;
@@ -387,11 +391,13 @@ async function defaultRequest(params: {
 	text: string;
 	style: OptimizeStyle;
 	withContext: boolean;
+	contextMessageCount?: number;
 	signal: AbortSignal;
 }): Promise<{ text: string; reasoningSummary?: string }> {
 	const { narratorsApi } = await import("./api/narrators");
 	return narratorsApi.optimizePrompt(params.narratorId, params.text, params.style, {
 		withContext: params.withContext,
+		contextMessageCount: params.contextMessageCount,
 		messageId: params.messageId,
 		signal: params.signal,
 	});

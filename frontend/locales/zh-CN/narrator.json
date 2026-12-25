@@ -418,6 +418,7 @@
 		"loadError": "无法加载预览，请下载文件或重试。",
 		"codec": "浏览器无法解码该音视频，请下载后使用本地播放器打开。",
 		"truncated": "仅展示部分内容，可放大预览或下载完整文件。",
+		"scriptsRemoved": "预览不运行页面里的脚本，内容可能不完整，请下载查看。",
 		"source": "查看源码",
 		"rendered": "渲染 Markdown",
 		"externalImage": "[分享 Markdown 预览已省略图片]"
@@ -1249,6 +1250,7 @@
 	"cmd_blacklist_title": "命令黑名单",
 	"cmd_blacklist_empty": "无命令黑名单",
 	"cmd_blacklist_placeholder": "输入命令模式...",
+	"cmd_pattern_regex_hint": "这条按字面匹配，不支持正则，可能永远不会命中。",
 	"cmd_deny_prompt_placeholder": "拒绝提示词...",
 	"permissionTargetLabel": "目标",
 	"permissionTargetAll": "全部目标",
@@ -2686,6 +2688,8 @@
 			"knowledge_base_hint": "知识库提示",
 			"bg_agent": "后台代理通知",
 			"bg_bash": "后台命令通知",
+			"dispatch_reminder": "任务还没回单",
+			"dispatch_undelivered": "任务没有交付",
 			"team_message": "团队消息",
 			"buffered_user": "缓冲用户消息",
 			"group_message": "群聊消息",
@@ -3758,5 +3762,11 @@
 		"reviewClear": "通过",
 		"reviewBlocker": "有阻塞问题",
 		"minutes": "{{count}} 分钟后"
+	},
+	"computerUseSwitch": {
+		"label": "打开桌面控制",
+		"decline": "不打开",
+		"adminOnly": "只有管理员可以打开",
+		"failed": "没有打开，请再试一次"
 	}
 }

@@ -12,13 +12,14 @@ import {
 	Stack,
 	Switch,
 	Text,
+	Textarea,
 	TextInput,
 	Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconKey, IconPlus, IconServer2, IconTrash } from "@tabler/icons-react";
+import { IconKey, IconPlus, IconRouteAltLeft, IconServer2, IconTrash } from "@tabler/icons-react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import {
@@ -27,7 +28,14 @@ import {
 	useTestLdap,
 	useUpdateAuthConfig,
 } from "../../hooks/useAuth";
-import type { AdminLdapConfig, AdminOidcProvider, LdapProbeResult } from "../../lib/api";
+import { useRegisterSettingsDraft } from "../../hooks/useSettingsDraft";
+import type {
+	AdminAuthConfigView,
+	AdminLdapConfig,
+	AdminOidcProvider,
+	LdapProbeResult,
+} from "../../lib/api";
+import { parseTrustedProxies } from "../../lib/trusted-proxies";
 
 export const Route = createFileRoute("/settings/authentication")({
 	component: SettingsAuthenticationPage,
@@ -175,6 +183,32 @@ function toLdapPayload(draft: LdapDraft): AdminLdapConfig {
 	};
 }
 
+interface AuthFormValues {
+	providers: ProviderDraft[];
+	rpID: string;
+	rpName: string;
+	origins: string;
+	ldap: LdapDraft;
+	/** One IP or CIDR per line. */
+	trustedProxies: string;
+}
+
+function toFormValues(config: AdminAuthConfigView): AuthFormValues {
+	return {
+		providers: config.oidcProviders.map(toDraft),
+		rpID: config.webauthn?.rpID ?? "",
+		rpName: config.webauthn?.rpName ?? "",
+		origins: (config.webauthn?.origins ?? []).join(", "),
+		ldap: toLdapDraft(config.ldap),
+		trustedProxies: (config.trustedProxyCidrs ?? []).join("\n"),
+	};
+}
+
+/** Compared to tell whether the form was edited; row keys are new on every load. */
+function formFingerprint({ providers, ...rest }: AuthFormValues): string {
+	return JSON.stringify([providers.map((provider) => ({ ...provider, key: "" })), rest]);
+}
+
 function SettingsAuthenticationPage() {
 	const { t } = useTranslation("settings");
 	const { data: user } = useCurrentUser();
@@ -188,23 +222,39 @@ function SettingsAuthenticationPage() {
 	const [rpName, setRpName] = useState("");
 	const [origins, setOrigins] = useState("");
 	const [ldap, setLdap] = useState<LdapDraft>(emptyLdapDraft);
+	const [trustedProxies, setTrustedProxies] = useState("");
 	const [ldapTestUser, setLdapTestUser] = useState("");
 	const [ldapTestPassword, setLdapTestPassword] = useState("");
 	const [ldapProbe, setLdapProbe] = useState<LdapProbeResult | null>(null);
 	const [error, setError] = useState("");
 	const testLdap = useTestLdap();
 
-	useEffect(() => {
-		if (!data) return;
-		setProviders(data.oidcProviders.map(toDraft));
-		setRpID(data.webauthn?.rpID ?? "");
-		setRpName(data.webauthn?.rpName ?? "");
-		setOrigins((data.webauthn?.origins ?? []).join(", "));
-		setLdap(toLdapDraft(data.ldap));
-	}, [data]);
+	/** Fingerprint of the loaded form; null until the config arrives. */
+	const [loadedForm, setLoadedForm] = useState<string | null>(null);
 
-	if (!isAdmin) return null;
-	if (isLoading) return <Loader />;
+	const loadForm = useCallback((config: AdminAuthConfigView) => {
+		const values = toFormValues(config);
+		setProviders(values.providers);
+		setRpID(values.rpID);
+		setRpName(values.rpName);
+		setOrigins(values.origins);
+		setLdap(values.ldap);
+		setTrustedProxies(values.trustedProxies);
+		setLoadedForm(formFingerprint(values));
+	}, []);
+
+	useEffect(() => {
+		if (data) loadForm(data);
+	}, [data, loadForm]);
+
+	const dirty =
+		loadedForm !== null &&
+		loadedForm !== formFingerprint({ providers, rpID, rpName, origins, ldap, trustedProxies });
+
+	const proxies = parseTrustedProxies(trustedProxies);
+	/** Sent only when edited, so an entry written by hand earlier never blocks another change. */
+	const proxiesChanged = proxies.entries.join("\n") !== (data?.trustedProxyCidrs ?? []).join("\n");
+	const proxyPeer = data?.untrustedProxyPeer;
 
 	const patchProvider = (index: number, patch: Partial<ProviderDraft>) => {
 		setProviders((prev) => prev.map((p, i) => (i === index ? { ...p, ...patch } : p)));
@@ -261,18 +311,21 @@ function SettingsAuthenticationPage() {
 			if (ldap.mode === "search" && !ldap.searchBase.trim()) return t("ldapValidationSearchBase");
 			if (!template.includes("{username}")) return t("ldapValidationTemplate");
 		}
+		if (proxiesChanged && proxies.invalid.length > 0) {
+			return t("trustedProxiesInvalid", { entries: proxies.invalid.join(", ") });
+		}
 		return null;
 	};
 
-	const handleSave = async () => {
+	const handleSave = async (): Promise<boolean> => {
 		setError("");
 		const validationError = validate();
 		if (validationError) {
 			setError(validationError);
-			return;
+			return false;
 		}
 		try {
-			await update.mutateAsync({
+			const saved = await update.mutateAsync({
 				oidcProviders: providers.map((p) => ({
 					id: p.id.trim(),
 					name: p.name.trim(),
@@ -291,13 +344,27 @@ function SettingsAuthenticationPage() {
 					origins: splitList(origins),
 				},
 				ldap: toLdapPayload(ldap),
+				trustedProxyCidrs: proxiesChanged ? proxies.entries : undefined,
 			});
+			loadForm(saved);
 			notifications.show({ color: "green", message: t("authConfigSaved") });
+			return true;
 			// dynamic JSON structure
 		} catch (e: any) {
 			setError(e?.message || t("authConfigSaveFailed"));
+			return false;
 		}
 	};
+
+	useRegisterSettingsDraft({
+		path: "/settings/authentication",
+		dirty,
+		save: handleSave,
+		discard: () => {
+			setError("");
+			if (data) loadForm(data);
+		},
+	});
 
 	/** Probe with the values currently in the form, saved or not. */
 	const handleTestLdap = async () => {
@@ -324,6 +391,9 @@ function SettingsAuthenticationPage() {
 	const patchLdap = (patch: Partial<LdapDraft>) => {
 		setLdap((prev) => ({ ...prev, ...patch }));
 	};
+
+	if (!isAdmin) return null;
+	if (isLoading) return <Loader />;
 
 	return (
 		<Stack>
@@ -681,9 +751,56 @@ function SettingsAuthenticationPage() {
 				</Stack>
 			</Card>
 
+			{/* === Trusted reverse proxies === */}
+			<Card withBorder padding="lg">
+				<Group gap="xs">
+					<IconRouteAltLeft size={22} />
+					<Text fw={600}>{t("trustedProxiesTitle")}</Text>
+				</Group>
+				<Text size="sm" c="dimmed" mt={4}>
+					{t("trustedProxiesDescription")}
+				</Text>
+				<Stack gap="sm" mt="md">
+					{proxyPeer && !proxies.entries.includes(proxyPeer) && (
+						<Alert color="blue">
+							<Stack gap="xs" align="flex-start">
+								<Text size="sm">{t("trustedProxiesDetected", { address: proxyPeer })}</Text>
+								<Button
+									size="compact-sm"
+									variant="light"
+									onClick={() => setTrustedProxies([...proxies.entries, proxyPeer].join("\n"))}
+								>
+									{t("trustedProxiesAdd")}
+								</Button>
+							</Stack>
+						</Alert>
+					)}
+					<Textarea
+						label={t("trustedProxiesLabel")}
+						description={t("trustedProxiesHint")}
+						placeholder={"172.18.0.2\n10.0.0.0/24"}
+						autosize
+						minRows={3}
+						spellCheck={false}
+						value={trustedProxies}
+						onChange={(e) => setTrustedProxies(e.currentTarget.value)}
+						error={
+							proxies.invalid.length > 0
+								? t("trustedProxiesInvalid", { entries: proxies.invalid.join(", ") })
+								: undefined
+						}
+					/>
+					{proxies.everything.length > 0 && (
+						<Alert color="orange">
+							{t("trustedProxiesEverything", { entries: proxies.everything.join(", ") })}
+						</Alert>
+					)}
+				</Stack>
+			</Card>
+
 			<Divider />
 			<Group justify="flex-end">
-				<Button onClick={handleSave} loading={update.isPending}>
+				<Button onClick={() => void handleSave()} loading={update.isPending}>
 					{t("authConfigSave")}
 				</Button>
 			</Group>

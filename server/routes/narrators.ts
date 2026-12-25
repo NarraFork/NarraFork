@@ -507,6 +507,7 @@ import {
 	interruptAndWaitForIdle,
 	interruptNarrator,
 	isCompactInProgress,
+	isComputerUseSwitchRequest,
 	isLoopRunning,
 	isNarratorActive,
 	isRefusedOutlineGoal,
@@ -2761,17 +2762,17 @@ narratorRoutes.post("/:id/optimize-prompt", async (c) => {
 
 	// Parse and validate input
 	const body = await c.req.json();
-	const { text, style, withContext, messageId } = optimizePromptSchema.parse(body);
+	const { text, style, withContext, contextMessageCount, messageId } =
+		optimizePromptSchema.parse(body);
 
 	const locale = await getUserLanguage(userId);
 
 	// Load context if requested
 	let contextText = "";
 	if (withContext) {
-		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } =
+		const { loadRecentMessages, formatMessagesAsContext } =
 			await import("../lib/prompts/prompt-optimize-context");
-		const maxMessages = getMaxContextMessages();
-		const contextMessages = await loadRecentMessages(narratorId, messageId, maxMessages);
+		const contextMessages = await loadRecentMessages(narratorId, messageId, contextMessageCount);
 		contextText = formatMessagesAsContext(contextMessages);
 	}
 
@@ -6021,7 +6022,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 		);
 	}
 	const model = normalizeAutoModelValueForSave(parsed.data.model);
-	await narratorService.updateModel(id, model, { pickedByUser: true });
+	await narratorService.updateModel(id, model, { pickedBy: "user" });
 	await updateNarratorModel(id, model);
 	return c.json({ ok: true });
 });
@@ -7563,6 +7564,8 @@ narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "allow", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
+	if (isComputerUseSwitchRequest(requestId))
+		return c.json({ error: "An administrator must turn desktop control on with its switch" }, 409);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "allow", {
 		assertStillAllowed,
 		answers: parsed.success ? parsed.data.answers : undefined,

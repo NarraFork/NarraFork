@@ -5,6 +5,7 @@ import {
 	GEN_UI_ENTRY,
 	GEN_UI_FILE_LIMITS as LIMITS,
 	type GenUiFileReference,
+	KNOWLEDGE_DIRECTORY,
 } from "@shared/gen-ui-files";
 import type { WorkspaceContext } from "@shared/workspace-context";
 
@@ -46,13 +47,17 @@ export async function validateDirectory(
 	workspace: WorkspaceContext,
 	input: string,
 	signal: AbortSignal,
+	knowledge = false,
 ): Promise<{ directory: string; entryPath: string }> {
 	const root = await workspaceRoot(backend, workspace, signal);
-	const base = backend.paths.resolve(root, GEN_UI_DIRECTORY);
+	const base = backend.paths.resolve(root, knowledge ? KNOWLEDGE_DIRECTORY : GEN_UI_DIRECTORY);
 	const resolved = backend.paths.resolve(workspace.cwd, input);
 	const directory =
 		backend.paths.basename(resolved) === GEN_UI_ENTRY ? backend.paths.dirname(resolved) : resolved;
-	if (!backend.paths.equals(backend.paths.dirname(directory), base))
+	if (knowledge) {
+		if (!backend.paths.contains(base, directory) || backend.paths.equals(base, directory))
+			throw uiError("Canvas must be in a directory under this workspace's knowledge/", 403);
+	} else if (!backend.paths.equals(backend.paths.dirname(directory), base))
 		throw uiError(
 			"UI directory must be directly inside the current workspace's .narrafork/gen_ui",
 			403,

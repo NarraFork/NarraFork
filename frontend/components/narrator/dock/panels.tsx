@@ -1039,7 +1039,8 @@ export function MockDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParam
 			subjectId="__mock__"
 		>
 			<LazyPanelBoundary>
-				<MockStreamPanel narratorId={narratorId} />
+				{/* A layout saved by a development build may still hold this panel. */}
+				{import.meta.env?.DEV ? <MockStreamPanel narratorId={narratorId} /> : null}
 			</LazyPanelBoundary>
 		</ToolPanelShell>
 	);

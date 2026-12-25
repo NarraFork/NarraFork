@@ -1412,6 +1412,8 @@ function classifyByCategory(
 			return classifySkill(inputJson, outputJson);
 		case "browser":
 			return classifyBrowser(status, inputJson, outputJson, metadata);
+		case "computerUse":
+			return classifyComputerUse(status, inputJson, outputJson, metadata);
 		case "knowledge":
 			return classifyKnowledge(toolName, inputJson, outputJson, metadata);
 		case "outline":
@@ -3723,6 +3725,91 @@ function classifyBrowser(
 			// markup; other actions return prose/JSON-ish text.
 			...(action === "dom" ? { format: "code" as const, codeLang: "html" } : {}),
 		}),
+	]);
+}
+
+/** One `run_steps` step in a line: its action, then what it acts on or sends. */
+function computerUseStepText(step: Record<string, unknown>): string {
+	const field = (name: string) =>
+		typeof step[name] === "number" ? String(step[name]) : extractField(step, name);
+	const point = (x: string, y: string) => (field(x) ? `(${field(x)}, ${field(y)})` : "");
+	const quoted = (name: string) => (field(name) ? JSON.stringify(field(name).slice(0, 80)) : "");
+	return [
+		field("action"),
+		field("element_index") && `#${field("element_index")}`,
+		point("x", "y"),
+		field("from_x") && `${point("from_x", "from_y")} → ${point("to_x", "to_y")}`,
+		field("secondary_action"),
+		field("direction"),
+		field("key"),
+		quoted("text"),
+		quoted("value"),
+		field("click_count") && `×${field("click_count")}`,
+	]
+		.filter(Boolean)
+		.join(" ");
+}
+
+/** The steps of a `run_steps` call, coloured by how far it got once it has a result. */
+function computerUseStepRows(
+	inputJson: unknown,
+	metadata: Record<string, unknown> | null,
+): Array<ToolMetaRow | null> {
+	const steps = asObject(inputJson)?.steps;
+	if (!Array.isArray(steps)) return [];
+	const done = typeof metadata?.stepsDone === "number" ? metadata.stepsDone : undefined;
+	return steps.map((step, i) => {
+		const color = done === undefined || i > done ? "gray" : i < done ? "teal" : "red";
+		const label = `${i + 1}. ${computerUseStepText(asObject(step) ?? {})}`;
+		return badgeRow([{ label, color, verbatim: true, clip: true }]);
+	});
+}
+
+/**
+ * ComputerUse: action/app badges, a `run_steps` call's steps, then the accessibility tree text,
+ * then the screenshot.
+ *
+ * Unlike a Browser screenshot, `get_app_state` returns both a tree and an image, and the
+ * tree is what the model acts on (element indexes), so the text keeps its own
+ * `output.main` body and the screenshot gets a separate `output.media` body.
+ */
+function classifyComputerUse(
+	status: string | null | undefined,
+	inputJson: unknown,
+	outputJson: unknown,
+	metadata: Record<string, unknown> | null,
+): ToolDetailData | null {
+	const action = extractField(inputJson, "action");
+	const app = extractField(inputJson, "app") || readLeafText(metadata?.app) || "";
+	const header = metaRows([
+		badgeRow(chips([chip(action, "teal"), chip(app, "gray")])),
+		...computerUseStepRows(inputJson, metadata),
+	]);
+	const output = resolveDisplayText(outputJson);
+	if (isFailStatus(status) && !output)
+		return single("meta.error", { kind: "error", text: "ComputerUse action failed" });
+	const previewUrl = readLeafText(metadata?.previewUrl);
+	return sections([
+		section("meta.computerUse", undefined, header),
+		textSection("output.main", outputJson, "output", {
+			contentLines: countLines(output),
+			text: output,
+		}),
+		previewUrl !== undefined
+			? section(
+					"output.media",
+					undefined,
+					capped("output.media", "media", {
+						format: "media",
+						contentPx: MEDIA_IMAGE_CONTENT_PX,
+						media: {
+							previewUrl,
+							...(app ? { filename: app } : {}),
+							...mediaDimensions(metadata),
+						},
+					}),
+				)
+			: null,
 	]);
 }
 

@@ -19,7 +19,7 @@ anchors:
   - frontend/components/narrator/vlist/{pretext,prepared,measure-cache,usePretext,segment,source-slice,parse-markdown,katex,message-math,guard-source,registry,render-registry,ExactRow,PretextExact,VListHarness}*
   - frontend/components/narrator/vlist/{vlist-live,vlist-message,vlist-data,vlist-reload,vlist-pipeline,vlist-persisted,vlist-head,vlist-tail,vlist-tool,streaming,exact-streaming,useVList,useReasoning,reasoning-translation,compact-progress,communication-navigation}*
   - frontend/components/narrator/vlist/mermaid-height*
-  - frontend/components/narrator/vlist/{VList,Question,Reminder,auxiliary,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
+  - frontend/components/narrator/vlist/{VList,Question,Reminder,auxiliary,send-body,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
   - frontend/components/narrator/vlist/{team-conversation.,team-conversation-}*
   - frontend/components/narrator/team-conversation-mode.ts
   - frontend/components/narrator/vlist/vlist-{ask,compact,content,edit,error,injection,interaction,outline,permission,reflection,spec,subagent,user}*
@@ -96,7 +96,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
+verified_at: 3e5e4897b
 ---
 # 消息列表
 
@@ -120,7 +120,8 @@ verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 - 文件工具卡片头部和活动轨迹行共用[排版引擎](../layout-engine.md)的统计读取规则。缺少行数时不从 Edit 的输入估算，详情仍可展示输入差异。`vlist/segment-adapter.test.ts` 覆盖输出投影后两种展示的一致性。
 - 异步推理翻译沿用原文分步和外框，普通正文在框内滚动，分步译文从末步查看整段。子代理活动、导航、嵌套代理与结果只更新内部滚动内容。全局测量缓存以修订摘要筛候选，命中时还要逐项比较不可变原文，连折叠态字符串也要算进保留预算。验证应比较行高与邻行起点，不能只比较滚动锚点。
 - 流式推理默认预览仍按 8192 字符、12 行限制。`measure-text-preview.ts` 仅在词法确认无样式的末段、按真实宽度换行已超限时跳过无用的富文本准备；有歧义、公式、特殊字距或读者展开时走正常路径。`RenderMarkdown` 复用测量时的纯文本句柄，保留完整源文。性能用 `VLIST_HISTORY_BENCH=1` 单独跑 `vlist-history-cost.benchmark.test.ts`，不以毫秒作为 CI 门槛。
-- 页面预算不参与单行测量。除读者主动补齐计划外，截断卡片的初始外框在详情交付后仍保留；卡片展开、LOD 默认展开和主动请求详情是不同通道。`historyFallback` 不是正文：各档位保留可定位定高行，私有会话点击后在 `VListHistoryDetail` 独立查看分页文本和工具，外部数据源不访问私有 API。无法取得一致历史时 `HistoryRecoveryPanel` 只提示重试，不扫描或删除。
+- 页面预算不参与单行测量。除读者主动补齐计划、展开 Send 正文外，截断卡片的初始外框在详情交付后仍保留；卡片展开、LOD 默认展开和主动请求详情是不同通道。`historyFallback` 不是正文：各档位保留可定位定高行，私有会话点击后在 `VListHistoryDetail` 独立查看分页文本和工具，外部数据源不访问私有 API。无法取得一致历史时 `HistoryRecoveryPanel` 只提示重试，不扫描或删除。
+- Send 气泡（`measure-communication-bubble.ts`、`RenderCommunicationBubble.tsx`）收窄到最长一行，正文仍按较宽的折行宽度绘制，右侧空白只裁掉、不滚动；含图表或独立公式时外框取整个折行宽度。读者展开后外框容纳全部正文；页面只带前缀时先容纳前缀（不低于预览高度），全文到达后再长高。收起态的高度不随全文到达改变。只有把图表切到实际大小时正文框才滚动（`send-body.browser.test.ts` 用占空间的滚动条检查）。
 - `pretext-document-loader.ts` 按实际游标续读短页，重验服从总页数、字节、时间及版本约束。`pretext-document-cache.ts` 除 4 个会话、每个 400 条外，还限制每会话估算 8 MiB、全局 16 MiB。
 - 每个 LOD 下每个工具调用都必须可寻址（有自己的卡片，或是轨迹里的具名行，不能只落进“工具调用 ×N”计数行）：`every-call-addressable.guard.test.ts`。
 - LOD 取值 1–5，默认 4（`lod/RenderLodCtx.ts`）：
@@ -147,14 +148,18 @@ verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
   - 反思卡片的 `failed`（未完成检查）和 `cancelled`（明确拒绝）由 `reflectionResolvedStatus` 分开；`useVListLabels.ts:reflectionTitleLabels` 须同时提供 `Failed` 和 `Cancelled` 标题给测量与渲染。
 - canonical 窗口重验与纯几何重排分离（`pretext-layout-coordinator.ts`）：宽度/字体/头部等 rebuild 通过保留窗口读取来 retarget commit generation，不中止并重发相同 locate/page 链；完成时取最新 buildOptions、viewport 与 anchor。loadOlder/真实结构变更、强制 reload、会话/来源/授权变化仍取消旧数据读取；401/403 清无权缓存。`setSuspended` 取消 transport/older/refresh，但保留 loaded input 与滚动锚点。
 - 原生列表（未传 `dataSource`）才接 `fetchManifest` 与 `onHistoryRecovery`。初订和重连等[本订阅的流式快照](../data-flow.md)后再核对历史，不能把布局版本、最新 WS 消息或暖缓存当成已读到尾的证明。暖恢复先画旧窗口。L1/L2 按冷开规则预选已结束轮与“显示更早”入口，仅共享折叠控制的前缀；五档都按冷开时的可见分组记录推理范围，空白文本等未显示的块不切断推理。跨折叠切口的可见步骤按来源块持有独立外框；补回卡片使续写正文独立成行时，正文另用新框，原步骤沿用首绘时的行展开键。切换 LOD 可以重选折叠与边框，但必须保留原始推理步骤范围，使补回前后点选的完整正文偏好在高低档可双向开关。可见工具逐块隔离，在推理块之间补回工具不能隐藏之前已显示的步骤或改变原有工具行高度。带框卡片首绘后冻结的是尺寸，视觉连接随相邻卡片更新。
-- 已贴底、有更早页且整个窗口不超过单页上限时，先重读同大小的最新尾页。仍贴底且页内包含旧首行或已覆盖全部历史，直接以这份已授权的连续页替换；否则继续按清单核验，不拼接两段历史。
+- 贴底且已加载到尾部的窗口先重读最新尾页（不超过单页上限），再核验上方旧行；读者看的是底部，从最旧一页读起会让新消息等完所有分页才出现。
+  - 页内包含旧首行或已覆盖全部历史：以这份连续页替换，核验结束。
+  - 与已加载行相接：`onFreshTail` 立即提交“旧前缀 + 新尾页”，只剩前缀待核验，上界固定为尾页首行（接缝）。与已加载行之间有缺口：先只显示尾页，补读缺口后再接回，不拼接断开的两段；缺口超过行数预算则保留尾页。
+  - 接缝提交后，接缝及以下的实时消息照常写入（`belongsToLiveTail`），不再等前缀核验；前缀行、提问和中段插入仍延后。最终由 `joinAtSeam` 取核验过的前缀与实时的后缀。
+  - 读尾页期间又有持久化事件时重读，最多 3 次；仍被打断也要核验前缀，再安排下一轮，不让忙碌会话的旧状态一直得不到更正。
 - `pretext-window-recovery.ts:resolveRecoveryBounds` 根据已加载范围定位边界，`reconcileHistoryWindow` 按该范围核验。仍有更新页（`hasNext`）的窗口以原末行定位为上界；已加载到尾部的窗口取[清单](../../narrator/messages/refs-paging.md)首读的 `throughSeq`，不追随后续追加。按实际 `seq` 续读，不能假设序号连续。缺口超过行数预算时，贴底窗口取新的连续尾页，上滚窗口只发布已核对的连续部分，保留 `hasNext`，不拼接断开的两段。超过分页、字节或时限预算，下一轮改读有界尾页或当前阅读锚点附近的切片。
 - 清单标记可复用后，还要求原 REST 对象只含一个已封口的具名纯文本块，消息 ID、`seq`、正文与状态修订、`windowDisplayKey` 都匹配。旧末行、带嵌套行的消息、工具行、占位行或实时补丁替换过的对象等都从展示页重读，相邻缺口合并请求。
   - 非空窗口补齐后复读同范围清单，核对成员次序及复用条件；不要求全局版本不变，也不承诺跨页强快照。
   - 从历史中段开始查却已无可见行时，取一页尾部恢复可用游标。单条边界定位的 404 按原位置重新查询清单，仍须通过读权限检查。
   - 旧服务端忽略清单参数返回 v2 页时复用同一定位结果，按版本固定的分页路径重读，不再查询已删除的首行 ID。若脱尾窗口末行已删除，保留原窗口并按阅读锚点缩窗重试，附近无可见行才回到尾页。单条位置 404 不代表撤权，展示页自身的 404 仍清空文档。
   - 脱尾窗口末行发起的顺带提问（`ask_in_passing`）若不能凭相邻结构版本直接插入，HTTP 和 WS 共用的 `upsertMessage` 在延后结构更新前记下卡片 ID（最多 8 个）。按真实位置把核验区间延伸到卡片，不按回执中的旧 `seq` 拼接；窗口超限时围绕卡片缩窗并确认卡片存在。普通刷新不扩展原上界。
-- 清单与正文分页共用 100 页、32 MiB 和最长 10 秒预算。`HistoryRecovery` 同一窗口只跑一次在途重验；期间收到持久化追加就安排下一次核对，不把未经核对的尾行塞进分组和暖缓存。提交前 `mergeRecoveryPatches` 按消息、工具、账本 ID 与执行尝试合并读取期间的实时更新：保留同次调用的完成结果或最新流式输出与进度，不让旧输出覆盖新尝试或已完成的 REST 行。
+- 清单与正文分页共用 100 页、32 MiB 和最长 10 秒预算。`HistoryRecovery` 同一窗口只跑一次在途重验；期间收到不属于实时尾部的持久化变更就安排下一次核对，不把未经核对的尾行塞进分组和暖缓存。提交前 `mergeRecoveryPatches` 按消息、工具、账本 ID 与执行尝试合并读取期间的实时更新：保留同次调用的完成结果或最新流式输出与进度，不让旧输出覆盖新尝试或已完成的 REST 行。
 - 临时失败或无法确认完整窗口时保留已显示的历史，自动退避重试。`HistorySyncNotice` 在持续重试 1.5 秒后才出现，位于当前消息区右上角、与滚动视口平级，不占滚动高度，只有「重试」接收指针。重订和翻页不清除重试状态；订阅确认后完整核对成功才收起。切换会话、暂停或失权时撤下提示。
 - 自动分页的加载指示器不占用滚动高度。历史窗口还有后页时，可滚动的自动模式不预留空白页脚；手动模式和不足一屏、无法向下滚动的窗口都提供加载后页按钮。跳转可能停在滚动上限而后页还没加载，此时再往下滚不会产生滚动事件，所以滚轮和触屏的向下手势在上限处直接请求后页。
 - `subscribe_denied` 或原生历史页、清单返回 401/403/404 时，`denyCachedWindow` 撤下内容、使文档与尾页缓存失效，并停止重试。没有私有文档时同步撤下超大消息详情、工具检查器与全文查看器。

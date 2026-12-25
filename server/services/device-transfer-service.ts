@@ -92,10 +92,6 @@ export function isTransferCancelAbort(signal?: AbortSignal | null): boolean {
 const BACKPRESSURE_HIGH_WATER = 8 * 1024 * 1024;
 const BACKPRESSURE_POLL_MS = 25;
 
-function transfersRoot(): string {
-	return settings.devices?.transfersDir || getNarraforkPath("transfers");
-}
-
 function chunkSize(): number {
 	return settings.devices?.transferChunkBytes ?? 1024 * 1024;
 }
@@ -2042,7 +2038,6 @@ export function initDeviceTransferService(): void {
 	if (initialized) return;
 	initialized = true;
 	setChunkFrameHandler(handleChunkFrame);
-	mkdirSync(transfersRoot(), { recursive: true });
 	void recoverInterruptedTransferTasks().catch((error) => {
 		logger.warn("Failed to recover interrupted transfer tasks", { error: String(error) });
 	});

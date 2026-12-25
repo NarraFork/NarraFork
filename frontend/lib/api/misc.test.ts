@@ -314,8 +314,8 @@ describe("misc APIs", () => {
 		installEnvironment(
 			new Response(
 				JSON.stringify({
-					code: "STORAGE_CLEANUP_WORKTREES_UNSUPPORTED",
-					reason: "Storage cleanup does not remove git worktrees on this backend",
+					code: "STORAGE_CLEANUP_CONTAINERS_UNSUPPORTED",
+					reason: "Storage cleanup does not prune images on this backend",
 				}),
 				{
 					status: 403,
@@ -325,8 +325,8 @@ describe("misc APIs", () => {
 			),
 		);
 
-		await expect(api.cleanupStorage("worktrees")).rejects.toThrow(
-			"Storage cleanup does not remove git worktrees on this backend",
+		await expect(api.cleanupStorage("containers")).rejects.toThrow(
+			"Storage cleanup does not prune images on this backend",
 		);
 	});
 
@@ -366,7 +366,7 @@ describe("misc APIs", () => {
 		);
 
 		await expect(
-			api.cleanupDatabase({ target: "toolCallPayloads", olderThanDays: 7 }),
+			api.startSessionCleanup({ target: "staleSessions", olderThanDays: 7 }),
 		).rejects.toThrow("Database vacuum is disabled on this backend");
 	});
 

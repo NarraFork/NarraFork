@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-	closeUndiciDispatcher,
 	createProxyAgent,
-	createUndiciProxyDispatcher,
+	describeSystemProxy,
 	detectSystemProxy,
 	getOutboundProxy,
 	resolveOverride,
@@ -81,6 +80,24 @@ describe("net/proxy resolver", () => {
 		setAmbientProxyEnv({ HTTPS_PROXY: "http://sys:8080" });
 		expect(detectSystemProxy()).toBe("http://sys:8080");
 		expect(getOutboundProxy()).toBe("http://sys:8080");
+	});
+
+	test("the detected system proxy is described without its credentials", async () => {
+		expect(await describeSystemProxy()).toEqual({ status: "none" });
+		for (const [value, expected] of [
+			["http://user:secret@proxy.example:8080/path?key=1", "http://proxy.example:8080"],
+			["user:secret@proxy.example:8080", "http://proxy.example:8080"],
+		]) {
+			setAmbientProxyEnv({ HTTPS_PROXY: value });
+			expect(await describeSystemProxy()).toEqual({ status: "detected", address: expected });
+		}
+		setAmbientProxyEnv({ HTTPS_PROXY: "socks5://user:secret@127.0.0.1:1080" });
+		expect(await describeSystemProxy()).toEqual({
+			status: "unsupported",
+			address: "socks5://127.0.0.1:1080",
+		});
+		setAmbientProxyEnv({ HTTPS_PROXY: "http://user:secret@[bad" });
+		expect(await describeSystemProxy()).toEqual({ status: "unsupported" });
 	});
 
 	test("defaults to direct when no policy is set", () => {
@@ -235,26 +252,5 @@ describe("net/proxy agent factory", () => {
 		const agent = await createProxyAgent("http://127.0.0.1:3128");
 		expect(agent).toBeDefined();
 		expect(agent?.constructor.name).toBe("HttpsProxyAgent");
-	});
-
-	test("createUndiciProxyDispatcher rejects unsupported protocols", async () => {
-		expect(await createUndiciProxyDispatcher(undefined)).toBeUndefined();
-		for (const proxyUrl of ["socks5://127.0.0.1:1080", "ftp://127.0.0.1:21"]) {
-			await expect(createUndiciProxyDispatcher(proxyUrl)).rejects.toMatchObject({
-				code: "UNSUPPORTED_OUTBOUND_PROXY_PROTOCOL",
-			});
-		}
-	});
-
-	test("createUndiciProxyDispatcher builds a dispatcher for http urls", async () => {
-		const dispatcher = await createUndiciProxyDispatcher("http://127.0.0.1:3128");
-		expect(dispatcher).toBeDefined();
-		await closeUndiciDispatcher(dispatcher);
-	});
-
-	test("closeUndiciDispatcher tolerates undefined and missing teardown methods", async () => {
-		await closeUndiciDispatcher(undefined);
-		await closeUndiciDispatcher(null);
-		await closeUndiciDispatcher({});
 	});
 });

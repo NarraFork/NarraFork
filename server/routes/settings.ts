@@ -7,6 +7,7 @@ import {
 	MAX_CUSTOM_DANGER_PROMPT_CHARS,
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
+import { renderErrorMessage } from "@shared/error-catalog";
 import {
 	executorRouteSettingsSchema,
 	type ExecutorRoutesResponse,
@@ -14,6 +15,7 @@ import {
 } from "@shared/executor-routes";
 import { parseModelId } from "@shared/model-id";
 import { parseModelSelection } from "@shared/model-selection";
+import { PROMPT_OPTIMIZE_CONTEXT_MESSAGES } from "@shared/prompt-optimize";
 import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
@@ -38,9 +40,9 @@ import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url
 import { switchableModelProtocols } from "../lib/agent/switchable-protocols";
 import { maskAuthSettings, maskSecret } from "../lib/auth-settings";
 import { normalizeBrandingSettings } from "../lib/branding";
-import { isValidTrustedProxyCidr } from "../lib/client-ip";
 import { getCodexManager } from "../lib/codex-manager";
 import { peekCommandCodeModels } from "../lib/commandcode-models";
+import { closeAllComputerUseSessions } from "../lib/computer-use/session";
 import { getCredentialMigrationConflicts } from "../lib/credential-migration";
 import { purgeCustomApiQuotaCache } from "../lib/custom-api-quota-cache";
 import {
@@ -54,6 +56,7 @@ import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
+import { describeSystemProxy } from "../lib/net/proxy";
 import { getNugCachedModelsGrouped } from "../lib/nug-model-cache";
 import { reconcileNugRelayClients } from "../lib/nug-relay/manager";
 import { refreshAllOpencodeUsages, syncOpencodeUsageCache } from "../lib/opencode-usage-cache";
@@ -96,6 +99,7 @@ import {
 	stripObsoleteSettingsKeys,
 	tableRetentionPatchSchema,
 } from "../lib/settings";
+import { regularSettingsView, regularTokenDanceView } from "../lib/settings/regular-view";
 import { buildRuntimeSettings } from "../lib/settings/runtime";
 import { isSensitiveHeaderName } from "../lib/settings/search-header-secrets";
 import { isLegacyTokenDancePrefixAllowed } from "../lib/settings/tokendance-prefix";
@@ -109,6 +113,7 @@ import {
 	codexTierOrderSchema,
 	commandBlacklistEntrySchema,
 	commandWhitelistEntrySchema,
+	trustedProxyCidrsSchema,
 	whitelistDirEntrySchema,
 } from "../lib/validators";
 import {
@@ -192,10 +197,6 @@ const customApiProviderSchema = z.object({
 	protocol: customApiProtocolSchema,
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
-	defaultReasoningEffort: z
-		.enum(["none", "low", "medium", "high", "xhigh", "max"])
-		.nullable()
-		.optional(),
 	proxy: proxyOverrideSchema,
 	tlsRejectUnauthorized: z.boolean().optional(),
 	nativeSearch: z.boolean().optional(),
@@ -242,10 +243,6 @@ const anthropicProviderSchema = z.object({
 	apiKey: z.string(),
 	baseUrl: z.string(),
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
-	defaultReasoningEffort: z
-		.enum(["none", "low", "medium", "high", "xhigh", "max"])
-		.nullable()
-		.optional(),
 	proxy: proxyOverrideSchema,
 	tlsRejectUnauthorized: z.boolean().optional(),
 	officialApi: z.boolean().optional(),
@@ -289,11 +286,6 @@ const geminiProviderSchema = z.object({
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
-	defaultReasoningEffort: z
-		.enum(["none", "low", "medium", "high", "xhigh", "max"])
-		.nullable()
-		.optional(),
-	enabledModels: z.array(z.string()).optional(),
 	proxy: proxyOverrideSchema,
 	disabled: z.boolean().optional(),
 });
@@ -550,7 +542,11 @@ export const updateSettingsSchema = z
 				summaryModel: z.string(),
 				translationModel: z.string(),
 				promptOptimizeModel: z.string(),
-				promptOptimizeContextMaxMessages: z.number().int().min(1).max(50),
+				promptOptimizeContextMaxMessages: z
+					.number()
+					.int()
+					.min(PROMPT_OPTIMIZE_CONTEXT_MESSAGES.min)
+					.max(PROMPT_OPTIMIZE_CONTEXT_MESSAGES.max),
 				customModels: z.array(modelOptionSchema),
 				hiddenModels: z.array(modelReferenceSchema),
 				/** 逐模型的协议覆盖，键为带前缀的完整模型 ID。 */
@@ -696,6 +692,9 @@ export const updateSettingsSchema = z
 				queueDuringCompaction: z.boolean().optional(),
 				compactUsePrimaryModel: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
+				computerUse: z
+					.object({ enabled: z.boolean().optional(), binaryPath: z.string().max(4096).optional() })
+					.optional(),
 				notificationPolicy: z.object({ allowSend: z.boolean().optional() }).optional(),
 				webFetchPolicy: z
 					.object({
@@ -757,7 +756,6 @@ export const updateSettingsSchema = z
 		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
 			.object({
-				treeSnapshotsEnabled: z.boolean(),
 				localExecutor: z.boolean(),
 				executorRoutes: executorRouteSettingsSchema,
 			})
@@ -772,25 +770,10 @@ export const updateSettingsSchema = z
 			})
 			.partial()
 			.optional(),
-		editor: z
-			.object({
-				type: z.enum(["vscode", "cursor", "windsurf", "zed"]),
-			})
-			.partial()
-			.optional(),
 		auth: z
 			.object({
 				registrationOpen: z.boolean(),
-				trustedProxyCidrs: z
-					.array(
-						z
-							.string()
-							.trim()
-							.min(1)
-							.max(64)
-							.refine(isValidTrustedProxyCidr, "Must be an IP address or CIDR"),
-					)
-					.max(32),
+				trustedProxyCidrs: trustedProxyCidrsSchema,
 			})
 			.partial()
 			.optional(),
@@ -841,10 +824,6 @@ export const updateSettingsSchema = z
 				proxy: proxyOverrideSchema,
 				loadBalancingMode: z.enum(["priority", "balanced", "tier-balanced"]).optional(),
 				tierOrder: codexTierOrderSchema.shape.tierOrder.optional(),
-				defaultReasoningEffort: z
-					.enum(["none", "low", "medium", "high", "xhigh", "max"])
-					.nullable()
-					.optional(),
 				useWebSearch: z.boolean().optional(),
 				useImageGeneration: z.boolean().optional(),
 				userAgentMode: userAgentModeSchema,
@@ -910,7 +889,7 @@ export const updateSettingsSchema = z
 			.optional(),
 		/*
 		 * Only the enrollment opt-in is patchable here. The rest of `devices` (transfer
-		 * concurrency, verify mode, transfers dir) has no UI and is left to the config
+		 * concurrency, verify mode) has no UI and is left to the config
 		 * file rather than exposed speculatively.
 		 *
 		 * This one has to be reachable over the API because the UI names it in the
@@ -1078,12 +1057,8 @@ function checkSummaryModelAvailable(summaryModel: string): boolean {
 }
 
 /**
- * The `auth` block as every authenticated client may see it.
- *
- * Same masking as `maskAuthSettings`, minus the LDAP directory: its server address,
- * service-account DN and search base are internal topology that the login form never
- * needs, and this payload is readable by any signed-in user. The administrator's own
- * view comes from `GET /api/admin/auth-config`.
+ * The `auth` block of the settings response: `maskAuthSettings` without the LDAP
+ * directory, which the authentication page reads from `GET /api/admin/auth-config`.
  */
 function publicAuthSettings(auth: NarraForkSettings["auth"]) {
 	const { ldap: _directory, ...rest } = maskAuthSettings(auth);
@@ -1112,12 +1087,47 @@ function normalizeClientFingerprintForResponse(
 	} as NarraForkSettings["clientFingerprint"];
 }
 
+/** Discovered models and availability per connection: the model lists every view carries. */
+async function buildModelListFields(source: NarraForkSettings) {
+	const commandCodeCatalog = peekCommandCodeModels(
+		source.commandCode?.apiKey,
+		source.commandCode?.baseUrl,
+	);
+	return {
+		providerReadiness: await listProviderReadiness(),
+		// Executable-plugin providers, grouped per provider prefix. Read straight from
+		// the in-memory registry; no plugin process is started to build this.
+		pluginProviderModelsGrouped: listPluginProviderModelGroups(pluginProviderRegistry),
+		openaiModels: getOpenaiCachedModels(),
+		openaiModelsGrouped: getOpenaiCachedModelsGrouped(),
+		anthropicModelsGrouped: getAnthropicCachedModelsGrouped(),
+		nugModelsGrouped: getNugCachedModelsGrouped(source.nugProviders ?? []),
+		geminiModelsGrouped: getGeminiCachedModelsGrouped(),
+		codexAvailable: getCodexManager().hasAvailableCredentials,
+		codexModels: getBuiltinCodexModels(),
+		commandcodeAvailable: hasConfiguredCommandCodeProvider(),
+		commandcodeModels: commandCodeCatalog.models,
+		commandcodeModelsPending: commandCodeCatalog.pending,
+	};
+}
+
+/**
+ * GET /api/settings for regular users: the listed stored fields plus the model lists.
+ * Fields are named one by one here and in {@link regularSettingsView}.
+ */
+async function buildRegularSettingsResponse(source: NarraForkSettings) {
+	return {
+		...regularSettingsView(source),
+		...(await buildModelListFields(source)),
+		tokendance: regularTokenDanceView(getTokenDanceConnection()),
+	};
+}
+
+/** The administrator's view: the settings forms read it and write it back. */
 async function buildSettingsResponse(
 	source: NarraForkSettings,
-	extra?: { serverRestarting?: boolean; newUrl?: string; admin?: boolean },
+	extra?: { serverRestarting?: boolean; newUrl?: string },
 ) {
-	const admin = extra?.admin === true;
-	const codexManager = getCodexManager();
 	const safeSource = { ...source } as NarraForkSettings & Record<string, unknown>;
 	// The picker receives only the applicable rule; stored exceptions and undo data are admin-only.
 	safeSource.agent = { ...safeSource.agent };
@@ -1125,20 +1135,17 @@ async function buildSettingsResponse(
 	delete safeSource.agent.modelRoutingGrants;
 	// Never expose pending migration data, even if the file could not yet be saved.
 	if ("modelAggregations" in safeSource.agent) delete safeSource.agent.modelAggregations;
+	// MCP servers have their own routes and view (routes/mcp.ts).
+	delete safeSource.mcpServers;
 	stripObsoleteSettingsKeys(safeSource);
-	const commandCodeCatalog = peekCommandCodeModels(
-		source.commandCode?.apiKey,
-		source.commandCode?.baseUrl,
-	);
 	return {
 		...safeSource,
-		providerReadiness: await listProviderReadiness(),
+		...(await buildModelListFields(source)),
 		// Explicit override prevents backend credentials leaking through the spread.
 		tokendance: getTokenDanceConnection(),
 		providerBalanceGenerations: getProviderBalanceGenerations(),
 		// Credentials that stopped the move to credentials.json; the providers page lists them.
-		// Labels can be account emails, so only admins see them.
-		...(admin ? { credentialMigrationConflicts: getCredentialMigrationConflicts() } : {}),
+		credentialMigrationConflicts: getCredentialMigrationConflicts(),
 		// Mask TLS passphrase
 		server: {
 			...source.server,
@@ -1189,9 +1196,6 @@ async function buildSettingsResponse(
 		// The built-in CLI version, so the settings page can show what an empty
 		// `clientFingerprint.claudeCliVersion` falls back to.
 		defaultClaudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
-		// Executable-plugin providers, grouped per provider prefix. Read straight from
-		// the in-memory registry; no plugin process is started to build this.
-		pluginProviderModelsGrouped: listPluginProviderModelGroups(pluginProviderRegistry),
 		// Label and availability for every channel, including plugin-contributed ones whose
 		// names the frontend cannot derive from settings alone. Synchronous registry reads.
 		searchChannelInfo: listSearchChannels().map((channel) => ({
@@ -1200,16 +1204,6 @@ async function buildSettingsResponse(
 			label: channel.label,
 			available: channel.available,
 		})),
-		openaiModels: getOpenaiCachedModels(),
-		openaiModelsGrouped: getOpenaiCachedModelsGrouped(),
-		anthropicModelsGrouped: getAnthropicCachedModelsGrouped(),
-		nugModelsGrouped: getNugCachedModelsGrouped(source.nugProviders ?? []),
-		geminiModelsGrouped: getGeminiCachedModelsGrouped(),
-		codexAvailable: codexManager.hasAvailableCredentials,
-		codexModels: getBuiltinCodexModels(),
-		commandcodeAvailable: hasConfiguredCommandCodeProvider(),
-		commandcodeModels: commandCodeCatalog.models,
-		commandcodeModelsPending: commandCodeCatalog.pending,
 		builtinModelContextWindows: getBuiltinModelContextWindows(getBuiltinCodexModels(), "codex"),
 		lanAddresses: getLanAddresses(),
 		summaryModelAvailable: checkSummaryModelAvailable(source.agent.summaryModel),
@@ -1441,7 +1435,9 @@ function purgeRemovedProviderCaches(prev: NarraForkSettings, next: NarraForkSett
 }
 
 settingsRoutes.get("/", async (c) => {
-	return c.json(await buildSettingsResponse(settings, { admin: c.get("user").role === "admin" }));
+	return c.get("user").role === "admin"
+		? c.json(await buildSettingsResponse(settings))
+		: c.json(await buildRegularSettingsResponse(settings));
 });
 
 settingsRoutes.get("/runtime", (c) =>
@@ -1456,6 +1452,9 @@ settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
 	};
 	return c.json(response);
 });
+
+// What "follow the system proxy" resolves to, for the proxy page.
+settingsRoutes.get("/system-proxy", requireAdmin, async (c) => c.json(await describeSystemProxy()));
 
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";
@@ -1689,6 +1688,29 @@ function normalizeChangedAutoModelValues(
 	}
 }
 
+const MAX_REPORTED_SETTINGS_ISSUES = 3;
+
+/**
+ * Name the rejected fields: the settings page saves several pages at once, so "which one" is
+ * what the user needs. Only paths and Zod's messages are reported, never the submitted values.
+ */
+function rejectedSettingsError(
+	issues: readonly { path: PropertyKey[]; message: string }[],
+): ValidationError {
+	const reported = issues
+		.slice(0, MAX_REPORTED_SETTINGS_ISSUES)
+		.map(({ path, message }) => ({ path: path.map(String).join("."), message }));
+	const detail = reported
+		.map(({ path, message }) => (path ? `${path}: ${message}` : message))
+		.join("; ");
+	return new ValidationError(
+		renderErrorMessage("VALIDATION_FAILED", { detail }),
+		"VALIDATION_ERROR",
+		{ messageCode: "VALIDATION_FAILED", messageParams: { detail } },
+		{ issues: reported },
+	);
+}
+
 settingsRoutes.patch("/", requireAdmin, async (c) => {
 	const requestStartedAt = performance.now();
 	return settingsUpdateLock.acquire("settings", async () => {
@@ -1700,7 +1722,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 			if (parsed.error.issues.some((issue) => issue.path[0] === "speech")) {
 				throw new ValidationError("Invalid speech settings patch");
 			}
-			throw new ValidationError(parsed.error.message);
+			throw rejectedSettingsError(parsed.error.issues);
 		}
 
 		const current = structuredClone(settings);
@@ -1825,12 +1847,21 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		const oldTls = current.server.tls;
 		const oldVNet = current.vnet;
 
-		// Normalize nullable codex defaultReasoningEffort to undefined for settings storage.
-		if (validated.codex?.defaultReasoningEffort === null) {
-			validated.codex.defaultReasoningEffort = undefined;
-		}
-
 		if (validated.agent) normalizeChangedAutoModelValues(validated.agent, current.agent);
+		// The switch and the executable path are separate settings: a patch naming one keeps the other.
+		if (validated.agent?.computerUse) {
+			validated.agent.computerUse = {
+				...current.agent.computerUse,
+				...validated.agent.computerUse,
+			};
+		}
+		// Likewise the fetch proxy (proxy page) and the URL rules (tool permissions page).
+		if (validated.agent?.webFetchPolicy) {
+			validated.agent.webFetchPolicy = {
+				...current.agent.webFetchPolicy,
+				...validated.agent.webFetchPolicy,
+			};
+		}
 		for (const [type, pool] of Object.entries(
 			validated.agent?.subagentModelReasoningEfforts ?? {},
 		)) {
@@ -2143,6 +2174,12 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		// configs: new local-egress providers connect immediately, removed or
 		// reverted providers are torn down (docs/CODEX_CLIENT_RELAY.md).
 		reconcileNugRelayClients(merged.nugProviders ?? []);
+		if (merged.agent.computerUse?.enabled) {
+			if (!current.agent.computerUse?.enabled) {
+				const { releaseComputerUseRequests } = await import("../services/narrator-permission");
+				void releaseComputerUseRequests();
+			}
+		} else void closeAllComputerUseSessions("turned off");
 		if (oauthExternalWebSocketChanged) {
 			clearOAuthWsTickets();
 			closeAllExternalNarratorConnections(1001, "external WebSocket settings changed");
@@ -2216,7 +2253,6 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 						await buildSettingsResponse(merged, {
 							serverRestarting: needsRestart,
 							newUrl,
-							admin: true,
 						}),
 					);
 		const finishedAt = performance.now();

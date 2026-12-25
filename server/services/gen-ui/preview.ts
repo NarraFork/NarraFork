@@ -1,5 +1,6 @@
 import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
 import { resolveBackend } from "@server/lib/agent/execution/registry";
+import { registerMemoryHolder } from "@server/lib/memory/holders";
 import {
 	GEN_UI_DIRECTORY,
 	GEN_UI_ENTRY,
@@ -154,6 +155,11 @@ const defaults: PreviewDependencies = {
 const COMPILE_CACHE_ENTRIES = 8;
 const COMPILE_CACHE_BYTES = 16 * 1024 * 1024;
 const compiled = new Map<string, { js: string; css: string; bytes: number }>();
+registerMemoryHolder({
+	name: "Compiled previews",
+	limitBytes: COMPILE_CACHE_BYTES,
+	read: () => compiled,
+});
 
 export function compileCacheKey(sources: SourceFile[], kitHash: string | undefined): string {
 	const hash = new Bun.CryptoHasher("sha256");
@@ -306,6 +312,7 @@ export async function buildGenUiPreview(
 					sourceWorkspace,
 					reference.directory,
 					signal,
+					reference.knowledge,
 				);
 				// Authorize an entry before enumeration, then every file before its bytes cross devices.
 				await authorize(entryPath, signal);
@@ -342,7 +349,7 @@ export async function buildGenUiPreview(
 						: undefined;
 				if (bundle && bundle.hash !== kit?.hash)
 					throw uiError("Component kit changed while compiling", 409);
-				await validateDirectory(backend, sourceWorkspace, directory, signal);
+				await validateDirectory(backend, sourceWorkspace, directory, signal, reference.knowledge);
 				// Policy revocations during compilation must not release already-read source.
 				for (const source of sources)
 					await authorize(backend.paths.resolve(directory, source.path), signal);

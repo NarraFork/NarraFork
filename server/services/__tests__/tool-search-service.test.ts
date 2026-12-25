@@ -732,6 +732,37 @@ test("only administrators can discover or load ModelRouting", async () => {
 	expect(await candidates(adminId)).toBeUndefined();
 });
 
+test("ComputerUse loads only for administrators, also while its switch is off", async () => {
+	const id = await fixture();
+	const savedComputerUse = settings.agent.computerUse;
+	const adminId = generateId();
+	await db.insert(users).values({
+		id: adminId,
+		username: `computer-use-admin-${generateId(6)}`,
+		passwordHash: "test",
+		role: "admin",
+		createdAt: new Date().toISOString(),
+	});
+	const command = {
+		resolved: true as const,
+		loadTool: "ComputerUse",
+		rawCommand: "/load ComputerUse",
+	};
+	const shown = async () =>
+		(await db.select().from(narratorMessages).where(eq(narratorMessages.narratorId, id)))
+			.map((row) => row.contentText ?? "")
+			.join("\n");
+	try {
+		// The agent can only show the switch if it can load the tool.
+		settings.agent.computerUse = undefined;
+		expect((await handleLoadToolCommand(id, command, "en")).loaded).toBe(false);
+		expect(await shown()).toContain("Only administrators");
+		expect((await handleLoadToolCommand(id, command, "en", adminId)).loaded).toBe(true);
+	} finally {
+		settings.agent.computerUse = savedComputerUse;
+	}
+});
+
 test("manual /load displays the service-side admin denial instead of a success", async () => {
 	const id = await fixture();
 	const command = {

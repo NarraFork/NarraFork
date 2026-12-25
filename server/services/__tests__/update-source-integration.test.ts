@@ -124,8 +124,6 @@ function selectGithub() {
 		serverUrl: "https://legacy.integration.example",
 		product: "narrafork",
 		channel: "stable",
-		checkIntervalMinutes: 60,
-		autoDownload: false,
 	};
 	return settings.update;
 }
@@ -213,8 +211,6 @@ describe("selected update source integration", () => {
 				serverUrl,
 				product: "private-product",
 				channel: "stable",
-				checkIntervalMinutes: 60,
-				autoDownload: false,
 				proxy,
 			};
 			const identity = getCurrentUpdateSourceIdentity();
@@ -287,8 +283,6 @@ describe("selected update source integration", () => {
 				serverUrl,
 				product: "first",
 				channel: "stable",
-				checkIntervalMinutes: 60,
-				autoDownload: false,
 			};
 			const update = settings.update;
 			installFetch((url) => {
@@ -320,8 +314,6 @@ describe("selected update source integration", () => {
 			serverUrl: "http://untrusted.example",
 			product: "narrafork",
 			channel: "stable",
-			checkIntervalMinutes: 60,
-			autoDownload: false,
 		};
 		installFetch((url) => {
 			if (url.startsWith(`https://api.github.com/repos/${repository}/`))
@@ -555,8 +547,6 @@ describe("selected update source integration", () => {
 			serverUrl: "https://legacy.integration.example",
 			product: "narrafork",
 			channel: "stable",
-			checkIntervalMinutes: 60,
-			autoDownload: false,
 		};
 		installFetch(() => new Response(null, { status: 404 }));
 		const result = await checkForUpdate({ force: true });

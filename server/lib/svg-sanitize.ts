@@ -39,8 +39,11 @@
 
 import sanitizeHtml from "sanitize-html";
 
-/** Static SVG elements a preview may render. No `script`/`foreignObject`/animation. */
-const SVG_TAGS: readonly string[] = [
+/**
+ * Static SVG elements a preview may render. No `script`/`foreignObject`/animation.
+ * Also the inline-SVG vocabulary of shared HTML pages (`share-preview-worker.ts`).
+ */
+export const SVG_TAGS: readonly string[] = [
 	"svg",
 	"g",
 	"defs",
@@ -109,7 +112,7 @@ const SVG_TAGS: readonly string[] = [
  * are dropped. `style` (inline) is allowed; its value is not deep-parsed here, but inline
  * CSS cannot execute script in a standalone SVG.
  */
-const SVG_ATTRS: readonly string[] = [
+export const SVG_ATTRS: readonly string[] = [
 	"id",
 	"class",
 	"style",

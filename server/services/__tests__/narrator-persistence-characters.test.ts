@@ -413,7 +413,7 @@ describe("character statistics at actual persistence boundaries", () => {
 					.traits,
 			);
 		const pick = (model: string) =>
-			narratorPersistence.updateModel("n1", model, { pickedByUser: true });
+			narratorPersistence.updateModel("n1", model, { pickedBy: "user" });
 		await pick("prov:a");
 		expect(traits()).not.toContain("model-picked");
 
@@ -428,6 +428,25 @@ describe("character statistics at actual persistence boundaries", () => {
 
 		await pick("prov:a");
 		await pick("__parent__");
+		expect(traits()).toEqual(["background"]);
+
+		// The delegator's own choice has its own mark, and never relabels a person's pick.
+		const assign = (model: string) =>
+			narratorPersistence.updateModel("n1", model, { pickedBy: "delegator" });
+		await assign("prov:a");
+		expect(traits()).toEqual(["background", "model-assigned"]);
+		await narratorPersistence.updateModel("n1", "prov:a");
+		expect(traits()).toEqual(["background", "model-assigned"]);
+		await pick("prov:a");
+		expect(traits()).toEqual(["background", "model-picked"]);
+		await assign("prov:a");
+		expect(traits()).toEqual(["background", "model-picked"]);
+		await assign("prov:b");
+		expect(traits()).toEqual(["background", "model-assigned"]);
+		await narratorPersistence.updateModel("n1", "prov:c");
+		expect(traits()).toEqual(["background"]);
+		await assign("prov:a");
+		await assign("__parent__");
 		expect(traits()).toEqual(["background"]);
 	});
 

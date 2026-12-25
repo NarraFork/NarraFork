@@ -139,6 +139,10 @@ describe("NarraForkAdmin routing guard", () => {
 			{ agent: { modelRoutingGrants: [{ userId: "actor", grantId: "not-authorized" }] } },
 			{ "agent.modelRoutingGrants.0.userId": "actor" },
 			{ agent: { "modelRoutingGrants.0.grantId": "fake" } },
+			{ agent: { computerUse: { enabled: true } } },
+			{ agent: { computerUse: { binaryPath: "/tmp/mine" } } },
+			{ agent: { "computerUse.enabled": true } },
+			{ "agent.computerUse.enabled": true },
 			{ agent: { modelRouting: null } },
 			{ agent: { modelRouting: { overrides: {} } } },
 			{ "agent.modelRouting": {} },
@@ -153,6 +157,8 @@ describe("NarraForkAdmin routing guard", () => {
 		}
 		for (const path of [
 			"agent",
+			"agent.computerUse",
+			"agent.computerUse.enabled",
 			"agent.modelRouting",
 			"agent.modelRouting.overrides.m",
 			"agent.modelRoutingGrants",

@@ -578,20 +578,10 @@ describe("AddProviderPage interactions", () => {
 		expect(button("providerFlowSaveAndView").disabled).toBe(true);
 	});
 
-	test("renders in the route content without a modal or explanatory paragraphs", async () => {
+	test("renders in the route content without a modal", async () => {
 		expect(container.querySelector('[role="dialog"]')).toBeNull();
 		await click(preset("ZhiPu"));
-		for (const key of [
-			"addProviderIntro",
-			"addProviderAttribution",
-			"addProviderBaseUrlHint",
-			"addProviderApiKeyHint",
-			"addProviderPrefixHint",
-			"addProviderCompletionsDesc",
-		]) {
-			expect(container.textContent).not.toContain(i18n.t(key));
-		}
-		expect(container.textContent).not.toContain(i18n.t("addProviderDraftNotice"));
+		expect(container.querySelector('[role="dialog"]')).toBeNull();
 	});
 
 	test("uses localized platform names for the catalog, search and initial form name", async () => {

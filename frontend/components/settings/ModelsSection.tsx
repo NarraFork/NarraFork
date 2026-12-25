@@ -16,6 +16,7 @@ import {
 } from "@mantine/core";
 import { autoModelValue, parseAutoModelValue } from "@shared/auto-model";
 import { parseModelSelection } from "@shared/model-selection";
+import { PROMPT_OPTIMIZE_CONTEXT_MESSAGES } from "@shared/prompt-optimize";
 import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import {
 	isSubagentReasoningEffort,
@@ -492,10 +493,12 @@ export function ModelsSection(props: ModelsSectionProps) {
 								description={t("promptOptimizeContextMaxMessagesDesc")}
 								value={is.promptOptimizeContextMaxMessages}
 								onChange={(v) =>
-									is.setPromptOptimizeContextMaxMessages(typeof v === "number" ? v : 10)
+									is.setPromptOptimizeContextMaxMessages(
+										typeof v === "number" ? v : PROMPT_OPTIMIZE_CONTEXT_MESSAGES.default,
+									)
 								}
-								min={1}
-								max={50}
+								min={PROMPT_OPTIMIZE_CONTEXT_MESSAGES.min}
+								max={PROMPT_OPTIMIZE_CONTEXT_MESSAGES.max}
 								step={1}
 								clampBehavior="strict"
 								allowDecimal={false}

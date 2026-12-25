@@ -14,7 +14,9 @@ export const OAUTH_APP_AVAILABLE_SCOPES = [
 	"message.content.read",
 ] as const;
 
-export type OAuthAppPermissionMode = "readOnly" | "dontAsk";
+/** Strictest first; `oauthExternalPermissionModeSchema` is the server's list. */
+export const OAUTH_APP_PERMISSION_MODES = ["readOnly", "dontAsk", "bypassPermissions"] as const;
+export type OAuthAppPermissionMode = (typeof OAUTH_APP_PERMISSION_MODES)[number];
 export type OAuthAppSystemPromptMode = "managed" | "append";
 export type DeviceOperationLevel = "denied" | "readOnly" | "readWrite";
 /** Ceiling on the layered message projection (see docs/OPEN_API.md §7.6). */
@@ -31,6 +33,7 @@ export interface OAuthAppPolicy {
 	allowedPermissionModes: OAuthAppPermissionMode[];
 	systemPromptMode: OAuthAppSystemPromptMode;
 	maxSystemPromptChars: number;
+	/** Kept as stored by saves and imports; the page sets `deviceAccess.global` instead. */
 	allowGlobalDevice: boolean;
 	allowKnowledgeWrite: boolean;
 	deviceAccess: DeviceAccessPolicy;

@@ -268,6 +268,22 @@ export interface TimelineSearchQuery {
 }
 
 /**
+ * Where a time-sorted Recall search continues.
+ *
+ * `createdAt` and `id`, always given together, are the last message shown: the next page starts
+ * strictly after it in the sort's order. `window` is where a scoped SQLite search was examining
+ * the conversation (a block or envelope rowid on the index path, a ref `seq` on the substring
+ * path): such a search reads its matches in storage order, one bounded window at a time, and
+ * sorts within the window, so each page costs what the first did however many matches there
+ * are. A cursor with only `window` starts the next window.
+ */
+export interface RecallSearchCursor {
+	createdAt?: string;
+	id?: string;
+	window?: number;
+}
+
+/**
  * Recall's message search.
  *
  * `narratorId: null` means "across every narrator", which is a wider capability the tool
@@ -283,18 +299,32 @@ export interface RecallSearchQuery {
 	origins?: readonly RecallOrigin[];
 	senderKinds?: readonly RecallSenderKind[];
 	senderIds?: readonly string[];
-	/** Defaults to relevance; without index ranks, relevance falls back to newest.
-	 * All modes break ties by message id ascending, index relevance first by newest. */
+	/** Defaults to relevance: the index rank discounted by age ({@link RECALL_FRESHNESS});
+	 * without index ranks it falls back to newest. All modes break ties by message id
+	 * ascending, index relevance first by newest. */
 	sort?: RecallSort;
 	text: string;
 	strategy: SearchStrategy;
 	limit: number;
 	narratorId: string | null;
+	/** The caller pages this time-sorted search, so a scoped one reports its `window`. */
+	paged?: boolean;
+	/** Continue a time-sorted search; see {@link RecallSearchCursor}. */
+	cursor?: RecallSearchCursor;
 	createdFrom?: string;
 	createdTo?: string;
 	/** Characters of body text the substring path returns as its excerpt. */
 	previewChars: number;
 }
+
+/**
+ * How Recall's relevance sort discounts age. A match keeps `floor + (1 - floor) * h / (h + age)`
+ * of its strength, `h` being `halfLifeDays`: all of it today, 65% after a month, never less than
+ * `floor`. Match strength alone kept surfacing months-old messages over the recent one being
+ * looked for. A factor, not a sum, because backends' strengths have no common scale, and within
+ * one old conversation it is nearly constant, which leaves the order to the match.
+ */
+export const RECALL_FRESHNESS = { floor: 0.3, halfLifeDays: 30 } as const;
 
 /** Match all terms, or any one of them. Any-term matching exists for passive injection,
  *  whose input is a natural-language sentence rather than a deliberate query. */
@@ -479,11 +509,13 @@ export interface RecallMessageRow {
  * Recall's search rows. `scanTruncated` says a scoped search reached its examination bound
  * (index candidates, or refs on the substring path), so matches beyond it were not seen;
  * `unranked` says a relevance sort fell back to newest first because a term is too common
- * index-wide to rank cheaply.
+ * index-wide to rank cheaply. `window` is set on a paged scoped search: where its rows came
+ * from (`start`), and where the next window begins when this one reached the bound (`next`).
  */
 export type RecallMessageResult = RecallMessageRow[] & {
 	scanTruncated?: boolean;
 	unranked?: boolean;
+	window?: { start: number; next?: number };
 };
 
 export interface KnowledgeSearchRow {

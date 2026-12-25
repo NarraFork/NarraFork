@@ -7,6 +7,7 @@ import {
 	renderPrefixPrompt,
 } from "@shared/prefix-context";
 import type { ToolDefinitionSnapshot } from "../lib/agent/tool-loading";
+import { registerMemoryHolder } from "../lib/memory/holders";
 import { freezePrefixValue, prefixValueBytes } from "./narrator-prefix-snapshot-values";
 import {
 	getPrefixJson,
@@ -59,6 +60,7 @@ export function createPrefixStateLoader(
 	const weak = new Map<string, WeakRef<CachedState>>();
 	const owned = new WeakSet<object>();
 	let residentBytes = 0;
+	registerMemoryHolder({ name: "Merged prefix states", limitBytes: budget, read: () => resident });
 	// Request lifetime sharing is separate from merged-state residency. In particular,
 	// history projection can reuse a payload even when a long replay exceeds the LRU.
 	const requestPayloads = new WeakMap<object, Map<string, Payload>>();

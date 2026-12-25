@@ -150,6 +150,19 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		},
 	},
 	{
+		id: "computer_use",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "ComputerUse",
+			descriptionEn:
+				"Desktop control on the NarraFork host via open-computer-use — list apps, read app state, click, type",
+			descriptionZh:
+				"通过 open-computer-use 操作 NarraFork 宿主机桌面 — 列出应用、读取界面、点击、输入",
+		},
+	},
+	{
 		id: "fork_narrator",
 		type: "tool",
 		category: "tools",
@@ -176,8 +189,9 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		category: "tools",
 		tool: {
 			toolName: "NarraForkAdmin",
-			descriptionEn: "Admin settings management — get and modify all NarraFork settings",
-			descriptionZh: "管理员设置管理 — 获取和修改所有 NarraFork 设置",
+			descriptionEn:
+				"Admin settings management — get and modify all NarraFork settings, and measure where the server's memory is",
+			descriptionZh: "管理员设置管理 — 获取和修改所有 NarraFork 设置，测量服务端内存用在哪",
 		},
 	},
 	{

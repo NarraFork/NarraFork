@@ -139,8 +139,9 @@ export class ValidationError extends AppError {
 		message: string,
 		code: string = "VALIDATION_ERROR",
 		localization?: AppErrorLocalization,
+		details?: unknown,
 	) {
-		super(message, 400, code, localization);
+		super(message, 400, code, localization, details);
 	}
 }
 

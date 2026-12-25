@@ -22,6 +22,7 @@ await instance.init({
 const requests: string[] = [];
 const mediaCalls: string[] = [];
 let status = 200;
+let headers: Record<string, string> = {};
 async function mount(
 	kind: SharePreviewRef["kind"],
 	filename: string,
@@ -42,7 +43,7 @@ async function mount(
 		cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
 		fetch: async (url: string) => {
 			requests.push(url);
-			return new Response("hello", { status });
+			return new Response("hello", { status, headers });
 		},
 	})) {
 		previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -89,6 +90,7 @@ afterEach(async () => {
 	requests.length = 0;
 	mediaCalls.length = 0;
 	status = 200;
+	headers = {};
 });
 
 describe("ShareFilePreview lifecycle", () => {
@@ -122,6 +124,24 @@ describe("ShareFilePreview lifecycle", () => {
 		await act(async () => button("Load preview").click());
 		expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
 		expect(host.querySelector("iframe")?.getAttribute("referrerPolicy")).toBe("no-referrer");
+	});
+	test("a page whose scripts were removed says so inside the reserved height, with a download", async () => {
+		headers = { "x-preview-scripts-removed": "true" };
+		await mount("html", "x.html");
+		const box = () => host.querySelector("[data-share-preview]")?.getAttribute("style");
+		const before = [host.firstElementChild?.getAttribute("style"), box()];
+		await act(async () => button("Load preview").click());
+		expect(host.textContent).toContain("Scripts don't run in this preview");
+		expect(host.querySelector("a[download]")?.getAttribute("href")).toBe("/api/shares/test");
+		expect(host.querySelector("iframe")).not.toBeNull();
+		expect([host.firstElementChild?.getAttribute("style"), box()]).toEqual(before);
+	});
+	test("a page without scripts shows no script notice", async () => {
+		headers = { "x-preview-scripts-removed": "false" };
+		await mount("html", "x.html");
+		await act(async () => button("Load preview").click());
+		expect(host.querySelector("iframe")).not.toBeNull();
+		expect(host.textContent).not.toContain("Scripts don't run");
 	});
 	test("unsupported types have an explicit notice and download, never an empty media box", async () => {
 		await mount("unsupported", "x.zip");

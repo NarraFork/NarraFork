@@ -9,7 +9,7 @@
 
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { getNarratorWorkerTestDb } from "../../__tests__/narrator-worker-fixture";
-import type { EntitySearchQuery } from "../types";
+import type { EntitySearchQuery, RecallSearchCursor } from "../types";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
@@ -22,7 +22,7 @@ mock.module("../../../db", () => ({
 	activeDatabaseBackend: "sqlite",
 }));
 
-const { ensureFts } = await import("../../../db/fts");
+const { ensureFts, replaceBlockIndexText } = await import("../../../db/fts");
 ensureFts(sqlite, { skipUncleanShutdownRebuild: true });
 
 // narrator-service must be imported before narrator-persistence (pre-existing cycle).
@@ -296,5 +296,155 @@ describe("scoped Recall over the block index", () => {
 		const short = await recall("on", {}, bounded);
 		expect(short.scanTruncated).toBe(true);
 		expect((await recall("on")).scanTruncated).toBeUndefined();
+	});
+
+	describe("paging by time", () => {
+		type Row = { id: string; at: string; blocks?: string[]; legacy?: string };
+		const at = (second: number) => `2026-10-05T00:00:${String(second).padStart(2, "0")}.000Z`;
+		const addBlock = (id: string, ordinal: number, text: string) => {
+			sqlite.run(
+				`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, payload, created_at)
+				 VALUES (?, ?, ?, 'output', ?, ?)`,
+				[`${id}-b${ordinal}`, id, ordinal, JSON.stringify({ text }), NOW],
+			);
+			replaceBlockIndexText(sqlite, `${id}-b${ordinal}`, text);
+		};
+		const add = (narratorId: string, seq: number, { id, at, blocks = [], legacy }: Row) => {
+			sqlite.run(
+				`INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at, body_format)
+				 VALUES (?, ?, 'user', '[]', ?, ?, ?)`,
+				[id, narratorId, legacy ?? blocks.join("\n"), at, legacy === undefined ? 2 : 1],
+			);
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, ?, ?, ?)",
+				[`ref-${id}`, narratorId, id, seq],
+			);
+			for (const [ordinal, text] of blocks.entries()) addBlock(id, ordinal, text);
+		};
+		const seed = (narratorId: string, rows: Row[]) => {
+			sqlite.run(
+				"INSERT INTO narrators (id, title, created_at, updated_at) VALUES (?, 'Paged', ?, ?)",
+				[narratorId, NOW, NOW],
+			);
+			for (const [index, row] of rows.entries()) add(narratorId, index + 1, row);
+		};
+		/** Follows the cursors the way the Recall tool does. */
+		const pages = async (
+			narratorId: string,
+			text: string,
+			sort: "newest" | "oldest",
+			{ limit = 2, cap = 2, between }: { limit?: number; cap?: number; between?: () => void } = {},
+		) => {
+			const bounded = createSqliteSearchStore(
+				async (sql, params) =>
+					sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+				{ blockOnly: () => true, scopedRecallLimits: { candidates: cap, substringScan: cap } },
+			);
+			const seen: string[][] = [];
+			let cursor: RecallSearchCursor | undefined;
+			do {
+				const rows = await recall(
+					text,
+					{ narratorId, sort, limit: limit + 1, paged: true, cursor },
+					bounded,
+				);
+				const shown = rows.slice(0, limit);
+				seen.push(shown.map((row) => row.messageId));
+				const last = shown.at(-1);
+				if (rows.length > limit && last)
+					cursor = {
+						createdAt: last.createdAt,
+						id: last.messageId,
+						...(rows.window ? { window: rows.window.start } : {}),
+					};
+				else cursor = rows.window?.next === undefined ? undefined : { window: rows.window.next };
+				if (seen.length === 1) between?.();
+			} while (cursor && seen.length < 50);
+			return seen;
+		};
+
+		test("every match is shown once, across windows, equal times and split messages", async () => {
+			seed("paged", [
+				{ id: "pg-a", at: at(1), blocks: ["gazelle qz"] },
+				{ id: "pg-c", at: at(2), blocks: ["gazelle qz"] },
+				{ id: "pg-b", at: at(2), blocks: ["gazelle qz", "gazelle qz", "gazelle qz"] },
+				{ id: "pg-none", at: at(3), blocks: ["nothing here"] },
+				{ id: "pg-d", at: at(3), blocks: ["gazelle qz"] },
+				{ id: "pg-e", at: at(4), blocks: ["gazelle qz"] },
+			]);
+			// Written after later messages, so pg-a's matches sit in two windows.
+			addBlock("pg-a", 1, "gazelle again");
+			const all = ["pg-a", "pg-b", "pg-c", "pg-d", "pg-e"];
+			for (const sort of ["newest", "oldest"] as const)
+				for (const text of ["gazelle", "qz"])
+					for (const cap of [1, 2, 3, 100])
+						for (const limit of [1, 2, 10]) {
+							const seen = (await pages("paged", text, sort, { limit, cap })).flat();
+							expect(seen.toSorted(), JSON.stringify({ sort, text, cap, limit })).toEqual(all);
+						}
+			// One window holds everything: strictly by time, then id.
+			expect((await pages("paged", "gazelle", "newest", { cap: 100 })).flat()).toEqual([
+				"pg-e",
+				"pg-d",
+				"pg-b",
+				"pg-c",
+				"pg-a",
+			]);
+		});
+
+		test("refs that share a seq are not split between windows", async () => {
+			seed(
+				"tied",
+				[1, 2, 3, 4].map((n) => ({ id: `tied-${n}`, at: at(n), blocks: ["qz"] })),
+			);
+			sqlite.run(
+				"UPDATE narrator_message_refs SET seq = 2 WHERE id IN ('ref-tied-2', 'ref-tied-3')",
+			);
+			for (const sort of ["newest", "oldest"] as const)
+				expect((await pages("tied", "qz", sort, { cap: 2 })).flat().toSorted()).toEqual([
+					"tied-1",
+					"tied-2",
+					"tied-3",
+					"tied-4",
+				]);
+		});
+
+		test("messages that arrive while paging do not move the pages", async () => {
+			seed(
+				"live",
+				[1, 2, 3, 4].map((n) => ({ id: `live-${n}`, at: at(n), blocks: ["heron qz"] })),
+			);
+			let arrived = 4;
+			const between = () => {
+				arrived++;
+				add("live", arrived, { id: `live-${arrived}`, at: at(arrived), blocks: ["heron qz"] });
+			};
+			expect((await pages("live", "heron", "newest", { cap: 3, between })).flat()).toEqual([
+				"live-4",
+				"live-3",
+				"live-2",
+				"live-1",
+			]);
+			expect((await pages("live", "qz", "newest", { cap: 3, between })).flat()).toEqual([
+				"live-5",
+				"live-4",
+				"live-3",
+				"live-2",
+				"live-1",
+			]);
+		});
+
+		test("legacy envelopes come with the last window", async () => {
+			seed("mixed", [
+				{ id: "mixed-old", at: at(1), legacy: "ocelot legacy" },
+				...[2, 3, 4].map((n) => ({ id: `mixed-${n}`, at: at(n), blocks: ["ocelot block"] })),
+			]);
+			expect((await pages("mixed", "ocelot", "newest", { cap: 2 })).flat()).toEqual([
+				"mixed-4",
+				"mixed-3",
+				"mixed-2",
+				"mixed-old",
+			]);
+		});
 	});
 });

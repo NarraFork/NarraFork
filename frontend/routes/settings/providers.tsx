@@ -75,6 +75,7 @@ import {
 import {
 	claimTokenDanceDraft,
 	clearTokenDanceFlow,
+	readTokenDanceFlowMarker,
 	restoreTokenDanceDraft,
 	setTokenDanceDraftOwner,
 	startTokenDanceLogin,
@@ -92,6 +93,7 @@ import {
 	useSettingsFeatureCapability,
 } from "../../hooks/usePlatform";
 import { invalidateQuotaSnapshots } from "../../hooks/useQuotaSnapshots";
+import { useRegisterSettingsDraft } from "../../hooks/useSettingsDraft";
 import { api } from "../../lib/api";
 import type { ModelOption } from "../../lib/constants";
 import { replaceCurrentHistoryState } from "../../lib/history-entry";
@@ -488,6 +490,19 @@ function SettingsProvidersPage() {
 			})
 			.catch(() => {});
 	}, [saveProvidersState]);
+
+	useRegisterSettingsDraft({
+		path: "/settings/providers",
+		dirty: providerSettingsDirty,
+		save: () =>
+			saveProvidersState().then(
+				() => true,
+				() => false,
+			),
+		discard: handleDiscard,
+		// The TokenDance sign-in stores this draft on the server and restores it on return.
+		survivesUnload: () => readTokenDanceFlowMarker() !== null,
+	});
 
 	// Holds the latest auto-fetch implementation so handleSave keeps a stable identity.
 	const autoFetchAndFillRef = useRef<(() => Promise<void>) | null>(null);

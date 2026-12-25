@@ -5,39 +5,48 @@
  *   - Checking gateway status
  *   - Listing active sessions
  *   - Receiving inbound webhook messages
+ *
+ * The gateway is one per instance, so everything on `gatewayRoutes` is admin-only.
+ * The public webhook is mounted separately in app.ts.
  */
 
+import type { GatewayStatusResponse } from "@shared/gateway-status";
 import { formatOriginLabel } from "@shared/message-origin";
+import { proxyOverrideSchema } from "@shared/proxy-settings";
 import { and, eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { db } from "../db";
 import { gatewaySessionMappings, narrators } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
-import { loadGatewayConfig } from "../gateway/config";
+import { loadGatewayConfig, resolveGatewayConfigOwner } from "../gateway/config";
 import { gateway, resolveGatewayAppUserId } from "../gateway/gateway";
 import { WebhookAdapter } from "../gateway/platforms/webhook";
 import type { WebhookConfig } from "../gateway/types";
 import { GATEWAY_PLATFORMS } from "../gateway/types";
+import { zodValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
+import { requireAdmin } from "../middleware/auth";
 import { sendMessage } from "../services/narrator-session";
 import { defaultTaskBackendForNewSession } from "../services/task-source";
 import { teamIdOfNarrator } from "../services/teams/team-membership";
 
 export const gatewayRoutes = new Hono();
+gatewayRoutes.use("*", requireAdmin);
 
 // ---------------------------------------------------------------------------
 // GET /status — Gateway status overview
 // ---------------------------------------------------------------------------
 
-gatewayRoutes.get("/status", (c) => {
-	return c.json(gateway.getStatus());
+gatewayRoutes.get("/status", async (c) => {
+	const configOwner = await resolveGatewayConfigOwner();
+	return c.json({ ...gateway.getStatus(), configOwner } satisfies GatewayStatusResponse);
 });
 
 // ---------------------------------------------------------------------------
-// POST /reload — Reload gateway (optionally specific platforms)
+// POST /reload — Apply the saved config; answers how each enabled platform connected
 // ---------------------------------------------------------------------------
 
 gatewayRoutes.post("/reload", async (c) => {
@@ -48,8 +57,9 @@ gatewayRoutes.post("/reload", async (c) => {
 	const platforms = Array.isArray(body.platforms)
 		? body.platforms.filter((p: unknown) => typeof p === "string" && validSet.has(p))
 		: undefined;
-	const result = await gateway.reload(platforms);
-	return c.json({ ok: true, ...result, status: gateway.getStatus() });
+	const status = await gateway.reload(platforms);
+	const configOwner = await resolveGatewayConfigOwner();
+	return c.json({ ...status, configOwner } satisfies GatewayStatusResponse);
 });
 
 // ---------------------------------------------------------------------------
@@ -84,7 +94,7 @@ export async function handleWebhookRequest(c: Context): Promise<Response> {
 	const whConfig = config.platforms.find((p) => p.platform === "webhook") as
 		WebhookConfig | undefined;
 
-	if (!whConfig?.enabled) {
+	if (!config.enabled || !whConfig?.enabled) {
 		return c.json({ error: "Webhook adapter not configured" }, 404);
 	}
 
@@ -241,13 +251,17 @@ const activeQrSessions = new Map<string, QrLoginSession>();
 
 /**
  * POST /weixin/qr-start — Begin a new QR login flow.
+ * `proxy` is the card's current choice, which may not be saved yet at first login.
  * Returns the QR URL for the user to scan.
  */
 gatewayRoutes.post("/weixin/qr-start", async (c) => {
 	const userId = c.get("user").sub;
+	const body: { proxy?: unknown } = await c.req.json<{ proxy?: unknown }>().catch(() => ({}));
+	const proxy = proxyOverrideSchema.safeParse(body.proxy);
+	if (!proxy.success) throw zodValidationError(proxy.error);
 	try {
 		const { startQrLogin } = await import("../gateway/platforms/weixin-qr-login");
-		const session = await startQrLogin();
+		const session = await startQrLogin(proxy.data);
 		activeQrSessions.set(userId, session);
 		return c.json({
 			qrcodeUrl: session.qrcodeUrl,

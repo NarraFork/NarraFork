@@ -5,12 +5,15 @@ import type {
 import type { ResolvedBranding } from "@shared/branding";
 import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/database-integrity";
 import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
+import type { GatewayStatusResponse } from "@shared/gateway-status";
 import type { MainThreadDiagnostics } from "@shared/main-thread-diagnostics";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
+import type { MemoryReport } from "@shared/memory-diagnostics";
 import { isNugPaymentContext, type NugPaymentIntent } from "@shared/nug-payment";
 import type { ProviderBalanceSnapshot } from "@shared/provider-balance";
 import type { ToolRoutineMode, ToolRoutineModeOverride } from "@shared/routine-modes";
 import type { WorkspacePanel, WorkspacePanelInput } from "@shared/workspace-panels";
+import type { ProxyOverride } from "../proxy";
 import type { PreparedUpdateStatus, UpdateCoordinationPhase } from "../update-state";
 import {
 	apiBase,
@@ -33,7 +36,6 @@ import type {
 	CodexUsageSchedulerSnapshot,
 	CodexUsageSummary,
 	CustomSubagentData,
-	DatabaseCleanupExecutionResult,
 	DatabaseCleanupPreviewResult,
 	DatabaseCleanupTarget,
 	DatabaseVacuumResult,
@@ -50,6 +52,7 @@ import type {
 	SearchRequest,
 	SearchSectionName,
 	SearchSectionsResponse,
+	SessionCleanupJob,
 	SessionHitsResponse,
 	StorageCategoryKey,
 	StorageHistoryJob,
@@ -1665,6 +1668,10 @@ export const miscApi = {
 	getLicenseText: (id: string) => request<{ id: string; text: string }>(`/licenses/text/${id}`),
 
 	// Storage
+	getStorageDiskSpace: (signal?: AbortSignal) =>
+		request<{ space: { freeBytes: number; totalBytes: number } | null }>("/storage/disk-space", {
+			signal,
+		}),
 	getDatabaseIntegrityStatus: (signal?: AbortSignal) =>
 		request<{ state: DatabaseIntegrityState }>("/storage/database/integrity/status", { signal }),
 	startDatabaseIntegrityCheck: (mode: DatabaseIntegrityMode) =>
@@ -1683,6 +1690,12 @@ export const miscApi = {
 		request<MainThreadDiagnostics>("/diagnostics/main-thread", { signal }),
 	resetMainThreadDiagnostics: () =>
 		request<{ ok: true }>("/diagnostics/main-thread", { method: "DELETE" }),
+	/** Takes seconds when a worker is busy or the caches are large. */
+	collectMemoryReport: (options: { gc: boolean }) =>
+		request<MemoryReport>("/diagnostics/memory", {
+			method: "POST",
+			body: JSON.stringify(options),
+		}),
 	/** One stall's samples as a .cpuprofile, for Chrome DevTools or speedscope. */
 	downloadMainThreadStallProfile: async (id: string) => {
 		const res = await authorizedFetch(
@@ -1733,7 +1746,7 @@ export const miscApi = {
 			method: "POST",
 			body: JSON.stringify(categories ? { categories } : {}),
 		}),
-	cleanupStorage: (target: "uploads" | "chatAttachments" | "shares" | "worktrees" | "containers") =>
+	cleanupStorage: (target: "uploads" | "chatAttachments" | "shares" | "containers") =>
 		request<{
 			ok: boolean;
 			removed?: number;
@@ -1745,19 +1758,32 @@ export const miscApi = {
 			code?: string;
 			reason?: string;
 		}>("/storage/cleanup", { method: "POST", body: JSON.stringify({ target }) }),
-	previewDatabaseCleanup: (data: {
-		target: DatabaseCleanupTarget;
-		olderThanDays?: number;
-		sampleLimit?: number;
-	}) =>
+	previewDatabaseCleanup: (
+		data: {
+			target: DatabaseCleanupTarget;
+			olderThanDays?: number;
+			sampleLimit?: number;
+			/** False answers at once with the plan; sizes then read 0. */
+			statistics?: boolean;
+		},
+		signal?: AbortSignal,
+	) =>
 		request<DatabaseCleanupPreviewResult>("/storage/database/preview", {
 			method: "POST",
 			body: JSON.stringify(data),
+			signal,
 		}),
-	cleanupDatabase: (data: { target: DatabaseCleanupTarget; olderThanDays?: number }) =>
-		request<DatabaseCleanupExecutionResult>("/storage/database/cleanup", {
+	/** Starts the server job and returns at once; `started` is false when one already runs. */
+	startSessionCleanup: (data: { target: SessionCleanupJob["target"]; olderThanDays?: number }) =>
+		request<{ started: boolean; job: SessionCleanupJob }>("/storage/database/cleanup", {
 			method: "POST",
 			body: JSON.stringify(data),
+		}),
+	getSessionCleanup: (signal?: AbortSignal) =>
+		request<{ job: SessionCleanupJob | null }>("/storage/database/session-cleanup", { signal }),
+	cancelSessionCleanup: () =>
+		request<{ job: SessionCleanupJob | null }>("/storage/database/session-cleanup/cancel", {
+			method: "POST",
 		}),
 	clearLegacyRequestDumps: () =>
 		request<LegacyRequestDumpClearResult>("/storage/database/legacy-request-dumps/clear", {
@@ -1802,7 +1828,7 @@ export const miscApi = {
 		}>("/runtime/cleanup", { method: "POST", body: JSON.stringify({ target, execute: true }) }),
 
 	// Gateway — WeChat QR login
-	gatewayWeixinQrStart: () =>
+	gatewayWeixinQrStart: (proxy?: ProxyOverride) =>
 		request<{
 			qrcodeUrl: string;
 			qrcodeToken: string;
@@ -1815,6 +1841,7 @@ export const miscApi = {
 			code?: string;
 		}>("/gateway/weixin/qr-start", {
 			method: "POST",
+			body: JSON.stringify({ proxy }),
 		}),
 	gatewayWeixinQrPoll: () =>
 		request<{
@@ -1833,11 +1860,12 @@ export const miscApi = {
 			qrcodeUrl?: string;
 			qrcodeToken?: string;
 		}>("/gateway/weixin/qr-poll"),
+	gatewayStatus: () => request<GatewayStatusResponse>("/gateway/status"),
 	gatewayReload: (platforms?: string[]) =>
-		request<{ ok: boolean; reloaded: string[]; status: { started: boolean; platforms: string[] } }>(
-			"/gateway/reload",
-			{ method: "POST", body: JSON.stringify({ platforms }) },
-		),
+		request<GatewayStatusResponse>("/gateway/reload", {
+			method: "POST",
+			body: JSON.stringify({ platforms }),
+		}),
 
 	// Hooks
 	listHooks: (projectId?: string) =>

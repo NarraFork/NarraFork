@@ -37,7 +37,7 @@ verified_at: 84763367950cf8225570c61ec823e0a5a6d8f6a3
 NarraFork 既是 MCP 客户端（连接外部 MCP 服务器，把它们的工具并入工具注册表），也在 `/api/mcp` 暴露一个很小的 MCP 服务端。基于 `@modelcontextprotocol/sdk`。
 
 ## 关键规则
-- 传输：`stdio`、`streamable-http`、`sse`（`transports.ts:createTransport`）。stdio 子进程环境 = 用户环境代理变量 + 配置的 env；其 stderr 立即消费并丢弃，避免背压卡住响应。远程传输带 OAuth 时，配置的 headers 只加到 MCP 服务器同源请求上。
+- 传输：`stdio`、`streamable-http`、`sse`（`transports.ts:createTransport`）。stdio 子进程环境 = 用户环境代理变量 + 配置的 env；其 stderr 立即消费并丢弃，避免背压卡住响应。两种远程传输和 OAuth 的发现、注册、换票都经 `endpointFetch` 走出站代理，局域网地址直连（见[出站网络与代理](../platform/network.md)）。远程传输带 OAuth 时，配置的 headers 只加到 MCP 服务器同源请求上。
 - 管理器（`manager.ts:McpManager`，单例 `mcpManager`）：`initialize` 对所有加载模式不是 `disabled` 的服务器并发连接再统一发布；连接/单页发现超时 30s；意外断线后 5s 重连，最多连续 3 次，之后放弃；监听 `tools/list_changed` 刷新目录；结构化结果缺文本镜像时序列化为 JSON，超 80000 字符截断并在首行注明。
 - 重连宽限（`manager.ts:isServerReconnecting`，`MCP_RECONNECT_GRACE_MS` = 2 分钟）：已启用的服务器正在连接、等待排定的重试，或掉线（含本进程刚启动、还没连上）不到 2 分钟，算「正在重连」；手动断开、停用、删掉或等 OAuth 授权的不算。`tool-bridge.ts:isMcpToolReconnecting` 按工具名找到服务器（先查本进程注册过的名字，重启后还没注册时按 `mcp__<服务器名>__` 前缀匹配配置），供请求准备时不写卸载通知（见[工具体系](tools/index.md)的前缀保持）。执行器对注册表里没有的 `mcp__` 工具回「服务器未连接、可能正在重连，稍后重试」。
 - 工具并入：`tool-bridge.ts` 把每个 MCP 工具注册成 `mcp__<服务器名小写>__<工具名>`（两段都做字符集清洗并受长度预算约束，提供商会因非法名拒绝整个请求）；描述加前缀 `[MCP: 服务器名]`；输入 schema 原样克隆为 `rawJsonSchema`，本地只要求对象并透传，校验交给 MCP 服务器；工具可用性取决于服务器是否仍连接；调用超过 60s 发出“长时间运行”事件，进度通知以 250ms 节流合并后映射为结构化进度（`prepareMcpTools`、`createMcpToolDefinition`）。注册表在准备期间若版本变化，发布返回 false 而不写入。

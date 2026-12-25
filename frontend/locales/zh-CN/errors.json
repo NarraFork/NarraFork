@@ -33,6 +33,8 @@
 	"VALIDATION_FAILED": "请求校验失败：{{detail}}",
 	"FORBIDDEN_ACTION": "你没有权限执行此操作",
 	"INTERNAL_ERROR": "服务端发生内部错误",
+	"NOTIFICATION_WEBHOOK_HTTPS_REQUIRED": "Webhook 要填以 https:// 开头的完整地址。",
+	"NOTIFICATION_WEBHOOK_LOCAL_ADDRESS": "这个 Webhook 指向本机或内网地址，只有管理员可以使用。",
 	"TUTORIAL_REMOVED": "上手教程已移除。已有会话和沙盒文件均保持不变，请改用学习指南。",
 	"GIT_NOT_INSTALLED": "未安装 Git。请安装 git 后重试此操作。",
 	"DEFAULT_MODEL_NOT_CONFIGURED": "尚未配置默认模型。请在「设置 → 模型」中选择一个后重试。",
@@ -69,6 +71,7 @@
 	"ADMIN_REQUIRED": "此操作需要管理员权限",
 	"ADMIN_REQUIRES_SESSION": "管理员操作需要直接登录，不能使用 API 令牌",
 	"LOGIN_THROTTLED": "尝试次数过多，请稍后再试。",
+	"CURRENT_PASSWORD_INVALID": "当前密码不对。",
 
 	"showOriginal": "查看原始信息",
 	"hideOriginal": "收起原始信息",

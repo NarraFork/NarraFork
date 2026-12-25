@@ -65,8 +65,6 @@ export interface CustomApiProviderConfig {
 	geminiTransport?: "generate-content" | "interactions";
 	/** Default context window size (tokens) for models in this provider. */
 	defaultContextWindow?: number;
-	/** Anthropic: default reasoning effort when narrator reasoningEffort is unset. */
-	defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	/** Optional per-provider proxy override. Absent/"default" = follow the global policy. */
 	proxy?: ProxyOverride;
 	/** Anthropic: skip TLS certificate verification for MITM proxies or self-signed certs. */
@@ -216,11 +214,6 @@ export interface AnthropicProviderConfig {
 	defaultModel: string;
 	/** Default context window size (tokens) for models in this provider. */
 	defaultContextWindow?: number;
-	/**
-	 * Default reasoning effort for Anthropic models when narrator reasoningEffort is unset.
-	 * Maps to thinking config (adaptive/disabled) and effort parameter for supported models.
-	 */
-	defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	/** Optional per-provider proxy override. Absent/"default" = follow the global policy. */
 	proxy?: ProxyOverride;
 	/** Skip TLS certificate verification (for use with MITM proxies or self-signed certs). */
@@ -329,11 +322,6 @@ export interface GeminiProviderConfig {
 	geminiTransport?: "generate-content" | "interactions";
 	/** Default context window size (tokens) for models in this provider. */
 	defaultContextWindow?: number;
-	/**
-	 * Default reasoning effort for Gemini models when narrator reasoningEffort is unset.
-	 * Maps to thinkingConfig.thinkingBudget (none disables thinking).
-	 */
-	defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	/** Optional per-provider proxy override. Absent/"default" = follow the global policy. */
 	proxy?: ProxyOverride;
 }
@@ -698,7 +686,7 @@ export interface NarraForkSettings {
 	};
 	/**
 	 * Unified outbound proxy policy applied to every outbound network channel.
-	 * Defaults to "system" (follow the OS/env proxy). Replaces the previous
+	 * Defaults to "direct" (no proxy). Replaces the previous
 	 * per-provider proxy fields (codex.proxy, provider.proxy,
 	 * agent.webFetchPolicy.proxy), which are kept only for migration.
 	 */
@@ -807,7 +795,7 @@ export interface NarraForkSettings {
 		translationModel: string;
 		/** Model used for prompt optimization. "__summary__" follows summaryModel dynamically. */
 		promptOptimizeModel: string;
-		/** Maximum number of context messages for prompt optimization. Default 10. */
+		/** Maximum number of context messages for prompt optimization. Default 3. */
 		promptOptimizeContextMaxMessages?: number;
 		customModels: ModelOption[];
 		hiddenModels: string[];
@@ -881,10 +869,9 @@ export interface NarraForkSettings {
 		/** Auto-continuation mode: controls whether/when the agent auto-continues after a turn. */
 		autoContinuationMode: AutoContinuationMode;
 		/**
-		 * Global default reasoning effort — the single source of truth for the
-		 * default tier. A narrator's own reasoningEffort (when non-null) overrides
-		 * it; otherwise this value applies to every model and is clamped to the
-		 * model's supported tiers at request time. Defaults to "max".
+		 * Global default reasoning effort. A narrator's own reasoningEffort wins, then the
+		 * model's own default level; this value is the fallback and is clamped to the model's
+		 * supported tiers at request time. Defaults to "max".
 		 */
 		defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
 		/**
@@ -1001,6 +988,13 @@ export interface NarraForkSettings {
 		modelRoutingGrants?: Array<{ userId: string; grantId: string }>;
 		/** Browser proxy override for new sessions. Absent/"default" = global policy. */
 		browserProxy?: ProxyOverride;
+		/** ComputerUse tool (open-computer-use on the NarraFork host). */
+		computerUse?: {
+			/** Administrator switch for the whole tool; absent = off. */
+			enabled?: boolean;
+			/** Absolute path of the open-computer-use executable; empty/absent = discover it. */
+			binaryPath?: string;
+		};
 		/** Explicit pre-approval for Notification.send; never overrides read-only mode. */
 		notificationPolicy?: { allowSend?: boolean };
 		/** WebFetch permission policy. */
@@ -1047,12 +1041,6 @@ export interface NarraForkSettings {
 		compactUsePrimaryModel?: boolean;
 	};
 	workspace: {
-		/**
-		 * Legacy compatibility field, default false. Local file-history and whole-tree
-		 * capture stay disabled regardless of this value. Previously stored as
-		 * `chapters.treeSnapshotsEnabled`; still migrated on load.
-		 */
-		treeSnapshotsEnabled: boolean;
 		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */
 		worktreeDisposableFiles?: Record<string, string[]>;
 		/**
@@ -1105,11 +1093,6 @@ export interface NarraForkSettings {
 		/** Backend startup resumed pre-upgrade paused jobs; later explicit pauses stay effective. */
 		singleCopyBackfillResumeVersion?: number;
 	};
-	editor: {
-		type: "vscode" | "cursor" | "windsurf" | "zed";
-		/** @deprecated Moved to `agent.legacyEncoding`. Kept for migration. */
-		legacyEncoding?: boolean;
-	};
 	auth: {
 		jwtSecret: string;
 		registrationOpen: boolean;
@@ -1160,8 +1143,6 @@ export interface NarraForkSettings {
 		loadBalancingMode?: LoadBalancingMode;
 		/** Account tier order used by tier-balanced mode. */
 		tierOrder?: CodexPlanTier[];
-		/** Default reasoning effort for Codex models when narrator reasoningEffort is unset. */
-		defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
 		/** Use WebSocket instead of HTTP for Codex connections (experimental, enabled by default). */
 		useWebSocket?: boolean;
 		/** Allow the native web_search tool to be sent to Codex models. Enabled by default. */
@@ -1176,13 +1157,9 @@ export interface NarraForkSettings {
 		extraHeaders?: Record<string, string>;
 	};
 	/**
-	 * Official reference price overrides, in USD per 1M tokens.
-	 *
-	 * The built-in table in `server/lib/model-pricing.ts` carries the published
-	 * vendor list prices, but vendors change them faster than NarraFork ships
-	 * releases. Keys are bare model IDs (`gpt-5.6-sol`, not `codex:gpt-5.6-sol`);
-	 * omitted fields keep the built-in value, and an entry for a model that has
-	 * no built-in row prices it from scratch.
+	 * Reference prices an older settings.json carried, in USD per 1M tokens, keyed by bare
+	 * model ID. Imported once when the model catalog is first created; prices are edited on
+	 * the model's own parameters now.
 	 */
 	pricing?: {
 		overrides?: Record<
@@ -1235,10 +1212,6 @@ export interface NarraForkSettings {
 		product: string;
 		/** Update channel: stable or beta. */
 		channel: "stable" | "beta";
-		/** Auto-check interval in minutes (0 to disable). */
-		checkIntervalMinutes: number;
-		/** Automatically download updates when available. */
-		autoDownload: boolean;
 	};
 	/** Optional RTC access; secrets and state paths are never settings. */
 	remoteAccess?: import("../../../shared/remote-access/management").RemoteAccessSettings;
@@ -1266,8 +1239,6 @@ export interface NarraForkSettings {
 	};
 	/** Remote executor devices — routing of file/command tools to remote machines. */
 	devices?: {
-		/** Global default execution device id. null/empty → local server. */
-		globalDefaultDeviceId?: string | null;
 		/** Per-RPC timeout in ms for remote tool operations (default: 120000). */
 		rpcTimeoutMs: number;
 		/** Max bytes a single RPC result/stream may carry (default: 10 MB). */
@@ -1284,8 +1255,6 @@ export interface NarraForkSettings {
 		maxConcurrentTransfersPerDevice: number;
 		/** Whole-file verification strategy for transfers (default: "crc32c"). */
 		transferVerify: "crc32c" | "sha256" | "none";
-		/** Default root directory for downloaded files. null → ~/.narrafork/transfers. */
-		transfersDir: string | null;
 		/**
 		 * Allow the automated enrollment exchange over plaintext http when the server
 		 * is reached at a private-network address (RFC 1918 / CGNAT / link-local /

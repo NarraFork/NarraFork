@@ -1,8 +1,8 @@
 /**
  * Unified outbound proxy resolver.
  *
- * All outbound network channels (Codex, Anthropic, OpenAI-compatible,
- * NUG, WebFetch, browser) resolve their proxy through this module so a
+ * All outbound network channels (AI providers, search, MCP, OIDC, notifications,
+ * WebFetch, browser, IM, updates) resolve their proxy through this module so a
  * single global policy (`settings.proxy`) controls every outbound request.
  *
  * Bun's global `fetch()` also reads HTTP(S)_PROXY automatically, and the
@@ -20,14 +20,17 @@
  */
 
 import type { Agent } from "node:http";
-import type { NoProxyRule } from "@shared/proxy-settings";
-import type { Dispatcher } from "undici";
+import {
+	type NoProxyRule,
+	normalizeProxyUrl,
+	type SystemProxyStatus,
+} from "@shared/proxy-settings";
 import { settings } from "../settings";
 import type { ProxyOverride } from "../settings/types";
 import { matchNoProxyRules, type NoProxyRuleMatch } from "./no-proxy";
-import { createOutboundProxyDispatcher, OutboundProxyConfigurationError } from "./outbound-fetch";
+import { OutboundProxyConfigurationError } from "./outbound-fetch";
 import { ambientNoProxy, ambientSystemProxy } from "./proxy-env";
-import { getWindowsSystemProxy } from "./windows-system-proxy";
+import { getWindowsSystemProxy, refreshWindowsSystemProxy } from "./windows-system-proxy";
 
 /**
  * Detect the startup environment proxy (HTTPS_PROXY → HTTP_PROXY → ALL_PROXY);
@@ -39,6 +42,17 @@ import { getWindowsSystemProxy } from "./windows-system-proxy";
  */
 export function detectSystemProxy(target?: string | URL): string | undefined {
 	return ambientSystemProxy() ?? getWindowsSystemProxy(target);
+}
+
+/** The detected system proxy as the settings page shows it: scheme, host and port only. */
+export async function describeSystemProxy(): Promise<SystemProxyStatus> {
+	// The Windows setting is read in the background; wait for the current value here.
+	if (!ambientSystemProxy()) await refreshWindowsSystemProxy();
+	const proxy = detectSystemProxy()?.trim();
+	if (!proxy) return { status: "none" };
+	const status = normalizeProxyUrl(proxy) ? "detected" : "unsupported";
+	const url = URL.parse(proxy.includes("://") ? proxy : `http://${proxy}`);
+	return url?.host ? { status, address: `${url.protocol}//${url.host}` } : { status };
 }
 
 /**
@@ -208,9 +222,8 @@ export function resolveProxyForUrl(
 
 /**
  * Node HTTP agent passed to gateway clients that speak `http.Agent`
- * (`ws`, `@slack/bolt`, axios). `HttpsProxyAgent` is one of these.
- * Discord REST takes an undici {@link Dispatcher} from
- * {@link createUndiciProxyDispatcher} instead; that client is not an `http.Agent`.
+ * (`ws`, axios). `HttpsProxyAgent` is one of these. Slack and Discord REST take a
+ * fetch function instead and go through `outboundFetch`.
  */
 export type GatewayProxyAgent = Agent;
 
@@ -235,7 +248,7 @@ function normalizeHttpProxyUrl(proxyUrl: string): string {
 
 /**
  * Create an HTTP(S) proxy agent for libraries that accept a node `http.Agent`
- * (ws, axios, @slack/bolt, node-fetch). Returns undefined for a falsy URL.
+ * (ws, axios, node-fetch). Returns undefined for a falsy URL.
  * Callers MUST destroy per-connection agents during teardown/reconnect.
  */
 export async function createProxyAgent(
@@ -244,34 +257,4 @@ export async function createProxyAgent(
 	if (!proxyUrl) return undefined;
 	const { HttpsProxyAgent } = await import("https-proxy-agent");
 	return new HttpsProxyAgent(normalizeHttpProxyUrl(proxyUrl));
-}
-
-/** A real undici dispatcher with best-effort teardown methods. */
-export interface UndiciDispatcherLike {
-	close?: () => Promise<void> | void;
-	destroy?: () => Promise<void> | void;
-}
-
-/**
- * Create a caller-owned real undici dispatcher for HTTP(S) proxies.
- * Unsupported protocols fail closed instead of silently falling back to direct.
- */
-export async function createUndiciProxyDispatcher(
-	proxyUrl: string | undefined,
-): Promise<Dispatcher | undefined> {
-	if (!proxyUrl) return undefined;
-	return createOutboundProxyDispatcher(proxyUrl);
-}
-
-/** Best-effort teardown of an undici dispatcher (close → destroy → noop). */
-export async function closeUndiciDispatcher(
-	dispatcher: UndiciDispatcherLike | Dispatcher | null | undefined,
-): Promise<void> {
-	if (!dispatcher) return;
-	try {
-		if (typeof dispatcher.close === "function") await dispatcher.close();
-		else if (typeof dispatcher.destroy === "function") await dispatcher.destroy();
-	} catch {
-		/* ignore teardown errors */
-	}
 }
