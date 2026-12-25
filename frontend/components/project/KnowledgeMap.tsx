@@ -102,7 +102,7 @@ function place(root: KnowledgeOutlineNode) {
 	return {
 		all,
 		byId: new Map(all.map((item) => [item.id, item])),
-		width: bounds.maxX - bounds.minX + EDGE * 3,
+		width: bounds.maxX - bounds.minX + EDGE * 4,
 		height: bounds.maxY - bounds.minY + EDGE * 2,
 	};
 }
@@ -113,15 +113,18 @@ const branch = (from: Placed, to: Placed) => {
 	return `M${x1} ${y1}C${middle} ${y1} ${middle} ${y2} ${x2} ${y2}`;
 };
 
-/** From side to side, bowing out of the boxes' way. */
+/** Side to side, or around the right of a column, away from the tree's own lines. */
 const connection = (a: Placed, b: Placed) => {
-	const [y1, y2] = [a.y + a.h / 2, b.y + b.h / 2];
-	const bow = 30 + Math.min(140, Math.abs(y2 - y1) / 4);
-	if (Math.abs(a.x - b.x) < 80)
-		return `M${a.x} ${y1}C${a.x - bow} ${y1} ${b.x - bow} ${y2} ${b.x} ${y2}`;
-	const [left, right] = a.x < b.x ? [a, b] : [b, a];
-	const [x1, x2] = [left.x + left.w, right.x];
-	return `M${x1} ${left.y + left.h / 2}C${x1 + bow} ${left.y + left.h / 2} ${x2 - bow} ${right.y + right.h / 2} ${x2} ${right.y + right.h / 2}`;
+	const [left, right] = a.x <= b.x ? [a, b] : [b, a];
+	const [y1, y2] = [left.y + left.h / 2, right.y + right.h / 2];
+	const x1 = left.x + left.w;
+	const bow = 30 + Math.min(130, Math.abs(y2 - y1) / 4);
+	if (x1 + 30 > right.x) {
+		const x2 = right.x + right.w;
+		const out = Math.max(x1, x2) + bow;
+		return `M${x1} ${y1}C${out} ${y1} ${out} ${y2} ${x2} ${y2}`;
+	}
+	return `M${x1} ${y1}C${x1 + bow} ${y1} ${right.x - bow} ${y2} ${right.x} ${y2}`;
 };
 
 export function KnowledgeMap({

@@ -256,10 +256,15 @@ function KnowledgeNodes({
 	const top = path ? nodes.get(path) : root;
 
 	const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
-	/** Closed until opened: files and directories, and on the map (which has no room) headings. */
+	/**
+	 * Closed until opened: files and directories; headings on the map, which has no room, and in a
+	 * directory's own text, which would push what the directory holds out of sight.
+	 */
 	const isOpen = useCallback<OutlineSource["open"]>(
-		(node) => folds.get(node.id) ?? (!node.page && view === "outline"),
-		[folds, view],
+		(node) =>
+			folds.get(node.id) ??
+			(view === "outline" && !!node.block && !nodes.get(node.block.path)?.children.length),
+		[folds, nodes, view],
 	);
 	const toggle = useCallback(
 		(node: KnowledgeOutlineNode) =>

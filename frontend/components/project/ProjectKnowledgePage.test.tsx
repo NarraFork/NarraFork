@@ -170,10 +170,14 @@ describe("knowledge outline and map", () => {
 	test("the outline starts at the root: its text's blocks, then the closed places in it", async () => {
 		const html = await render([TOP]);
 		expect(html).toContain('data-testid="knowledge-outline"');
-		for (const text of ["入口", "分区", "第一条", "Git", "分支与合并", "约定"])
-			expect(html).toContain(text);
+		for (const text of ["入口", "分区", "Git", "分支与合并", "约定"]) expect(html).toContain(text);
+		// Neither a file inside a directory nor the inside of a directory's own headings.
 		expect(html).not.toContain("工作树");
-		expect(html).toContain('data-node="knowledge/index.md#1.0" data-depth="1"');
+		expect(html).not.toContain("第一条");
+		const one = await render([page("knowledge/README.md", "约定", "## 规则\n- 先看\n")], {
+			path: "knowledge/README.md",
+		});
+		expect(one).toContain('data-node="knowledge/README.md#0.0" data-depth="1"');
 	});
 
 	test("the map draws the tree's lines and the links between places", async () => {
@@ -225,6 +229,7 @@ describe("knowledge outline and map", () => {
 			await act(async () => root.render(outline));
 			const git = '[data-node="knowledge/git"]';
 			await click(`${git} [aria-expanded="false"]`);
+			await click('[data-node="knowledge/git/index.md#0"] [aria-expanded="false"]');
 			expect(box.textContent).toContain("先看工作树");
 			expect(box.querySelector('[data-node="knowledge/git/worktrees.md"]')).toBeTruthy();
 			await click(`${git} [aria-expanded="true"]`);
