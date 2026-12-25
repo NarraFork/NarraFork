@@ -7,6 +7,7 @@ import { CredentialTransferCard } from "../../components/settings/CredentialTran
 import { DatabaseIntegrityCard } from "../../components/settings/DatabaseIntegrityCard";
 import { DatabaseLockDiagnosticsCard } from "../../components/settings/DatabaseLockDiagnosticsCard";
 import { DataPortabilityCard } from "../../components/settings/DataPortabilityCard";
+import { DiskSafetyCard } from "../../components/settings/DiskSafetyCard";
 import { StorageRetentionSection } from "../../components/settings/StorageRetentionSection";
 import { StorageSection } from "../../components/settings/StorageSection";
 import { TableRetentionSection } from "../../components/settings/TableRetentionSection";
@@ -23,6 +24,7 @@ function SettingsStoragePage() {
 	return (
 		<Stack>
 			<Title order={3}>{t("storageSection")}</Title>
+			<DiskSafetyCard />
 			<StorageRetentionSection onSettled={refreshStorage} />
 			<TableRetentionSection />
 			<DatabaseIntegrityCard />

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { and, eq, gt, ne, type SQL } from "drizzle-orm";
+import { and, eq, gt, inArray, ne, type SQL, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narrators } from "../db/schema";
 import { readQuery } from "../db/worker-read";
@@ -154,6 +154,42 @@ function classifyModel(model: string, visibleModels: ReadonlySet<string>): Model
 
 function groupKey(providerPrefix: string | null, reason: BrokenModelReason): string {
 	return `${reason}\u0000${providerPrefix ?? ""}`;
+}
+
+const PROVIDER_USAGE_TIMEOUT_MS = 5_000;
+
+/**
+ * How many unarchived primary narrators are pinned to each provider prefix, so an admin sees
+ * what removing or disabling a provider will strand. The same narrators the scan above would
+ * report afterwards.
+ *
+ * `narrators.model` has no index: the read walks the unarchived rows through the status index,
+ * once for all prefixes, on a read worker with a deadline. A failure propagates; callers must
+ * show "unknown", never zero.
+ */
+export async function countNarratorsByProvider(
+	prefixes: string[],
+): Promise<Record<string, number>> {
+	const columns = Object.fromEntries(
+		prefixes.map((prefix, index) => {
+			const head = `${prefix}:`;
+			const matches = sql`substr(${narrators.model}, 1, ${[...head].length}) = ${head}`;
+			return [`p${index}`, sql<number>`coalesce(sum(case when ${matches} then 1 else 0 end), 0)`];
+		}),
+	);
+	const [row] = await readQuery(
+		db
+			.select(columns)
+			.from(narrators)
+			.where(
+				and(
+					inArray(narrators.status, ["idle", "working", "waiting"]),
+					eq(narrators.type, "primary"),
+				),
+			),
+		{ executionPolicy: "worker-required", timeoutMs: PROVIDER_USAGE_TIMEOUT_MS },
+	);
+	return Object.fromEntries(prefixes.map((prefix, index) => [prefix, Number(row[`p${index}`])]));
 }
 
 export async function scanBrokenModelNarrators(

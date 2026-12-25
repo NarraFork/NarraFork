@@ -71,6 +71,7 @@
 	"ADMIN_REQUIRED": "此操作需要管理员权限",
 	"ADMIN_REQUIRES_SESSION": "管理员操作需要直接登录，不能使用 API 令牌",
 	"LOGIN_THROTTLED": "尝试次数过多，请稍后再试。",
+	"CURRENT_PASSWORD_INVALID": "当前密码不对。",
 
 	"showOriginal": "查看原始信息",
 	"hideOriginal": "收起原始信息",

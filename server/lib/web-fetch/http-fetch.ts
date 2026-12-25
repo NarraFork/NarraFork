@@ -3,6 +3,7 @@
 
 import type { Page } from "puppeteer-core";
 import { logger } from "../logger";
+import { outboundFetch } from "../net/outbound-fetch";
 import { getWebFetchProxyForUrl } from "./proxy";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -60,16 +61,18 @@ export async function httpFetchHtml(url: string, timeout = DEFAULT_TIMEOUT_MS): 
 			return await res.text();
 		}
 
-		const proxy = getWebFetchProxyForUrl(url);
-		const res = await fetch(url, {
-			headers: {
-				"User-Agent": USER_AGENT,
-				Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		const res = await outboundFetch(
+			url,
+			{
+				headers: {
+					"User-Agent": USER_AGENT,
+					Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+				},
+				signal: controller.signal,
+				redirect: "follow",
 			},
-			signal: controller.signal,
-			redirect: "follow",
-			...(proxy ? { proxy } : {}),
-		});
+			{ proxyUrl: getWebFetchProxyForUrl(url), retryPolicy: "never" },
+		);
 
 		if (!res.ok) {
 			throw new Error(`HTTP ${res.status}: ${res.statusText}`);

@@ -1,4 +1,5 @@
 import { logger } from "../logger";
+import { endpointFetch } from "../net/proxied-fetch";
 import {
 	getAnthropicProviderConfig,
 	resolveEffectiveModel,
@@ -109,15 +110,19 @@ async function nugMcpSearch(
 		throw new Error("NUG provider is not configured or is disabled");
 	}
 	const baseUrl = config.baseUrl.replace(/\/+$/, "");
-	const response = await fetch(`${baseUrl}/v1/mcp/search`, {
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			Authorization: `Bearer ${config.apiKey}`,
+	const response = await endpointFetch(
+		`${baseUrl}/v1/mcp/search`,
+		{
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${config.apiKey}`,
+			},
+			body: JSON.stringify({ query: request.query }),
+			signal,
 		},
-		body: JSON.stringify({ query: request.query }),
-		signal,
-	});
+		config.proxy,
+	);
 	if (!response.ok) {
 		const errText = await response.text().catch(() => "");
 		throw new Error(`NUG MCP search error ${response.status}: ${errText}`);
@@ -276,6 +281,7 @@ async function runChannel(
 						provider,
 						request,
 						signal,
+						fetchEndpoint: endpointFetch,
 					}),
 				channelTimeout(channel, config),
 			);

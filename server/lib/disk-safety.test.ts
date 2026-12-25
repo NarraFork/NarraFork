@@ -3,6 +3,8 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { mkdtemp, readFile, type realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import enSettings from "../../frontend/locales/en/settings.json";
+import zhSettings from "../../frontend/locales/zh-CN/settings.json";
 import { fileChangeLocalIo } from "../services/file-change-local-io";
 import { localBackend } from "./agent/execution/local-backend";
 import {
@@ -336,6 +338,16 @@ describe("disk errors and settings", () => {
 		}
 		expect(new DiskSpaceError("/disk", null, undefined, true).describe("zh-CN")).toContain(
 			"可能已部分写入",
+		);
+	});
+
+	test("the message names the settings card the way the page does", () => {
+		const error = new DiskSpaceError("/disk");
+		expect(error.describe("zh-CN")).toContain(
+			`设置 > ${zhSettings.storageSection} > ${zhSettings.diskSafetyTitle}`,
+		);
+		expect(error.describe("en")).toContain(
+			`Settings > ${enSettings.storageSection} > ${enSettings.diskSafetyTitle}`,
 		);
 	});
 

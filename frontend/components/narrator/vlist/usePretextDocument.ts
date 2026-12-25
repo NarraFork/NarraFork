@@ -249,7 +249,7 @@ export interface UsePretextDocumentResult {
 	reload: () => void;
 	historyRetrying: boolean;
 	historyScope: string;
-	historyRecovery: (phase: "begin" | "ready" | "denied" | "check") => void;
+	historyRecovery: (phase: "begin" | "ready" | "recheck" | "denied" | "check") => void;
 	/** Bounded canonical refresh of the current window; never jumps to an ask source. */
 	refreshAskInPassing: () => Promise<boolean>;
 	/** Extend the loaded window upward by one older page (reverse infinite scroll). */
@@ -1057,7 +1057,7 @@ export function usePretextDocument(
 		[coordinator, options.getCurrentView],
 	);
 	const historyRecovery = useCallback(
-		(phase: "begin" | "ready" | "denied" | "check") => {
+		(phase: "begin" | "ready" | "recheck" | "denied" | "check") => {
 			void coordinator?.historyRecovery(phase, () =>
 				resolvePretextDocumentView(viewRef.current, latestOptionsRef.current.getCurrentView),
 			);

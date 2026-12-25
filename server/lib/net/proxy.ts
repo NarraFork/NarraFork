@@ -1,8 +1,8 @@
 /**
  * Unified outbound proxy resolver.
  *
- * All outbound network channels (Codex, Anthropic, OpenAI-compatible,
- * NUG, WebFetch, browser) resolve their proxy through this module so a
+ * All outbound network channels (AI providers, search, MCP, OIDC, notifications,
+ * WebFetch, browser, IM, updates) resolve their proxy through this module so a
  * single global policy (`settings.proxy`) controls every outbound request.
  *
  * Bun's global `fetch()` also reads HTTP(S)_PROXY automatically, and the
@@ -20,13 +20,17 @@
  */
 
 import type { Agent } from "node:http";
-import type { NoProxyRule } from "@shared/proxy-settings";
+import {
+	type NoProxyRule,
+	normalizeProxyUrl,
+	type SystemProxyStatus,
+} from "@shared/proxy-settings";
 import { settings } from "../settings";
 import type { ProxyOverride } from "../settings/types";
 import { matchNoProxyRules, type NoProxyRuleMatch } from "./no-proxy";
 import { OutboundProxyConfigurationError } from "./outbound-fetch";
 import { ambientNoProxy, ambientSystemProxy } from "./proxy-env";
-import { getWindowsSystemProxy } from "./windows-system-proxy";
+import { getWindowsSystemProxy, refreshWindowsSystemProxy } from "./windows-system-proxy";
 
 /**
  * Detect the startup environment proxy (HTTPS_PROXY → HTTP_PROXY → ALL_PROXY);
@@ -38,6 +42,17 @@ import { getWindowsSystemProxy } from "./windows-system-proxy";
  */
 export function detectSystemProxy(target?: string | URL): string | undefined {
 	return ambientSystemProxy() ?? getWindowsSystemProxy(target);
+}
+
+/** The detected system proxy as the settings page shows it: scheme, host and port only. */
+export async function describeSystemProxy(): Promise<SystemProxyStatus> {
+	// The Windows setting is read in the background; wait for the current value here.
+	if (!ambientSystemProxy()) await refreshWindowsSystemProxy();
+	const proxy = detectSystemProxy()?.trim();
+	if (!proxy) return { status: "none" };
+	const status = normalizeProxyUrl(proxy) ? "detected" : "unsupported";
+	const url = URL.parse(proxy.includes("://") ? proxy : `http://${proxy}`);
+	return url?.host ? { status, address: `${url.protocol}//${url.host}` } : { status };
 }
 
 /**

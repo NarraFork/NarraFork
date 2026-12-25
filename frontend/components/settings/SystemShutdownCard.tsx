@@ -67,16 +67,17 @@ function AdminSystemShutdownCard() {
 			disconnected ? undefined : statusQuery.error?.message,
 		]),
 	].filter(Boolean);
-	const shutdown = async () => {
+	const confirmAction = async (kind: "prepare" | "shutdown") => {
+		const pausing = kind === "prepare";
 		setConfirming(true);
 		try {
 			const accepted = await confirm({
-				title: t("systemShutdownConfirmTitle"),
-				message: t("systemShutdownConfirmDescription"),
-				confirmLabel: t("systemShutdownAction"),
+				title: t(pausing ? "systemPauseConfirmTitle" : "systemShutdownConfirmTitle"),
+				message: t(pausing ? "systemPauseConfirmDescription" : "systemShutdownConfirmDescription"),
+				confirmLabel: t(pausing ? "systemRecoveryPrepare" : "systemShutdownAction"),
 				confirmColor: "red",
 			});
-			if (accepted) action.mutate("shutdown");
+			if (accepted) action.mutate(kind);
 		} finally {
 			setConfirming(false);
 		}
@@ -129,7 +130,7 @@ function AdminSystemShutdownCard() {
 						variant="light"
 						disabled={busy || !canPrepare}
 						loading={action.isPending && action.variables === "prepare"}
-						onClick={() => action.mutate("prepare")}
+						onClick={() => void confirmAction("prepare")}
 					>
 						{t("systemRecoveryPrepare")}
 					</Button>
@@ -138,7 +139,7 @@ function AdminSystemShutdownCard() {
 						color="red"
 						disabled={busy || status?.shutdownRequested}
 						loading={action.isPending && action.variables === "shutdown"}
-						onClick={() => void shutdown()}
+						onClick={() => void confirmAction("shutdown")}
 					>
 						{t("systemShutdownAction")}
 					</Button>

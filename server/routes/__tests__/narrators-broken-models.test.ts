@@ -76,6 +76,13 @@ describe("broken model migration access boundary", () => {
 		expect(response.status).toBe(403);
 	});
 
+	test("rejects a non-admin asking which sessions use a provider", async () => {
+		const response = await appForRole("user").request(
+			"http://localhost/narrators/broken-models/provider-usage?prefix=openai",
+		);
+		expect(response.status).toBe(403);
+	});
+
 	test("rejects a non-admin migrate", async () => {
 		const response = await appForRole("user").request(
 			"http://localhost/narrators/broken-models/migrate",
@@ -108,6 +115,19 @@ describe("broken model migration route resolution", () => {
 		expect(body).toMatchObject({ groups: expect.any(Array) });
 		expect(typeof body.totalBroken).toBe("number");
 		expect(typeof body.undoAvailable).toBe("boolean");
+	});
+
+	test("an admin gets one count per requested provider prefix", async () => {
+		const usage = (query: string) =>
+			appForRole("admin").request(
+				`http://localhost/narrators/broken-models/provider-usage${query}`,
+			);
+		const response = await usage("?prefix=nobody-uses-this&prefix=nor-this");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			sessions: { "nobody-uses-this": 0, "nor-this": 0 },
+		});
+		expect((await usage("")).status).toBe(400);
 	});
 
 	test("migrate validates its body before touching any narrator", async () => {

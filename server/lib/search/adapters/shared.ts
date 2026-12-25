@@ -154,6 +154,8 @@ export interface AdapterContext {
 	provider: CustomSearchProviderConfig;
 	request: SearchRequest;
 	signal: AbortSignal;
+	/** `endpointFetch`. Passed in because the settings module loads the adapters. */
+	fetchEndpoint: (input: string | URL, init?: RequestInit) => Promise<Response>;
 }
 
 /**

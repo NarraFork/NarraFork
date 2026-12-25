@@ -10,6 +10,7 @@ import { IN_FLIGHT_TOOL_ROW_STATUSES } from "@shared/tool-row-status";
 import { mergeToolRecordWithSubagentActivity } from "../message/message-tree-utils";
 import { isNestedRow } from "../message/nested-rows";
 import type { PretextDocumentInput } from "./pretext-document-loader";
+import type { RecentHistoryReads } from "./recent-history-reads";
 import { matchToolSnapshot } from "./vlist-tool-occurrence";
 
 // Proof follows immutable REST objects, not ids or seqs. A live upsert, a patch,
@@ -34,6 +35,8 @@ interface WindowReader {
 	) => Promise<NarratorWindowManifest | null>;
 	page: (after: number, limit: number) => Promise<PretextDocumentPageResult>;
 	tail: () => Promise<PretextDocumentInput>;
+	/** Rows this document read moments ago under the same subscription. */
+	recent?: RecentHistoryReads;
 }
 
 function validSeq(seq: number) {
@@ -111,6 +114,14 @@ function canReuse(row: TreeMessage | undefined, ref: NarratorWindowRow) {
 		messageBody(row).length > 0 &&
 		messageBody(row).every((element) => element.type === "text") &&
 		windowDisplayKey(row) === ref.displayKey
+	);
+}
+
+function sameRevision(row: TreeMessage, ref: NarratorWindowRow) {
+	return (
+		row.seq === ref.seq &&
+		row.bodyRevision === ref.bodyRevision &&
+		row.stateRevision === ref.stateRevision
 	);
 }
 
@@ -197,11 +208,18 @@ export async function reconcileHistoryWindow(
 			continue;
 		cached.set(row.id, row);
 	}
-	const reused = rows.map((ref) =>
-		canReuse(cached.get(ref.id), ref) ? cached.get(ref.id) : undefined,
-	);
-	const messages: TreeMessage[] = [];
+	// Rows this pass takes at their word: just read here, or read moments ago. If the
+	// closing manifest has moved past one, the next pass reads it; the others stand.
 	const hydrated = new Map<string, TreeMessage>();
+	const reused = rows.map((ref) => {
+		const row = cached.get(ref.id);
+		if (canReuse(row, ref)) return row;
+		if (!row || !restRows.has(row) || !sameRevision(row, ref) || !reader.recent?.isCurrent(row))
+			return undefined;
+		hydrated.set(row.id, row);
+		return row;
+	});
+	const messages: TreeMessage[] = [];
 	const ids = new Set<string>();
 	const append = (row: TreeMessage) => {
 		if (ids.has(row.id) || messages.length >= reader.maxRows)

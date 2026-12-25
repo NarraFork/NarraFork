@@ -7,6 +7,7 @@ import { type NugBillingOrderResponse, NugProvider } from "../lib/agent/nug-prov
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { requireNarratorAccess } from "../lib/narrator-access";
+import { endpointFetch } from "../lib/net/proxied-fetch";
 import {
 	deleteNugCachedModels,
 	getNugCachedModelsByProvider,
@@ -1018,11 +1019,15 @@ nugRoutes.post("/providers/:id/login", async (c) => {
 
 	try {
 		// Step 1: Login to get session cookie
-		const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ username, password }),
-		});
+		const loginResponse = await endpointFetch(
+			`${baseUrl}/api/auth/login`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ username, password }),
+			},
+			config.proxy,
+		);
 		if (!loginResponse.ok) {
 			const errText = await loginResponse.text().catch(() => "");
 			return c.json({ error: `NUG login failed: ${errText}` }, 502);
@@ -1039,14 +1044,18 @@ nugRoutes.post("/providers/:id/login", async (c) => {
 		const loginData = (await loginResponse.json()) as { user?: Record<string, unknown> };
 
 		// Step 2: Create API key using the session cookie
-		const apiKeyResponse = await fetch(`${baseUrl}/api/api-keys`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Cookie: `nug_session=${sessionToken}`,
+		const apiKeyResponse = await endpointFetch(
+			`${baseUrl}/api/api-keys`,
+			{
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: `nug_session=${sessionToken}`,
+				},
+				body: JSON.stringify({ name: `narrafork-${Date.now()}` }),
 			},
-			body: JSON.stringify({ name: `narrafork-${Date.now()}` }),
-		});
+			config.proxy,
+		);
 		if (!apiKeyResponse.ok) {
 			const errText = await apiKeyResponse.text().catch(() => "");
 			return c.json({ error: `NUG API key creation failed: ${errText}` }, 502);
@@ -1078,14 +1087,18 @@ nugRoutes.post("/providers/:id/api-key", async (c) => {
 	}
 
 	try {
-		const response = await fetch(`${baseUrl}/api/api-keys`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Cookie: `nug_session=${sessionToken}`,
+		const response = await endpointFetch(
+			`${baseUrl}/api/api-keys`,
+			{
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Cookie: `nug_session=${sessionToken}`,
+				},
+				body: JSON.stringify({ name: name ?? `narrafork-${Date.now()}` }),
 			},
-			body: JSON.stringify({ name: name ?? `narrafork-${Date.now()}` }),
-		});
+			config.proxy,
+		);
 		if (!response.ok) {
 			const errText = await response.text().catch(() => "");
 			return c.json({ error: `NUG API key creation failed: ${errText}` }, 502);
@@ -1211,16 +1224,20 @@ export async function handleNugOAuthCallback(c: import("hono").Context) {
 
 	try {
 		// Exchange code for API key
-		const tokenResponse = await fetch(`${baseUrl}/api/oauth/token`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				code,
-				client_id: config.oauthClientId,
-				client_secret: config.oauthClientSecret,
-				redirect_uri: callbackUrl,
-			}),
-		});
+		const tokenResponse = await endpointFetch(
+			`${baseUrl}/api/oauth/token`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					code,
+					client_id: config.oauthClientId,
+					client_secret: config.oauthClientSecret,
+					redirect_uri: callbackUrl,
+				}),
+			},
+			config.proxy,
+		);
 
 		if (!tokenResponse.ok) {
 			const errText = await tokenResponse.text().catch(() => "");

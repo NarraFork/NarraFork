@@ -36,6 +36,7 @@ const TEMPLATE_PREFIXES = [
 	"dangerReflectionRuleSeverity_",
 	"deviceDiagnosticStage_",
 	"deviceTransferStatus.",
+	"diskSafetyMode_",
 	"executorRouteCapability_",
 	"executorRouteChoice_",
 	"executorRouteFallbackReason_",

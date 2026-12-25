@@ -56,9 +56,11 @@ import {
 } from "../../components/providers/provider-add-context";
 import type { AddProviderDraft } from "../../components/providers/provider-add-draft";
 import { createProviderAndRefresh } from "../../components/providers/provider-create-flow";
+import { affectedProviders } from "../../components/providers/provider-impact";
 import { rebaseProviderState } from "../../components/providers/provider-settings-rebase";
 import { saveProviderSettings } from "../../components/providers/provider-settings-save";
 import { ProviderConfigView } from "../../components/providers/ProviderConfigView";
+import { ProviderImpactNotice } from "../../components/providers/ProviderImpactNotice";
 import { ProviderOverviewView } from "../../components/providers/ProviderOverviewView";
 import {
 	createSnapshot,
@@ -441,6 +443,19 @@ function SettingsProvidersPage() {
 				});
 				throw new Error(t("settingsPatchUnsupportedWarningDesc"));
 			}
+			// Every way to save passes here, so deleting or turning off a provider always asks first.
+			const affected = affectedProviders(savedSnapshot.current, createSnapshot(stateToSave));
+			if (affected.length > 0) {
+				const deleting = affected.some((provider) => provider.change === "removed");
+				const accepted = await confirm({
+					title: t("providerImpactTitle"),
+					message: <ProviderImpactNotice affected={affected} agent={settings?.agent} />,
+					confirmLabel: t(deleting ? "providerImpactDelete" : "providerImpactDisable"),
+					confirmColor: "red",
+				});
+				// Callers treat a rejection as "not saved": the draft stays as it is.
+				if (!accepted) throw new Error("Save cancelled");
+			}
 			const connectionChanged =
 				stateToSave.tokenDanceDisabled !== savedSnapshot.current.tokenDanceDisabled ||
 				stateToSave.tokenDanceToolResultImages !== savedSnapshot.current.tokenDanceToolResultImages;
@@ -478,7 +493,7 @@ function SettingsProvidersPage() {
 			// Joining or leaving auto changes which sources each auto: model has.
 			void qc.invalidateQueries({ queryKey: ["settings", "auto-models"] });
 		},
-		[settingsFeatureCapability.patchSupported, t, updateMutation, state, qc],
+		[settingsFeatureCapability.patchSupported, t, updateMutation, state, qc, confirm, settings],
 	);
 
 	const handleSave = useCallback(() => {

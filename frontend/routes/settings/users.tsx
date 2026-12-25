@@ -14,7 +14,15 @@ import {
 	Title,
 	Tooltip,
 } from "@mantine/core";
-import { IconLock, IconPencil, IconPlus, IconSelector, IconTrash } from "@tabler/icons-react";
+import { notifications } from "@mantine/notifications";
+import {
+	IconLock,
+	IconLogout,
+	IconPencil,
+	IconPlus,
+	IconSelector,
+	IconTrash,
+} from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
@@ -23,7 +31,7 @@ import { useConfirmDialog } from "../../components/common/confirm-dialog-context
 import { UserAclModal } from "../../components/knowledge/UserAclModal";
 import { CreateUserModal } from "../../components/settings/CreateUserModal";
 import { RegistrationCodesSection } from "../../components/settings/RegistrationCodesSection";
-import { useCurrentUser } from "../../hooks/useAuth";
+import { useCurrentUser, useLogout } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import { formatLocaleDate } from "../../lib/intl-format";
 
@@ -39,6 +47,7 @@ function SettingsUsersPage() {
 	const { t: tk } = useTranslation("knowledge");
 	const confirm = useConfirmDialog();
 	const qc = useQueryClient();
+	const { logout } = useLogout();
 
 	const [editingUser, setEditingUser] = useState<{ id: string; username: string } | null>(null);
 	const [editUsername, setEditUsername] = useState("");
@@ -63,6 +72,18 @@ function SettingsUsersPage() {
 	const deleteUser = useMutation({
 		mutationFn: api.deleteUser,
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "users"] }),
+	});
+
+	const revokeSessions = useMutation({
+		mutationFn: (target: { id: string; username: string }) => api.revokeUserSessions(target.id),
+		onSuccess: (_result, target) => {
+			// This browser's own session ended too: go to the login page now, not at the next click.
+			if (target.id === user?.id) return logout();
+			notifications.show({
+				color: "green",
+				message: t("userSessionsRevoked", { username: target.username }),
+			});
+		},
 	});
 
 	const updateAdminSettings = useMutation({
@@ -200,6 +221,30 @@ function SettingsUsersPage() {
 												<ActionIcon color="blue" variant="subtle" onClick={() => openEditModal(u)}>
 													<IconPencil size={16} />
 												</ActionIcon>
+												<ActionIcon
+													color="orange"
+													variant="subtle"
+													title={t("revokeUserSessions")}
+													aria-label={t("revokeUserSessions")}
+													loading={revokeSessions.isPending && revokeSessions.variables.id === u.id}
+													onClick={async () => {
+														if (
+															await confirm({
+																title: t("revokeUserSessions"),
+																message:
+																	u.id === user?.id
+																		? t("confirmRevokeOwnSessions")
+																		: t("confirmRevokeUserSessions", { username: u.username }),
+																confirmLabel: t("revokeUserSessions"),
+																confirmColor: "red",
+															})
+														) {
+															revokeSessions.mutate({ id: u.id, username: u.username });
+														}
+													}}
+												>
+													<IconLogout size={16} />
+												</ActionIcon>
 												{u.id !== user?.id && (
 													<ActionIcon
 														color="red"
@@ -241,6 +286,16 @@ function SettingsUsersPage() {
 						label={t("newPassword")}
 						type="password"
 						placeholder={t("newPasswordPlaceholder")}
+						description={
+							editPassword
+								? t(
+										editingUser?.id === user?.id
+											? "newPasswordEndsOwnSessions"
+											: "newPasswordEndsSessions",
+									)
+								: undefined
+						}
+						inputWrapperOrder={["label", "input", "description", "error"]}
 						value={editPassword}
 						onChange={(e) => setEditPassword(e.currentTarget.value)}
 					/>

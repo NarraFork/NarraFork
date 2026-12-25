@@ -40,7 +40,6 @@ import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url
 import { switchableModelProtocols } from "../lib/agent/switchable-protocols";
 import { maskAuthSettings, maskSecret } from "../lib/auth-settings";
 import { normalizeBrandingSettings } from "../lib/branding";
-import { isValidTrustedProxyCidr } from "../lib/client-ip";
 import { getCodexManager } from "../lib/codex-manager";
 import { peekCommandCodeModels } from "../lib/commandcode-models";
 import { closeAllComputerUseSessions } from "../lib/computer-use/session";
@@ -57,6 +56,7 @@ import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
+import { describeSystemProxy } from "../lib/net/proxy";
 import { getNugCachedModelsGrouped } from "../lib/nug-model-cache";
 import { reconcileNugRelayClients } from "../lib/nug-relay/manager";
 import { refreshAllOpencodeUsages, syncOpencodeUsageCache } from "../lib/opencode-usage-cache";
@@ -113,6 +113,7 @@ import {
 	codexTierOrderSchema,
 	commandBlacklistEntrySchema,
 	commandWhitelistEntrySchema,
+	trustedProxyCidrsSchema,
 	whitelistDirEntrySchema,
 } from "../lib/validators";
 import {
@@ -772,16 +773,7 @@ export const updateSettingsSchema = z
 		auth: z
 			.object({
 				registrationOpen: z.boolean(),
-				trustedProxyCidrs: z
-					.array(
-						z
-							.string()
-							.trim()
-							.min(1)
-							.max(64)
-							.refine(isValidTrustedProxyCidr, "Must be an IP address or CIDR"),
-					)
-					.max(32),
+				trustedProxyCidrs: trustedProxyCidrsSchema,
 			})
 			.partial()
 			.optional(),
@@ -1460,6 +1452,9 @@ settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
 	};
 	return c.json(response);
 });
+
+// What "follow the system proxy" resolves to, for the proxy page.
+settingsRoutes.get("/system-proxy", requireAdmin, async (c) => c.json(await describeSystemProxy()));
 
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";

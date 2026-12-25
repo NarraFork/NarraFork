@@ -54,7 +54,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 启停（`gateway.ts`）：`start`、`stop`、`reload` 排队逐个执行，`shutdown` 不排队。`reload(platforms?)` 先读新配置（读失败则运行中的网关不变），再由服务端对比新旧配置：没启动、总开关或任何全局项有变、没给 `platforms`，都完整停止再启动；否则只重连有变化的平台和 `platforms` 列出的平台。总开关关闭或没有启用的平台时停止，`started` 为 false。
 - 连接状态：每个启用的平台有一条 `PlatformRuntime`，状态类型在 `shared/gateway-status.ts`。凭据不全不连接（`missing_credentials`）；一次连接最多等 30 秒（`timeout`）；失败的适配器立即断开，之后新建适配器重试，间隔从 5 秒加倍到 60 秒，共 10 次。只有当前适配器的消息会处理。平台给的错误经 `connection-error.ts` 去掉凭据和地址路径后才返回给页面。状态只反映最近一次连接的结果，不跟踪连上之后的掉线。
 - 飞书只连 open.feishu.cn；SDK 的 `start()` 不等连接完成，是否连上看 `onReady`/`onError`。
-- 代理：Slack、Discord 的 REST 经 `outboundFetch` 走平台代理，飞书的 REST 用代理 agent；三者收消息的长连接直连。Telegram、微信、QQ 的收发都走平台代理，但 Telegram 图片下载（`convertImages`）和微信扫码只看全局代理。
+- 代理：Telegram、飞书、微信、QQ 的收发都走平台代理，飞书的 REST 与事件长连接共用一个代理 agent。Slack、Discord 只有 REST 经 `outboundFetch` 走平台代理，收消息的长连接直连：Bun 下它们用的是全局 `WebSocket`，SDK 的代理选项不起作用。下载用户发来的图片（`convertImages`）用消息所属平台的代理；微信扫码用卡片上当前的选择，随 `qr-start` 提交，不必先保存。
 - 流式回发：`stream-consumer.ts` 监听该叙述者的 `narrator:ws_broadcast` 事件，累积文本增量，周期性编辑同一条 IM 消息，工具边界处收尾并另起一条，带限流自适应退避；只在 `streaming` 不为 false（默认开）且平台适配器支持编辑（`supportsEdit`）时启用。
 - 路由：`/api/gateway` 的 `status`、`reload`、`sessions`（GET 列表、DELETE `:id`）、`weixin/qr-start`、`weixin/qr-poll`，整组只给管理员（`requireAdmin`）；`status` 与 `reload` 都返回各平台状态和配置归属者 `configOwner`；webhook 入口 `POST /api/gateway/webhook` 在 `app.ts` 中公开挂载，靠 HMAC-SHA256 签名校验而非会话令牌（`platforms/webhook.ts`），总开关或 Webhook 自己的开关关闭时返回 404。`GET /sessions` 与 webhook 入口查映射走读 Worker（`worker-required`，带请求 signal；`routes/gateway.ts:handleWebhookRequest`）；webhook 映射指向团队叙述者时返回 409 `TEAM_SESSION_NOT_FROM_IM`。
 

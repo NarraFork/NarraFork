@@ -1,7 +1,11 @@
 /** Read-only DB protocol over the shared bounded worker runtime. Never executes SQL locally. */
 import { cpus } from "node:os";
 import type { Worker } from "node:worker_threads";
-import { compiledWorkerSpecifiers, connectCompiledWorker } from "../compiled-worker";
+import {
+	compiledWorkerSpecifiers,
+	connectCompiledWorker,
+	WorkerStartupError,
+} from "../compiled-worker";
 import { recordDbLockError, runAtDbSite } from "../db-busy";
 import { hotOnce, hotSafe, hotTimerClear } from "../hot-safe";
 import { logger } from "../logger";
@@ -47,6 +51,7 @@ import { DbReadError, errorFromWorkerFailure, readAborted } from "./errors";
 import { assertWorkerBuildId, workerFailureDetails } from "./failure";
 import {
 	assertSessionPreviewBudget,
+	DB_WORKER_POOL_READY_TIMEOUT_MS,
 	DB_WORKER_READY_TIMEOUT_MS,
 	type DbReadTaskParams,
 	type DbWorkerOutbound,
@@ -475,6 +480,10 @@ function trackOwner(owner: ReaderOwner, requestId?: string): void {
 		() => {},
 	);
 }
+function isStartupTimeout(error: unknown): boolean {
+	const cause = error instanceof Error ? (error.cause ?? error) : error;
+	return cause instanceof WorkerStartupError && cause.code === "TIMEOUT";
+}
 async function createReader(
 	context: WorkerTaskContext,
 	profile: ReadPoolProfile,
@@ -489,12 +498,14 @@ async function createReader(
 		const disabled = workersDisabled(profile);
 		if (disabled) throw new WorkersUnavailableError(disabled);
 		if (request?.identity) assertReadDatabaseOpen(request.identity);
+		const readyTimeoutMs =
+			profile === "pool" ? DB_WORKER_POOL_READY_TIMEOUT_MS : DB_WORKER_READY_TIMEOUT_MS;
 		let connected: Awaited<ReturnType<typeof connectCompiledWorker>>;
 		try {
 			connected = await connectCompiledWorker(workerSpecifierCandidates(), {
 				signal: context.signal,
-				deadlineAt: Math.min(context.deadlineAt, Date.now() + DB_WORKER_READY_TIMEOUT_MS),
-				timeoutMs: DB_WORKER_READY_TIMEOUT_MS,
+				deadlineAt: Math.min(context.deadlineAt, Date.now() + readyTimeoutMs),
+				timeoutMs: readyTimeoutMs,
 				isReady(message) {
 					const ready = message as DbWorkerOutbound;
 					if (ready?.type !== "ready") return false;
@@ -523,7 +534,9 @@ async function createReader(
 				throw new DbReadTaskTimeoutError("database read task timed out before dispatch");
 			logWorkerFailure("ready", error);
 			// Short reads retry within their own bounded profile without poisoning ordinary reads.
-			if (profile === "pool" && ++s.spawnFailures >= MAX_SPAWN_FAILURES)
+			// A start that ran out of time says the machine or the main thread was busy, not that
+			// the worker is broken, so it fails this read alone.
+			if (profile === "pool" && !isStartupTimeout(error) && ++s.spawnFailures >= MAX_SPAWN_FAILURES)
 				s.failureReason = "worker_unavailable";
 			throw new WorkersUnavailableError(
 				profile === "ephemeral" ? "ephemeral_spawn_failed" : "worker_spawn_failed",
@@ -1589,7 +1602,13 @@ export async function assertDbReadersReady(
 	dbPath: string,
 	options: Pick<RunReadTaskOptions, "timeoutMs" | "signal"> = {},
 ): Promise<void> {
-	if (workersDisabled() === "worker_unavailable") resumeDbWorkerPool();
+	if (workersDisabled() === "worker_unavailable") {
+		// Nothing is draining here: healthy workers may stay, and waiting for them to go idle
+		// would keep every ordinary read refused for as long as any of them is in use.
+		const s = state();
+		s.failureReason = null;
+		s.spawnFailures = 0;
+	}
 	const disabled = workersDisabled();
 	if (disabled) throw new WorkersUnavailableError(disabled);
 	const timeoutMs = options.timeoutMs ?? 30_000;

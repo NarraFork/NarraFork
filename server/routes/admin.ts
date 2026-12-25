@@ -7,6 +7,7 @@ import { readQuery, readQueryFirst } from "../db/worker-read";
 import { revokeUserSessions } from "../lib/auth";
 import { isMaskedSecret, maskAuthSettings } from "../lib/auth-settings";
 import { randomAvatarColor } from "../lib/avatar-colors";
+import { DEFAULT_TRUSTED_PROXY_CIDRS, isTrustedProxyAddress, normalizeIp } from "../lib/client-ip";
 import { AppError, formatZodError } from "../lib/errors";
 import { getEventLoopLagSnapshot } from "../lib/event-loop-monitor";
 import { generateId } from "../lib/id";
@@ -407,14 +408,7 @@ adminRoutes.delete("/registration-codes/:id", async (c) => {
 // === Instance auth configuration (LDAP + OIDC providers + WebAuthn) ===
 
 /** Admin: read the instance auth config (directory/OIDC secrets masked). */
-adminRoutes.get("/auth-config", (c) => {
-	const masked = maskAuthSettings(settings.auth);
-	return c.json({
-		oidcProviders: masked.oidcProviders ?? [],
-		webauthn: masked.webauthn ?? null,
-		ldap: masked.ldap ?? null,
-	});
-});
+adminRoutes.get("/auth-config", (c) => c.json(authConfigView(c)));
 
 /**
  * Admin: replace the instance auth config.
@@ -465,21 +459,45 @@ adminRoutes.patch("/auth-config", async (c) => {
 		current.auth.ldap =
 			parsed.data.ldap === null ? undefined : withStoredBindPassword(parsed.data.ldap, current);
 	}
+	if (parsed.data.trustedProxyCidrs) {
+		current.auth.trustedProxyCidrs = parsed.data.trustedProxyCidrs;
+	}
 	saveSettings(current);
 
 	logger.info("Instance auth configuration updated", {
 		actorUserId: c.get("user").sub,
 		oidcProviderCount: providers.length,
 		ldapEnabled: current.auth.ldap?.enabled === true,
+		...(parsed.data.trustedProxyCidrs && {
+			trustedProxyCidrs: parsed.data.trustedProxyCidrs,
+		}),
 	});
 
-	const masked = maskAuthSettings(current.auth);
-	return c.json({
+	return c.json(authConfigView(c));
+});
+
+/** The authentication page's view of the config, secrets masked. */
+function authConfigView(c: Context) {
+	const masked = maskAuthSettings(settings.auth);
+	return {
 		oidcProviders: masked.oidcProviders ?? [],
 		webauthn: masked.webauthn ?? null,
 		ldap: masked.ldap ?? null,
-	});
-});
+		trustedProxyCidrs: settings.auth.trustedProxyCidrs ?? DEFAULT_TRUSTED_PROXY_CIDRS,
+		untrustedProxyPeer: untrustedProxyPeer(c),
+	};
+}
+
+/**
+ * The address this request came from, when it carries forwarding headers but is not a trusted
+ * proxy: most likely a reverse proxy the administrator has yet to list.
+ */
+function untrustedProxyPeer(c: Context): string | null {
+	if (!c.req.header("x-forwarded-for") && !c.req.header("x-real-ip")) return null;
+	const { peerIp } = (c.env ?? {}) as { peerIp?: string };
+	const trusted = settings.auth.trustedProxyCidrs ?? DEFAULT_TRUSTED_PROXY_CIDRS;
+	return isTrustedProxyAddress(peerIp, trusted) ? null : normalizeIp(peerIp);
+}
 
 /**
  * Carry the stored service-account password over a submitted value that is empty or

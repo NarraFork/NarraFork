@@ -31,9 +31,10 @@ import type { Locale } from "../lib/i18n";
 import { getUserLanguage, t } from "../lib/i18n";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
-import { resolveProxyForUrl } from "../lib/net/proxy";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
+import type { ProxyOverride } from "../lib/settings/types";
 import type { ImageRef } from "../lib/uploads";
 import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
 import { messageCountOf } from "../services/narrator-runtime-counters";
@@ -614,7 +615,11 @@ class Gateway {
 		// Forward to narrator
 		try {
 			// Convert IM images to ImageRef (download URL → save to uploads)
-			const imageRefs = await this.convertImages(mapping.narratorId, msg.images);
+			const imageRefs = await this.convertImages(
+				mapping.narratorId,
+				msg.images,
+				this.config?.platforms.find((p) => p.platform === msg.platform)?.proxy,
+			);
 
 			// Convert IM files to File objects for textFiles parameter
 			const textFiles = this.convertFiles(msg.files);
@@ -750,6 +755,8 @@ class Gateway {
 	private async convertImages(
 		narratorId: string,
 		images?: InboundMessage["images"],
+		/** The proxy set for the platform the message came from. */
+		proxy?: ProxyOverride,
 	): Promise<ImageRef[]> {
 		if (!images || images.length === 0) return [];
 
@@ -781,10 +788,7 @@ class Gateway {
 							/* non-fatal */
 						}
 					} else {
-						// Downloading user-referenced remote content (not a platform API
-						// call); follows the global outbound proxy policy.
-						const imgProxy = resolveProxyForUrl(img.url);
-						const resp = await fetch(img.url, imgProxy ? { proxy: imgProxy } : undefined);
+						const resp = await proxiedFetch(img.url, undefined, proxy);
 						if (!resp.ok) {
 							logger.warn("[gateway] Failed to download image", {
 								url: img.url,

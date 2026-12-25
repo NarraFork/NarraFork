@@ -62,7 +62,7 @@ keywords:
   - agent_identity
   - Codex PAT
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 
 # 凭证池与存储
@@ -101,7 +101,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - `server/lib/codex-manager.ts`：Codex 账号池（很大，入口 `acquireContext`（选账号）、`reportSuccess`/`reportFailure`/`reportQuotaExhausted`、`snapshot`）。
 - `server/lib/credential-store.ts`、`provider-keys.ts`、`credential-state.ts`
 - 路由：`/api/codex/*`（`routes/codex.ts`：账号增删改、启停、归档、`load-balancing-mode`、`tier-order`、`fingerprint`、`import`，除 `/quota-overview` 外全是管理员）、`/api/provider-keys/*`（`routes/provider-keys.ts`：某提供商的密钥增删改排序、用量刷新）、`/api/credential-transfer/*`。
-- 前端：`ProviderKeysPanel.tsx`（密钥列表与每把密钥的代理/UA/用量）、`CredentialNetworkEditor.tsx`、`CredentialMigrationAlert.tsx`、设置页 `CredentialTransferCard.tsx`；`lib/api/provider-keys.ts`、`lib/api/credential-transfer.ts`；`shared/credential-network.ts` 是逐凭证网络身份的校验与形状。
+- 前端：`ProviderKeysPanel.tsx`（密钥列表与每把密钥的代理/UA/用量；改动立即生效，删除先确认）、`CredentialNetworkEditor.tsx`、`CredentialMigrationAlert.tsx`、设置页 `CredentialTransferCard.tsx`；`lib/api/provider-keys.ts`、`lib/api/credential-transfer.ts`；`shared/credential-network.ts` 是逐凭证网络身份的校验与形状。
 - 测试：`agent/__tests__/credential-pool.test.ts`、`pooled-provider*.test.ts`；`server/lib/__tests__/credential-store.test.ts`、`credential-migration*.test.ts`、`credential-state.test.ts`、`credential-transfer*.test.ts`、`codex-manager-*.test.ts`、`provider-keys.test.ts`。
 
 ## 改它时

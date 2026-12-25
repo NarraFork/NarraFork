@@ -24,6 +24,7 @@ import {
 	notifyModelListPublished,
 	optionInput,
 } from "./model-options-contract";
+import { endpointFetch } from "./net/proxied-fetch";
 import { getProviderKeyStore } from "./provider-keys";
 import { settings, subscribeSettingsChanges } from "./settings";
 import type { SourceGroupView } from "./sourcing/source-groups";
@@ -270,10 +271,14 @@ async function fetchCommandCodeModels(
 ): Promise<void> {
 	const previous = cache && sameSlot(cache, token, base) ? cache.models : [];
 	try {
-		const response = await fetch(`${base}/models`, {
-			headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-		});
+		const response = await endpointFetch(
+			`${base}/models`,
+			{
+				headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			},
+			settings.commandCode?.proxy,
+		);
 		if (gen !== generation) return;
 		if (!response.ok) {
 			rememberFailure(token, base, previous, source);

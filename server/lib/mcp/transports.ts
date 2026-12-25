@@ -2,6 +2,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { endpointFetch } from "../net/proxied-fetch";
 import { envWithAmbientProxy } from "../net/proxy-env";
 import type { McpServerConfig } from "../settings";
 import { createMcpOAuthProvider, noteMcpOAuthChallenge } from "./oauth";
@@ -60,14 +61,14 @@ function createStdioTransport(config: McpServerConfig): Transport {
  */
 function remoteTransportOptions(config: McpServerConfig, url: URL, oauthKey: string) {
 	const authProvider = createMcpOAuthProvider(config, oauthKey);
-	if (!authProvider) return { requestInit: { headers: config.headers } };
+	if (!authProvider) return { requestInit: { headers: config.headers }, fetch: endpointFetch };
 	const headers = Object.entries(config.headers ?? {});
 	const fetchWithHeaders: FetchLike = async (input, init) => {
-		if (new URL(input).origin !== url.origin) return fetch(input, init);
+		if (new URL(input).origin !== url.origin) return endpointFetch(input, init);
 		const merged = new Headers(init?.headers);
 		// Protocol headers the SDK sets (Accept, Content-Type, MCP-*) take precedence.
 		for (const [name, value] of headers) if (!merged.has(name)) merged.set(name, value);
-		const response = await fetch(input, { ...init, headers: merged });
+		const response = await endpointFetch(input, { ...init, headers: merged });
 		if (response.status === 401 || response.status === 403)
 			noteMcpOAuthChallenge(config, oauthKey, response);
 		return response;

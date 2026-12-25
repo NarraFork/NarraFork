@@ -6,7 +6,7 @@ import { readQuery } from "../db/worker-read";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
-import { resolveProxyForUrl } from "../lib/net/proxy";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import type { ProxyOverride, ProxyOverrideMode } from "../lib/settings/types";
 
 // === Types ===
@@ -374,19 +374,21 @@ async function executeHttpHook(
 ): Promise<HookResult> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), (timeout ?? 30) * 1000);
-	const proxy = resolveProxyForUrl(url, proxyOverride);
 
 	try {
-		const response = await fetch(url, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				...headers,
+		const response = await proxiedFetch(
+			url,
+			{
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					...headers,
+				},
+				body: JSON.stringify(input),
+				signal: controller.signal,
 			},
-			body: JSON.stringify(input),
-			signal: controller.signal,
-			...(proxy ? { proxy } : {}),
-		});
+			proxyOverride,
+		);
 
 		clearTimeout(timer);
 

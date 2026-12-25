@@ -10,7 +10,7 @@ import {
 	optionInput,
 	registerModelOptionsCapture,
 } from "../lib/model-options-contract";
-import { resolveProxyForUrl } from "../lib/net/proxy";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import {
 	type GeminiProviderConfig,
 	geminiProviderPrefix,
@@ -235,12 +235,7 @@ function pfetch(
 	input: string,
 	init?: RequestInit,
 ): Promise<Response> {
-	const proxy = resolveProxyForUrl(input, config.proxy);
-	if (proxy) {
-		// Bun-specific `proxy` extension on RequestInit
-		return fetch(input, { ...init, proxy } as any);
-	}
-	return fetch(input, init);
+	return proxiedFetch(input, init, config.proxy);
 }
 
 interface GeminiListModelsResponse {

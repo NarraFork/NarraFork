@@ -23,6 +23,8 @@ import {
 	removeGrammar,
 } from "../lib/agent/structural";
 import { ValidationError } from "../lib/errors";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
+import { settings } from "../lib/settings";
 import { requireAuth } from "../middleware/auth";
 
 export const grammarRoutes = new Hono();
@@ -50,7 +52,10 @@ grammarRoutes.post("/:lang/download", async (c) => {
 	const lang = requireKnownLanguage(c.req.param("lang"));
 	// bypassFailureCache: this is an explicit user retry, so a previous timeout must
 	// not short-circuit the attempt they just asked for.
-	const result = await downloadGrammar(lang, { bypassFailureCache: true });
+	const result = await downloadGrammar(lang, {
+		bypassFailureCache: true,
+		fetchImpl: (url, init) => proxiedFetch(url, init, settings.update?.proxy),
+	});
 	if (!result.ok) {
 		return c.json({ ok: false, error: result.error ?? "Download failed" }, 502);
 	}

@@ -12,6 +12,7 @@
 
 import type { GatewayStatusResponse } from "@shared/gateway-status";
 import { formatOriginLabel } from "@shared/message-origin";
+import { proxyOverrideSchema } from "@shared/proxy-settings";
 import { and, eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -23,6 +24,7 @@ import { gateway, resolveGatewayAppUserId } from "../gateway/gateway";
 import { WebhookAdapter } from "../gateway/platforms/webhook";
 import type { WebhookConfig } from "../gateway/types";
 import { GATEWAY_PLATFORMS } from "../gateway/types";
+import { zodValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
@@ -249,13 +251,17 @@ const activeQrSessions = new Map<string, QrLoginSession>();
 
 /**
  * POST /weixin/qr-start — Begin a new QR login flow.
+ * `proxy` is the card's current choice, which may not be saved yet at first login.
  * Returns the QR URL for the user to scan.
  */
 gatewayRoutes.post("/weixin/qr-start", async (c) => {
 	const userId = c.get("user").sub;
+	const body: { proxy?: unknown } = await c.req.json<{ proxy?: unknown }>().catch(() => ({}));
+	const proxy = proxyOverrideSchema.safeParse(body.proxy);
+	if (!proxy.success) throw zodValidationError(proxy.error);
 	try {
 		const { startQrLogin } = await import("../gateway/platforms/weixin-qr-login");
-		const session = await startQrLogin();
+		const session = await startQrLogin(proxy.data);
 		activeQrSessions.set(userId, session);
 		return c.json({
 			qrcodeUrl: session.qrcodeUrl,

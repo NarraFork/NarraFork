@@ -5,6 +5,7 @@ import { createInstance } from "i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import en from "../../locales/en/settings.json";
+import { ConfirmDialogContext } from "../common/confirm-dialog-context";
 import { CUSTOM_API_PROTOCOL_OPTIONS, CustomApiProviderSection } from "./CustomApiProviderSection";
 
 const i18n = createInstance();
@@ -17,29 +18,31 @@ for (const { value: protocol } of CUSTOM_API_PROTOCOL_OPTIONS) {
 			const html = renderToStaticMarkup(
 				<QueryClientProvider client={client}>
 					<I18nextProvider i18n={i18n}>
-						<MantineProvider>
-							<CustomApiProviderSection
-								provider={{
-									id: "test",
-									name: "Test",
-									prefix: "test",
-									apiKey: "",
-									baseUrl: "",
-									defaultModel: "",
-									codexAccountId: "",
-									protocol,
-								}}
-								onProvidersChange={() => {}}
-								openAIProviderModelsMap={{}}
-								anthropicProviderModelsMap={{}}
-								geminiProviderModelsMap={{}}
-								hiddenModels={new Set()}
-								onToggleHidden={() => {}}
-								onBatchToggleHidden={() => {}}
-								customModels={[]}
-								onCustomModelsChange={() => {}}
-							/>
-						</MantineProvider>
+						<ConfirmDialogContext value={{ confirm: async () => false }}>
+							<MantineProvider>
+								<CustomApiProviderSection
+									provider={{
+										id: "test",
+										name: "Test",
+										prefix: "test",
+										apiKey: "",
+										baseUrl: "",
+										defaultModel: "",
+										codexAccountId: "",
+										protocol,
+									}}
+									onProvidersChange={() => {}}
+									openAIProviderModelsMap={{}}
+									anthropicProviderModelsMap={{}}
+									geminiProviderModelsMap={{}}
+									hiddenModels={new Set()}
+									onToggleHidden={() => {}}
+									onBatchToggleHidden={() => {}}
+									customModels={[]}
+									onCustomModelsChange={() => {}}
+								/>
+							</MantineProvider>
+						</ConfirmDialogContext>
 					</I18nextProvider>
 				</QueryClientProvider>,
 			);

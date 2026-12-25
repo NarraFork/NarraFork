@@ -1,7 +1,13 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { type Context, Hono } from "hono";
 import QRCode from "qrcode";
-import { buildSessionResult, loginUser, registerUser, revokeSessionToken } from "../lib/auth";
+import {
+	buildSessionResult,
+	changeOwnPassword,
+	loginUser,
+	registerUser,
+	revokeSessionToken,
+} from "../lib/auth";
 import { type AuthAttemptBlocked, authAttemptLimiter } from "../lib/auth-attempt-limiter";
 import { getClientIp } from "../lib/client-ip";
 import {
@@ -22,6 +28,7 @@ import {
 import { buildTotpUri } from "../lib/totp";
 import { deleteAvatarImage, saveAvatarImage } from "../lib/uploads";
 import {
+	changePasswordSchema,
 	createGitIdentitySchema,
 	loginSchema,
 	mfaToggleSchema,
@@ -408,11 +415,27 @@ authRoutes.delete("/me/avatar", requireSessionAuth, async (c) => {
 /** Current MFA status for the security settings page. */
 authRoutes.get("/me/security", requireSessionAuth, async (c) => {
 	const payload = c.get("user");
-	const [status, passkeys] = await Promise.all([
+	const [status, passkeys, profile, identities] = await Promise.all([
 		mfaService.getStatus(payload.sub),
 		passkeyService.list(payload.sub),
+		authSessionStore.findSessionProfile(payload.sub),
+		ssoService.listIdentities(payload.sub),
 	]);
-	return c.json({ ...status, passkeyCount: passkeys.length });
+	return c.json({
+		...status,
+		passkeyCount: passkeys.length,
+		// An account created by an SSO or LDAP login has a random password nobody knows. It is
+		// written together with its first identity, so the two share one creation time.
+		passwordManaged: identities.some((identity) => identity.createdAt === profile?.createdAt),
+	});
+});
+
+/** Change one's own password; other sessions of the account end, this one stays. */
+authRoutes.post("/me/password", requireSessionAuth, async (c) => {
+	const parsed = changePasswordSchema.safeParse(await c.req.json());
+	if (!parsed.success) throw zodValidationError(parsed.error);
+	await changeOwnPassword(c.get("user"), parsed.data, getClientIp(c));
+	return c.json({ ok: true });
 });
 
 /**

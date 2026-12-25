@@ -12,11 +12,12 @@ import {
 	Stack,
 	Switch,
 	Text,
+	Textarea,
 	TextInput,
 	Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconKey, IconPlus, IconServer2, IconTrash } from "@tabler/icons-react";
+import { IconKey, IconPlus, IconRouteAltLeft, IconServer2, IconTrash } from "@tabler/icons-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -29,11 +30,12 @@ import {
 } from "../../hooks/useAuth";
 import { useRegisterSettingsDraft } from "../../hooks/useSettingsDraft";
 import type {
-	AdminAuthConfig,
+	AdminAuthConfigView,
 	AdminLdapConfig,
 	AdminOidcProvider,
 	LdapProbeResult,
 } from "../../lib/api";
+import { parseTrustedProxies } from "../../lib/trusted-proxies";
 
 export const Route = createFileRoute("/settings/authentication")({
 	component: SettingsAuthenticationPage,
@@ -187,15 +189,18 @@ interface AuthFormValues {
 	rpName: string;
 	origins: string;
 	ldap: LdapDraft;
+	/** One IP or CIDR per line. */
+	trustedProxies: string;
 }
 
-function toFormValues(config: AdminAuthConfig): AuthFormValues {
+function toFormValues(config: AdminAuthConfigView): AuthFormValues {
 	return {
 		providers: config.oidcProviders.map(toDraft),
 		rpID: config.webauthn?.rpID ?? "",
 		rpName: config.webauthn?.rpName ?? "",
 		origins: (config.webauthn?.origins ?? []).join(", "),
 		ldap: toLdapDraft(config.ldap),
+		trustedProxies: (config.trustedProxyCidrs ?? []).join("\n"),
 	};
 }
 
@@ -217,6 +222,7 @@ function SettingsAuthenticationPage() {
 	const [rpName, setRpName] = useState("");
 	const [origins, setOrigins] = useState("");
 	const [ldap, setLdap] = useState<LdapDraft>(emptyLdapDraft);
+	const [trustedProxies, setTrustedProxies] = useState("");
 	const [ldapTestUser, setLdapTestUser] = useState("");
 	const [ldapTestPassword, setLdapTestPassword] = useState("");
 	const [ldapProbe, setLdapProbe] = useState<LdapProbeResult | null>(null);
@@ -226,13 +232,14 @@ function SettingsAuthenticationPage() {
 	/** Fingerprint of the loaded form; null until the config arrives. */
 	const [loadedForm, setLoadedForm] = useState<string | null>(null);
 
-	const loadForm = useCallback((config: AdminAuthConfig) => {
+	const loadForm = useCallback((config: AdminAuthConfigView) => {
 		const values = toFormValues(config);
 		setProviders(values.providers);
 		setRpID(values.rpID);
 		setRpName(values.rpName);
 		setOrigins(values.origins);
 		setLdap(values.ldap);
+		setTrustedProxies(values.trustedProxies);
 		setLoadedForm(formFingerprint(values));
 	}, []);
 
@@ -242,7 +249,12 @@ function SettingsAuthenticationPage() {
 
 	const dirty =
 		loadedForm !== null &&
-		loadedForm !== formFingerprint({ providers, rpID, rpName, origins, ldap });
+		loadedForm !== formFingerprint({ providers, rpID, rpName, origins, ldap, trustedProxies });
+
+	const proxies = parseTrustedProxies(trustedProxies);
+	/** Sent only when edited, so an entry written by hand earlier never blocks another change. */
+	const proxiesChanged = proxies.entries.join("\n") !== (data?.trustedProxyCidrs ?? []).join("\n");
+	const proxyPeer = data?.untrustedProxyPeer;
 
 	const patchProvider = (index: number, patch: Partial<ProviderDraft>) => {
 		setProviders((prev) => prev.map((p, i) => (i === index ? { ...p, ...patch } : p)));
@@ -299,6 +311,9 @@ function SettingsAuthenticationPage() {
 			if (ldap.mode === "search" && !ldap.searchBase.trim()) return t("ldapValidationSearchBase");
 			if (!template.includes("{username}")) return t("ldapValidationTemplate");
 		}
+		if (proxiesChanged && proxies.invalid.length > 0) {
+			return t("trustedProxiesInvalid", { entries: proxies.invalid.join(", ") });
+		}
 		return null;
 	};
 
@@ -329,6 +344,7 @@ function SettingsAuthenticationPage() {
 					origins: splitList(origins),
 				},
 				ldap: toLdapPayload(ldap),
+				trustedProxyCidrs: proxiesChanged ? proxies.entries : undefined,
 			});
 			loadForm(saved);
 			notifications.show({ color: "green", message: t("authConfigSaved") });
@@ -732,6 +748,53 @@ function SettingsAuthenticationPage() {
 						value={origins}
 						onChange={(e) => setOrigins(e.currentTarget.value)}
 					/>
+				</Stack>
+			</Card>
+
+			{/* === Trusted reverse proxies === */}
+			<Card withBorder padding="lg">
+				<Group gap="xs">
+					<IconRouteAltLeft size={22} />
+					<Text fw={600}>{t("trustedProxiesTitle")}</Text>
+				</Group>
+				<Text size="sm" c="dimmed" mt={4}>
+					{t("trustedProxiesDescription")}
+				</Text>
+				<Stack gap="sm" mt="md">
+					{proxyPeer && !proxies.entries.includes(proxyPeer) && (
+						<Alert color="blue">
+							<Stack gap="xs" align="flex-start">
+								<Text size="sm">{t("trustedProxiesDetected", { address: proxyPeer })}</Text>
+								<Button
+									size="compact-sm"
+									variant="light"
+									onClick={() => setTrustedProxies([...proxies.entries, proxyPeer].join("\n"))}
+								>
+									{t("trustedProxiesAdd")}
+								</Button>
+							</Stack>
+						</Alert>
+					)}
+					<Textarea
+						label={t("trustedProxiesLabel")}
+						description={t("trustedProxiesHint")}
+						placeholder={"172.18.0.2\n10.0.0.0/24"}
+						autosize
+						minRows={3}
+						spellCheck={false}
+						value={trustedProxies}
+						onChange={(e) => setTrustedProxies(e.currentTarget.value)}
+						error={
+							proxies.invalid.length > 0
+								? t("trustedProxiesInvalid", { entries: proxies.invalid.join(", ") })
+								: undefined
+						}
+					/>
+					{proxies.everything.length > 0 && (
+						<Alert color="orange">
+							{t("trustedProxiesEverything", { entries: proxies.everything.join(", ") })}
+						</Alert>
+					)}
 				</Stack>
 			</Card>
 

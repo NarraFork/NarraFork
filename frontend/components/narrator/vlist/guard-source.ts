@@ -68,6 +68,7 @@ export const SHELL_MODULES = [
 	"vlist-exact-scroll.ts",
 	"vlist-interaction-admission-context.tsx",
 	"vlist-interaction-admission.ts",
+	"vlist-jump-overscan.ts",
 	"vlist-live-resize.ts",
 	"vlist-lod-morph-commit.ts",
 	"vlist-lod-morph-frame.ts",
