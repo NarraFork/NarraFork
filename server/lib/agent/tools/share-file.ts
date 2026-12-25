@@ -249,7 +249,8 @@ export const shareFileTool: ToolDefinition = {
 		"Directories are automatically compressed into a .tar.gz archive. " +
 		"Files can optionally be compressed with gzip. " +
 		"Multiple files/directories can be packaged into a single .zip archive by passing an array of paths. " +
-		"The link expires after a configurable period (default 24 hours) and is accessible to anyone with the URL.",
+		"The link expires after a configurable period (default 24 hours) and is accessible to anyone with the URL. " +
+		"For a finished file the user will want to keep, use the Artifact tool instead.",
 	parameters: z.object({
 		path: z
 			.union([z.string(), z.array(z.string())])

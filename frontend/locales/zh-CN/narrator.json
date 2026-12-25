@@ -177,7 +177,7 @@
 		"sent": "消息已发送。",
 		"filled": "已填入会话输入框。",
 		"sending": "正在提交…",
-		"staticPreview": "共享记录不提供交互式预览。",
+		"staticPreview": "共享记录不显示画布和产物。",
 		"unavailable": "旧版 UI 引用不可用，请重新展示当前文件以预览。",
 		"summary": {
 			"request": "征求意见",

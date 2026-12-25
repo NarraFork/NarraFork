@@ -8,6 +8,7 @@ import type {
 	ReasoningProviderMetadata,
 	ReferencePricingSnapshot,
 } from "@shared/agent-protocol/types";
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
 import { CANVAS_TOOL_NAMES } from "@shared/gen-ui-tool-policy";
 import type {
 	MediaContentBlock,
@@ -1013,6 +1014,8 @@ export const PLAN_MODE_ALLOWED_TOOLS = new Set([
 	"LearningGuide",
 	// Visibility only: narrator-permission admits show, never create.
 	...CANVAS_TOOL_NAMES,
+	// Same: list and read are admitted, save and update never.
+	ARTIFACT_TOOL_NAME,
 	...OUTLINE_READ_TOOLS,
 	// Planning writes the outline: OutlineEdit then writes only the session's own space.
 	OUTLINE_EDIT_TOOL,

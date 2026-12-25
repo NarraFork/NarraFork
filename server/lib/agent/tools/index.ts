@@ -1,5 +1,6 @@
 import { type ToolProvider, toolRegistry } from "../tool-registry";
 import type { ToolDefinition } from "../types";
+import { artifactTool } from "./artifact";
 import { askUserQuestionTool } from "./ask-user-question";
 import { bashTool } from "./bash";
 import { browserTool } from "./browser";
@@ -70,6 +71,7 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"Terminal",
 	"ShareFile",
 	"Canvas",
+	"Artifact",
 	"ImageGen",
 	"Notification",
 	"Recall",
@@ -116,6 +118,7 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["Terminal", terminalTool],
 		["ShareFile", shareFileTool],
 		["Canvas", canvasTool],
+		["Artifact", artifactTool],
 		["ImageGen", imageGenTool],
 		["Notification", notificationTool],
 		["Recall", recallTool],

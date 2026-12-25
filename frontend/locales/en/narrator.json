@@ -178,7 +178,7 @@
 		"sent": "Message sent.",
 		"filled": "Added to the conversation draft.",
 		"sending": "Submitting…",
-		"staticPreview": "Interactive previews are unavailable in this shared transcript.",
+		"staticPreview": "Canvases and artifacts are not shown in shared transcripts.",
 		"unavailable": "This older UI reference is unavailable. Show the current file to preview it.",
 		"summary": {
 			"request": "Input request",

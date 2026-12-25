@@ -1,4 +1,4 @@
-import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
+import { isPrivateCardToolName } from "@shared/artifact-tool";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { db } from "../db";
@@ -227,7 +227,7 @@ publicNarratorShareRoutes.get("/:shareId/tool-calls/:toolUseId/input-document", 
 		c.req.param("toolUseId"),
 		reference,
 	);
-	if (isCanvasToolName(metadata.toolName)) throw unavailablePublicShare();
+	if (isPrivateCardToolName(metadata.toolName)) throw unavailablePublicShare();
 	const ref = await toolInputStreamSource.ensureWriteDocumentSource(
 		auth.narratorId,
 		c.req.param("toolUseId"),
@@ -283,13 +283,13 @@ publicNarratorShareRoutes.get("/:shareId/tool-calls/:toolUseId", async (c) => {
 	);
 	// The existing selector handles shared refs/COW/subagent ancestry. Do not load
 	// private input/output/error bodies just to discover that access is forbidden.
-	if (isCanvasToolName(metadata.toolName)) throw unavailablePublicShare();
+	if (isPrivateCardToolName(metadata.toolName)) throw unavailablePublicShare();
 	const detail = await narratorService.getToolCallDetail(
 		auth.narratorId,
 		c.req.param("toolUseId"),
 		{ toolCallId: metadata.id, messageId: metadata.messageId },
 	);
-	if (isCanvasToolName(detail.toolName)) throw unavailablePublicShare();
+	if (isPrivateCardToolName(detail.toolName)) throw unavailablePublicShare();
 	revalidatePublicShare(auth);
 	return c.json(detail);
 });

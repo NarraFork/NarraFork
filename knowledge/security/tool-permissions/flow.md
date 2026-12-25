@@ -98,7 +98,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - 测试：`server/services/__tests__/narrator-permission-confirm.test.ts`、`team-permission.test.ts`。
 
 - `ComputerUse` 由管理员的一个持久开关代替审批：打开后各模式直接放行（只读、严格计划、评审只能看），也不进入危险反思；关闭时调用挂起并显示开关，普通批准不能放行，只有打开开关才会（`releaseComputerUseRequests`）。见[桌面控制](../../agent/tools/computer-use.md)。
-- `Canvas` 的上限、只读豁免、待审批撤权与执行路由都给 `isGenUiReadAction` 传完整入参。仅查看用户发起的交接是读取；`show`、`render` 带交接标识写回原产物和 `artifact` 修改文件或元数据都按写操作判定。交接中的只读 `path` 是快照内路径，写回时才用真实文件路径做路由。最终启动授权把会话、计划和审查上限通过 `genUiPreviewOnly` 传递给工具；只读展示跳过产物发布。写入前及切换指针的事务内再次确认执行权限。
+- `Canvas` 的上限、只读豁免、待审批撤权与执行路由都给 `isGenUiReadAction` 传完整入参。`show`、`render` 带交接标识写回原产物按写操作判定。`Artifact` 同样走这几处，由 `isArtifactReadAction` 判断：`read` 和 `list` 是读取，`save` 和 `update` 是写操作；`read` 的 `path` 是快照内路径，只有 `save` 的 `path` 才当作真实文件路径判定。最终启动授权把会话、计划和审查上限通过 `genUiPreviewOnly` 传递给工具；只读展示跳过产物发布。写入前及切换指针的事务内再次确认执行权限。
 
 ## 改它时
 - 加一个权限模式：`server/db/schema.ts` 的 `permission_mode` 枚举、`lib/permission-modes.ts`、`resolvePermissionDecision` 的各模式分支、前端模式选择与 i18n 都要改；测试 `lib/__tests__/permission-modes.test.ts`、`services/__tests__/narrator-permission-confirm.test.ts`。

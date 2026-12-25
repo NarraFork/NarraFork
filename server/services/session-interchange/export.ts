@@ -18,9 +18,9 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { outputToText } from "@shared/agent-protocol/tool-output";
+import { isPrivateCardToolName, PRIVATE_CARD_TOOL_NAMES } from "@shared/artifact-tool";
 import { parseCompactMessageBlock } from "@shared/compact-message";
 import { GEN_UI_PUBLIC_SUMMARY } from "@shared/gen-ui-public";
-import { CANVAS_TOOL_NAMES, isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { clearedToolOutputSql, isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
 import { modelTextFromContentBlocks } from "@shared/native-injection";
 import {
@@ -122,7 +122,7 @@ export interface SessionExportResult {
 const CLEARED_SESSION_TOOL_SQL = sql
 	.raw(clearedToolOutputSql("narrator_tool_calls"))
 	.mapWith(Boolean);
-const GEN_UI_SESSION_TOOL_SQL = inArray(narratorToolCalls.toolName, CANVAS_TOOL_NAMES);
+const GEN_UI_SESSION_TOOL_SQL = inArray(narratorToolCalls.toolName, PRIVATE_CARD_TOOL_NAMES);
 
 /** The message columns the conversion reads; never the large or derived ones. */
 const MESSAGE_COLUMNS = {
@@ -329,7 +329,7 @@ function assistantMessages(
 	const finished = new Map<string, ToolRow>();
 	const privateIds = new Set<string>();
 	for (const tool of tools) {
-		if (isCanvasToolName(tool.toolName)) {
+		if (isPrivateCardToolName(tool.toolName)) {
 			privateIds.add(tool.toolUseId);
 			if (
 				typeof tool.genUiRequestId === "string" &&
@@ -360,7 +360,8 @@ function assistantMessages(
 		if (!tool) return;
 		const input = parseInput(tool.inputJson);
 		// A legacy import can carry the name Codex would restore on re-export.
-		if (isCanvasToolName(input[ORIGINAL_TOOL_NAME_KEY])) return pushText(GEN_UI_PUBLIC_SUMMARY);
+		if (isPrivateCardToolName(input[ORIGINAL_TOOL_NAME_KEY]))
+			return pushText(GEN_UI_PUBLIC_SUMMARY);
 		chars += JSON.stringify(input).length;
 		const subagentRef = ctx.subagentByToolUseId.get(tool.toolUseId);
 		blocks.push({
@@ -375,7 +376,11 @@ function assistantMessages(
 	const content = blocksOf(row.contentJson);
 	// A streamed call can have a block but no ledger row yet, or vice versa.
 	for (const block of content) {
-		if (block.type === "tool_use" && isCanvasToolName(block.name) && typeof block.id === "string") {
+		if (
+			block.type === "tool_use" &&
+			isPrivateCardToolName(block.name) &&
+			typeof block.id === "string"
+		) {
 			privateIds.add(block.id);
 		}
 	}
@@ -418,7 +423,7 @@ function assistantMessages(
 			ctx.warnings.add("dropped_reasoning", "redacted_thinking");
 		} else if (block.type === "tool_use") {
 			if (typeof block.id === "string") pushTool(block.id);
-			else if (isCanvasToolName(block.name)) pushText(GEN_UI_PUBLIC_SUMMARY);
+			else if (isPrivateCardToolName(block.name)) pushText(GEN_UI_PUBLIC_SUMMARY);
 		}
 	}
 	for (const id of finished.keys()) pushTool(id);

@@ -14,6 +14,7 @@
  */
 
 import { toolOutputImages } from "../agent-protocol/tool-output";
+import { isPrivateCardToolName } from "../artifact-tool";
 import { isCanvasId } from "../canvas";
 import {
 	GEN_UI_CARD_HEADER,
@@ -1019,7 +1020,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 			: input.inputJson;
 	const output = toolOutputValue(input.outputJson, metadata);
 	if (
-		isCanvasToolName(toolName) &&
+		isPrivateCardToolName(toolName) &&
 		(input.publicSummary === GEN_UI_PUBLIC_SUMMARY_CODE ||
 			output === GEN_UI_PUBLIC_SUMMARY ||
 			asObject(output)?.text === GEN_UI_PUBLIC_SUMMARY)

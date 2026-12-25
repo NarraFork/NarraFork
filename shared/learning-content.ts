@@ -796,8 +796,9 @@ const docs: LearningDocSource[] = [
 		],
 		agentHints: [
 			{
-				en: "Use ShareFile only when the user needs to download or preview an artifact, and mention what was shared.",
-				"zh-CN": "只有用户需要下载或预览产物时才使用 ShareFile，并说明分享了什么。",
+				en: "Use ShareFile only when the user needs a temporary download or preview link, and mention what was shared. Use Artifact for a finished file they will want to keep.",
+				"zh-CN":
+					"只有用户需要临时下载或预览链接时才使用 ShareFile，并说明分享了什么。做好的、值得保留的文件用 Artifact 存进产物。",
 			},
 		],
 		actions: [
