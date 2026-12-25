@@ -1731,9 +1731,16 @@ async function saveLocalManifest(state: ReceiveState, mtimeMs: number): Promise<
 		mtimeMs,
 		completedChunks: [...state.received].sort((a, b) => a - b),
 	};
+	const path = manifestPath(state.finalPath);
+	const tmp = `${path}.tmp`;
 	try {
-		await Bun.write(manifestPath(state.finalPath), JSON.stringify(manifest));
+		// Write then rename, like the executor's saveManifest: a crash mid-write
+		// leaves the previous manifest intact instead of a torn file that resume
+		// would parse as "nothing completed".
+		await Bun.write(tmp, JSON.stringify(manifest));
+		await rename(tmp, path);
 	} catch {
+		await rm(tmp, { force: true }).catch(() => {});
 		// manifest persistence is best-effort
 	}
 }
@@ -1741,6 +1748,11 @@ async function saveLocalManifest(state: ReceiveState, mtimeMs: number): Promise<
 async function removeLocalManifest(finalPath: string): Promise<void> {
 	try {
 		await Bun.file(manifestPath(finalPath)).delete();
+	} catch {
+		// ignore
+	}
+	try {
+		await Bun.file(`${manifestPath(finalPath)}.tmp`).delete();
 	} catch {
 		// ignore
 	}

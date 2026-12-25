@@ -353,7 +353,7 @@ test("cancelling waits for an in-flight chunk manifest before releasing its chec
 	const write = spyOn(Bun, "write").mockImplementation((async (
 		...args: Parameters<typeof Bun.write>
 	) => {
-		if (args[0] === `${destination}.nfmeta` && !manifestStarted) {
+		if (args[0] === `${destination}.nfmeta.tmp` && !manifestStarted) {
 			manifestStarted = true;
 			await finishManifest.promise;
 		}
@@ -753,7 +753,7 @@ test("idle failure keeps its checkpoint until a real in-flight manifest write fi
 	const write = spyOn(Bun, "write").mockImplementation((async (
 		...args: Parameters<typeof Bun.write>
 	) => {
-		if (args[0] === `${destination}.nfmeta` && !manifestStarted) {
+		if (args[0] === `${destination}.nfmeta.tmp` && !manifestStarted) {
 			manifestStarted = true;
 			await finishManifest.promise;
 		}
