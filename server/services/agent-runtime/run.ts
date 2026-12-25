@@ -545,7 +545,7 @@ async function executeRun(
 				);
 		if (outcome.separateHumanInput) active._resumeBufferedAfterLoop = true;
 		allowInboxWake = outcome.allowInboxWake === true;
-		return await finishRun(id, run, outcome);
+		return await finishRun(id, run, outcome, active.locale);
 	} catch (error) {
 		allowInboxWake = false;
 		if (active) active._resumeBufferedAfterLoop = false;
@@ -572,7 +572,12 @@ async function executeRun(
 		});
 		const failureText = error instanceof Error ? error.message : String(error);
 		if (pausedForRestart && registered && run.cancel.signal.aborted)
-			return await finishRun(id, run, { aborted: true, finalText: failureText });
+			return await finishRun(
+				id,
+				run,
+				{ aborted: true, finalText: failureText },
+				active?.locale ?? req.locale,
+			);
 		if (registered || (req.skipModelReselect && !pausedForRestart)) {
 			await settleStatus(
 				id,
@@ -591,6 +596,17 @@ async function executeRun(
 			).catch((statusError) =>
 				logger.warn("Run status settle after failure failed", { id, error: String(statusError) }),
 			);
+			if (registered)
+				await reportDispatchesAtRunEnd(
+					id,
+					run,
+					{
+						hasError: true,
+						interrupted: !run.timedOut && run.cancel.signal.aborted,
+						timedOut: run.timedOut,
+					},
+					active?.locale ?? req.locale,
+				);
 		}
 		throw error;
 	} finally {
@@ -638,13 +654,44 @@ interface RunOutcome {
 	separateHumanInput?: boolean;
 }
 
+/** The reason of a cancel that only lets a queued message in. */
+const CUT_IN_REASON = "Interrupted by message";
+
 /** Why a run with no output of its own was cancelled (caller interrupt, user stop, ...). */
 function cancelReason(signal: AbortSignal): string {
 	const reason = signal.reason instanceof Error ? signal.reason.message : signal.reason;
 	return typeof reason === "string" && reason.trim() ? `Interrupted: ${reason}` : "Interrupted";
 }
 
-async function finishRun(id: string, run: RunControl, outcome: RunOutcome): Promise<RunResult> {
+/** Tell the assigner of a dispatch that this ended run leaves without a receipt. */
+async function reportDispatchesAtRunEnd(
+	id: string,
+	run: RunControl,
+	result: Pick<RunResult, "hasError" | "interrupted" | "timedOut">,
+	locale: Locale,
+): Promise<void> {
+	// A message cut in: the session goes on with it. A shutdown is nobody's decision to stop.
+	if (result.interrupted && (run.cancel.signal.reason === CUT_IN_REASON || !acceptingRuns)) return;
+	const { reportUndeliveredDispatches } = await import("./dispatch-receipts");
+	await reportUndeliveredDispatches(
+		id,
+		result.timedOut
+			? "timeout"
+			: result.interrupted
+				? "stopped"
+				: result.hasError
+					? "error"
+					: "ended",
+		locale,
+	);
+}
+
+async function finishRun(
+	id: string,
+	run: RunControl,
+	outcome: RunOutcome,
+	locale: Locale,
+): Promise<RunResult> {
 	run.finalizing = true;
 	const timedOut = outcome.timedOut || run.timedOut;
 	const cancelled = !timedOut && run.cancel.signal.aborted;
@@ -674,6 +721,7 @@ async function finishRun(id: string, run: RunControl, outcome: RunOutcome): Prom
 		historyPlacement: run.historyPlacement,
 		expectedLogicalRunId: run.logicalRunId,
 	});
+	await reportDispatchesAtRunEnd(id, run, result, locale);
 	void import("../subagent-resources").then(({ releaseSubagentBrowsersAtRunEnd }) =>
 		releaseSubagentBrowsersAtRunEnd(id, { stopped, run }),
 	);
@@ -748,7 +796,7 @@ export async function controlRun(narratorId: string, action: RunControlAction): 
 		action.kind === "cancel"
 			? (action.reason ?? "Cancelled")
 			: action.kind === "interrupt"
-				? "Interrupted by message"
+				? CUT_IN_REASON
 				: "Stopped by user";
 	run?.cancel.abort(reason);
 	active?.abortController.abort(reason);

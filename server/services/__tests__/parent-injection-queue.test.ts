@@ -143,9 +143,10 @@ function notice(taskId: string) {
 
 /** Identity of each entry, for order assertions. */
 function ids(entries: readonly PendingInjection[]): string[] {
-	return entries.map((e) =>
-		e.kind === "subagent_message" ? `msg:${e.message.text}` : `${e.kind}:${e.task.id}`,
-	);
+	return entries.map((e) => {
+		if (e.kind === "subagent_message") return `msg:${e.message.text}`;
+		return e.kind === "dispatch_notice" ? `${e.kind}:${e.source}` : `${e.kind}:${e.task.id}`;
+	});
 }
 
 function resetMailboxes() {

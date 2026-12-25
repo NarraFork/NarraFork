@@ -2925,6 +2925,8 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	knowledge_base_hint: "sidecarSourceKnowledgeBaseHint",
 	bg_agent: "sidecarSourceBgAgent",
 	bg_bash: "sidecarSourceBgBash",
+	dispatch_reminder: "sidecarSourceDispatchReminder",
+	dispatch_undelivered: "sidecarSourceDispatchUndelivered",
 	team_message: "sidecarSourceTeamMessage",
 	buffered_user: "sidecarSourceBufferedUser",
 	subagent_message: "sidecarSourceSubagentMessage",
