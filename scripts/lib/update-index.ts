@@ -14,7 +14,7 @@ import {
 	UPDATE_INDEX_PLATFORMS,
 	type UpdateIndexRelease,
 } from "../../shared/update-index";
-import { hashReleaseFile, readReleaseText } from "./ci-release-io";
+import { hashReleaseFile, mapReleaseItems, readReleaseText } from "./ci-release-io";
 import { releaseChannel } from "./github-release";
 
 export { mergeUpdateIndex } from "../../shared/update-index";
@@ -27,6 +27,7 @@ export interface PrepareUpdateIndexOptions {
 	changelog?: string | Record<string, string>;
 	platformSuffixes: ReadonlyMap<string, string>;
 	publishedAt?: string;
+	signal?: AbortSignal;
 }
 export interface PreparedUpdateNotes {
 	path: string;
@@ -40,9 +41,9 @@ export function textIdentity(content: string) {
 		sha256: createHash("sha256").update(content).digest("hex"),
 	};
 }
-async function readSidecar(path: string): Promise<string> {
-	const raw = await readReleaseText(path, 64 * 1024);
-	const identity = await hashReleaseFile(path, 64 * 1024);
+async function readSidecar(path: string, signal: AbortSignal): Promise<string> {
+	const raw = await readReleaseText(path, 64 * 1024, signal);
+	const identity = await hashReleaseFile(path, 64 * 1024, signal);
 	const encoded = textIdentity(raw);
 	if (identity.size !== encoded.size || identity.sha256 !== encoded.sha256)
 		throw new Error("Sidecar changed while reading or contains invalid UTF-8");
@@ -73,6 +74,7 @@ export function prepareUpdateNotes(
 export async function prepareUpdateIndexRelease(
 	options: PrepareUpdateIndexOptions,
 ): Promise<{ release: UpdateIndexRelease; notes: PreparedUpdateNotes }> {
+	options.signal?.throwIfAborted();
 	if (!isValidGitHubRepository(options.repository) || !/^[a-f0-9]{40}$/.test(options.commit))
 		throw new Error("Invalid release repository/commit");
 	if (options.platformSuffixes.size < 1 || options.platformSuffixes.size > 8)
@@ -89,6 +91,7 @@ export async function prepareUpdateIndexRelease(
 	const related = new Set<string>();
 	let scanned = 0;
 	for await (const entry of await opendir(options.distDir)) {
+		options.signal?.throwIfAborted();
 		if (++scanned > 4096) throw new Error("Release dist entry limit exceeded");
 		if (
 			binaries.some(
@@ -102,75 +105,79 @@ export async function prepareUpdateIndexRelease(
 			if (related.size > 128) throw new Error("Patch pair limit exceeded");
 		}
 	}
-	const files: UpdateIndexRelease["files"] = [];
-	for (const { platform, suffix, name } of binaries) {
-		const metadataName = `${name}.metadata.json`;
-		const raw = await readSidecar(join(options.distDir, metadataName));
-		const meta = JSON.parse(raw);
-		const binary = await hashReleaseFile(join(options.distDir, name));
-		if (
-			meta.name !== name ||
-			meta.platform !== platform ||
-			meta.version !== options.version ||
-			meta.target !== `bun-${platform.replace(/^win-/, "windows-")}` ||
-			typeof meta.commit !== "string" ||
-			!/^[a-f0-9]{7,40}$/.test(meta.commit) ||
-			!options.commit.startsWith(meta.commit) ||
-			meta.size !== binary.size ||
-			meta.sha256 !== binary.sha256 ||
-			meta.sha512 !== binary.sha512 ||
-			(meta.repository !== undefined &&
-				(typeof meta.repository !== "string" ||
-					meta.repository.toLowerCase() !== options.repository.toLowerCase()))
-		)
-			throw new Error(`Binary metadata identity mismatch: ${name}`);
-		const patches: UpdateIndexRelease["files"][number]["patches"] = [];
-		const names = new Set(
-			[...related]
-				.filter((entry) => entry.startsWith(`${name}.`))
-				.map((entry) => (entry.endsWith(".meta.json") ? entry.slice(0, -10) : entry)),
-		);
-		for (const patchName of [...names].sort()) {
-			const parsed = parseReleasePatchName(name, patchName);
-			if (!parsed || !related.has(patchName) || !related.has(`${patchName}.meta.json`))
-				throw new Error(`Invalid/unpaired patch: ${patchName}`);
-			const patchRaw = await readSidecar(join(options.distDir, `${patchName}.meta.json`));
-			const patchIdentity = await hashReleaseFile(
-				join(options.distDir, patchName),
-				MAX_RELEASE_PATCH_BYTES,
+	const files: UpdateIndexRelease["files"] = await mapReleaseItems(
+		binaries,
+		options.signal,
+		async ({ platform, suffix, name }, signal) => {
+			const metadataName = `${name}.metadata.json`;
+			const raw = await readSidecar(join(options.distDir, metadataName), signal);
+			const meta = JSON.parse(raw);
+			const binary = await hashReleaseFile(join(options.distDir, name), undefined, signal);
+			if (
+				meta.name !== name ||
+				meta.platform !== platform ||
+				meta.version !== options.version ||
+				meta.target !== `bun-${platform.replace(/^win-/, "windows-")}` ||
+				typeof meta.commit !== "string" ||
+				!/^[a-f0-9]{7,40}$/.test(meta.commit) ||
+				!options.commit.startsWith(meta.commit) ||
+				meta.size !== binary.size ||
+				meta.sha256 !== binary.sha256 ||
+				meta.sha512 !== binary.sha512 ||
+				(meta.repository !== undefined &&
+					(typeof meta.repository !== "string" ||
+						meta.repository.toLowerCase() !== options.repository.toLowerCase()))
+			)
+				throw new Error(`Binary metadata identity mismatch: ${name}`);
+			const patches: UpdateIndexRelease["files"][number]["patches"] = [];
+			const names = new Set(
+				[...related]
+					.filter((entry) => entry.startsWith(`${name}.`))
+					.map((entry) => (entry.endsWith(".meta.json") ? entry.slice(0, -10) : entry)),
 			);
-			const patch = validateReleasePatchMetadata(JSON.parse(patchRaw), {
-				...parsed,
-				toVersion: options.version,
-				patchSize: patchIdentity.size,
-				newFileSize: binary.size,
-				newFileSha512: binary.sha512,
-			});
-			const basePath = join(options.distDir, `narrafork-${patch.fromVersion}-${suffix}`);
-			try {
-				await lstat(basePath);
-				const base = await hashReleaseFile(basePath);
-				if (base.size !== patch.oldFileSize || base.sha512 !== patch.oldFileSha512)
-					throw new Error("Patch base identity mismatch");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			for (const patchName of [...names].sort()) {
+				const parsed = parseReleasePatchName(name, patchName);
+				if (!parsed || !related.has(patchName) || !related.has(`${patchName}.meta.json`))
+					throw new Error(`Invalid/unpaired patch: ${patchName}`);
+				const patchRaw = await readSidecar(join(options.distDir, `${patchName}.meta.json`), signal);
+				const patchIdentity = await hashReleaseFile(
+					join(options.distDir, patchName),
+					MAX_RELEASE_PATCH_BYTES,
+					signal,
+				);
+				const patch = validateReleasePatchMetadata(JSON.parse(patchRaw), {
+					...parsed,
+					toVersion: options.version,
+					patchSize: patchIdentity.size,
+					newFileSize: binary.size,
+					newFileSha512: binary.sha512,
+				});
+				const basePath = join(options.distDir, `narrafork-${patch.fromVersion}-${suffix}`);
+				try {
+					await lstat(basePath);
+					const base = await hashReleaseFile(basePath, undefined, signal);
+					if (base.size !== patch.oldFileSize || base.sha512 !== patch.oldFileSha512)
+						throw new Error("Patch base identity mismatch");
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				}
+				patches.push({
+					name: patchName,
+					fromVersion: patch.fromVersion,
+					size: patchIdentity.size,
+					sha256: patchIdentity.sha256,
+					metadata: { name: `${patchName}.meta.json`, ...textIdentity(patchRaw) },
+				});
 			}
-			patches.push({
-				name: patchName,
-				fromVersion: patch.fromVersion,
-				size: patchIdentity.size,
-				sha256: patchIdentity.sha256,
-				metadata: { name: `${patchName}.meta.json`, ...textIdentity(patchRaw) },
-			});
-		}
-		files.push({
-			name,
-			platform,
-			...binary,
-			metadata: { name: metadataName, ...textIdentity(raw) },
-			patches,
-		});
-	}
+			return {
+				name,
+				platform,
+				...binary,
+				metadata: { name: metadataName, ...textIdentity(raw) },
+				patches,
+			};
+		},
+	);
 	const release = parseUpdateIndexRelease({
 		version: options.version,
 		tag: `v${options.version}`,

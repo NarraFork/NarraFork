@@ -1,17 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdtemp, opendir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, opendir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	isValidGitHubRepository,
 	OFFICIAL_GITHUB_REPOSITORY,
 } from "../../shared/github-repository";
-import {
-	type HelperDistributionDependencies,
-	parseHelperDistributionDependencies,
-} from "../../shared/helper-distribution";
+import { parseHelperDistributionDependencies } from "../../shared/helper-distribution";
 import {
 	MAX_RELEASE_BINARY_BYTES,
 	MAX_RELEASE_PATCH_BYTES,
@@ -26,7 +23,7 @@ import {
 } from "../../shared/remote-access/frontend-manifest";
 import { updateServerChildEnvironment } from "../../shared/update-server-child-env";
 import { type BinaryMetadata, formatChecksumsReport, formatSha256Sums } from "./binary-metadata";
-import { copyReleaseFile } from "./ci-release-io";
+import { copyReleaseFile, mapReleaseItems } from "./ci-release-io";
 import type { ComponentReleaseEvidence } from "./component-release-inputs";
 
 const MAX_BINARY_BYTES = MAX_RELEASE_BINARY_BYTES;
@@ -246,7 +243,9 @@ export interface GitHubReleaseOptions {
 async function fileIdentity(
 	path: string,
 	maximum: number,
+	signal?: AbortSignal,
 ): Promise<{ size: number; sha256: string; sha512: string }> {
+	signal?.throwIfAborted();
 	const stat = await lstat(path);
 	if (!stat.isFile() || stat.size === 0 || stat.size > maximum) {
 		throw new Error(`Invalid asset size/type: ${path}`);
@@ -254,7 +253,7 @@ async function fileIdentity(
 	const sha256 = createHash("sha256");
 	const sha512 = createHash("sha512");
 	let size = 0;
-	for await (const chunk of createReadStream(path)) {
+	for await (const chunk of createReadStream(path, { signal })) {
 		size += chunk.length;
 		if (size > maximum) throw new Error(`Asset exceeds size limit: ${path}`);
 		sha256.update(chunk);
@@ -264,14 +263,15 @@ async function fileIdentity(
 	return { size, sha256: sha256.digest("hex"), sha512: sha512.digest("base64") };
 }
 
-async function readText(path: string, maximum = MAX_TEXT_BYTES): Promise<string> {
+async function readText(path: string, maximum: number, signal?: AbortSignal): Promise<string> {
+	signal?.throwIfAborted();
 	const stat = await lstat(path);
 	if (!stat.isFile() || stat.size === 0 || stat.size > maximum) {
 		throw new Error(`Invalid text asset size/type: ${path}`);
 	}
 	const chunks: Buffer[] = [];
 	let size = 0;
-	for await (const chunk of createReadStream(path)) {
+	for await (const chunk of createReadStream(path, { signal })) {
 		size += chunk.length;
 		if (size > maximum) throw new Error(`Text asset exceeds size limit: ${path}`);
 		chunks.push(chunk);
@@ -281,13 +281,14 @@ async function readText(path: string, maximum = MAX_TEXT_BYTES): Promise<string>
 }
 
 /** Bound directory traversal and reject malformed/orphaned patches for selected platforms only. */
-async function discoverPatches(options: GitHubReleaseOptions): Promise<Map<string, string[]>> {
-	const binaries = [...options.platformSuffixes.values()].map(
-		(suffix) => `narrafork-${options.version}-${suffix}`,
-	);
+async function discoverPatches(
+	options: GitHubReleaseOptions,
+	binaries: readonly string[],
+): Promise<Map<string, string[]>> {
 	const related = new Set<string>();
 	let scanned = 0;
 	for await (const entry of await opendir(options.distDir)) {
+		options.signal?.throwIfAborted();
 		if (++scanned > MAX_DIST_ENTRIES) throw new Error("Release dist entry limit exceeded");
 		if (
 			binaries.some(
@@ -327,9 +328,10 @@ async function stagePatch(
 	binary: BinaryMetadata,
 	suffix: string,
 	name: string,
+	signal: AbortSignal,
 ): Promise<Asset[]> {
 	const metadataName = `${name}.meta.json`;
-	const raw = await readText(join(options.distDir, metadataName), MAX_METADATA_BYTES);
+	const raw = await readText(join(options.distDir, metadataName), MAX_METADATA_BYTES, signal);
 	const meta = validateReleasePatchMetadata(JSON.parse(raw), {
 		...parseReleasePatchName(binary.name, name),
 		toVersion: options.version,
@@ -340,7 +342,7 @@ async function stagePatch(
 	const basePath = join(options.distDir, `narrafork-${meta.fromVersion}-${suffix}`);
 	try {
 		await lstat(basePath);
-		const base = await fileIdentity(basePath, MAX_BINARY_BYTES);
+		const base = await fileIdentity(basePath, MAX_BINARY_BYTES, signal);
 		if (base.size !== meta.oldFileSize || base.sha512 !== meta.oldFileSha512) {
 			throw new Error(`Patch source identity mismatch: ${name}`);
 		}
@@ -348,17 +350,17 @@ async function stagePatch(
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
 	const path = join(options.distDir, name);
-	const original = await fileIdentity(path, MAX_RELEASE_PATCH_BYTES);
+	const original = await fileIdentity(path, MAX_RELEASE_PATCH_BYTES, signal);
 	if (original.size !== meta.patchSize) throw new Error(`Patch size mismatch: ${name}`);
 	const staged = join(directory, name);
-	await copyFile(path, staged);
-	const identity = await fileIdentity(staged, MAX_RELEASE_PATCH_BYTES);
+	await copyReleaseFile(path, staged, MAX_RELEASE_PATCH_BYTES, signal);
+	const identity = await fileIdentity(staged, MAX_RELEASE_PATCH_BYTES, signal);
 	if (identity.size !== original.size || identity.sha256 !== original.sha256) {
 		throw new Error(`Patch changed while staging: ${name}`);
 	}
 	const metadataPath = join(directory, metadataName);
-	await writeFile(metadataPath, raw);
-	const sidecar = await fileIdentity(metadataPath, MAX_METADATA_BYTES);
+	await writeFile(metadataPath, raw, { signal });
+	const sidecar = await fileIdentity(metadataPath, MAX_METADATA_BYTES, signal);
 	return [
 		{ name, path: staged, size: identity.size, sha256: identity.sha256 },
 		{ name: metadataName, path: metadataPath, size: sidecar.size, sha256: sidecar.sha256 },
@@ -367,6 +369,7 @@ async function stagePatch(
 
 /** Snapshot only selected artifacts; dist and its aggregate build files stay untouched. */
 async function stageAssets(options: GitHubReleaseOptions, directory: string): Promise<Asset[]> {
+	options.signal?.throwIfAborted();
 	if (options.platformSuffixes.size === 0 || options.platformSuffixes.size > 8) {
 		throw new Error("No valid release platforms selected");
 	}
@@ -374,10 +377,8 @@ async function stageAssets(options: GitHubReleaseOptions, directory: string): Pr
 		throw new Error("Invalid release version");
 	}
 	if (!/^[a-f0-9]{40}$/.test(options.commit)) throw new Error("Expected full tag commit SHA");
-	const entries: BinaryMetadata[] = [];
-	const assets: Asset[] = [];
-	const patches = await discoverPatches(options);
-	for (const [platform, suffix] of options.platformSuffixes) {
+	const suffixes = new Set<string>();
+	const binaries = [...options.platformSuffixes].map(([platform, suffix]) => {
 		if (
 			!/^(linux-(x64(-baseline)?|arm64)|macos-(x64|arm64)|windows-(x64(-baseline)?|arm64)\.exe)$/.test(
 				suffix,
@@ -389,67 +390,87 @@ async function stageAssets(options: GitHubReleaseOptions, directory: string): Pr
 			platform.replace(/^darwin-/, "macos-").replace(/^win-/, "windows-") +
 			(platform.startsWith("win-") ? ".exe" : "");
 		if (suffix !== expectedSuffix) throw new Error(`Platform/suffix mismatch: ${platform}`);
-		const name = `narrafork-${options.version}-${suffix}`;
-		const binaryPath = join(options.distDir, name);
-		const metadataName = `${name}.metadata.json`;
-		const raw = await readText(join(options.distDir, metadataName), MAX_METADATA_BYTES);
-		const metadata = JSON.parse(raw) as BinaryMetadata;
-		const expectedRepository = options.repository ?? DEFAULT_GITHUB_REPOSITORY;
-		if (
-			(metadata.repository !== undefined &&
-				(!isValidGitHubRepository(metadata.repository) ||
-					metadata.repository.toLowerCase() !== expectedRepository.toLowerCase())) ||
-			(options.requireBuildRepository &&
-				metadata.repository === undefined &&
-				expectedRepository.toLowerCase() !== OFFICIAL_GITHUB_REPOSITORY.toLowerCase())
-		)
-			throw new Error(`Binary build repository does not match release target: ${metadataName}`);
-		const target = `bun-${platform.replace(/^win-/, "windows-")}`;
-		if (
-			metadata.name !== name ||
-			metadata.version !== options.version ||
-			metadata.platform !== platform ||
-			metadata.target !== target ||
-			!metadata.commit ||
-			!/^[a-f0-9]{7,40}$/.test(metadata.commit) ||
-			!options.commit.startsWith(metadata.commit) ||
-			!metadata.buildDate ||
-			!Number.isFinite(Date.parse(metadata.buildDate)) ||
-			!Number.isSafeInteger(metadata.size) ||
-			metadata.size <= 0 ||
-			!/^[a-f0-9]{64}$/.test(metadata.sha256) ||
-			!/^[A-Za-z0-9+/]{86}==$/.test(metadata.sha512)
-		)
-			throw new Error(`Invalid binary metadata/provenance: ${metadataName}`);
-		await fileIdentity(binaryPath, MAX_BINARY_BYTES);
-		const staged = join(directory, name);
-		await copyFile(binaryPath, staged);
-		const identity = await fileIdentity(staged, MAX_BINARY_BYTES);
-		if (
-			identity.size !== metadata.size ||
-			identity.sha256 !== metadata.sha256 ||
-			identity.sha512 !== metadata.sha512
-		) {
-			throw new Error(`Binary size/hash mismatch: ${name}`);
-		}
-		await writeFile(join(directory, metadataName), raw);
-		entries.push(metadata);
-		assets.push({ name, path: staged, size: identity.size, sha256: identity.sha256 });
-		const sidecar = await fileIdentity(join(directory, metadataName), MAX_TEXT_BYTES);
-		assets.push({
-			name: metadataName,
-			path: join(directory, metadataName),
-			size: sidecar.size,
-			sha256: sidecar.sha256,
-		});
-		for (const patch of patches.get(name) ?? []) {
-			assets.push(...(await stagePatch(options, directory, metadata, suffix, patch)));
-		}
-	}
+		if (suffixes.has(suffix)) throw new Error(`Duplicate platform suffix: ${suffix}`);
+		suffixes.add(suffix);
+		return { platform, suffix, name: `narrafork-${options.version}-${suffix}` };
+	});
+	const patches = await discoverPatches(
+		options,
+		binaries.map(({ name }) => name),
+	);
+	const platforms = await mapReleaseItems(
+		binaries,
+		options.signal,
+		async ({ platform, suffix, name }, signal) => {
+			const binaryPath = join(options.distDir, name);
+			const metadataName = `${name}.metadata.json`;
+			const raw = await readText(join(options.distDir, metadataName), MAX_METADATA_BYTES, signal);
+			const metadata = JSON.parse(raw) as BinaryMetadata;
+			const expectedRepository = options.repository ?? DEFAULT_GITHUB_REPOSITORY;
+			if (
+				(metadata.repository !== undefined &&
+					(!isValidGitHubRepository(metadata.repository) ||
+						metadata.repository.toLowerCase() !== expectedRepository.toLowerCase())) ||
+				(options.requireBuildRepository &&
+					metadata.repository === undefined &&
+					expectedRepository.toLowerCase() !== OFFICIAL_GITHUB_REPOSITORY.toLowerCase())
+			)
+				throw new Error(`Binary build repository does not match release target: ${metadataName}`);
+			const target = `bun-${platform.replace(/^win-/, "windows-")}`;
+			if (
+				metadata.name !== name ||
+				metadata.version !== options.version ||
+				metadata.platform !== platform ||
+				metadata.target !== target ||
+				!metadata.commit ||
+				!/^[a-f0-9]{7,40}$/.test(metadata.commit) ||
+				!options.commit.startsWith(metadata.commit) ||
+				!metadata.buildDate ||
+				!Number.isFinite(Date.parse(metadata.buildDate)) ||
+				!Number.isSafeInteger(metadata.size) ||
+				metadata.size <= 0 ||
+				!/^[a-f0-9]{64}$/.test(metadata.sha256) ||
+				!/^[A-Za-z0-9+/]{86}==$/.test(metadata.sha512)
+			)
+				throw new Error(`Invalid binary metadata/provenance: ${metadataName}`);
+			await fileIdentity(binaryPath, MAX_BINARY_BYTES, signal);
+			const staged = join(directory, name);
+			await copyReleaseFile(binaryPath, staged, MAX_BINARY_BYTES, signal);
+			const identity = await fileIdentity(staged, MAX_BINARY_BYTES, signal);
+			if (
+				identity.size !== metadata.size ||
+				identity.sha256 !== metadata.sha256 ||
+				identity.sha512 !== metadata.sha512
+			) {
+				throw new Error(`Binary size/hash mismatch: ${name}`);
+			}
+			const metadataPath = join(directory, metadataName);
+			await writeFile(metadataPath, raw, { signal });
+			const sidecar = await fileIdentity(metadataPath, MAX_TEXT_BYTES, signal);
+			const assets: Asset[] = [
+				{ name, path: staged, size: identity.size, sha256: identity.sha256 },
+				{ name: metadataName, path: metadataPath, size: sidecar.size, sha256: sidecar.sha256 },
+			];
+			for (const patch of patches.get(name) ?? []) {
+				assets.push(...(await stagePatch(options, directory, metadata, suffix, patch, signal)));
+			}
+			return { metadata, assets };
+		},
+	);
+	const entries = platforms.map(({ metadata }) => metadata);
+	const assets = platforms.flatMap((platform) => platform.assets);
 	const sumsName = `narrafork-${options.version}-SHA256SUMS`;
 	const reportName = `narrafork-${options.version}-checksums.txt`;
-	const originalSums = await readText(join(options.distDir, sumsName));
-	const originalReport = await readText(join(options.distDir, reportName));
+	const originalSums = await readText(
+		join(options.distDir, sumsName),
+		MAX_TEXT_BYTES,
+		options.signal,
+	);
+	const originalReport = await readText(
+		join(options.distDir, reportName),
+		MAX_TEXT_BYTES,
+		options.signal,
+	);
 	if (!originalReport.startsWith(`NarraFork v${options.version} — binary checksums\n`)) {
 		throw new Error("Checksum report version mismatch");
 	}
@@ -470,8 +491,8 @@ async function stageAssets(options: GitHubReleaseOptions, directory: string): Pr
 		[reportName, formatChecksumsReport(options.version, entries)],
 	]) {
 		const path = join(directory, name);
-		await writeFile(path, content);
-		const identity = await fileIdentity(path, MAX_TEXT_BYTES);
+		await writeFile(path, content, { signal: options.signal });
+		const identity = await fileIdentity(path, MAX_TEXT_BYTES, options.signal);
 		assets.push({ name, path, size: identity.size, sha256: identity.sha256 });
 	}
 	if (options.remoteFrontend) {
@@ -490,7 +511,7 @@ async function stageAssets(options: GitHubReleaseOptions, directory: string): Pr
 		] as const) {
 			const path = join(directory, name);
 			await copyReleaseFile(join(options.distDir, name), path, maximum, options.signal);
-			const hash = await fileIdentity(path, maximum);
+			const hash = await fileIdentity(path, maximum, options.signal);
 			assets.push({ name, path, size: hash.size, sha256: hash.sha256 });
 		}
 		await verifyRemoteFrontendArtifact(directory, target, options.signal);
@@ -717,15 +738,16 @@ export async function publishGitHubRelease(
 	try {
 		const assets = await stageAssets(options, directory);
 		const names = assets.map((asset) => asset.name);
-		const declarations: Array<HelperDistributionDependencies | undefined> = [];
-		for (const asset of assets.filter((entry) => entry.name.endsWith(".metadata.json"))) {
-			const sidecar = JSON.parse(await readFile(asset.path, "utf8"));
-			declarations.push(
-				sidecar.helperDistribution === undefined
+		const declarations = await mapReleaseItems(
+			assets.filter((entry) => entry.name.endsWith(".metadata.json")),
+			options.signal,
+			async (asset, signal) => {
+				const sidecar = JSON.parse(await readText(asset.path, MAX_METADATA_BYTES, signal));
+				return sidecar.helperDistribution === undefined
 					? undefined
-					: parseHelperDistributionDependencies(sidecar.helperDistribution),
-			);
-		}
+					: parseHelperDistributionDependencies(sidecar.helperDistribution);
+			},
+		);
 		const dependencies = declarations[0];
 		if (declarations.some((entry) => JSON.stringify(entry) !== JSON.stringify(dependencies)))
 			throw new Error("Inconsistent release helper dependencies across platforms");

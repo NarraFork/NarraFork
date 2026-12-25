@@ -20,6 +20,38 @@ export const CI_BUNDLE_LIMIT = 96 * 1024 ** 3;
 export const CI_PLATFORM_ARTIFACT_LIMIT = MAX_RELEASE_BINARY_BYTES + 2 * 1024 ** 2;
 export const CI_DISK_RESERVE = 4 * 1024 ** 3;
 
+/** Shared bound for each independent batch, including simultaneous zstd scratch directories. */
+export const RELEASE_CONCURRENCY = 4;
+
+/** Stop dispatch on the first failure, but join every lane before its caller can remove staging. */
+export async function mapReleaseItems<T, R>(
+	items: readonly T[],
+	parent: AbortSignal | undefined,
+	work: (item: T, signal: AbortSignal, fail: (reason: unknown) => void) => Promise<R>,
+): Promise<R[]> {
+	parent?.throwIfAborted();
+	const stop = new AbortController();
+	const signal = parent ? AbortSignal.any([parent, stop.signal]) : stop.signal;
+	// A lane with its own finally block can signal failure before awaiting cleanup.
+	const fail = (reason: unknown) => stop.abort(reason);
+	const results = new Array<R>(items.length);
+	let next = 0;
+	async function lane() {
+		while (!signal.aborted && next < items.length) {
+			const index = next++;
+			try {
+				results[index] = await work(items[index], signal, fail);
+			} catch (error) {
+				fail(error);
+				return;
+			}
+		}
+	}
+	await Promise.all(Array.from({ length: Math.min(items.length, RELEASE_CONCURRENCY) }, lane));
+	signal.throwIfAborted();
+	return results;
+}
+
 /** Known logical input/output sizes, not measured network traffic or partial failure bytes. */
 export interface ReleasePhaseDetails {
 	platform?: string;
@@ -185,13 +217,18 @@ export async function hashReleaseFile(
 	return { size, sha256: sha256.digest("hex"), sha512: sha512.digest("base64") };
 }
 
-export async function readReleaseText(path: string, maximum = CI_TEXT_LIMIT): Promise<string> {
+export async function readReleaseText(
+	path: string,
+	maximum = CI_TEXT_LIMIT,
+	signal?: AbortSignal,
+): Promise<string> {
+	signal?.throwIfAborted();
 	const stat = await lstat(path);
 	if (!stat.isFile() || stat.size <= 0 || stat.size > maximum)
 		throw new Error(`Invalid release text size/type: ${path}`);
 	const chunks: Buffer[] = [];
 	let size = 0;
-	for await (const chunk of await openReleaseStream(path)) {
+	for await (const chunk of await openReleaseStream(path, signal)) {
 		size += chunk.length;
 		if (size > maximum) throw new Error(`Release text exceeds limit: ${path}`);
 		chunks.push(chunk);

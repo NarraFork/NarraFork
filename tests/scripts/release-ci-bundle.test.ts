@@ -25,6 +25,7 @@ import {
 	type CiReleasePlan,
 	type CiReleaseSmokeResult,
 } from "../../scripts/lib/ci-release-types";
+import { generateZstdPatchToFile } from "../../server/lib/zstd-patch";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
 import { remoteReleaseFixture } from "./remote-frontend-release.fixture";
@@ -72,6 +73,22 @@ function phaseRecords(): PhaseRecord[] {
 		const record = JSON.parse(message);
 		return record.event === "release.phase" ? [record as PhaseRecord] : [];
 	});
+}
+
+function phasePeak(records: PhaseRecord[], first: string, last = first) {
+	const active = new Set<string | undefined>();
+	let peak = 0;
+	for (const record of records) {
+		if (record.phase === first && record.state === "start") {
+			active.add(record.platform);
+			peak = Math.max(peak, active.size);
+		}
+		if (record.phase === last && record.state === "end") {
+			expect(active.delete(record.platform)).toBe(true);
+		}
+	}
+	expect(active.size).toBe(0);
+	return peak;
 }
 
 function expectPairedPhases(records: PhaseRecord[]) {
@@ -218,13 +235,16 @@ async function fixtureSnapshot(f: Awaited<ReturnType<typeof fixture>>) {
 	);
 }
 
-async function baseline(f: Awaited<ReturnType<typeof fixture>>) {
-	const bytes = Buffer.from("old-linux-x64-binary-content\n".repeat(1024));
-	const name = "narrafork-1.0.0-linux-x64";
+function baselineAsset(
+	{ platform, suffix, target }: (typeof CI_RELEASE_TARGETS)[number],
+	index: number,
+) {
+	const bytes = Buffer.from(`old-${platform}-binary-content\n`.repeat(1024));
+	const name = `narrafork-1.0.0-${suffix}`;
 	const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
 		version: "1.0.0",
-		platformId: "linux-x64",
-		target: "bun-linux-x64",
+		platformId: platform,
+		target: `bun-${target}`,
 		commit: "c".repeat(40),
 		buildDate: "2026-10-01T00:00:00.000Z",
 	});
@@ -232,20 +252,57 @@ async function baseline(f: Awaited<ReturnType<typeof fixture>>) {
 	const base: CiReleaseBaseline = {
 		releaseId: 1,
 		version: "1.0.0",
-		platform: "linux-x64",
-		binaryAsset: { id: 2, name, size: bytes.length },
-		metadataAsset: { id: 3, name: `${name}.metadata.json`, size: Buffer.byteLength(sidecar) },
+		platform,
+		binaryAsset: { id: 2 + 2 * index, name, size: bytes.length },
+		metadataAsset: {
+			id: 3 + 2 * index,
+			name: `${name}.metadata.json`,
+			size: Buffer.byteLength(sidecar),
+		},
 		metadataSha256: createHash("sha256").update(sidecar).digest("hex"),
 		metadata,
 	};
-	f.plan.baselines.push(base);
+	return { base, bytes, sidecar };
+}
+
+async function baseline(
+	f: Awaited<ReturnType<typeof fixture>>,
+	targets: readonly (typeof CI_RELEASE_TARGETS)[number][] = [CI_RELEASE_TARGETS[0]],
+) {
+	const assets = new Map<number, Buffer | string>();
+	const binaryIds = new Set<number>();
+	for (const { base, bytes, sidecar } of targets.map(baselineAsset)) {
+		f.plan.baselines.push(base);
+		assets.set(base.binaryAsset.id, bytes);
+		assets.set(base.metadataAsset.id, sidecar);
+		binaryIds.add(base.binaryAsset.id);
+	}
 	const downloaded: number[] = [];
 	const downloadAsset: ReleaseAssetDownloader = async (options) => {
 		downloaded.push(options.assetId);
-		await writeFile(options.outputPath, options.assetId === 2 ? bytes : sidecar, { flag: "wx" });
+		const asset = assets.get(options.assetId);
+		if (!asset) throw new Error(`Unexpected baseline asset ID ${options.assetId}`);
+		await writeFile(options.outputPath, asset, { flag: "wx" });
 	};
 	f.options.dependencies = { downloadAsset };
-	return { base, bytes, downloaded };
+	return { base: f.plan.baselines[0], downloaded, downloadAsset, binaryIds };
+}
+
+// Only the gate opens a stage; the timeout makes a missing peer fail instead of hanging the suite.
+function gate(label: string) {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	return {
+		open: resolve,
+		async wait() {
+			const timeout = Promise.withResolvers<never>();
+			const timer = setTimeout(() => timeout.reject(new Error(`Waiting for ${label}`)), 2000);
+			try {
+				await Promise.race([promise, timeout.promise]);
+			} finally {
+				clearTimeout(timer);
+			}
+		},
+	};
 }
 
 async function changeManifest(
@@ -641,6 +698,132 @@ describe("immutable eight-platform CI bundle", () => {
 			true,
 		);
 		expect(await verifyReleaseBundle(f.options.bundleDir)).toEqual(manifest);
+	});
+	test("overlaps four real patch pipelines and seals canonical smoke, file and checksum order", async () => {
+		const f = await fixture();
+		const { binaryIds, downloadAsset } = await baseline(f, CI_RELEASE_TARGETS);
+		const fourDownloads = gate("four concurrent binary downloads");
+		const threeGenerators = gate("three generators alongside the remaining download");
+		const fourGenerators = gate("four concurrent patch generators");
+		let downloads = 0;
+		let generators = 0;
+		f.options.dependencies = {
+			downloadAsset: async (options) => {
+				if (binaryIds.has(options.assetId)) {
+					const order = ++downloads;
+					if (order === 4) fourDownloads.open();
+					await fourDownloads.wait();
+					// A pool with separate download and generation waves would deadlock here.
+					if (order === 1) await threeGenerators.wait();
+				}
+				await downloadAsset(options);
+			},
+			generatePatch: async (options) => {
+				if (++generators === 3) threeGenerators.open();
+				if (generators === 4) fourGenerators.open();
+				await fourGenerators.wait();
+				return generateZstdPatchToFile(options);
+			},
+		};
+		const manifest = await assembleReleaseBundle(f.options);
+		const records = phaseRecords();
+		expectPairedPhases(records);
+		expect(phasePeak(records, "baseline.binary.download")).toBe(4);
+		expect(phasePeak(records, "baseline.patch.generate")).toBe(4);
+		expect(phasePeak(records, "baseline.sidecar.download", "baseline.scratch.cleanup")).toBe(4);
+		for (const peak of [
+			phasePeak(records, "platform.read"),
+			phasePeak(records, "platform.stage.binary.copy", "platform.stage.binary.hash"),
+			phasePeak(records, "bundle.verify.platform.read"),
+		]) {
+			expect(peak).toBeGreaterThan(1);
+			expect(peak).toBeLessThanOrEqual(4);
+		}
+
+		// Verification rebuilds smoke from the targets: check the persisted order as well.
+		const sealed = JSON.parse(await readFile(join(f.options.bundleDir, "manifest.json"), "utf8"));
+		expect(sealed).toEqual(manifest);
+		expect(manifest.smoke.map((entry) => entry.target)).toEqual(
+			CI_RELEASE_TARGETS.map((entry) => entry.target),
+		);
+		const prefix = `narrafork-${f.plan.version}-`;
+		const binaries = CI_RELEASE_TARGETS.map(({ suffix }) => prefix + suffix);
+		const sums = `${prefix}SHA256SUMS`;
+		const report = `${prefix}checksums.txt`;
+		expect(manifest.files.map((file) => file.name)).toEqual(
+			[
+				sums,
+				report,
+				...binaries.flatMap((name) => {
+					const patch = `${name}.from-1.0.0.zstd-patch`;
+					return [name, `${name}.metadata.json`, patch, `${patch}.meta.json`];
+				}),
+			].sort(),
+		);
+		const dist = join(f.options.bundleDir, "dist");
+		const sorted = binaries.sort((a, b) => a.localeCompare(b));
+		const hashes = await readFile(join(dist, sums), "utf8");
+		const checksums = await readFile(join(dist, report), "utf8");
+		expect(
+			hashes
+				.trim()
+				.split("\n")
+				.map((line) => line.split("  ")[1]),
+		).toEqual(sorted);
+		expect(checksums.split("\n").filter((line) => line.startsWith(prefix))).toEqual(sorted);
+	});
+	test("first patch failure aborts and joins siblings before cleanup without starting queued baselines", async () => {
+		const f = await fixture();
+		const { binaryIds, downloadAsset } = await baseline(f, CI_RELEASE_TARGETS);
+		const snapshot = await fixtureSnapshot(f);
+		const failure = new Error("original generation failure");
+		const peersReady = gate("one download and two generators listening for abort");
+		let waiting = 0;
+		let joined = 0;
+		async function sibling(signal: AbortSignal | undefined, path: string): Promise<never> {
+			if (!signal) throw new Error("Missing peer cancellation signal");
+			const aborted = gate("sibling cancellation");
+			signal.addEventListener("abort", () => aborted.open(), { once: true });
+			if (++waiting === 3) peersReady.open();
+			await aborted.wait();
+			// Simulate the last async write of a cancelled child. Scratch must still exist.
+			await writeFile(path, "partial output", { flag: "wx" });
+			joined++;
+			throw new Error("late sibling failure");
+		}
+		let downloads = 0;
+		let generators = 0;
+		f.options.dependencies = {
+			downloadAsset: async (options) => {
+				if (binaryIds.has(options.assetId) && ++downloads === 1)
+					return sibling(options.signal, options.outputPath);
+				await downloadAsset(options);
+			},
+			generatePatch: async (options) => {
+				if (++generators > 1) return sibling(options.signal, options.patchOutputPath);
+				await peersReady.wait();
+				throw failure;
+			},
+		};
+		await expect(assembleReleaseBundle(f.options)).rejects.toBe(failure);
+		expect(joined).toBe(3);
+		const records = phaseRecords();
+		expectPairedPhases(records);
+		const started = records.filter(
+			(r) => r.phase === "baseline.sidecar.download" && r.state === "start",
+		);
+		expect(started).toHaveLength(4);
+		const cleanup = records.findIndex(
+			(r) => r.phase === "bundle.staging.cleanup" && r.state === "start",
+		);
+		expect(cleanup).toBeGreaterThan(0);
+		const cleaned = records
+			.slice(0, cleanup)
+			.filter((r) => r.phase === "baseline.scratch.cleanup" && r.status === "success");
+		expect(cleaned.map((r) => r.platform).sort()).toEqual(started.map((r) => r.platform).sort());
+		expect(records.some((r) => r.phase === "bundle.seal.rename")).toBe(false);
+		expect((await readdir(f.root)).sort()).toEqual(["platforms", "smoke"]);
+		expect(await fixtureSnapshot(f)).toEqual(snapshot);
 	});
 	test("bad downloaded base or sidecar is fatal; there is no full-only fallback", async () => {
 		for (const assetId of [2, 3]) {

@@ -345,6 +345,43 @@ function fakeGitHub(fixtures: Fixture[]) {
 }
 
 describe("local update index producer", () => {
+	test("a cancelled preview stops before scanning dist", async () => {
+		const f = await fixture();
+		const reason = new Error("cancelled index preparation");
+		await expect(
+			prepareUpdateIndexRelease({
+				...f.options,
+				distDir: join(f.root, "missing"),
+				signal: AbortSignal.abort(reason),
+			}),
+		).rejects.toBe(reason);
+	});
+
+	test("parallel platform checks preserve canonical index order and patch ownership", async () => {
+		const f = await fixture("1.2.0", true);
+		const name = "narrafork-1.2.0-macos-x64";
+		const bytes = Buffer.from("darwin binary");
+		const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
+			version: f.options.version,
+			platformId: "darwin-x64",
+			target: "bun-darwin-x64",
+			commit,
+			buildDate: publishedAt,
+		});
+		writeFileSync(join(f.root, name), bytes);
+		writeFileSync(join(f.root, `${name}.metadata.json`), formatMetadataJson(metadata));
+		f.options.platformSuffixes.set("darwin-x64", "macos-x64");
+		const { release } = await prepareUpdateIndexRelease(f.options);
+		expect(release.files).toEqual([
+			expect.objectContaining({ name, sha256: metadata.sha256, patches: [] }),
+			f.release.files[0],
+		]);
+		writeFileSync(join(f.root, name), "corrupt");
+		await expect(prepareUpdateIndexRelease(f.options)).rejects.toThrow(
+			`Binary metadata identity mismatch: ${name}`,
+		);
+	});
+
 	test("a patch with an explicit stable changelog enters the stable index immediately", async () => {
 		const f = await fixture("1.2.1", true, {
 			version: "1.2.1",
