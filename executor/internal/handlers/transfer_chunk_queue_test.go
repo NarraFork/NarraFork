@@ -152,3 +152,61 @@ func TestChunkWriteQueueBlocksWhenFull(t *testing.T) {
 		t.Fatalf("file mismatch after backpressure: err=%v len=%d", err, len(got))
 	}
 }
+
+// Aborting a download must not wait behind an unrelated stalled upload queue.
+func TestAbortDownloadDoesNotBlockOnUploadQueue(t *testing.T) {
+	root := t.TempDir()
+	uploadDst := filepath.Join(root, "stalled-upload.bin")
+	downloadSrc := filepath.Join(root, "download-src.bin")
+	const chunkSize = 4
+	content := make([]byte, chunkSize*2)
+	if err := os.WriteFile(downloadSrc, content, 0o644); err != nil {
+		t.Fatalf("write download src: %v", err)
+	}
+	h := New(NewPathGuard([]string{root}), 10*1024*1024)
+	transfers := NewTransfers(h, nopSender{})
+	defer transfers.Close()
+
+	if _, err := transfers.Begin(context.Background(), uploadBeginParams(uploadDst, "stalled-up", content, chunkSize)); err != nil {
+		t.Fatalf("begin upload: %v", err)
+	}
+	upSess := transfers.get("stalled-up")
+	upSess.recvMu.Lock()
+	unlocked := false
+	unlock := func() {
+		if !unlocked {
+			unlocked = true
+			upSess.recvMu.Unlock()
+		}
+	}
+	defer unlock()
+	// Put the chunk writer to sleep on upSess.recvMu.
+	transfers.WriteChunk("stalled-up", 0, content[:chunkSize])
+
+	if _, err := transfers.Begin(context.Background(), map[string]any{
+		"transferId":  "cancel-down",
+		"direction":   "download",
+		"remotePath":  downloadSrc,
+		"fileSize":    float64(len(content)),
+		"chunkSize":   float64(chunkSize),
+		"totalChunks": float64(2),
+		"verify":      "none",
+	}); err != nil {
+		t.Fatalf("begin download: %v", err)
+	}
+
+	aborted := make(chan error, 1)
+	go func() {
+		_, err := transfers.Abort(map[string]any{"transferId": "cancel-down"})
+		aborted <- err
+	}()
+	select {
+	case err := <-aborted:
+		if err != nil {
+			t.Fatalf("abort download: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("download Abort blocked on stalled upload chunk queue")
+	}
+	unlock()
+}

@@ -22,6 +22,7 @@ const CONTENT = Buffer.from("completed download");
 let receiveChunk: Parameters<typeof setChunkFrameHandler>[0] = null;
 let completeDownloads = true;
 let beginError: Error | null = null;
+let onAck: ((params: Record<string, unknown>) => Promise<void>) | null = null;
 let admissions: FileHistoryTarget[] = [];
 type RpcOptions = { signal?: AbortSignal; timeoutMs?: number };
 let rpcCalls: {
@@ -72,6 +73,10 @@ mock.module(CONNECTION_MODULE, () => ({
 		options?: RpcOptions,
 	) => {
 		rpcCalls.push({ deviceId, method, params, options });
+		if (method === "transfer.ack") {
+			await onAck?.(params);
+			return { ok: true };
+		}
 		if (method === "transfer.abort") await abortWait;
 		if (method === "transfer.stat") {
 			return {
@@ -108,6 +113,7 @@ beforeEach(() => {
 	fileRoot = mkdtempSync(join(tmpdir(), "narrafork-download-commit-"));
 	completeDownloads = true;
 	beginError = null;
+	onAck = null;
 	abortWait = null;
 	admissions = [];
 	rpcCalls = [];
@@ -814,3 +820,95 @@ for (const budget of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
 		}
 	});
 }
+
+test("concurrent local manifest saves are serialized so .nfmeta.tmp cannot be torn", async () => {
+	completeDownloads = false;
+	const destination = join(fileRoot, "serialized-manifest.bin");
+	const originalChunkBytes = settings.devices?.transferChunkBytes;
+	if (!settings.devices) throw new Error("missing device settings");
+	settings.devices.transferChunkBytes = 4;
+	const firstWrite = gate();
+	releaseWriters.push(firstWrite.release);
+	let activeTmpWrites = 0;
+	let maxConcurrentTmpWrites = 0;
+	let tmpWriteCount = 0;
+	const originalWrite = Bun.write;
+	const write = spyOn(Bun, "write").mockImplementation((async (
+		...args: Parameters<typeof Bun.write>
+	) => {
+		if (args[0] === `${destination}.nfmeta.tmp`) {
+			tmpWriteCount++;
+			activeTmpWrites++;
+			maxConcurrentTmpWrites = Math.max(maxConcurrentTmpWrites, activeTmpWrites);
+			try {
+				if (tmpWriteCount === 1) await firstWrite.promise;
+				return await originalWrite(...args);
+			} finally {
+				activeTmpWrites--;
+			}
+		}
+		return originalWrite(...args);
+	}) as typeof Bun.write);
+	try {
+		const download = startDownload(destination, { remoteSize: 40 * 4 });
+		const transferId = await waitForBegin();
+		for (let index = 0; index < 31; index++) await sendTestChunk(transferId, index);
+		const periodicChunk = track(sendTestChunk(transferId, 31));
+		await waitFor(() => tmpWriteCount === 1);
+		// Deliver one more chunk and pause while the first manifest write is still in flight.
+		await sendTestChunk(transferId, 32);
+		download.controller.abort();
+		await Bun.sleep(15);
+		expect(maxConcurrentTmpWrites).toBe(1);
+		firstWrite.release();
+		await periodicChunk;
+		await expect(download.work).rejects.toThrow("paused");
+		expect(maxConcurrentTmpWrites).toBe(1);
+		expect(tmpWriteCount).toBe(2);
+		const saved = JSON.parse(await readFile(`${destination}.nfmeta`, "utf8")) as {
+			completedChunks: number[];
+		};
+		expect(saved.completedChunks).toHaveLength(33);
+		expect(saved.completedChunks.at(-1)).toBe(32);
+	} finally {
+		firstWrite.release();
+		write.mockRestore();
+		settings.devices.transferChunkBytes = originalChunkBytes ?? 1024 * 1024;
+	}
+});
+
+test("failed download ack batches are re-queued so the sender ack window never leaks", async () => {
+	completeDownloads = false;
+	const destination = join(fileRoot, "ack-requeue.bin");
+	const originalChunkBytes = settings.devices?.transferChunkBytes;
+	if (!settings.devices) throw new Error("missing device settings");
+	settings.devices.transferChunkBytes = 4;
+	const ackedBySender = new Set<number>();
+	let failedOnce = false;
+	onAck = async (params) => {
+		if (!failedOnce) {
+			failedOnce = true;
+			throw new Error("Device RPC concurrency limit reached");
+		}
+		for (const idx of params.chunkIndices as number[]) ackedBySender.add(idx);
+	};
+	try {
+		const totalChunks = 20;
+		const download = startDownload(destination, { remoteSize: totalChunks * 4 });
+		const transferId = await waitForBegin();
+		for (let index = 0; index < 16; index++) await sendTestChunk(transferId, index);
+		// Let the rejected transfer.ack microtask re-queue chunks 0..15.
+		await waitFor(() => failedOnce);
+		await Bun.sleep(0);
+		expect(ackedBySender.size).toBe(0);
+		// Chunk 16 triggers the next ack flush (length >= 16), carrying 0..16.
+		for (let index = 16; index < totalChunks; index++) await sendTestChunk(transferId, index);
+		await expect(download.work).resolves.toMatchObject({ bytes: totalChunks * 4 });
+		await waitFor(() => ackedBySender.size === totalChunks);
+		for (let index = 0; index < totalChunks; index++) {
+			expect(ackedBySender.has(index)).toBe(true);
+		}
+	} finally {
+		settings.devices.transferChunkBytes = originalChunkBytes ?? 1024 * 1024;
+	}
+});

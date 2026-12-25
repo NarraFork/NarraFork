@@ -265,8 +265,10 @@ for (const remaining of [0, 2]) {
 		expect(frames).toHaveLength(1);
 		expect(Buffer.from(frames[0].payload).toString()).toBe("abcd");
 		expect(calls.some((call) => call.method === "transfer.complete")).toBe(false);
+		// One-off uploads bind no contentIdentity, so the executor cannot write a
+		// resumable manifest and abort must discard the partial file.
 		expect(calls.find((call) => call.method === "transfer.abort")?.params.preservePartial).toBe(
-			true,
+			false,
 		);
 		expect(events).toContain("close");
 	});
@@ -307,6 +309,81 @@ test("failed workers drain actual reads before closing and release no late frame
 	expect(events).toContain("close");
 });
 
+test("earlier chunk failure unblocks parked OrderedChunkHasher workers", async () => {
+	if (!settings.devices) throw new Error("missing transfer settings");
+	settings.devices.transferConcurrency = 2;
+	const chunk0Held = gate();
+	let chunk1Read = false;
+	readChunk = async (read, buffer, offset, length, position) => {
+		if (position === 0) {
+			await chunk0Held.promise;
+			return { bytesRead: 0, buffer };
+		}
+		const result = await read(buffer, offset, length, position);
+		if (position === 4) chunk1Read = true;
+		return result;
+	};
+	const work = upload();
+	pending.push(work.catch(() => {}));
+	await waitFor(() => chunk1Read);
+	// Let chunk 1 park in OrderedChunkHasher waiting for chunk 0 before chunk 0 fails.
+	await Bun.sleep(10);
+	chunk0Held.release();
+	await expect(work).rejects.toThrow("source ended");
+	expect(frames).toHaveLength(0);
+	expect(events).toContain("close");
+	expect(calls.some((call) => call.method === "transfer.abort")).toBe(true);
+});
+
+test("aborting a concurrent upload unblocks parked OrderedChunkHasher workers", async () => {
+	if (!settings.devices) throw new Error("missing transfer settings");
+	settings.devices.transferConcurrency = 2;
+	const chunk0Held = gate();
+	let chunk1Read = false;
+	readChunk = async (read, buffer, offset, length, position) => {
+		if (position === 0) {
+			await chunk0Held.promise;
+			return read(buffer, offset, length, position);
+		}
+		const result = await read(buffer, offset, length, position);
+		if (position === 4) chunk1Read = true;
+		return result;
+	};
+	const controller = new AbortController();
+	const work = upload(controller.signal);
+	pending.push(work.catch(() => {}));
+	await waitFor(() => chunk1Read);
+	await Bun.sleep(10);
+	controller.abort(TRANSFER_CANCELLED_ABORT_REASON);
+	chunk0Held.release();
+	await expect(work).rejects.toThrow("upload aborted");
+	expect(frames).toHaveLength(0);
+	expect(events).toContain("close");
+	expect(calls.find((call) => call.method === "transfer.abort")?.params.preservePartial).toBe(
+		false,
+	);
+});
+
+test("checkpoint probe forwards remotePlatformOs override for Windows destinations", async () => {
+	checkpoint = true;
+	hashOpens = 1;
+	await expect(
+		uploadFile({
+			deviceId: "upload-read-test",
+			localPath: source,
+			remoteDest: "C:\\remote\\destination.bin",
+			remotePlatformOs: "windows",
+		}),
+	).resolves.toMatchObject({ bytes: 10 });
+	expect(calls.find((call) => call.method === "transfer.stat")?.params.path).toBe(
+		"C:\\remote\\destination.bin.nfmeta",
+	);
+	expect(calls.find((call) => call.method === "transfer.begin")?.params.contentIdentity).toEqual({
+		algorithm: "sha256",
+		digest: sha256Hex("abcdefghij"),
+	});
+});
+
 test("local open failure never starts a remote receiver and can be retried", async () => {
 	openError = new Error("injected open failure");
 	await expect(upload()).rejects.toThrow("open failure");
@@ -320,13 +397,15 @@ test("local open failure never starts a remote receiver and can be retried", asy
 for (const reason of ["timeout", "pause", "cancel"]) {
 	test(`failed begin (${reason}) closes and aborts before allowing retry`, async () => {
 		const controller = new AbortController();
+		hashOpens = 1;
 		onBegin = async () => {
 			if (reason !== "timeout") {
 				controller.abort(reason === "cancel" ? TRANSFER_CANCELLED_ABORT_REASON : undefined);
 			}
 			throw new Error(`begin ${reason}`);
 		};
-		await expect(upload(controller.signal)).rejects.toThrow(`begin ${reason}`);
+		const work = upload(controller.signal, { resumable: true });
+		await expect(work).rejects.toThrow(`begin ${reason}`);
 		expect(events).toContain("close");
 		expect(frames).toHaveLength(0);
 		expect(calls.find((call) => call.method === "transfer.abort")?.params.preservePartial).toBe(

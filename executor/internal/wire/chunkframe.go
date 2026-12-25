@@ -59,6 +59,8 @@ func IsChunkFrame(b []byte) bool {
 }
 
 // DecodeChunkFrame parses a binary chunk frame. Returns ok=false when invalid.
+// The returned payload aliases b without copying, so callers must not mutate or
+// reuse b while retaining payload.
 func DecodeChunkFrame(b []byte) (ChunkFrameHeader, []byte, bool) {
 	var h ChunkFrameHeader
 	if !IsChunkFrame(b) {

@@ -839,11 +839,13 @@ func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, e
 func (t *Transfers) Abort(params map[string]any) (any, error) {
 	var p protocol.TransferAbortParams
 	decodeParams(params, &p)
-	// An abort travels behind the chunk stream like a complete does: writes queued
-	// before it belong to the checkpoint being saved or discarded.
-	t.drainChunkWrites(t.ctx)
 	transferId := p.TransferID
 	preserve := p.PreservePartial
+	if sess := t.get(transferId); sess != nil && sess.direction == "upload" {
+		// An abort travels behind the chunk stream like a complete does: writes queued
+		// before it belong to the checkpoint being saved or discarded.
+		t.drainChunkWrites(t.ctx)
+	}
 	sess := t.take(transferId)
 	if sess == nil {
 		return map[string]any{}, nil

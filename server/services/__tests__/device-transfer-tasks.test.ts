@@ -673,6 +673,39 @@ describe("directory resume checkpoints", () => {
 		expect((await manager.cancelById(task.id))?.status).toBe("cancelled");
 		expect(existsSync(checkpointPath(task.id))).toBe(false);
 	});
+
+	test("cancelling a finishing directory task removes its checkpoint", async () => {
+		let inFlight!: () => void;
+		const started = new Promise<void>((resolve) => {
+			inFlight = resolve;
+		});
+		let allowFinish!: () => void;
+		const finish = new Promise<void>((resolve) => {
+			allowFinish = resolve;
+		});
+		const manager = directoryManager(async (args) => {
+			inFlight();
+			await finish;
+			// Simulates a final file finishing its record() append right after cancel()
+			// cleared the checkpoint file, before the directory transfer resolves cleanly.
+			await args.resume?.record("last.bin", { size: 4, mtimeMs: 1, localMtimeMs: 1 });
+			return { filesTransferred: 1, bytesTransferred: 4 };
+		});
+		const task = await manager.start({
+			deviceId,
+			direction: "download",
+			remotePath: "/remote/cancel-race",
+			localPath: join(fileRoot, "cancel-race-target"),
+			recursive: true,
+		});
+		await started;
+		expect((await manager.cancel(deviceId, task.id))?.status).toBe("cancelled");
+		allowFinish();
+		await waitFor(() => !existsSync(checkpointPath(task.id)));
+		// Give the runner a turn to finish after writing + clearing so the file stays gone.
+		await Bun.sleep(20);
+		expect(existsSync(checkpointPath(task.id))).toBe(false);
+	});
 });
 
 describe("task upload resume binding", () => {

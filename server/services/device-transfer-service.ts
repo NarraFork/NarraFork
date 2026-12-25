@@ -254,6 +254,7 @@ interface ReceiveState {
 	idleTimeoutMs: number;
 	onFileDone: (ok: boolean, error?: string, discardPartial?: boolean) => void;
 	pendingChunks: Set<Promise<void>>;
+	manifestWrite: Promise<void>;
 	abortSignal?: AbortSignal;
 	abortHandler?: () => void;
 	settled: boolean;
@@ -639,6 +640,7 @@ async function downloadFileInner(args: {
 						else reject(new Error(error ?? "transfer failed"));
 					},
 					pendingChunks,
+					manifestWrite: Promise.resolve(),
 					abortSignal: args.signal,
 					settled: false,
 					cleaned: false,
@@ -777,7 +779,8 @@ async function uploadFileInner(args: {
 	const bindIdentity =
 		supportsContentIdentity &&
 		(args.resumable === true ||
-			(totalChunks > 1 && (await remoteUploadCheckpointExists(deviceId, remoteDest, args.signal))));
+			(totalChunks > 1 &&
+				(await remoteUploadCheckpointExists(deviceId, remoteDest, platformOs, args.signal))));
 	const contentIdentity = bindIdentity
 		? { algorithm: "sha256" as const, digest: await hashFileSha256(src, args.signal) }
 		: undefined;
@@ -848,6 +851,10 @@ async function uploadFileInner(args: {
 		const concurrency = transferConcurrency();
 		let next = 0;
 		let stopped = false;
+		const stopWorkers = () => {
+			stopped = true;
+			hasher?.abort();
+		};
 		const sendOne = async (chunkIndex: number) => {
 			const offset = chunkIndex * cs;
 			const len = Math.min(cs, fileSize - offset);
@@ -862,7 +869,13 @@ async function uploadFileInner(args: {
 				if (bytesRead === 0) throw new Error("Upload source ended before the chunk was complete");
 				filled += bytesRead;
 			}
-			if (hasher) await hasher.add(chunkIndex, payload);
+			if (args.signal?.aborted) throw new Error("upload aborted");
+			if (stopped) return;
+			if (hasher) {
+				await hasher.add(chunkIndex, payload);
+				if (args.signal?.aborted) throw new Error("upload aborted");
+				if (stopped) return;
+			}
 			await waitForDrain(deviceId, args.signal);
 			if (stopped) return;
 			if (args.signal?.aborted) throw new Error("upload aborted");
@@ -894,24 +907,32 @@ async function uploadFileInner(args: {
 					await sendOne(pending[i]);
 				}
 			} catch (error) {
-				stopped = true;
+				stopWorkers();
 				throw error;
 			}
 		};
-		// A failed worker stops its siblings, but cannot release their handle/slot
-		// until all already-started reads have actually finished.
-		const results = await Promise.allSettled(
-			Array.from({ length: Math.min(concurrency, pending.length) }, worker),
-		);
+		const onAbort = () => hasher?.abort();
+		args.signal?.addEventListener("abort", onAbort, { once: true });
+		if (args.signal?.aborted) onAbort();
+		let results: PromiseSettledResult<void>[];
+		try {
+			// A failed worker stops its siblings, but cannot release their handle/slot
+			// until all already-started reads have actually finished.
+			results = await Promise.allSettled(
+				Array.from({ length: Math.min(concurrency, pending.length) }, worker),
+			);
+		} finally {
+			args.signal?.removeEventListener("abort", onAbort);
+		}
 		for (const result of results) {
 			if (result.status === "rejected") throw result.reason;
 		}
 		if (hasher) digest = hasher.digest();
 
-		// Signal completion with the source's SHA-256: the identity bound at begin
-		// when the upload was resumable, otherwise the digest computed over the
-		// chunks as they were sent. The executor hashes the received file, so a
-		// source that changed mid-upload is caught either way.
+		// Signal completion with the SHA-256 digest: the identity bound at begin
+		// when resumable (catching source changes mid-upload as well), or the digest
+		// computed over the chunks actually sent (verifying wire + disk integrity on
+		// the executor).
 		const complete = (await sendRpc(
 			deviceId,
 			"transfer.complete",
@@ -927,13 +948,15 @@ async function uploadFileInner(args: {
 	} finally {
 		// Neither cleanup may prevent the other. Await the remote abort as well,
 		// so a retry does not race the previous receiver's checkpoint release.
+		// Only uploads bound to a contentIdentity can write a resumable manifest on
+		// the executor; keeping `.nfpart` without one would only leave an orphan file.
 		try {
 			await fileHandle.close();
 		} finally {
 			if (!completed) {
 				await sendRpc(deviceId, "transfer.abort", {
 					transferId,
-					preservePartial: !isTransferCancelAbort(args.signal),
+					preservePartial: Boolean(contentIdentity) && !isTransferCancelAbort(args.signal),
 				}).catch(() => {});
 			}
 		}
@@ -1166,12 +1189,14 @@ export async function downloadDirectory(args: {
 				});
 				progress.complete(entry.relPath, entry.size);
 				if (args.resume) {
-					const committed = await stat(localFile);
-					await args.resume.record(entry.relPath, {
-						size: entry.size,
-						mtimeMs: entry.mtimeMs,
-						localMtimeMs: committed.mtimeMs,
-					});
+					const committed = await stat(localFile).catch(() => null);
+					if (committed) {
+						await args.resume.record(entry.relPath, {
+							size: entry.size,
+							mtimeMs: entry.mtimeMs,
+							localMtimeMs: committed.mtimeMs,
+						});
+					}
 				}
 			},
 		);
@@ -1363,12 +1388,14 @@ async function writeChunk(
  * Tell the sender which chunks are durably on disk.
  *
  * The ack batch is the download's flow-control window: the executor keeps at most
- * a fixed number of unacknowledged chunks in flight, and only counts a chunk as
- * acked once `writeChunk` has written it here. Without this the sender streams at
- * network speed while slow disk writes pile up as pending promises in memory.
- * The wire is integrity-protected by TCP + WebSocket framing and finalizeReceive
- * enforces the exact byte count. Acks are best-effort — a lost batch only shrinks
- * the sender's window until the next one arrives (or the sender's idle timeout).
+ * a fixed number of unacknowledged chunks in flight (`sent - len(acked)`), and
+ * only counts a chunk as acked once `writeChunk` has written it here. Without
+ * this the sender streams at network speed while slow disk writes pile up as
+ * pending promises in memory. The wire is integrity-protected by TCP + WebSocket
+ * framing and finalizeReceive enforces the exact byte count. If an ack RPC fails
+ * (e.g. transient RPC concurrency rejection), re-queue its indices while the
+ * receive is still active so the sender's window never permanently shrinks; the
+ * executor's ack handler is idempotent.
  */
 function flushAcks(state: ReceiveState): void {
 	if (state.pendingAckIndices.length === 0) return;
@@ -1378,7 +1405,9 @@ function flushAcks(state: ReceiveState): void {
 		transferId: state.transferId,
 		chunkIndices,
 	}).catch(() => {
-		// ack is best-effort; the sender also tracks completion
+		if (!state.cleaned) {
+			state.pendingAckIndices = chunkIndices.concat(state.pendingAckIndices);
+		}
 	});
 }
 
@@ -1634,10 +1663,14 @@ async function hashFileSha256(path: string, signal?: AbortSignal): Promise<strin
 async function remoteUploadCheckpointExists(
 	deviceId: string,
 	remoteDest: string,
+	platformOs: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	try {
-		const manifest = await statRemote(deviceId, `${remoteDest}.nfmeta`, { signal });
+		const manifest = await statRemote(deviceId, `${remoteDest}.nfmeta`, {
+			signal,
+			remotePlatformOs: platformOs,
+		});
 		return manifest.exists && !manifest.isDirectory && manifest.size > 0;
 	} catch {
 		// The check is an optimization: a failed probe means a plain fresh upload,
@@ -1652,16 +1685,19 @@ async function remoteUploadCheckpointExists(
  * Upload workers read and send chunks in parallel, so chunk `i+1` can be ready
  * before `i`. `add` hashes what it can and parks a chunk that arrived too early
  * until the gap is filled; the worker awaits its own `add`, so at most one
- * buffer per worker is ever parked.
+ * buffer per worker is ever parked. Call `abort()` when the upload fails or
+ * cancels so parked workers unblock instead of deadlocking `Promise.allSettled`.
  */
 class OrderedChunkHasher {
 	private readonly hash = createHash("sha256");
 	private next = 0;
+	private aborted = false;
 	private readonly parked = new Map<number, { bytes: Uint8Array; release: () => void }>();
 
 	constructor(private readonly totalChunks: number) {}
 
 	async add(index: number, bytes: Uint8Array): Promise<void> {
+		if (this.aborted) return;
 		if (index !== this.next) {
 			let release!: () => void;
 			const done = new Promise<void>((resolve) => {
@@ -1681,7 +1717,20 @@ class OrderedChunkHasher {
 		}
 	}
 
+	/** Release every parked worker so a failed or aborted upload cannot deadlock. */
+	abort(): void {
+		if (this.aborted) return;
+		this.aborted = true;
+		for (const entry of this.parked.values()) {
+			entry.release();
+		}
+		this.parked.clear();
+	}
+
 	digest(): string {
+		if (this.aborted) {
+			throw new Error("Upload digest aborted");
+		}
 		if (this.next !== this.totalChunks) {
 			throw new Error(`Upload digest is missing ${this.totalChunks - this.next} chunks`);
 		}
@@ -1726,24 +1775,31 @@ async function loadLocalManifest(
 }
 
 async function saveLocalManifest(state: ReceiveState, mtimeMs: number): Promise<void> {
-	const manifest: LocalManifest = {
-		chunkSize: state.chunkSize,
-		fileSize: state.fileSize,
-		mtimeMs,
-		completedChunks: [...state.received].sort((a, b) => a - b),
-	};
-	const path = manifestPath(state.finalPath);
-	const tmp = `${path}.tmp`;
-	try {
-		// Write then rename, like the executor's saveManifest: a crash mid-write
-		// leaves the previous manifest intact instead of a torn file that resume
-		// would parse as "nothing completed".
-		await Bun.write(tmp, JSON.stringify(manifest));
-		await rename(tmp, path);
-	} catch {
-		await rm(tmp, { force: true }).catch(() => {});
-		// manifest persistence is best-effort
-	}
+	// Serialize per receive so concurrent periodic saves (every 32 chunks) and
+	// pause/stop saves never race on the shared `.nfmeta.tmp` file or rename an
+	// older snapshot over a newer one.
+	const write = state.manifestWrite.then(async () => {
+		const manifest: LocalManifest = {
+			chunkSize: state.chunkSize,
+			fileSize: state.fileSize,
+			mtimeMs,
+			completedChunks: [...state.received].sort((a, b) => a - b),
+		};
+		const path = manifestPath(state.finalPath);
+		const tmp = `${path}.tmp`;
+		try {
+			// Write then rename, like the executor's saveManifest: a crash mid-write
+			// leaves the previous manifest intact instead of a torn file that resume
+			// would parse as "nothing completed".
+			await Bun.write(tmp, JSON.stringify(manifest));
+			await rename(tmp, path);
+		} catch {
+			await rm(tmp, { force: true }).catch(() => {});
+			// manifest persistence is best-effort
+		}
+	});
+	state.manifestWrite = write;
+	await write;
 }
 
 async function removeLocalManifest(finalPath: string): Promise<void> {
@@ -2111,22 +2167,14 @@ export function createDeviceTransferTaskManager(
 			}
 			await progressWriter.flush();
 			const completed = await store.complete(task.id, run.generation, result);
-			// The task can no longer resume once it is completed, so its directory
-			// checkpoint has done its job. A completed miss (row already paused/cancelled)
-			// leaves the checkpoint alone: pause keeps it for the next generation.
-			if (task.recursive && completed) await clearDirectoryCheckpoint(task.id);
-			// Projection updated only AFTER the owning row is durable: the owner is the
-			// source of truth, so the drawer must never claim an outcome the transfer
-			// record itself does not yet carry.
-			//
-			// `complete()` is a no-op once the row left `running`, which happens when a
-			// pause/cancel lands while the last of the work was already in flight (both
-			// write the row before aborting). Reporting "completed" anyway is how the
-			// drawer came to say "done" for a row that says "paused" — and a resume from
-			// that state re-sends a file that already arrived. So on a miss we report the
-			// state the owner actually holds rather than the one this run wanted.
-			if (!task.parentNarratorId) return;
 			if (completed) {
+				// The task can no longer resume once it is completed, so its directory
+				// checkpoint has done its job.
+				if (task.recursive) await clearDirectoryCheckpoint(task.id);
+				// Projection updated only AFTER the owning row is durable: the owner is the
+				// source of truth, so the drawer must never claim an outcome the transfer
+				// record itself does not yet carry.
+				if (!task.parentNarratorId) return;
 				await reportProjection(task.id, () =>
 					operations.onTransferFinished?.(
 						task.id,
@@ -2139,7 +2187,26 @@ export function createDeviceTransferTaskManager(
 				);
 				return;
 			}
+			// `complete()` is a no-op once the row left `running`, which happens when a
+			// pause/cancel lands while the last of the work was already in flight (both
+			// write the row before aborting). Reporting "completed" anyway is how the
+			// drawer came to say "done" for a row that says "paused" — and a resume from
+			// that state re-sends a file that already arrived. So on a miss we report the
+			// state the owner actually holds rather than the one this run wanted.
 			const owner = await store.get(task.deviceId, task.id);
+			// A cancel can delete the checkpoint while the final file's `record()` is
+			// still appending, recreating it just before this run returns cleanly. Clear
+			// it again once the run has exited whenever the owner is terminal; pause
+			// keeps the checkpoint for the next generation.
+			if (
+				task.recursive &&
+				(run.stopIntent === "cancelled" ||
+					owner?.status === "cancelled" ||
+					owner?.status === "completed")
+			) {
+				await clearDirectoryCheckpoint(task.id);
+			}
+			if (!task.parentNarratorId) return;
 			logger.info("Transfer finished into a non-running row; reporting the owner's state", {
 				taskId: task.id,
 				ownerStatus: owner?.status ?? "missing",
