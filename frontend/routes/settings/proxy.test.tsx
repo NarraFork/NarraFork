@@ -207,6 +207,10 @@ describe("following the system proxy", () => {
 			settingsData = { ...settingsData, proxy: { mode: "system" } };
 			client.setQueryData(["admin", "settings"], structuredClone(settingsData));
 			await renderPage();
+			// The detection query starts only once the first render has settled.
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			});
 			expect(container.textContent).toContain(text);
 			expect(container.textContent).toContain(locale.proxySystemHint);
 		});
