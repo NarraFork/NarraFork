@@ -34,8 +34,8 @@ import { db } from "../db";
 import { localBackend } from "../lib/agent/execution/local-backend";
 import {
 	type ChunkFrameHeader,
+	createChunkFrame,
 	decodeChunkFrame,
-	encodeChunkFrame,
 	FEATURE_FS_STAT_RESOLVED_PATH_V1,
 	FEATURE_TRANSFER_UPLOAD_CONTENT_IDENTITY_V1,
 	type FsStatResult,
@@ -850,23 +850,21 @@ async function uploadFileInner(args: {
 		const sendOne = async (chunkIndex: number) => {
 			const offset = chunkIndex * cs;
 			const len = Math.min(cs, fileSize - offset);
-			const buf = Buffer.allocUnsafe(len);
+			// Read the chunk straight into the frame's payload region: the disk read is
+			// the only copy, and the frame goes to the socket as-is.
+			const { frame, payload } = createChunkFrame({ transferId, chunkIndex }, len);
 			let filled = 0;
 			while (filled < len) {
 				if (stopped) return;
 				if (args.signal?.aborted) throw new Error("upload aborted");
-				const { bytesRead } = await fileHandle.read(buf, filled, len - filled, offset + filled);
+				const { bytesRead } = await fileHandle.read(payload, filled, len - filled, offset + filled);
 				if (bytesRead === 0) throw new Error("Upload source ended before the chunk was complete");
 				filled += bytesRead;
 			}
-			if (hasher) await hasher.add(chunkIndex, buf);
+			if (hasher) await hasher.add(chunkIndex, payload);
 			await waitForDrain(deviceId, args.signal);
 			if (stopped) return;
 			if (args.signal?.aborted) throw new Error("upload aborted");
-			const frame = encodeChunkFrame(
-				{ transferId, chunkIndex },
-				new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-			);
 			if (!sendChunkFrame(deviceId, frame)) {
 				throw new Error(`Device ${deviceId} went offline mid-upload`);
 			}
@@ -1569,11 +1567,11 @@ async function remoteUploadCheckpointExists(
 class OrderedChunkHasher {
 	private readonly hash = createHash("sha256");
 	private next = 0;
-	private readonly parked = new Map<number, { bytes: Buffer; release: () => void }>();
+	private readonly parked = new Map<number, { bytes: Uint8Array; release: () => void }>();
 
 	constructor(private readonly totalChunks: number) {}
 
-	async add(index: number, bytes: Buffer): Promise<void> {
+	async add(index: number, bytes: Uint8Array): Promise<void> {
 		if (index !== this.next) {
 			let release!: () => void;
 			const done = new Promise<void>((resolve) => {

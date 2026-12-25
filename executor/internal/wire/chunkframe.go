@@ -22,24 +22,35 @@ type ChunkFrameHeader struct {
 	ChunkIndex int    `json:"chunkIndex"`
 }
 
-// EncodeChunkFrame builds a binary chunk frame from a header + raw payload.
-// Layout: [magic][frameType][headerLen uint16 LE][header JSON][payload].
-func EncodeChunkFrame(header ChunkFrameHeader, payload []byte) ([]byte, error) {
+// PrepareChunkFrame builds a binary chunk frame sized for payloadLen bytes of
+// payload and returns the frame together with the payload slice inside it.
+// Callers that read file bytes straight into that slice copy a chunk once instead
+// of twice. Layout: [magic][frameType][headerLen uint16 LE][header JSON][payload].
+func PrepareChunkFrame(header ChunkFrameHeader, payloadLen int) (frame, payload []byte, err error) {
 	headerBytes, err := json.Marshal(header)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(headerBytes) > 0xffff {
+		return nil, nil, ErrHeaderTooLarge
+	}
+	frame = make([]byte, 4+len(headerBytes)+payloadLen)
+	frame[0] = FrameMagic
+	frame[1] = FrameTypeChunk
+	frame[2] = byte(len(headerBytes))
+	frame[3] = byte(len(headerBytes) >> 8)
+	copy(frame[4:], headerBytes)
+	return frame, frame[4+len(headerBytes):], nil
+}
+
+// EncodeChunkFrame builds a binary chunk frame from a header + raw payload.
+func EncodeChunkFrame(header ChunkFrameHeader, payload []byte) ([]byte, error) {
+	frame, target, err := PrepareChunkFrame(header, len(payload))
 	if err != nil {
 		return nil, err
 	}
-	if len(headerBytes) > 0xffff {
-		return nil, ErrHeaderTooLarge
-	}
-	out := make([]byte, 4+len(headerBytes)+len(payload))
-	out[0] = FrameMagic
-	out[1] = FrameTypeChunk
-	out[2] = byte(len(headerBytes))
-	out[3] = byte(len(headerBytes) >> 8)
-	copy(out[4:], headerBytes)
-	copy(out[4+len(headerBytes):], payload)
-	return out, nil
+	copy(target, payload)
+	return frame, nil
 }
 
 // IsChunkFrame reports whether a binary message is a transfer chunk frame.
@@ -60,8 +71,7 @@ func DecodeChunkFrame(b []byte) (ChunkFrameHeader, []byte, bool) {
 	if err := json.Unmarshal(b[4:4+headerLen], &h); err != nil {
 		return h, nil, false
 	}
-	// Copy the payload so callers can retain it after the read buffer is reused.
-	payload := make([]byte, len(b)-4-headerLen)
-	copy(payload, b[4+headerLen:])
-	return h, payload, true
+	// The payload aliases the message buffer: websocket Conn.Read allocates a
+	// fresh slice per message, so callers may retain it.
+	return h, b[4+headerLen:], true
 }

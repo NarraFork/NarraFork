@@ -560,10 +560,18 @@ func (t *Transfers) sendFile(ctx context.Context, sess *transferSession) {
 		if length <= 0 {
 			return
 		}
-		buf := make([]byte, length)
+		// Read the chunk straight into the frame's payload region: the read is the
+		// only copy of the bytes.
+		frame, payload, frameErr := wire.PrepareChunkFrame(
+			wire.ChunkFrameHeader{TransferID: sess.transferId, ChunkIndex: i},
+			int(length),
+		)
+		if frameErr != nil {
+			return
+		}
 		// ReadAt must fill the entire advertised chunk, including the smaller
 		// final chunk. A source truncated mid-transfer must never send its tail.
-		if n, readErr := f.ReadAt(buf, offset); readErr != nil || n != len(buf) {
+		if n, readErr := f.ReadAt(payload, offset); readErr != nil || n != len(payload) {
 			return
 		}
 		// Backpressure: wait for the send buffer to drain.
@@ -573,13 +581,6 @@ func (t *Transfers) sendFile(ctx context.Context, sess *transferSession) {
 				return
 			case <-time.After(5 * time.Millisecond):
 			}
-		}
-		frame, frameErr := wire.EncodeChunkFrame(
-			wire.ChunkFrameHeader{TransferID: sess.transferId, ChunkIndex: i},
-			buf,
-		)
-		if frameErr != nil {
-			return
 		}
 		if sendErr := t.sender.SendBinary(frame); sendErr != nil {
 			return
