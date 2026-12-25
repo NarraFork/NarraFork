@@ -39,7 +39,7 @@ OAuth token 不能访问普通项目、管理员、设置或内部叙述者 API�
 
 ## 2. 管理员注册 OAuth 应用
 
-管理员在“设置 → OAuth 应用”中注册第三方应用，配置：
+管理员在“设置 → 第三方应用”中注册第三方应用，配置：
 
 - 显示名称；
 - 稳定 `client_id`；
@@ -104,7 +104,7 @@ NarraFork 还返回扩展字段 `narrafork_external_api`：
 }
 ```
 
-客户端应使用 discovery 返回的地址，不要自行拼接固定端口或假设服务器是否启用 TLS。反向代理不在本机时（例如在 Docker 里或另一台机器上），必须把代理的直接地址填进「设置 > 认证 > 受信任的反向代理」（即 `auth.trustedProxyCidrs`，默认只含本机回环地址），保存后立即生效；只有直连 peer 受信时，服务器才采用最靠近该代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`，并由同一公开 origin 派生全部 HTTP/WSS 地址。非可信来源的 forwarded header 会被忽略。
+客户端应使用 discovery 返回的地址，不要自行拼接固定端口或假设服务器是否启用 TLS。反向代理不在本机时（例如在 Docker 里或另一台机器上），必须把代理的直接地址填进「设置 > 登录与注册 > 受信任的反向代理」（即 `auth.trustedProxyCidrs`，默认只含本机回环地址），保存后立即生效；只有直连 peer 受信时，服务器才采用最靠近该代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`，并由同一公开 origin 派生全部 HTTP/WSS 地址。非可信来源的 forwarded header 会被忽略。
 
 ---
 

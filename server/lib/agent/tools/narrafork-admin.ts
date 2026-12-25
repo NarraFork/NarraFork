@@ -384,7 +384,7 @@ export const narraforkAdminTool: ToolDefinition = {
 			return {
 				output:
 					"ComputerUse settings (agent.computerUse) can only be changed by a human administrator in " +
-					"Settings > AI Agent > Safety guards, or on the switch that a ComputerUse call shows in " +
+					"Settings > Agent behavior > Permissions & safety, or on the switch that a ComputerUse call shows in " +
 					"the conversation while desktop control is off.",
 				isError: true,
 			};

@@ -8,7 +8,7 @@ import { logger } from "./logger";
 const MAX_ANCESTORS = 128;
 const CHECK_BUDGET_MS = 5_000;
 const REPAIR_HINT =
-	"Ask an administrator to check data directory permissions in Settings > Storage, then retry. / 请让管理员在设置 > 存储中检查并修复数据目录权限后重试。";
+	"Ask an administrator to check data directory permissions in Settings > Maintenance & diagnostics, then retry. / 请让管理员在设置 > 维护与诊断中检查并修复数据目录权限后重试。";
 
 export class DataDirectorySecurityError extends Error {
 	constructor(

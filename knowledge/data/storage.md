@@ -64,7 +64,7 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 # 存储管理与清理
 
-管理员在设置页查看各类数据占用、预览并清理历史会话和工具调用载荷、手动回收数据库空间。全部是 admin 路由（`requireAdmin`），挂在 `/api/storage`。
+管理员在设置页查看各类数据占用、预览并清理历史会话和工具调用载荷、手动回收数据库空间；导入导出和清空在「数据迁移」页，完整性检查和锁诊断在「维护与诊断」页。全部是 admin 路由（`requireAdmin`），挂在 `/api/storage`。
 
 ## 关键规则
 - `DatabaseIntegrityCard` 是独立于占用统计的 SQLite 完整性检查。仅管理员手动 `POST /database/integrity/start`（`mode: quick|full`），`GET /database/integrity/status` 查看当前或本进程最近的结果，`POST /database/integrity/cancel` 按 `id` 取消。打开页面只读状态，运行期间每 2 秒刷新，离开页面不停止检查。两种模式都读全库且不限时；PG 状态为 `unsupported`、写请求 501。损坏标记与离线修复见[实例锁、完整性与重启恢复](../platform/instance-recovery.md)。

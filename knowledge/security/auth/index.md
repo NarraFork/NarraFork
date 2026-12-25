@@ -29,8 +29,9 @@ anchors:
   - frontend/routes/admin/users.tsx
   - frontend/routes/login.tsx
   - frontend/routes/settings/authentication.tsx
-  - frontend/routes/settings/profile.tsx
-  - frontend/routes/settings/security.tsx
+  - frontend/routes/settings/account.tsx
+  - frontend/components/settings/SecuritySections.tsx
+  - frontend/components/settings/RegistrationSection.tsx
   - frontend/routes/settings/users.tsx
   - server/services/user-deletion.ts
 keywords:
@@ -69,7 +70,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 - `hooks/useCurrentUser.ts` 用 `lib/current-user-cache.ts`（localStorage 键 `narrafork_current_user_v1`，上限 16384 字符）做初值避免闪屏；本地初值不证明新凭据身份。`api/client.ts` 的认证快照仅含单调 generation、hasToken、已确认 userId：token 实际变化先失效，只有当前代际的登录结果或 `/auth/me` 成功才能绑定身份，A→B→A 不复用旧代际。CurrentUser 自己观察变更并重取，不依赖偏好组件挂载；迟到 401 只能清理发起时仍当前的认证。401/404 不重试。`hooks/useAuthenticatedSession.ts` 在令牌被清除时触发重定向，供主应用与独立窗口共用。
 - `generation` 只在当前页面单调，不能单独给持久草稿分键。`api/client.ts` 在实际换令牌时更新独立随机标识 `narrafork_decision_login`，同次登录刷新沿用，清令牌时移除；不把 token 或片段放进草稿键。该标识绝不代表已认证用户，也不参与请求授权。
 - 登录成功后 `hooks/useAuth.ts:applySession` 存令牌、清掉上一个账号的偏好缓存（整个 `["user-preferences"]` 前缀，侧栏标签页与单个标签的置顶状态都在其下，见[最近标签页](../../collaboration/recent-tabs.md)）、把用户写进查询 `["auth","me"]` 与本地缓存、再切换界面语言；远程构建（`REMOTE_BUILD`）改走 `remote/session` 建立会话。
-- 页面：`routes/login.tsx`、`routes/settings/profile.tsx`（头像经 `AvatarCropModal`、`UserAvatar`、`useAvatarBlobUrl`，后端 `PATCH/DELETE /api/auth/me/avatar`）、`routes/settings/security.tsx`、`routes/settings/authentication.tsx`（细节见 [登录方式](login-methods.md)）。
+- 页面：`routes/login.tsx`、`routes/settings/account.tsx`（账户与安全：头像经 `AvatarCropModal`、`UserAvatar`、`useAvatarBlobUrl`，后端 `PATCH/DELETE /api/auth/me/avatar`）；登录方式和两步验证由 `SecuritySections`，第三方授权由 `ConnectedAppsSection`）、`routes/settings/authentication.tsx`（登录与注册：注册开关和注册码在 `RegistrationSection`；细节见 [登录方式](login-methods.md)）。
 - 不能降级或删除最后一个管理员（400 `LAST_ADMIN`）：`PATCH`/`DELETE /api/admin/users/:id` 在写入事务内再查一次是否还有其他管理员（`routes/admin.ts:assertAnotherAdmin`），所以两个管理员同时互相降级时，后提交的那个会被拒绝。
 - 管理员的用户管理在 `routes/settings/users.tsx`（`/admin/users` 只是跳转到它）与 `components/settings/CreateUserModal.tsx`，新建账号的初始密码可用 `lib/random-password.ts` 生成（`crypto.getRandomValues`、去歧义字符集）。
 - 删除用户前 `services/user-deletion.ts:releaseUserForeignKeys` 在同一事务里处理没有级联的外键：消息的 `createdBy`/`editedBy`、`projects.ownerUserId`、网关映射的 `appUserId` 置空，`user_plugin_themes` 连带删除；由 `routes/admin.ts` 的删除用户调用。

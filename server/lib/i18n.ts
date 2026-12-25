@@ -211,9 +211,9 @@ Write the complete plan there, then call ExitPlanMode for approval. The plan fil
 			"[计划模式] 此操作被计划模式限制阻止。允许将开启宽松规划模式（规划期间工具保持可用）。",
 	},
 	"tool.computerUseSwitchReason": {
-		en: "Desktop control is off. Once an administrator turns it on it stays on, and agents use this computer's desktop without asking each time. Turn it off in Settings > AI Agent > Safety guards.",
+		en: "Desktop control is off. Once an administrator turns it on it stays on, and agents use this computer's desktop without asking each time. Turn it off in Settings > Agent behavior > Permissions & safety.",
 		"zh-CN":
-			"桌面控制尚未开启。管理员打开后一直有效，Agent 操作这台电脑的桌面时不再逐次询问；可在 设置 > AI 代理 > 安全防护 关闭。",
+			"桌面控制尚未开启。管理员打开后一直有效，Agent 操作这台电脑的桌面时不再逐次询问；可在 设置 > 智能体行为 > 权限与安全 关闭。",
 	},
 	"tool.planModeToolDisabled": {
 		en: "[PLAN MODE] This tool is disabled during plan mode. Focus on reading and analyzing code, then call ExitPlanMode with your plan.",
