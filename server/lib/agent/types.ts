@@ -447,6 +447,8 @@ export interface DangerInfo {
 	consequences: string[];
 	saferAlternatives: string[];
 	details?: string[];
+	/** Packages the call downloads and runs; the review must check what they really are. */
+	packages?: string[];
 }
 
 export type PermissionResult =

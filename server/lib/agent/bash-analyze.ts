@@ -12,6 +12,7 @@
 import embeddedBashWasm from "tree-sitter-bash/tree-sitter-bash.wasm" with { type: "file" };
 import { toForwardSlash } from "../platform-path";
 import { localPathSemantics, type TargetPathSemantics } from "./execution/path-semantics";
+import { findPackageDownloads, localPathExists, type PathExists } from "./package-runners";
 import { createTreeSitterParser, loadTreeSitterLanguage } from "./structural/tree-sitter-runtime";
 
 // ── 类型定义 ──────────────────────────────────────────────
@@ -61,6 +62,8 @@ export interface BashAnalysis {
 	 * 供权限层用于"逐项询问模式下自动放行只读命令"。
 	 */
 	allReadOnly: boolean;
+	/** 本地没装、会从 registry 下载并立即执行的包（`bunx foo` 的 foo）。 */
+	packageDownloads?: string[];
 }
 
 // ── 白名单 ────────────────────────────────────────────────
@@ -3104,16 +3107,29 @@ function splitPowerShellPipeline(command: string): string[] {
 /**
  * 统一的命令分析入口 — 根据 shell 类型选择合适的分析器。
  * @param shellType 当前使用的 shell 类型
+ * @param pathExists 查目标机器上的路径，用来判断 bunx/npx 的包是否已在本地安装
  */
 export async function analyzeShellCommand(
 	command: string,
 	cwd: string,
 	shellType: "bash" | "posix" | "powershell" | "cmd",
 	pathSemantics: TargetPathSemantics = localPathSemantics,
+	pathExists: PathExists = localPathExists,
 ): Promise<BashAnalysis> {
-	if (shellType === "powershell") {
-		return analyzePowerShellCommand(command, cwd, pathSemantics);
-	}
 	// bash、POSIX sh 和 cmd 都使用 bash 分析器；tree-sitter-bash 可安全解析 POSIX shell 语法。
-	return analyzeBashCommand(command, cwd, pathSemantics);
+	const analysis =
+		shellType === "powershell"
+			? analyzePowerShellCommand(command, cwd, pathSemantics)
+			: await analyzeBashCommand(command, cwd, pathSemantics);
+	const downloads = await findPackageDownloads(analysis.commands, cwd, pathSemantics, pathExists);
+	if (downloads.length === 0) return analysis;
+	// 没装的包要先下载再运行：名字不能说明它是谁发布的，需要批准。
+	const names = downloads.map(({ index }) => analysis.commands[index].tokens[0]);
+	return {
+		...analysis,
+		packageDownloads: [...new Set(downloads.map(({ spec }) => spec))],
+		nonWhitelisted: [...new Set([...analysis.nonWhitelisted, ...names])],
+		allWhitelisted: false,
+		allReadOnly: false,
+	};
 }

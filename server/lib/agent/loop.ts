@@ -1043,6 +1043,13 @@ export function buildDangerReflectionPrompt(
 	locale: Locale,
 ): string {
 	const reflectionLevel = pause.reflectionLevel ?? "standard";
+	const packages = pause.danger.packages?.join(", ");
+	const decisionRules = getPrompt(
+		pause.purpose === "permissionRuleRequest"
+			? "dangerReflectionRuleDecision"
+			: "dangerReflectionDecision",
+		locale,
+	);
 	const fields: Record<string, string> = {
 		requestId: pause.requestId,
 		toolName,
@@ -1054,12 +1061,9 @@ export function buildDangerReflectionPrompt(
 		detailsSection: formatDangerDetails(pause.danger.details, locale),
 		consequencesList: bulletList(pause.danger.consequences),
 		alternativesList: bulletList(pause.danger.saferAlternatives),
-		decisionRules: getPrompt(
-			pause.purpose === "permissionRuleRequest"
-				? "dangerReflectionRuleDecision"
-				: "dangerReflectionDecision",
-			locale,
-		),
+		decisionRules: packages
+			? `${getPrompt("dangerReflectionPackageCheck", locale).replace("{packages}", () => packages)}\n${decisionRules}`
+			: decisionRules,
 	};
 	// 只展开模板本身，不能二次替换待审命令中的占位符。
 	const basePrompt = getPrompt("dangerReflection", locale).replace(/\{(\w+)\}/g, (match, key) =>

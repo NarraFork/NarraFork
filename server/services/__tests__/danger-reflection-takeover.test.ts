@@ -13,7 +13,7 @@
  *    the user had already taken the decision over.
  */
 
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { getWorkerTestDb } from "../../../tests/worker-test-db";
 import { narratorMessages, narrators, narratorToolCalls } from "../../db/schema";
@@ -256,12 +256,13 @@ describe("stopDangerReflectionLoop (live runtime pause)", () => {
 function requestChildBashPermission(
 	signal = new AbortController().signal,
 	onAwaitingUserDecision?: () => void,
+	command = "rm -rf ./build",
 ) {
 	return handlePermission(
 		SUBAGENT_ID,
 		signal,
 		"Bash",
-		{ command: "rm -rf ./build" },
+		{ command },
 		TOOL_USE_ID,
 		process.cwd(),
 		"en",
@@ -303,6 +304,33 @@ describe("automatic danger reflection — parent attention isolation", () => {
 		} finally {
 			await cancelDangerReflection(TOOL_CALL_ID);
 			release();
+		}
+	});
+
+	test("a package missing on the target machine pauses, an installed one runs", async () => {
+		await seedSubagentReflection();
+		await db
+			.update(narrators)
+			.set({ permissionMode: "bypassPermissions", dangerReflectionOverride: "light" })
+			.where(eq(narrators.id, SUBAGENT_ID));
+		const lookups: string[] = [];
+		const request = (installed: boolean) => {
+			const stat = spyOn(localBackend, "statFile").mockImplementation(async (path) => {
+				if (path.includes("node_modules")) lookups.push(path);
+				return installed ? { isDirectory: false, isFile: true, size: 1 } : null;
+			});
+			return requestChildBashPermission(undefined, undefined, "bunx tsgo --noEmit").finally(() =>
+				stat.mockRestore(),
+			);
+		};
+		try {
+			expect((await request(true)).behavior).toBe("allow");
+			const paused = await request(false);
+			if (paused.behavior !== "dangerReflection") throw new Error(paused.behavior);
+			expect(paused.danger.packages).toEqual(["tsgo"]);
+			expect(lookups.some((path) => path.includes("tsgo"))).toBe(true);
+		} finally {
+			await cancelDangerReflection(TOOL_CALL_ID);
 		}
 	});
 
