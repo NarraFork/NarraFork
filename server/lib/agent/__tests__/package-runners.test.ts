@@ -143,6 +143,7 @@ describe("danger reflection for downloaded packages", () => {
 	test("pauses at every enabled level and names the package", async () => {
 		const command = "bunx biome format .";
 		const danger = classify(command, await analyze(command));
+		if (!danger) throw new Error("expected a danger");
 		expect(danger).toMatchObject({ severity: "high", packages: ["biome"] });
 		for (const level of ["light", "standard", "strict"] as const)
 			expect(shouldTriggerDangerReflection(danger, level), level).toBe(true);

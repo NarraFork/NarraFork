@@ -3557,6 +3557,7 @@ function classifyPackageDownload(
 ): DangerInfo | null {
 	const packages = bashAnalysis?.packageDownloads;
 	if (
+		!bashAnalysis ||
 		!packages?.length ||
 		areUnsafeCommandsWhitelistedForDanger(bashAnalysis, compiledPolicy.commandWhitelist)
 	)
