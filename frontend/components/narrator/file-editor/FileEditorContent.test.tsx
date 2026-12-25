@@ -1997,6 +1997,24 @@ test("preview resume does not override another file or a new line reference", as
 	expect(model.navigation).toEqual(selection);
 });
 
+test("a page under knowledge/ opens as the page; a line reference still opens its source", async () => {
+	read.mockResolvedValue("<!doctype html><h1>Release map</h1>");
+	const filePath = "/work/knowledge/release.html";
+	const model = await mount({ filePath, selection: undefined });
+	expect(host.querySelector("[data-file-editor-preview]")).not.toBeNull();
+	await act(async () => {
+		await import("@frontend/components/gen-ui/KnowledgePage");
+	});
+	const frame = host.querySelector('[data-knowledge-page="html"] iframe');
+	expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+	expect(frame?.outerHTML).toContain("Release map");
+	// The line-number switch and the remembered default belong to rendered text.
+	expect(host.querySelector('input[role="switch"]')).toBeNull();
+	expect(await mount({ filePath, selection, navigationRequestId: "line" })).toBe(model);
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	expect(model.navigation).toEqual(selection);
+});
+
 function installMarkdownGutterEnvironment() {
 	const store = new Map<string, string>();
 	originalGlobals.set("localStorage", Object.getOwnPropertyDescriptor(globalThis, "localStorage"));

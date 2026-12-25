@@ -1,4 +1,5 @@
 import { Box, Center, Loader, Text } from "@mantine/core";
+import { knowledgePageKind } from "@shared/gen-ui-files";
 import { localFileDirectory } from "@shared/markdown-file-path";
 import { lazy, Suspense, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,6 +18,10 @@ const MarkdownContent = lazy(() =>
 );
 const StructuredNodeTree = lazy(() =>
 	import("../file-viewer/StructuredNodeTree").then((m) => ({ default: m.StructuredNodeTree })),
+);
+
+const KnowledgePage = lazy(() =>
+	import("@frontend/components/gen-ui/KnowledgePage").then((m) => ({ default: m.KnowledgePage })),
 );
 
 /** Preview work must remain bounded even when an unsaved buffer grows beyond the read cap. */
@@ -45,6 +50,7 @@ export function FileEditorPreview({
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const tooLarge = text.length > MAX_EDITOR_PREVIEW_CHARS;
 	const format = mode === "node" ? detectStructuredFormat(filePath) : null;
+	const page = mode === "preview" ? knowledgePageKind(filePath) : null;
 	const parsed = useMemo(
 		() => (format && !tooLarge ? parseStructured(text, format) : null),
 		[format, text, tooLarge],
@@ -75,7 +81,15 @@ export function FileEditorPreview({
 					</Center>
 				}
 			>
-				{mode === "preview" ? (
+				{page ? (
+					<KnowledgePage
+						kind={page}
+						html={text}
+						filePath={filePath}
+						deviceId={deviceId}
+						narratorId={narratorId}
+					/>
+				) : mode === "preview" ? (
 					<Box p="xs">
 						<div className={onSourceLineClick ? classes.numbered : undefined}>
 							<div ref={bodyRef} style={{ display: "flow-root" }}>

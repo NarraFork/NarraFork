@@ -1,6 +1,12 @@
 import type { GenUiRequestSubmission } from "@shared/gen-ui-request";
 import { z } from "zod/v4";
 
+/** The one Canvas route that takes a path; the service only accepts it inside `knowledge/`. */
+export const knowledgeCanvasQuerySchema = z.strictObject({
+	deviceId: z.string().min(1).max(200),
+	path: z.string().min(1).max(4096),
+});
+
 // The envelope is transport-level. The immutable request binds exact field names,
 // allowed values, types and submit labels in the service.
 const requestClaim = {

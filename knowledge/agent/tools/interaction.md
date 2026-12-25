@@ -49,7 +49,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
+verified_at: 46298744c42b4d572a1cfe1e290a7460c695b616
 ---
 # 与人交互的工具
 
@@ -69,6 +69,8 @@ verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 - `SessionKitAttention` 和原工具卡复用 `KitNoticeBar`。`kit-client.ts:watchKitRequest` 按账号、登录代次、会话和请求 ID 共享概览及提交锁，提交期间卸载也不释放锁。新请求不沿用旧预览的空概览，结果不明时只重读，不自动重发。服务端并发批准只投递一次；投递中给读者仍显示待确认，失败恢复原请求和原到期时间。
 
 - GenUI 文件预览按原目录读取**当前文件**，不是历史快照。本地建仓前的引用只接受同根建仓或能核实 Git 公共目录的同仓工作树；不跨设备或按同名目录猜测。原路径及依赖仍需通过当前 Read 权限与规范路径校验，返回前复查工作区和设备代次。没有结果引用时，只允许本会话、非历史副本的运行中 `render({path})` 在原执行设备和 cwd 解析。
+- `knowledge/` 里的画布没有工具调用，由 `GET /:id/gen-ui/knowledge?deviceId=&path=` 按路径打开，这是唯一接受路径的预览路由。`live-reference.ts:resolveKnowledgeCanvas` 只接受会话当前设备、当前工作区根的 `knowledge/` 子目录（别处 403，换设备 409），其余校验与文件预览相同：会话写权限、逐文件 Read 权限、拒绝符号链接。它只展示：`previewOnly`，不发布产物，不注册跨会话重载，会话动作不可用。GenUI 工具的 `show`/`render` 仍只接受 `.narrafork/gen_ui`。
+- `createIsolatedHtmlPage` 用同一层离线父文档显示普通 HTML：无网络、无宿主通道；页内 `#锚点` 由注入脚本滚动，其他链接点了不跳转。
 - 文件卡的项目组件库与源码取自同一个根。签名对应旧工作区时，`preview.ts` 随该次预览返回验签、核对过内容哈希的 `kit.bundle`，不放入编译缓存；`preview-loader.ts` 校验大小和哈希匹配，不去当前工作区取替代品。普通预览仍按需请求当前 kit。
 - `GenUICard` 可在会话侧栏或[独立窗口](../../frontend/panels.md)打开。`preview-target.ts` 按登录身份、代次、画布、打开会话与待答批次隔离草稿，旧卡兼容可见调用标识。文件应用只恢复主动交给 `genUI.persist` 的草稿，新窗口不复制原页面的草稿。
 - Canvas 是面向用户的名称，工具调用与历史仍以 `GenUI` 标识。`show` 默认 `display: panel`，只有当前有焦点的会话收到新成功回执才会主动打开；`link` 仅展示链接，`inline` 和旧文件卡保留按可见性加载。`create` 只写模板。`preview-updates.ts` 仅对匹配设备与规范目录或同级 kit 的写入重载，忽略无目标的全局工具完成帧；隐藏视图延后刷新，权限失效不延后；`preview-loader.ts` 控制预览并发、重试和取消。

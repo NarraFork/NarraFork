@@ -24,6 +24,7 @@ import {
 	type FileReferenceEditorSelection,
 	type FileSelection,
 } from "@shared/file-reference";
+import { knowledgePageKind } from "@shared/gen-ui-files";
 import {
 	IconAlertTriangle,
 	IconArrowBackUp,
@@ -60,7 +61,7 @@ import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import type { DiffLine } from "../diff/DiffView";
 import { restoreWhenScrollable, useFileReadingPosition } from "../file-panel/file-reading-position";
 import { LargeFileLocationActions } from "../file-panel/LargeFileGate";
-import { availableModes } from "../file-viewer/file-viewer-modes";
+import { availableModes, type FileViewerMode } from "../file-viewer/file-viewer-modes";
 import { useEditorPanelVisible, useRetainedEditorView } from "../narrator-panel-visibility";
 import { filePanelBaseName } from "../panels/panel-kind";
 import { editorDiskStateRegistry } from "./editor-disk-state";
@@ -529,14 +530,22 @@ function FileEditorDocument({
 			setDownloading(false);
 		}
 	};
-	const modes = useMemo(() => availableModes(filePath), [filePath]);
+	// A page under knowledge/ opens as the page: its links are for reading, not for source.
+	const page = narratorId ? knowledgePageKind(filePath) : null;
+	const modes = useMemo<FileViewerMode[]>(
+		() => (page ? ["preview", "raw"] : availableModes(filePath)),
+		[filePath, page],
+	);
 	const reading = useFileReadingPosition(narratorId, deviceId, filePath, visible);
 	// A resumed panel keeps its mode without changing the user's default for new files.
 	const [resume] = useState(() => (selection ? undefined : reading.current));
 	const [lineWrapping, setLineWrapping] = useState(() => reading.wrap);
 	const [savedModePref, setSavedModePref] = useState<EditorMode>(() => readEditorModePref());
 	const [mode, setMode] = useState<EditorMode>(() =>
-		resolveInitialMode(resume?.mode ?? savedModePref, modes),
+		resolveInitialMode(
+			resume?.mode ?? (page ? (selection ? "raw" : "preview") : savedModePref),
+			modes,
+		),
 	);
 	// applyContent runs inside the session (created before callbacks below exist), so
 	// both the current mode and the preview regenerator reach it through refs.
@@ -837,14 +846,24 @@ function FileEditorDocument({
 		pendingSource.current = null;
 		pendingEditorLineRef.current = null;
 		if (!selection) return;
-		if (modeRef.current === "preview" || modeRef.current === "node")
+		// A page has no source lines to jump to.
+		if (page && modeRef.current === "preview") changeMode("raw");
+		else if (modeRef.current === "preview" || modeRef.current === "node")
 			requestPreviewJump({
 				line: selection.startLineNumber - 1,
 				offset: PREVIEW_REVEAL_OFFSET,
 				fallback: true,
 			});
 		else previewJumpRef.current = null;
-	}, [navigationKey, selection, endPreviewResume, handledNavigation, requestPreviewJump]);
+	}, [
+		navigationKey,
+		selection,
+		endPreviewResume,
+		handledNavigation,
+		requestPreviewJump,
+		page,
+		changeMode,
+	]);
 	useLayoutEffect(() => {
 		if (!visible || mode !== "raw" || !state.loaded || !editor) return;
 		const restore = () => {
@@ -1558,7 +1577,7 @@ function FileEditorDocument({
 										: t(value === "preview" ? "fileViewer.mode_preview" : "fileViewer.mode_node"),
 						}))}
 					/>
-					{(mode === "preview" || (split && modes.includes("preview"))) && (
+					{!page && (mode === "preview" || (split && modes.includes("preview"))) && (
 						<Switch
 							size="xs"
 							label={t("fileEditor.markdownLines")}
@@ -1570,7 +1589,7 @@ function FileEditorDocument({
 							}}
 						/>
 					)}
-					{mode !== savedModePref && (
+					{!page && mode !== savedModePref && (
 						<Anchor
 							component="button"
 							type="button"

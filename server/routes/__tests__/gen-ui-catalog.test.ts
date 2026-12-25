@@ -53,6 +53,7 @@ function fixture(overrides: Partial<GenUiRouteDependencies> = {}) {
 			seen.push([options]);
 			return { ...reference, toolCallId: options.toolCallId, directory: options.appPath };
 		},
+		knowledgeReference: async ({ path }) => ({ ...reference, directory: path }),
 		answerForm: answerGenUiForm,
 		...overrides,
 	};

@@ -79,19 +79,46 @@ export function createIsolatedAppShell(
 	failureMessage: string,
 	options: Omit<PreviewShellOptions, "request">,
 ): string {
-	const app = createPreviewShell(source, theme, failureMessage, options);
+	return isolate(createPreviewShell(source, theme, failureMessage, options), {
+		markup: options.mode === "markup",
+		interactive: options.interactive !== false && !options.inspection,
+	});
+}
+
+/**
+ * A plain HTML file, shown under the same offline policy and with no channel to the host.
+ * In a srcdoc document `#id` resolves against the host page, so in-page links are scrolled
+ * here. Any other link would leave the page, which the outer frame answers by closing it.
+ */
+export function createIsolatedHtmlPage(html: string): string {
+	const links = `<script>addEventListener("click", event => {
+  const link = event.target instanceof Element && event.target.closest("a[href], area[href]");
+  if (!link) return;
+  event.preventDefault();
+  const href = link.getAttribute("href");
+  if (href.startsWith("#")) document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView();
+}, true);</script>`;
+	// After the doctype, or the page would fall into quirks mode.
+	const page = html.replace(/^\s*(?:<!doctype[^>]*>)?/i, (start) => start + links);
+	return isolate(page, { markup: false, interactive: false, background: "#fff" });
+}
+
+function isolate(
+	app: string,
+	options: { markup: boolean; interactive: boolean; background?: string },
+): string {
 	return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${BUILTIN_CSP}">
 <meta name="referrer" content="no-referrer">
-<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0;overflow:hidden}</style>
+<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0;overflow:hidden}${options.background ? `iframe{background:${options.background}}` : ""}</style>
 </head><body><script>
 (() => {
   const app = document.createElement("iframe");
   app.sandbox = "allow-scripts";
   app.referrerPolicy = "no-referrer";
   app.title = "Canvas";
-  const markup = ${options.mode === "markup"};
-  const interactive = ${options.interactive !== false && !options.inspection};
+  const markup = ${options.markup};
+  const interactive = ${options.interactive};
   let loaded = false;
   let actions;
   const stop = () => {

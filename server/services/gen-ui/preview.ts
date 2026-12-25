@@ -312,6 +312,7 @@ export async function buildGenUiPreview(
 					sourceWorkspace,
 					reference.directory,
 					signal,
+					reference.knowledge,
 				);
 				// Authorize an entry before enumeration, then every file before its bytes cross devices.
 				await authorize(entryPath, signal);
@@ -348,7 +349,7 @@ export async function buildGenUiPreview(
 						: undefined;
 				if (bundle && bundle.hash !== kit?.hash)
 					throw uiError("Component kit changed while compiling", 409);
-				await validateDirectory(backend, sourceWorkspace, directory, signal);
+				await validateDirectory(backend, sourceWorkspace, directory, signal, reference.knowledge);
 				// Policy revocations during compilation must not release already-read source.
 				for (const source of sources)
 					await authorize(backend.paths.resolve(directory, source.path), signal);
