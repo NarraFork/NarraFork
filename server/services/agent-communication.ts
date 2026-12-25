@@ -3,7 +3,11 @@ import { logger } from "@server/lib/logger";
 import { getSubagentType } from "@server/lib/narrator-utils";
 import type { Locale } from "@server/lib/prompt-i18n";
 import { controllerOf, executionPrincipalOf, teamRootOf } from "@server/lib/runtime-source";
-import { isParentSelector, type SendDeliveryTarget } from "@shared/communication-tool";
+import {
+	givenSendText,
+	isParentSelector,
+	type SendDeliveryTarget,
+} from "@shared/communication-tool";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db";
 import { narratorBufferedMessages } from "../db/schema";
@@ -41,7 +45,6 @@ import {
 import { agentLabelFromNarrator, shortAgentId } from "./subagent-label";
 import {
 	applySubagentModelSwitch,
-	markExplicitSubagentModelPin,
 	planSubagentModelSwitch,
 	type SubagentModelSwitchPlan,
 } from "./subagent-model-switch";
@@ -798,30 +801,49 @@ export async function resolveCommunicationSendTargets(
 	);
 }
 
+/** An unknown ID is echoed so the caller can compare it, never at whatever length it wrote. */
+function shortenTaskId(id: string): string {
+	return id.length > 80 ? `${id.slice(0, 80)}…` : id;
+}
+
 /** A task ID identifies the original recipient message, not a mutable ref or a tool use. */
 async function taskSendRoute(
 	input: SendSubagentInput,
 ): Promise<{ route: ResolveTargetsInput; task?: MessageTaskAction }> {
-	if (input.task !== undefined && input.resolve !== undefined)
-		throw new Error("task and resolve are mutually exclusive");
-	if (input.resolve !== undefined) {
-		if (!input.resolve.trim())
-			throw new Error("resolve requires the original receiving message ID");
+	const assign = givenSendText(input.task);
+	const resolve = givenSendText(input.resolve);
+	if (assign && resolve)
+		throw new Error(
+			"Nothing was sent: task and resolve cannot be used in the same call. " +
+				"To assign new work, keep task and omit resolve. " +
+				"To report a finished task, keep resolve and omit task and every target (id, ids, name, names); put the result in message. " +
+				"For an ordinary message, omit both and use message. Then call Send again.",
+		);
+	if (resolve) {
 		if (getSelectors(input).length)
-			throw new Error("resolve addresses the original sender; omit agent targets");
-		const senderId = await assignedTaskSender(input.callerNarratorId, input.resolve, input.signal);
-		if (!senderId) throw new Error("Task not found for this recipient");
+			throw new Error(
+				"Nothing was sent: resolve already goes to whoever assigned the task, so it takes no target. " +
+					"To report the finished task, omit id, ids, name and names. " +
+					"To send those targets an ordinary message, omit resolve. Then call Send again.",
+			);
+		const senderId = await assignedTaskSender(input.callerNarratorId, resolve, input.signal);
+		if (!senderId)
+			throw new Error(
+				`Nothing was sent: task ${JSON.stringify(shortenTaskId(resolve))} was not found among the tasks assigned to you. ` +
+					"Copy the exact Task ID from the message that assigned the task, then call Send again. " +
+					"If you were not given a Task ID, omit resolve and send an ordinary message with id and message.",
+			);
 		return {
 			route: { callerNarratorId: input.callerNarratorId, id: senderId },
-			task: { kind: "resolve", sourceMessageId: input.resolve },
+			task: { kind: "resolve", sourceMessageId: resolve },
 		};
 	}
-	if (
-		input.task !== undefined &&
-		(!input.task.trim() || Buffer.byteLength(input.task) > MAILBOX_LIMITS.agentBodyBytes)
-	)
-		throw new Error("task must be non-empty and at most 256 KiB");
-	return { route: input, task: input.task ? { kind: "assign", text: input.task } : undefined };
+	if (assign && Buffer.byteLength(assign) > MAILBOX_LIMITS.agentBodyBytes)
+		throw new Error(
+			"Nothing was sent: task is longer than 256 KiB. " +
+				"Shorten it, for example by naming a file the recipient can read, then call Send again.",
+		);
+	return { route: input, task: assign ? { kind: "assign", text: assign } : undefined };
 }
 
 export async function sendSubagentMessageDetailed(
@@ -944,8 +966,7 @@ export async function sendSubagentMessageDetailed(
 			let modelNote = "";
 			if (modelPlan && !duplicate) {
 				try {
-					await applySubagentModelSwitch(fresh.id, modelPlan);
-					markExplicitSubagentModelPin(fresh.id, modelPlan.model);
+					await applySubagentModelSwitch(fresh.id, modelPlan, { pickedBy: "delegator" });
 					appliedModel = modelPlan.model;
 					modelNote =
 						` Model switched to ${appliedModel}` +
