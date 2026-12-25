@@ -35,14 +35,14 @@ keywords:
   - 自动
   - 例程
 status: draft
-verified_at: 71ff79239
+verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
 ---
 # 例程与可选工具
 
 例程是代码里内置的一份清单（`BUILTIN_ROUTINES`），分三种：`tool`（可选 Agent 工具）、`command`（斜杠命令）、`skill`（启用时落成 `SKILL.md`）。其中只有 tool 例程有三段式模式；command/skill 只有启用/禁用。
 
 ## 关键规则
-- 三种模式：`manual`（不进会话工具表，会话内 `/load` 才临时加载）、`auto`（不预加载，可经 ToolSearch 按组发现并按需加载）、`resident`（新会话默认预加载）；只有 `resident` 算预加载（`shared/routine-modes.ts:isPreloadedMode`）。`auto` 已有实现：`tool-loading-service.ts:buildCandidates` 把 `auto` 的内置工具组和 MCP 服务器工具列为可加载候选。
+- 三种模式：`manual`（不进会话工具表，会话内 `/load` 才临时加载）、`auto`（不预加载，可经 ToolSearch 按组发现并按需加载；`manual` 的工具 ToolSearch 只会提示用户用 `/load`）、`resident`（新会话默认预加载）；只有 `resident` 算预加载（`shared/routine-modes.ts:isPreloadedMode`）。`auto` 已有实现：`tool-loading-service.ts:buildCandidates` 把 `auto` 的内置工具组和 MCP 服务器工具列为可加载候选。
 - 模式解析：先看项目层，项目层未表态才看全局层；全局层未配置时 `defaultEnabled` 为 `resident`，否则 `manual`（`resolveEffectiveToolRoutineMode`，返回 `mode` 与 `source`）。
 - 存储在 `settings.routines`（全局）和项目 `chapterSettings.routines`（项目），字段 `toolModes`；旧的 `enabledRoutines/disabledRoutines` 仍被读取并折算（enabled→`resident`，disabled→`manual`）。
 - 可选工具只从当前注册表加载。旧全局、项目或会话配置里已不存在的工具不会复活，也不影响其余有效工具的装载。
