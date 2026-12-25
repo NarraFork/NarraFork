@@ -35,6 +35,7 @@ export function buildRuntimeSettings(source: NarraForkSettings, admin = false): 
 			autoCompactKeepPairs: agent.autoCompactKeepPairs,
 			queueDuringCompaction: agent.queueDuringCompaction,
 			compactUsePrimaryModel: agent.compactUsePrimaryModel,
+			codeMode: agent.codeMode,
 			behaviorFenceInterval: agent.behaviorFenceInterval,
 			tasksReminderInterval: agent.tasksReminderInterval,
 			silentToolCallThreshold: agent.silentToolCallThreshold,

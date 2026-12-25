@@ -166,6 +166,7 @@ export {
 	resolveAllowedModelCandidate,
 	resolveAllowedModelCandidateMatch,
 	resolveAutoModel,
+	resolveCodeMode,
 	resolveCompactUsePrimaryModel,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,

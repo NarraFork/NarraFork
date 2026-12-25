@@ -162,6 +162,8 @@ export interface AgentSectionProps {
 	}) => void;
 	autoCompactKeepPairs: number;
 	setAutoCompactKeepPairs: (v: number) => void;
+	codeMode: boolean;
+	setCodeMode: (v: boolean) => void;
 	compactUsePrimaryModel: boolean;
 	setCompactUsePrimaryModel: (v: boolean) => void;
 	queueDuringCompaction: boolean;
@@ -265,6 +267,12 @@ export function AgentSection(props: AgentSectionProps) {
 				min={1}
 				max={1000}
 				allowDecimal={false}
+			/>
+			<Switch
+				label={t("codeMode")}
+				description={t("codeModeDesc")}
+				checked={props.codeMode}
+				onChange={(e) => props.setCodeMode(e.currentTarget.checked)}
 			/>
 			<Switch
 				label={t("legacyEncoding")}

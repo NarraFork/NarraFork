@@ -34,6 +34,9 @@ const DEFAULT_LARGE_FILE_LINES = 2000;
 /** Long physical lines can otherwise dominate memory and UI rendering. */
 const MAX_LINE_CHARS = 2000;
 
+/** What one read hands to a script: whole lines, and an error rather than a cut file. */
+const SCRIPT_READ_MAX_CHARS = 2_000_000;
+
 /** Image extensions → format string for the API (Anthropic media_type = `image/${format}`). */
 const IMAGE_EXTENSIONS: Record<string, string> = {
 	".png": "png",
@@ -156,6 +159,7 @@ export const readTool: ToolDefinition = {
 				}
 				return {
 					output: numbered || "(empty file)",
+					...(ctx.fromScript && { scriptValue: slice.join("\n") }),
 					title: file.uri,
 					metadata: {
 						totalLines: lines.length,
@@ -346,7 +350,8 @@ export const readTool: ToolDefinition = {
 			// Large-file streaming reads from a local fs stream; only reachable for
 			// the local backend. Remote backends use the bounded byte-read path.
 			const canStream = backend.kind === "local";
-			const shouldStream = canStream && (readAll || fileSize > FULL_READ_STREAM_THRESHOLD_BYTES);
+			const shouldStream =
+				canStream && ((readAll && !ctx.fromScript) || fileSize > FULL_READ_STREAM_THRESHOLD_BYTES);
 
 			if (shouldStream) {
 				const startLine = offset ?? 1;
@@ -358,10 +363,12 @@ export const readTool: ToolDefinition = {
 				const streamResult = await readTextLinesStream(
 					ioPath,
 					startLine,
-					effectiveLimit,
-					READ_ALL_MAX_CHARS,
+					ctx.fromScript ? (readAll ? undefined : limit) : effectiveLimit,
+					ctx.fromScript ? SCRIPT_READ_MAX_CHARS : READ_ALL_MAX_CHARS,
 					ctx.signal,
+					ctx.fromScript ? Number.POSITIVE_INFINITY : MAX_LINE_CHARS,
 				);
+				if (ctx.fromScript) return scriptRead(file_path, streamResult);
 				const numbered = formatNumberedLines(streamResult.lines, startLine, {
 					truncateLines: false,
 				});
@@ -400,15 +407,21 @@ export const readTool: ToolDefinition = {
 				expectedResolvedPath: canonicalPath,
 				signal: ctx.signal,
 			});
+			if (ctx.fromScript && fileSize > FULL_READ_STREAM_THRESHOLD_BYTES)
+				return {
+					output: `${file_path} is larger than 5 MB, the most a script can read from a device at once.`,
+					isError: true,
+				};
 			const { text } = decodeFileBytes(bytes);
 			const lines = text.split("\n");
 			const start = Math.max(0, (offset ?? 1) - 1);
-			const end = limit ? start + limit : lines.length;
+			const end = limit && !readAll ? start + limit : lines.length;
 			const slice = lines.slice(start, end);
 			const numbered = formatNumberedLines(slice, start + 1);
 
 			return {
 				output: numbered || "(empty file)",
+				...(ctx.fromScript && { scriptValue: slice.join("\n") }),
 				title: file_path,
 				metadata: {
 					totalLines: lines.length,
@@ -458,6 +471,7 @@ async function readTextLinesStream(
 	limit: number | undefined,
 	maxChars: number,
 	signal: AbortSignal,
+	maxLineChars = MAX_LINE_CHARS,
 ): Promise<StreamReadResult> {
 	const stream = createReadStream(filePath, { encoding: "utf-8" });
 	const lines: string[] = [];
@@ -492,12 +506,12 @@ async function readTextLinesStream(
 
 		currentLineChars += segment.length;
 		if (!shouldCaptureCurrentLine()) return;
-		if (currentLine.length >= MAX_LINE_CHARS) {
+		if (currentLine.length >= maxLineChars) {
 			if (segment.length > 0) currentLineTruncated = true;
 			return;
 		}
 
-		const remaining = MAX_LINE_CHARS - currentLine.length;
+		const remaining = maxLineChars - currentLine.length;
 		const captured = segment.slice(0, remaining);
 		currentLine += captured;
 		if (captured.length < segment.length) currentLineTruncated = true;
@@ -577,6 +591,21 @@ async function readTextLinesStream(
 	return { lines, scannedLines, totalLinesKnown, cappedByChars, cappedByLines };
 }
 
+/** A part of a file too large to read whole, for a script. */
+function scriptRead(path: string, read: StreamReadResult): ToolResult {
+	if (read.cappedByChars)
+		return {
+			output: `${path} is too large to read at once (over ${SCRIPT_READ_MAX_CHARS} characters). Read it in parts with offset and limit.`,
+			isError: true,
+		};
+	return {
+		output: `(${read.lines.length} lines for the script)`,
+		title: path,
+		scriptValue: read.lines.join("\n"),
+		metadata: { readLines: read.lines.length },
+	};
+}
+
 function buildStreamSuffix(options: {
 	readAll: boolean;
 	largeFileAutoLimited: boolean;
@@ -637,5 +666,6 @@ async function listDirectory(
 	return {
 		output: header + lines.join("\n") + footer,
 		title: displayPath,
+		scriptValue: sorted.map((e) => `${e.name}${e.isDirectory ? "/" : ""}`),
 	};
 }

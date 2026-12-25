@@ -21,6 +21,12 @@ import {
 	validateDisplayPageRequest,
 } from "./display-page-protocol";
 import { boundedToolColumnSql, boundedToolPreview } from "./display-page-tool-io";
+import {
+	SCRIPT_CALL_IO,
+	type ScriptCallHead,
+	scriptCallHeadsSql,
+	ScriptCalls,
+} from "./display-script-calls";
 import { displayOutputLimit, DisplayWindow } from "./display-window";
 
 export interface DisplayColumn {
@@ -85,11 +91,12 @@ function selection(
 	descriptors: readonly DisplayColumn[],
 	fromBlocks = false,
 	boundedHistory = false,
+	ioLimits?: typeof SCRIPT_CALL_IO,
 ): string {
 	return descriptors
 		.map(({ column, field }) => {
 			if (boundedHistory && (column === "input_json" || column === "output_json"))
-				return boundedToolColumnSql(alias, column, "sqlite").selection;
+				return boundedToolColumnSql(alias, column, "sqlite", ioLimits).selection;
 			if (field === "contentJson" && fromBlocks) return `${bodySql(alias, true)} AS "${field}"`;
 			if (field === "outputJson") return `${toolOutputSql(alias)} AS "${field}"`;
 			return `${field === "hasComposerDocument" ? `(${alias}."${column}" IS NOT NULL)` : `${alias}."${column}"`} AS "${field}"`;
@@ -102,11 +109,12 @@ function storedBytes(
 	descriptors: readonly DisplayColumn[],
 	fromBlocks = false,
 	boundedHistory = false,
+	ioLimits?: typeof SCRIPT_CALL_IO,
 ): string {
 	return descriptors
 		.map(({ column, field }) => {
 			if (boundedHistory && (column === "input_json" || column === "output_json"))
-				return boundedToolColumnSql(alias, column, "sqlite").storedBytes;
+				return boundedToolColumnSql(alias, column, "sqlite", ioLimits).storedBytes;
 			if (field === "hasComposerDocument") return "1";
 			if (field === "contentJson" && fromBlocks) return `coalesce(${bodyBytesSql(alias, true)}, 0)`;
 			if (field === "outputJson") return `coalesce(${toolOutputBytesSql(alias, blobLength)}, 0)`;
@@ -194,7 +202,8 @@ export function runDisplayPageQuery(
 	let ids = input.messageIds;
 	const placeholders = () => ids.map(() => "?").join(", ");
 	const messageWhere = () => `m.id IN (${placeholders()})`;
-	const toolsWhere = () => `tc.message_id IN (${placeholders()})`;
+	// Calls made by scripts are read apart from the message's own (display-script-calls.ts).
+	const toolsWhere = () => `tc.message_id IN (${placeholders()}) AND NOT tc.is_internal`;
 	// The same exact comparator as latestToolCallAttempts, scoped by canonical MESSAGE,
 	// not narrator/holder. No skipped-attempt raw bodies are selected or parsed.
 	const latestWhere = () => `${toolsWhere()} AND NOT EXISTS (
@@ -207,10 +216,14 @@ export function runDisplayPageQuery(
 			)
 		)
 	)`;
-	const queryRows = <T extends Record<string, unknown>>(query: string, visit: (row: T) => void) => {
+	const queryRows = <T extends Record<string, unknown>>(
+		query: string,
+		visit: (row: T) => void,
+		values: readonly string[] = ids,
+	) => {
 		const statement = sqlite.prepare<T, string[]>(query);
 		try {
-			for (const row of statement.iterate(...ids)) {
+			for (const row of statement.iterate(...values)) {
 				checkDeadline();
 				visit(row);
 			}
@@ -252,6 +265,15 @@ export function runDisplayPageQuery(
 			`SELECT tc.message_id AS messageId, (${storedBytes("tc", DISPLAY_TOOL_COLUMNS, false, boundedHistory)}) AS bytes
 			FROM narrator_tool_calls tc WHERE ${latestWhere()} LIMIT ${limits.maxRows + 1}`,
 			(row) => window.add(row.messageId, row.bytes, true),
+		);
+		const scriptCalls = new ScriptCalls();
+		queryRows<ScriptCallHead>(
+			scriptCallHeadsSql(
+				placeholders(),
+				storedBytes("tc", DISPLAY_TOOL_COLUMNS, false, true, SCRIPT_CALL_IO),
+				limits.maxRows,
+			),
+			(row) => scriptCalls.add(row, window),
 		);
 		checkDeadline();
 		const admitted = window.select();
@@ -335,21 +357,30 @@ export function runDisplayPageQuery(
 		}
 		for (const [id, message] of byId)
 			byId.set(id, projectNarratorDisplayMessage(message, input.ioBudget));
+		const addToolCall = (row: Record<string, unknown>, bounded: boolean) => {
+			const toolCall = decodeDisplayRow(
+				row,
+				DISPLAY_TOOL_COLUMNS,
+				allocation,
+				bounded ? input.ioBudget : undefined,
+			) as NarratorDisplayToolCall;
+			byId
+				.get(toolCall.messageId)
+				?.toolCalls.push(projectDisplayToolCall(toolCall, input.ioBudget, bounded));
+		};
 		queryRows<Record<string, unknown>>(
 			`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, false, boundedHistory)} FROM narrator_tool_calls tc
 			WHERE ${latestWhere()} ORDER BY tc.created_at, tc.id LIMIT ${limits.maxRows}`,
-			(row) => {
-				const toolCall = decodeDisplayRow(
-					row,
-					DISPLAY_TOOL_COLUMNS,
-					allocation,
-					boundedHistory ? input.ioBudget : undefined,
-				) as NarratorDisplayToolCall;
-				byId
-					.get(toolCall.messageId)
-					?.toolCalls.push(projectDisplayToolCall(toolCall, input.ioBudget, boundedHistory));
-			},
+			(row) => addToolCall(row, boundedHistory),
 		);
+		queryRows<Record<string, unknown>>(
+			`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, false, true, SCRIPT_CALL_IO)}
+			FROM narrator_tool_calls tc WHERE tc.id IN (SELECT value FROM json_each(?))
+			ORDER BY tc.created_at, tc.id`,
+			(row) => addToolCall(row, true),
+			[JSON.stringify(scriptCalls.idsIn(byId))],
+		);
+		scriptCalls.mark(byId.values());
 		const messages: NarratorDisplayMessage[] = [];
 		let outputBytes = 2;
 		const outputAllocation = new DisplayJsonAllocationBudget(

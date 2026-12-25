@@ -41,6 +41,7 @@ import {
 	reflectionResolvedPatch,
 	reflectionStartedPatch,
 	reflectionStoppedPatch,
+	scriptCallPatch,
 	sendDeliveryResolvedPatch,
 	subagentActivityUpdate,
 	timeoutUpdatedPatch,
@@ -542,6 +543,15 @@ export function useVListLivePatches(
 				if (!toolUseId || !subagentNarratorId || parentToolUseId) return;
 				enqueue(awaitAgentResolvedPatch({ toolUseId, subagentNarratorId, subagentTitle }));
 			},
+
+			// A new or changed call of a running script. One that finds no loaded script
+			// waits for it like a completion does, so the row is not lost to a slow page.
+			onScriptCall: (event) =>
+				enqueueCompletion(
+					`${event.call.id}:${event.call.status ?? "live"}`,
+					scriptCallPatch(event),
+					JSON.stringify(event.call).length,
+				),
 
 			// The helpers of a first-level subagent changed (this page is the tree's root):
 			// its card's nested rows are replaced by the server's bounded summary.

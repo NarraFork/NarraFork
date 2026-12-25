@@ -86,6 +86,7 @@ const APPROVED_WORKER_MODULES = new Set([
 	"shared/error-catalog.ts",
 	"shared/native-injection.ts",
 	"shared/prefix-context.ts",
+	"shared/nested-tool-call.ts",
 	"shared/agent-protocol/tool-output.ts",
 	"shared/sidecar-body.ts",
 	"shared/outline-task-notice.ts",

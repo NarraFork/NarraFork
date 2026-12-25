@@ -121,6 +121,7 @@ export const createNarratorSchema = z.object({
 	dangerReflectionOverride: dangerReflectionOverrideSchema.optional(),
 	questionReflectionOverride: booleanOverrideSchema.optional(),
 	compactUsePrimaryModelOverride: booleanOverrideSchema.optional(),
+	codeModeOverride: booleanOverrideSchema.optional(),
 	autoContinuationOverride: autoContinuationOverrideSchema.optional(),
 	behaviorFenceIntervalOverride: z
 		.number()

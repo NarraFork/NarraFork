@@ -80,6 +80,8 @@ export interface ActivityToolInput {
 	 * rather than the generic tool card.
 	 */
 	isSubagent?: boolean;
+	/** A call a script made (see `ToolRunItem.inScript`). */
+	inScript?: boolean;
 	/**
 	 * Disambiguator for a REPEATED tool-use id within one unit.
 	 *
@@ -456,6 +458,7 @@ function toolItemsFromToolRunSegment(
 		// card with the subagent-card measure/render pair, and it can only know the
 		// row is one if the flag survives the fold.
 		isSubagent: it.isSubagent,
+		...(it.inScript ? { inScript: true } : {}),
 	}));
 }
 

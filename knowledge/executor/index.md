@@ -25,7 +25,7 @@ keywords:
   - component-versions.json
   - executor-v
 status: draft
-verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
+verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 ---
 # 执行器
 
@@ -59,5 +59,5 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ## 相关
 - [设备与远程执行](../remote/devices.md)
 - [执行后端](../agent/execution.md)
-- [脚本进程](../agent/code-mode.md)
+- [程序化工具调用](../agent/code-mode.md)
 - [构建与打包](../engineering/build.md)

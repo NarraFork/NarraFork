@@ -1046,6 +1046,8 @@ export interface NarraForkSettings {
 		 * to `summaryModel` when no usable cached prefix anchor exists. Default false.
 		 */
 		compactUsePrimaryModel?: boolean;
+		/** Default for sessions: offer the Script tool, whose programs call the other tools. */
+		codeMode?: boolean;
 	};
 	workspace: {
 		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */

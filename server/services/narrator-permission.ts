@@ -14,6 +14,7 @@ import {
 	isGenUiReadAction,
 	LEGACY_CANVAS_TOOL_NAME,
 } from "@shared/gen-ui-tool-policy";
+import { isNestedToolUseId, SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import type { ProgressSnapshot } from "@shared/progress-phase";
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
@@ -1668,6 +1669,8 @@ const ALWAYS_ALLOW_TOOLS = [
 	"Question",
 	"Skill",
 	"LearningGuide",
+	// A script does nothing itself: each tool it calls is decided on its own.
+	SCRIPT_TOOL_NAME,
 	// SwitchDevice only changes which device subsequent file/command tool calls default
 	// to — it never reads, writes, or executes anything itself. Its own execute() already
 	// validates the target against the session's authorized/online device set (or local
@@ -5694,121 +5697,81 @@ export function createOAuthTaskControlFence(
 	};
 }
 
-/** Server-owned audit metadata is not execution input, but only real Eval children may omit it. */
-function captureFinalInternalReadAuthority(call: {
+/**
+ * A call a script made may run only for that script: the exact attempt that is still running
+ * and whose own start was approved. Returns the facts so they are part of the fence, and null
+ * for any other call.
+ */
+function captureFinalNestedCallAuthority(call: {
 	id: string;
 	narratorId: string;
 	messageId: string;
 	toolUseId: string;
-	toolName: string;
 	attempt: number;
 	executionSegmentId: string | null;
-	persistedInput: string | null;
+	isInternal: boolean;
 }) {
-	if (call.toolName !== "Read") return null;
-	let input: Record<string, unknown> | undefined;
-	if (call.persistedInput !== null) {
-		try {
-			input = JSON.parse(call.persistedInput);
-		} catch {
-			finalPermissionDeny("invalid persisted input");
-		}
-	}
-	const internalId = /^internal_read_[A-Za-z0-9_-]{21}$/.test(call.toolUseId);
-	const hasMetadata = !!input && Object.hasOwn(input, "__internalRead");
-	if (!internalId && !hasMetadata) return null;
-	const metadata = input?.__internalRead;
+	const nested = isNestedToolUseId(call.toolUseId);
+	if (!nested && !call.isInternal) return null;
+	if (!nested || !call.isInternal || !call.executionSegmentId)
+		finalPermissionDeny("untrusted nested tool call");
+	const segment = (id: string) =>
+		db
+			.select({
+				id: fileChangeExecutionSegments.id,
+				narratorId: fileChangeExecutionSegments.narratorId,
+				parentSegmentId: fileChangeExecutionSegments.parentSegmentId,
+				sourceToolCallId: fileChangeExecutionSegments.sourceToolCallId,
+				sourceExecutionAttempt: fileChangeExecutionSegments.sourceExecutionAttempt,
+			})
+			.from(fileChangeExecutionSegments)
+			.where(eq(fileChangeExecutionSegments.id, id))
+			.get();
+	const own = segment(call.executionSegmentId);
+	const parentSegment = own?.parentSegmentId ? segment(own.parentSegmentId) : undefined;
+	const parent = parentSegment?.sourceToolCallId
+		? db
+				.select({
+					id: narratorToolCalls.id,
+					narratorId: narratorToolCalls.narratorId,
+					messageId: narratorToolCalls.messageId,
+					toolName: narratorToolCalls.toolName,
+					attempt: narratorToolCalls.executionAttempt,
+					version: narratorToolCalls.executionIdentityVersion,
+					origin: narratorToolCalls.executionOriginToolCallId,
+					executionSegmentId: narratorToolCalls.executionSegmentId,
+					status: narratorToolCalls.status,
+					startedAt: narratorToolCalls.executionStartedAt,
+					decidedBy: narratorToolCalls.permissionDecidedBy,
+					decidedAt: narratorToolCalls.permissionDecidedAt,
+				})
+				.from(narratorToolCalls)
+				.where(eq(narratorToolCalls.id, parentSegment.sourceToolCallId))
+				.get()
+		: undefined;
 	if (
-		!internalId ||
-		!metadata ||
-		typeof metadata !== "object" ||
-		Array.isArray(metadata) ||
-		Object.keys(metadata).sort().join(",") !== "parentAttempt,parentToolCallId,sequence" ||
-		!("parentToolCallId" in metadata) ||
-		typeof metadata.parentToolCallId !== "string" ||
-		!("parentAttempt" in metadata) ||
-		!Number.isSafeInteger(metadata.parentAttempt) ||
-		(metadata.parentAttempt as number) < 1 ||
-		!("sequence" in metadata) ||
-		!Number.isSafeInteger(metadata.sequence) ||
-		(metadata.sequence as number) < 1 ||
-		!call.executionSegmentId
-	) {
-		finalPermissionDeny("untrusted internal Read audit metadata");
-	}
-	// Three indexed single-row reads, no parent input/output body and no unbounded lineage walk.
-	const childSegment = db
-		.select({
-			id: fileChangeExecutionSegments.id,
-			narratorId: fileChangeExecutionSegments.narratorId,
-			parentSegmentId: fileChangeExecutionSegments.parentSegmentId,
-			sourceToolCallId: fileChangeExecutionSegments.sourceToolCallId,
-			sourceExecutionAttempt: fileChangeExecutionSegments.sourceExecutionAttempt,
-		})
-		.from(fileChangeExecutionSegments)
-		.where(eq(fileChangeExecutionSegments.id, call.executionSegmentId))
-		.get();
-	const parent = db
-		.select({
-			id: narratorToolCalls.id,
-			narratorId: narratorToolCalls.narratorId,
-			messageId: narratorToolCalls.messageId,
-			toolName: narratorToolCalls.toolName,
-			attempt: narratorToolCalls.executionAttempt,
-			version: narratorToolCalls.executionIdentityVersion,
-			origin: narratorToolCalls.executionOriginToolCallId,
-			executionSegmentId: narratorToolCalls.executionSegmentId,
-			status: narratorToolCalls.status,
-			startedAt: narratorToolCalls.executionStartedAt,
-			operationId: narratorToolCalls.fileChangeOperationId,
-			decidedBy: narratorToolCalls.permissionDecidedBy,
-			decidedAt: narratorToolCalls.permissionDecidedAt,
-		})
-		.from(narratorToolCalls)
-		.where(eq(narratorToolCalls.id, metadata.parentToolCallId))
-		.get();
-	if (
-		!childSegment ||
-		childSegment.narratorId !== call.narratorId ||
-		childSegment.sourceToolCallId !== call.id ||
-		childSegment.sourceExecutionAttempt !== call.attempt ||
+		!own ||
+		own.narratorId !== call.narratorId ||
+		own.sourceToolCallId !== call.id ||
+		own.sourceExecutionAttempt !== call.attempt ||
+		!parentSegment ||
+		parentSegment.narratorId !== call.narratorId ||
 		!parent ||
 		parent.narratorId !== call.narratorId ||
 		parent.messageId !== call.messageId ||
-		parent.toolName !== "Eval" ||
-		parent.attempt !== metadata.parentAttempt ||
+		parent.toolName !== SCRIPT_TOOL_NAME ||
+		parent.attempt !== parentSegment.sourceExecutionAttempt ||
 		parent.version !== 1 ||
 		parent.origin !== null ||
+		parent.executionSegmentId !== parentSegment.id ||
 		parent.status !== "running" ||
 		!parent.startedAt ||
-		parent.operationId !== null ||
 		!parent.decidedAt ||
-		!["auto", "user", "reflection"].includes(parent.decidedBy ?? "") ||
-		!parent.executionSegmentId ||
-		childSegment.parentSegmentId !== parent.executionSegmentId
+		!["auto", "user", "reflection"].includes(parent.decidedBy ?? "")
 	) {
-		finalPermissionDeny("internal Read parent execution receipt is stale or untrusted");
+		finalPermissionDeny("the script that made this call is not running");
 	}
-	const parentSegment = db
-		.select({
-			id: fileChangeExecutionSegments.id,
-			narratorId: fileChangeExecutionSegments.narratorId,
-			sourceToolCallId: fileChangeExecutionSegments.sourceToolCallId,
-			sourceExecutionAttempt: fileChangeExecutionSegments.sourceExecutionAttempt,
-		})
-		.from(fileChangeExecutionSegments)
-		.where(eq(fileChangeExecutionSegments.id, parent.executionSegmentId))
-		.get();
-	if (
-		!parentSegment ||
-		parentSegment.narratorId !== call.narratorId ||
-		parentSegment.sourceToolCallId !== parent.id ||
-		parentSegment.sourceExecutionAttempt !== parent.attempt
-	) {
-		finalPermissionDeny("internal Read parent segment does not prove the Eval attempt");
-	}
-	// Recapture this whole receipt on every synchronous final fence assertion.
-	return { metadata, childSegment, parent, parentSegment };
+	return { own, parentSegment, parent };
 }
 
 /** Settings influencing approval outside the merged directory and command rules. */
@@ -5869,6 +5832,7 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			toolUseId: narratorToolCalls.toolUseId,
 			toolName: narratorToolCalls.toolName,
 			executionSegmentId: narratorToolCalls.executionSegmentId,
+			isInternal: narratorToolCalls.isInternal,
 			attempt: narratorToolCalls.executionAttempt,
 			version: narratorToolCalls.executionIdentityVersion,
 			origin: narratorToolCalls.executionOriginToolCallId,
@@ -5940,7 +5904,7 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			modelRoutingPreapproved = true;
 		}
 	}
-	const internalReadAuthority = captureFinalInternalReadAuthority(call);
+	const nestedCallAuthority = captureFinalNestedCallAuthority(call);
 	const policy = executionPolicyRepository.loadNow(check.narratorId);
 	// The global save counter invalidates caches, but is not an authorization fact. Compare
 	// the merged rules themselves, including the verified trust mark (a non-JSON symbol).
@@ -5955,7 +5919,7 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			stableJson({
 				narrator,
 				call,
-				internalReadAuthority,
+				nestedCallAuthority,
 				policyFacts,
 				trustedBoundaries,
 				approvalSettings,
@@ -5966,7 +5930,6 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 	return {
 		narrator,
 		call,
-		internalReadAuthority,
 		policy,
 		approvalSettings,
 		modelRoutingPreapproved,
@@ -6123,11 +6086,6 @@ export async function recheckFinalToolExecutionPermission(
 			persisted = JSON.parse(before.call.persistedInput);
 		} catch {
 			finalPermissionDeny("invalid persisted input");
-		}
-		if (before.internalReadAuthority) {
-			// Only the authenticated server audit field is omitted; every execution field stays bound.
-			const { __internalRead: _audit, ...executionInput } = persisted as Record<string, unknown>;
-			persisted = executionInput;
 		}
 		if (stableJson(persisted) !== stableJson(check.input))
 			finalPermissionDeny("approved input changed");

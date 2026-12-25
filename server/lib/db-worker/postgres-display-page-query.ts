@@ -25,6 +25,12 @@ import {
 	type DisplayColumn,
 } from "./display-page-query";
 import { boundedToolColumnSql } from "./display-page-tool-io";
+import {
+	SCRIPT_CALL_IO,
+	type ScriptCallHead,
+	scriptCallHeadsSql,
+	ScriptCalls,
+} from "./display-script-calls";
 import { displayOutputLimit, DisplayWindow } from "./display-window";
 
 const CREATOR_COLUMNS = ["id", "username", "avatar_color", "avatar_image_id"];
@@ -33,12 +39,13 @@ function selection(
 	alias: string,
 	descriptors: readonly DisplayColumn[],
 	boundedHistory = false,
+	ioLimits?: typeof SCRIPT_CALL_IO,
 ): string {
 	// Explicit ::text defeats driver auto-JSON decoding BEFORE our admission preflight.
 	return descriptors
 		.map(({ column, field, json }) => {
 			if (boundedHistory && (column === "input_json" || column === "output_json"))
-				return boundedToolColumnSql(alias, column, "postgres").selection;
+				return boundedToolColumnSql(alias, column, "postgres", ioLimits).selection;
 			if (field === "hasComposerDocument")
 				return `(${alias}."${column}" IS NOT NULL) AS "${field}"`;
 			if (field === "outputJson") return `(${toolOutputSql(alias)})::text AS "${field}"`;
@@ -46,11 +53,16 @@ function selection(
 		})
 		.join(", ");
 }
-function storedBytes(alias: string, columns: readonly string[], boundedHistory = false): string {
+function storedBytes(
+	alias: string,
+	columns: readonly string[],
+	boundedHistory = false,
+	ioLimits?: typeof SCRIPT_CALL_IO,
+): string {
 	return columns
 		.map((column) => {
 			if (boundedHistory && (column === "input_json" || column === "output_json"))
-				return boundedToolColumnSql(alias, column, "postgres").storedBytes;
+				return boundedToolColumnSql(alias, column, "postgres", ioLimits).storedBytes;
 			if (column === "composer_document") return "1";
 			if (column === "output_json")
 				return `coalesce(${toolOutputBytesSql(alias, (c) => `octet_length(${c}::text)`)},0)`;
@@ -166,7 +178,8 @@ export async function runPostgresDisplayPageQuery(
 			backendPid = pidRows[0].pid;
 			const placeholders = () => ids.map((_, index) => `$${index + 1}`).join(", ");
 			const messageWhere = () => `m.id IN (${placeholders()})`;
-			const toolsWhere = () => `tc.message_id IN (${placeholders()})`;
+			// Calls made by scripts are read apart from the message's own (display-script-calls.ts).
+			const toolsWhere = () => `tc.message_id IN (${placeholders()}) AND NOT tc.is_internal`;
 			const latestWhere = () => `${toolsWhere()} AND NOT EXISTS (
 				SELECT 1 FROM narrator_tool_calls newer
 				WHERE newer.message_id = tc.message_id AND newer.tool_use_id = tc.tool_use_id AND (
@@ -205,6 +218,20 @@ export async function runPostgresDisplayPageQuery(
 				)}) AS bytes FROM narrator_tool_calls tc WHERE ${latestWhere()} LIMIT ${DISPLAY_PAGE_LIMITS.maxRows + 1}`,
 			);
 			for (const row of toolMetadata) window.add(row.messageId, row.bytes, true);
+			const scriptCalls = new ScriptCalls();
+			for (const row of await query<ScriptCallHead>(
+				scriptCallHeadsSql(
+					placeholders(),
+					storedBytes(
+						"tc",
+						DISPLAY_TOOL_COLUMNS.map(({ column }) => column),
+						true,
+						SCRIPT_CALL_IO,
+					),
+					DISPLAY_PAGE_LIMITS.maxRows,
+				),
+			))
+				scriptCalls.add(row, window);
 			const admitted = window.select();
 			ids = admitted.ids;
 			const { rawBytes, toolCount } = admitted;
@@ -253,18 +280,27 @@ export async function runPostgresDisplayPageQuery(
 			const tools = await query<Record<string, unknown>>(
 				`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, boundedHistory)} FROM narrator_tool_calls tc WHERE ${latestWhere()} ORDER BY tc.created_at, tc.id LIMIT ${DISPLAY_PAGE_LIMITS.maxRows}`,
 			);
-			for (const row of tools) {
+			const addToolCall = (row: Record<string, unknown>, bounded: boolean) => {
 				check();
 				const tc = decodeDisplayRow(
 					row,
 					DISPLAY_TOOL_COLUMNS,
 					allocation,
-					boundedHistory ? input.ioBudget : undefined,
+					bounded ? input.ioBudget : undefined,
 				) as NarratorDisplayToolCall;
-				byId
-					.get(tc.messageId)
-					?.toolCalls.push(projectDisplayToolCall(tc, input.ioBudget, boundedHistory));
-			}
+				byId.get(tc.messageId)?.toolCalls.push(projectDisplayToolCall(tc, input.ioBudget, bounded));
+			};
+			for (const row of tools) addToolCall(row, boundedHistory);
+			const scriptCallIds = scriptCalls.idsIn(byId);
+			if (scriptCallIds.length)
+				for (const row of await query<Record<string, unknown>>(
+					`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, true, SCRIPT_CALL_IO)} FROM narrator_tool_calls tc
+					WHERE tc.id IN (${scriptCallIds.map((_, index) => `$${index + 1}`).join(", ")})
+					ORDER BY tc.created_at, tc.id`,
+					scriptCallIds,
+				))
+					addToolCall(row, true);
+			scriptCalls.mark(byId.values());
 			const messages: NarratorDisplayMessage[] = [];
 			let outputBytes = 2;
 			const outputAllocation = new DisplayJsonAllocationBudget(

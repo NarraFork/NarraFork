@@ -325,6 +325,7 @@ export const narrators = pgTable(
 		compactUsePrimaryModelOverride: text("compact_use_primary_model_override")
 			.notNull()
 			.default("inherit"),
+		codeModeOverride: text("code_mode_override").notNull().default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override").notNull().default("inherit"),
 		behaviorFenceIntervalOverride: integer("behavior_fence_interval_override"),
 		tasksReminderIntervalOverride: integer("tasks_reminder_interval_override"),
@@ -5000,7 +5001,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 164,
-  "columnCount": 2074,
+  "columnCount": 2075,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6699,6 +6700,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "compactUsePrimaryModelOverride",
           "name": "compact_use_primary_model_override",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"inherit\"",
+          "defaultExpression": "\"inherit\""
+        },
+        {
+          "property": "codeModeOverride",
+          "name": "code_mode_override",
           "kind": "text",
           "pgType": "text",
           "notNull": true,

@@ -51,6 +51,7 @@ import {
 } from "@tabler/icons-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../vlist-markdown.css";
+import { SCRIPT_CALL_INDENT } from "@shared/pretext-layout/script-calls";
 import { FileReferenceScopeProvider } from "../../composer/FileReferenceScope";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import {
@@ -967,6 +968,7 @@ function TraceRowView({
 			style={{
 				...rowFlexStyle(TRACE_ROW_GAP, TRACE_ROW_PADDING_Y),
 				height: traceMetrics().rowHeight,
+				paddingLeft: (row.indent ?? 0) * SCRIPT_CALL_INDENT,
 				cursor: togglable ? "pointer" : "default",
 				userSelect: "none",
 			}}

@@ -24,6 +24,7 @@ export interface RuntimeSettings {
 		autoCompactKeepPairs?: number;
 		queueDuringCompaction?: boolean;
 		compactUsePrimaryModel?: boolean;
+		codeMode?: boolean;
 		behaviorFenceInterval?: number;
 		tasksReminderInterval?: number;
 		silentToolCallThreshold?: number;

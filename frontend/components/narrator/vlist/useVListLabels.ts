@@ -507,6 +507,8 @@ export function useVListLabels(): VListLabels {
 			reasoningCount: t("reasoningCount", { count: COUNT_PLACEHOLDER }),
 			toolCalls: t("toolCalls"),
 			toolCallsCount: t("toolCallsCount", { count: COUNT_PLACEHOLDER }),
+			scriptGroupFiles: t("scriptGroupFiles", { count: COUNT_PLACEHOLDER }),
+			scriptCallsOmitted: t("scriptCallsOmitted", { count: COUNT_PLACEHOLDER }),
 			activityTraceLabel: t("activityTraceLabel"),
 			activityTraceCount: t("activityTraceCount", {
 				reasoning: "{reasoning}",

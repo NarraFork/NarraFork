@@ -58,6 +58,10 @@
 		const json = host.load(String(key));
 		return json === null ? undefined : parse(json);
 	});
+	define("image", (value) => {
+		const images = Array.isArray(value?.images) ? value.images : [value];
+		for (const image of images) must(host.image(String(image?.imageId ?? "")));
+	});
 	define("exit", () => {
 		host.finish(null);
 		// Finishing also interrupts the script; this stops it before the next statement.

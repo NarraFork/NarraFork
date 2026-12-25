@@ -139,6 +139,7 @@ export interface InstanceSettingsState {
 	autoCompactKeepPairs: number;
 	compactMaxRetries: number;
 	compactUsePrimaryModel: boolean;
+	codeMode: boolean;
 	queueDuringCompaction: boolean;
 	agentDefaultReasoningEffort: string;
 	/** Models excluded from receiving a reasoning-effort hint. */
@@ -445,6 +446,7 @@ function makeDefaults(): InstanceSettingsState {
 		autoCompactKeepPairs: 2,
 		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		compactUsePrimaryModel: false,
+		codeMode: false,
 		queueDuringCompaction: true,
 		agentDefaultReasoningEffort: "",
 		reasoningEffortBlocklist: [],
@@ -526,6 +528,7 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		autoCompactKeepPairs: settings.agent?.autoCompactKeepPairs ?? 2,
 		compactMaxRetries: normalizeCompactRetryLimit(settings.agent?.compactMaxRetries),
 		compactUsePrimaryModel: settings.agent?.compactUsePrimaryModel ?? false,
+		codeMode: settings.agent?.codeMode ?? false,
 		queueDuringCompaction: settings.agent?.queueDuringCompaction ?? true,
 		agentDefaultReasoningEffort: settings.agent?.defaultReasoningEffort ?? "",
 		reasoningEffortBlocklist: settings.agent?.reasoningEffortBlocklist ?? [],
@@ -614,6 +617,7 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			autoCompactKeepPairs: state.autoCompactKeepPairs,
 			compactMaxRetries: state.compactMaxRetries,
 			compactUsePrimaryModel: state.compactUsePrimaryModel,
+			codeMode: state.codeMode,
 			queueDuringCompaction: state.queueDuringCompaction,
 			whitelistDirs: state.globalWhitelistDirs,
 			blacklistDirs: state.globalBlacklistDirs,

@@ -1134,6 +1134,7 @@ export const narratorsApi = {
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 		questionReflectionOverride?: "inherit" | "on" | "off";
 		compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
+		codeModeOverride?: "inherit" | "on" | "off";
 		autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 		behaviorFenceIntervalOverride?: number | null;
 		behaviorFenceAttachOverride?: "inherit" | "on" | "off";
@@ -1404,6 +1405,31 @@ export const narratorsApi = {
 			{ signal },
 		);
 	},
+	/** The calls a Script made, oldest first. */
+	getScriptCalls: (
+		narratorId: string,
+		toolUseId: string,
+		toolCallId?: string,
+		signal?: AbortSignal,
+	) =>
+		request<{
+			calls: Array<{
+				toolCallId: string;
+				toolUseId: string;
+				toolName: string;
+				status: string;
+				durationMs: number | null;
+				errorMessage: string | null;
+				inputPreview: string | null;
+				createdAt: string;
+			}>;
+			truncated: boolean;
+		}>(
+			`/narrators/${encodeURIComponent(narratorId)}/tool-calls/${encodeURIComponent(toolUseId)}/script-calls${
+				toolCallId ? `?toolCallId=${encodeURIComponent(toolCallId)}` : ""
+			}`,
+			{ signal },
+		),
 	getToolEditPreview: (
 		narratorId: string,
 		toolUseId: string,
@@ -2142,6 +2168,7 @@ export const narratorsApi = {
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
 			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
+			codeModeOverride?: "inherit" | "on" | "off";
 			autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 			tasksReminderIntervalOverride?: number | null;
 		},

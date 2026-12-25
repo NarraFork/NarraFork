@@ -792,6 +792,8 @@
 	"reasoningHideEarlier": "收起更早",
 	"toolCalls": "工具调用",
 	"toolCallsCount": "{{count}} 次",
+	"scriptGroupFiles": "{{count}} 个文件",
+	"scriptCallsOmitted": "前面 {{count}} 个调用没显示",
 	"traceRowState": {
 		"streaming": "正在接收输入",
 		"reflecting": "正在审查",
@@ -2280,6 +2282,8 @@
 	"details.fastModeIndependent": "独立{{state}}",
 	"details.relaxedPlan": "宽松规划",
 	"details.planReflectionAutoApprove": "自动批准计划",
+	"details.codeMode": "程序化工具调用",
+	"details.codeModeDesc": "模型可以写一段脚本，批量调用其他工具，只把结果带回上下文。从下一轮回复开始生效。",
 	"details.dangerReflection": "危险反思",
 	"details.effectiveBoolean": "当前：{{value}}",
 	"details.planMode": "计划模式",
@@ -2845,6 +2849,8 @@
 		"copyInput": "复制输入",
 		"copyOutput": "复制输出",
 		"truncatedPreview": "[预览已截断以保持界面响应。如需完整 JSON，请使用复制按钮。]",
+		"scriptCalls": "脚本里的调用（{{count}}）",
+		"scriptCallsTruncated": "只列出前 {{count}} 个。",
 		"loadFailed": "加载 Tool Call 详情失败",
 		"duration": "耗时 {{duration}}",
 		"executionTarget": {

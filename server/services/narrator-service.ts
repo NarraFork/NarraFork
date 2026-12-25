@@ -478,6 +478,8 @@ export interface CreateNarratorInput {
 	questionReflectionOverride?: BooleanOverride;
 	/** 主模型上下文压缩的三态覆盖；inherit = 跟随 settings.agent.compactUsePrimaryModel。 */
 	compactUsePrimaryModelOverride?: BooleanOverride;
+	/** Whether this session may run scripts that call tools; inherit = settings.agent.codeMode. */
+	codeModeOverride?: BooleanOverride;
 	autoContinuationOverride?: AutoContinuationOverride;
 	behaviorFenceIntervalOverride?: number | null;
 	behaviorFenceAttachOverride?: BooleanOverride;
@@ -548,6 +550,7 @@ interface CreateSubagentInput {
 	planReflectionAutoApproveOverride?: BooleanOverride;
 	questionReflectionOverride?: BooleanOverride;
 	compactUsePrimaryModelOverride?: BooleanOverride;
+	codeModeOverride?: BooleanOverride;
 	model?: string;
 	reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	systemPrompt?: string;
@@ -1759,6 +1762,7 @@ export async function prepareNarratorCreation(
 			dangerReflectionOverride: input.dangerReflectionOverride ?? "inherit",
 			questionReflectionOverride: input.questionReflectionOverride ?? "inherit",
 			compactUsePrimaryModelOverride: input.compactUsePrimaryModelOverride ?? "inherit",
+			codeModeOverride: input.codeModeOverride ?? "inherit",
 			autoContinuationOverride: input.autoContinuationOverride ?? "inherit",
 			behaviorFenceIntervalOverride: input.behaviorFenceIntervalOverride ?? null,
 			behaviorFenceAttachOverride: input.behaviorFenceAttachOverride ?? "inherit",
@@ -2225,6 +2229,7 @@ export const narratorService = {
 										"dangerReflectionOverride",
 										"questionReflectionOverride",
 										"compactUsePrimaryModelOverride",
+										"codeModeOverride",
 										"autoContinuationOverride",
 										"behaviorFenceIntervalOverride",
 										"behaviorFenceAttachOverride",
@@ -2264,6 +2269,8 @@ export const narratorService = {
 											input.compactUsePrimaryModelOverride ??
 											parent.compactUsePrimaryModelOverride ??
 											"inherit",
+										codeModeOverride:
+											input.codeModeOverride ?? parent.codeModeOverride ?? "inherit",
 										autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
 										behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
 										behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
@@ -3127,6 +3134,7 @@ export const narratorService = {
 								"dangerReflectionOverride",
 								"questionReflectionOverride",
 								"compactUsePrimaryModelOverride",
+								"codeModeOverride",
 								"autoContinuationOverride",
 								"behaviorFenceIntervalOverride",
 								"behaviorFenceAttachOverride",
@@ -3165,6 +3173,7 @@ export const narratorService = {
 								dangerReflectionOverride: parent.dangerReflectionOverride ?? "inherit",
 								questionReflectionOverride: parent.questionReflectionOverride ?? "inherit",
 								compactUsePrimaryModelOverride: parent.compactUsePrimaryModelOverride ?? "inherit",
+								codeModeOverride: parent.codeModeOverride ?? "inherit",
 								autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
 								behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
 								behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
@@ -3370,6 +3379,7 @@ export const narratorService = {
 								"dangerReflectionOverride",
 								"questionReflectionOverride",
 								"compactUsePrimaryModelOverride",
+								"codeModeOverride",
 								"autoContinuationOverride",
 								"behaviorFenceIntervalOverride",
 								"behaviorFenceAttachOverride",
@@ -3412,6 +3422,7 @@ export const narratorService = {
 								dangerReflectionOverride: parent.dangerReflectionOverride ?? "inherit",
 								questionReflectionOverride: parent.questionReflectionOverride ?? "inherit",
 								compactUsePrimaryModelOverride: parent.compactUsePrimaryModelOverride ?? "inherit",
+								codeModeOverride: parent.codeModeOverride ?? "inherit",
 								autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
 								behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
 								behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",

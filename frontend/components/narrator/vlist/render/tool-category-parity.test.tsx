@@ -61,6 +61,7 @@ const CLASSIFIER_CATEGORIES = Object.keys({
 	await: 1,
 	watch: 1,
 	stop: 1,
+	script: 1,
 	send: 1,
 	ask: 1,
 	plan: 1,

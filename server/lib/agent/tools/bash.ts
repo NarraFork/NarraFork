@@ -29,6 +29,8 @@ const DEFAULT_BACKGROUND_TIMEOUT_MS = 5 * 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 86_400_000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB max in-memory output (foreground & background)
 const LIVE_OUTPUT_INTERVAL_MS = 250;
+/** The end of a command's output is what a script gets of a longer one. */
+const MAX_SCRIPT_OUTPUT_CHARS = 1_000_000;
 const LIVE_OUTPUT_MAX_CHARS = 100_000;
 const WATCHDOG_INTERVAL_MS = 15_000;
 const LONG_RUNNING_THRESHOLD_MS = 60_000;
@@ -845,6 +847,11 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 
 				const exitCode =
 					exitCodeValue ?? (timedOut || aborted || watchdogKilled || abandoned ? 1 : 0);
+				// A script reads the exit code itself: a command that ran is not a failed call.
+				const scriptValue =
+					ctx.fromScript && exitCodeValue !== null && !aborted
+						? { exitCode, output: output.slice(-MAX_SCRIPT_OUTPUT_CHARS) }
+						: undefined;
 				if (exitCode !== 0) output += `\n[exit code: ${exitCode}]`;
 
 				if (detached) {
@@ -880,6 +887,7 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 					title,
 					metadata: truncated.outputPath ? { fullOutputPath: truncated.outputPath } : undefined,
 					truncated: truncated.truncated,
+					...(scriptValue && { scriptValue }),
 				};
 			};
 

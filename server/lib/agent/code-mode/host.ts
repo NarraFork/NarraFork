@@ -64,6 +64,8 @@ export interface RunScriptOptions {
 	onCall: (call: ScriptCall, signal: AbortSignal) => Promise<unknown>;
 	/** Output as it is printed; the outcome has all of it. */
 	onOutput?: (text: string) => void;
+	/** `image()` was called with an `imageId` from a call's result (or a made-up one). */
+	onImage?: (imageId: string) => void;
 	/** The program and arguments to run instead of the executor (tests). */
 	command?: readonly string[];
 }
@@ -221,6 +223,8 @@ export async function runScript(options: RunScriptOptions): Promise<ScriptOutcom
 			} else if (frame.type === "output") {
 				outcome.output.push(frame.text);
 				options.onOutput?.(frame.text);
+			} else if (frame.type === "image") {
+				options.onImage?.(frame.id);
 			} else if (frame.type === "store") {
 				outcome.stored[frame.key] = frame.value;
 			} else if (frame.type === "done") {

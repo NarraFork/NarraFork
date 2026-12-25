@@ -181,7 +181,7 @@ jobs:
 
       # Scripts that call tools (code mode), run by the process NarraFork starts for them.
       - name: Run code mode scripts end to end
-        run: bun test ./server/lib/agent/code-mode/__tests__/host.integration.ts
+        run: bun test --isolate ./server/lib/agent/code-mode/__tests__/host.integration.ts ./server/lib/agent/tools/__tests__/script.integration.ts ./server/services/__tests__/script-session.integration.ts
 
       # The shared backend cases (fs, search, exec) against the executor; main CI runs
       # the same cases against the in-process LocalBackend.
@@ -262,7 +262,7 @@ jobs:
         run: bun test ./server/lib/local-executor/__tests__/supervisor.integration.ts
       - name: Run code mode scripts end to end
         working-directory: .
-        run: bun test ./server/lib/agent/code-mode/__tests__/host.integration.ts
+        run: bun test ./server/lib/agent/code-mode/__tests__/host.integration.ts ./server/lib/agent/tools/__tests__/script.integration.ts
       - name: Run local terminals in the local executor end to end
         if: runner.os == 'Windows'
         working-directory: .

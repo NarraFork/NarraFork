@@ -263,7 +263,7 @@ export async function queryModelHistory(
 				const toolMeta = await query<{ id: string; messageId: string; bytes: number }>(
 					`SELECT id, message_id AS "messageId",
 					 CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)), 0) END + coalesce(${toolOutputBytesSql(undefined, blobLength)}, 0) AS bytes
-					 FROM narrator_tool_calls WHERE message_id IN (${placeholders})
+					 FROM narrator_tool_calls WHERE message_id IN (${placeholders}) AND NOT is_internal
 					 AND (message_id > ? OR (message_id = ? AND id > ?))
 					 ORDER BY message_id, id LIMIT ${MODEL_HISTORY_REF_BATCH}`,
 					[...ids, toolMessageId, toolMessageId, toolId],

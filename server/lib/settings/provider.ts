@@ -1361,6 +1361,13 @@ export function resolveCompactUsePrimaryModel(override?: "inherit" | "on" | "off
 	return getCompactUsePrimaryModel();
 }
 
+/** Whether a session is offered the Script tool (programs that call the other tools). */
+export function resolveCodeMode(override?: "inherit" | "on" | "off" | null): boolean {
+	if (override === "on") return true;
+	if (override === "off") return false;
+	return s().agent.codeMode ?? false;
+}
+
 export function getModelMaxCompletionTokens(model: string, provider: string): number | null {
 	const full = provider && !model.startsWith(`${provider}:`) ? `${provider}:${model}` : model;
 	return getEffectiveModelProfile(full).maxOutputTokens ?? null;

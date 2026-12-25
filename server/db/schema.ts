@@ -508,6 +508,10 @@ export const narrators = sqliteTable(
 		})
 			.notNull()
 			.default("inherit"),
+		/** Scripts that call tools (the Script tool): inherit = settings.agent.codeMode. */
+		codeModeOverride: text("code_mode_override", { enum: ["inherit", "on", "off"] })
+			.notNull()
+			.default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override", {
 			enum: ["inherit", "always", "blockStop", "protectedOnly", "off"],
 		})

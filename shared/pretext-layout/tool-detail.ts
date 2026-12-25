@@ -1353,6 +1353,8 @@ function classifyByCategory(
 				input.isStreaming === true,
 				input.labels,
 			);
+		case "script":
+			return classifyScript(status, inputJson, outputJson, metadata, input.isStreaming === true);
 		case "search":
 			return classifySearch(status, inputJson, outputJson);
 		case "structure":
@@ -1953,6 +1955,34 @@ function classifyBash(
 			cap: streaming ? "streaming-bash" : "term",
 			contentLines: countLines(body),
 			text: body,
+		}),
+	]);
+}
+
+/** A program that called tools: its code, and what it printed. The calls follow its card. */
+function classifyScript(
+	status: string | null | undefined,
+	inputJson: unknown,
+	outputJson: unknown,
+	metadata: Record<string, unknown> | null,
+	inputStreaming: boolean,
+): ToolDetailData | null {
+	const terminal = isTerminalToolStatus(status);
+	const code = asObject(inputJson)?.code;
+	const codeText = resolveDisplayText(code ?? "");
+	const output = resolveDisplayText(outputJson);
+	return sections([
+		textSection("input.script", code, "input", {
+			cap: inputStreaming && !terminal ? "streaming-bash" : "code",
+			contentLines: countLines(codeText),
+			text: codeText,
+			format: "code",
+			codeLang: "javascript",
+		}),
+		textSection("output.main", outputJson, "output", {
+			cap: !terminal && metadata?._streamingOutput != null ? "streaming-bash" : "term",
+			contentLines: countLines(output),
+			text: output,
 		}),
 	]);
 }

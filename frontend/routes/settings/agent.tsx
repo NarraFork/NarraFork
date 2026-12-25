@@ -110,6 +110,8 @@ function SettingsAgentPage() {
 				setContextThresholds={is.setContextThresholds}
 				autoCompactKeepPairs={is.autoCompactKeepPairs}
 				setAutoCompactKeepPairs={is.setAutoCompactKeepPairs}
+				codeMode={is.codeMode}
+				setCodeMode={is.setCodeMode}
 				compactUsePrimaryModel={is.compactUsePrimaryModel}
 				setCompactUsePrimaryModel={is.setCompactUsePrimaryModel}
 				queueDuringCompaction={is.queueDuringCompaction}

@@ -29,7 +29,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: 198598cb38c9d8059aa88467a9fbd92824e6d3c7
+verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 ---
 # 一次工具调用
 
@@ -58,7 +58,7 @@ verified_at: 198598cb38c9d8059aa88467a9fbd92824e6d3c7
 
 - 历史 Write 参数（落库后的 `input_json`）给前端看时由 `tool-input-stream-source-worker.ts` 在 Worker 里按页读出，一页在途、ACK 后再发；线程复用（空闲 30 秒），只有到 `done` 的流把线程还回池，错误、取消、超时则退役。
 ## 改它时
-- 新增一个工具：`tools/index.ts` 注册（core 或 `OPTIONAL_TOOLS`）、`narrator-permission.ts` 里它的权限分类（`ALWAYS_ALLOW_TOOLS` / `READ_ONLY_TOOLS` / `WRITE_TOOLS` / `ALWAYS_ASK_TOOLS` 等集合）、`shared/tool-parallel-groups.ts` 里它能否并行、工具自己的 `execute`、前端的工具卡片（`frontend/components/narrator/tool-call/`）与 i18n；若是路由类（碰设备文件）还要接 `withDeviceParam` 与执行目标冻结。
+- 新增一个工具：`tools/index.ts` 注册（core 或 `OPTIONAL_TOOLS`）、`narrator-permission.ts` 里它的权限分类（`ALWAYS_ALLOW_TOOLS` / `READ_ONLY_TOOLS` / `WRITE_TOOLS` / `ALWAYS_ASK_TOOLS` 等集合）、`shared/tool-parallel-groups.ts` 里它能否并行、工具自己的 `execute`、前端的工具卡片（`frontend/components/narrator/tool-call/`）与 i18n；要问人、给人看东西或切换会话状态的工具加进 `code-mode/callable-tools.ts:DIRECT_ONLY_TOOLS`（脚本不能调），返回数据的工具可以给脚本单独的 `scriptValue`；若是路由类（碰设备文件）还要接 `withDeviceParam` 与执行目标冻结。
 - 新增权限模式或判定分支：`resolvePermissionDecision` 的顺序是语义的一部分（受保护路径与黑名单先于模式放行），同时看 `permission-modes.ts`、审批路由与前端审批卡片。
 - 改审批的传输：HTTP 路由与 `narrator-ws.ts` 的决定入口都要通到 `resolvePermissionOrDangerReflection`，决定时都要重新校验写权限（所属会话是团队协调者时还要项目写权限，`canDriveTeamCoordinator`）。
 - 改 tool_result 的形状：`tool-executor.ts` 的返回、`processEvent` 的 `tool_result` 分支、`narrator_tool_calls` 与 `narrator_tool_outputs` 的读写、`model-history` 对它的读取、前端卡片一起对齐。

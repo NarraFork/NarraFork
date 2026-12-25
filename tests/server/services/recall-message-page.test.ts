@@ -22,7 +22,7 @@ beforeEach(() => {
 		"CREATE TABLE narrator_message_refs(narrator_id TEXT,message_id TEXT,seq INTEGER,is_compact INTEGER DEFAULT 0)",
 	);
 	db.run(
-		"CREATE TABLE narrator_tool_calls(id TEXT,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,message_id TEXT,narrator_id TEXT,created_at TEXT,output_json TEXT,input_chars INTEGER DEFAULT 0,output_chars INTEGER DEFAULT 0,resolved_file_path TEXT,canonical_file_path TEXT,duration_ms INTEGER,error_message TEXT)",
+		"CREATE TABLE narrator_tool_calls(id TEXT,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,message_id TEXT,narrator_id TEXT,created_at TEXT,output_json TEXT,input_chars INTEGER DEFAULT 0,output_chars INTEGER DEFAULT 0,resolved_file_path TEXT,canonical_file_path TEXT,duration_ms INTEGER,error_message TEXT,is_internal INTEGER DEFAULT 0)",
 	);
 	db.run("CREATE TABLE narrator_block_sync_queue(message_id TEXT)");
 	db.run("CREATE TABLE narrator_blocks(message_id TEXT,ordinal INTEGER,payload TEXT,state TEXT)");

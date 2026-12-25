@@ -46,6 +46,8 @@ export interface ToolCallData {
 	startedAt?: number;
 	/** Optional metadata from the tool (e.g. line numbers for Edit) */
 	_metadata?: Record<string, unknown>;
+	/** Of a script: how many of its first calls the page left out. */
+	_scriptCallsOmitted?: number;
 	/** Set by watchdog when process has been running ≥60s — shows terminate button */
 	_longRunning?: boolean;
 	/** Real-time streaming output from bash tool (updated via WS tool_output events) */

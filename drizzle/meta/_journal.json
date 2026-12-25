@@ -2066,6 +2066,13 @@
       "when": 1798176123075,
       "tag": "0294_narrator_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 295,
+      "version": "6",
+      "when": 1798180314610,
+      "tag": "0295_code_mode_override",
+      "breakpoints": true
     }
   ]
 }

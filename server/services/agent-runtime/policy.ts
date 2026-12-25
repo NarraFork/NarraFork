@@ -14,6 +14,7 @@ import {
 } from "@shared/agent-capabilities";
 import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
 import { CANVAS_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 
 /**
  * Server-resolved capability ceiling for one narrator. It is derived from traits
@@ -523,6 +524,8 @@ export function isRuntimeToolAllowed(
 	if (toolName === "Question") return true;
 	// Writes nothing but the subagent's own step list; only subagents are offered it.
 	if (toolName === STEPS_TOOL) return true;
+	// A script reaches only the tools this same ceiling allows.
+	if (toolName === SCRIPT_TOOL_NAME) return true;
 	if (toolName === "AskUserQuestion" && caps.askUserQuestion === "disabled") return false;
 	if (
 		SPAWN_TOOLS.includes(toolName) &&

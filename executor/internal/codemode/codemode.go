@@ -35,6 +35,11 @@ const MaxFrameBytes = 32 * 1024 * 1024
 // go on; the process then ends with the script still running.
 const interruptGrace = 200 * time.Millisecond
 
+const (
+	maxImages  = 20
+	maxImageID = 128
+)
+
 //go:embed prelude.js
 var prelude string
 
@@ -55,6 +60,7 @@ type script struct {
 	storedBytes int64
 	outputBytes int64
 	calls       int64
+	images      int
 
 	open atomic.Int64 // calls without a result
 
@@ -220,7 +226,7 @@ func (s *script) prepare(tools []string, firstLine int) (quickjs.Value, error) {
 	global := s.vm.GlobalObject()
 	defer global.Free()
 	for name, fn := range map[string]quickjs.HostFunc{
-		"output": s.hostOutput, "call": s.hostCall, "store": s.hostStore, "load": s.hostLoad, "finish": s.hostFinish,
+		"output": s.hostOutput, "image": s.hostImage, "call": s.hostCall, "store": s.hostStore, "load": s.hostLoad, "finish": s.hostFinish,
 	} {
 		if err := s.vm.RegisterHostFunc(name, fn); err != nil {
 			return none, err
@@ -261,6 +267,19 @@ func (s *script) hostOutput(args []any) (any, error) {
 		return fmt.Sprintf("the script printed more than %d bytes", s.limits.OutputBytes), nil
 	}
 	s.send(protocol.ScriptOutputFrame{Type: protocol.FrameScriptOutput, Text: text})
+	return nil, nil
+}
+
+// hostImage passes on an id NarraFork gave with a call's result; it knows which are real.
+func (s *script) hostImage(args []any) (any, error) {
+	id, _ := args[0].(string)
+	if id == "" || len(id) > maxImageID {
+		return "image() takes a tool result that has images, or one of its images", nil
+	}
+	if s.images++; s.images > maxImages {
+		return fmt.Sprintf("the script showed more than %d images", maxImages), nil
+	}
+	s.send(protocol.ScriptImageFrame{Type: protocol.FrameScriptImage, ID: id})
 	return nil, nil
 }
 

@@ -594,7 +594,8 @@ describe("real schema parity", () => {
 		// The local worktree retirement journal adds nine columns; no export/import projection.
 		// Canvas adds the display and resource IDs on narrator_questions, plus the three tables below.
 		// The knowledge file index adds project_knowledge_files (7) and project_knowledge_links (4).
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2074);
+		// Programmatic tool calls add narrators.code_mode_override.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2075);
 		const artifacts = target.tables.find((table) => table.name === "artifacts");
 		expect(artifacts?.columns).toHaveLength(17);
 		expect(artifacts?.columns.find((column) => column.property === "ownerUserId")).toMatchObject({

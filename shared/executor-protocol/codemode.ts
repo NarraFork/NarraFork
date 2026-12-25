@@ -4,7 +4,7 @@
  * stdin/stdout, one JSON frame per line; it is not part of a device connection.
  *
  * NarraFork sends one start frame, then a call-result frame for every call frame it
- * receives. The process sends call, output and store frames as the script makes
+ * receives. The process sends call, output, image and store frames as the script makes
  * them, one done frame, and exits. Closing stdin ends it at once.
  */
 import { z } from "zod";
@@ -16,6 +16,7 @@ export const CODE_MODE_FRAME_TYPES = {
 	FrameScriptCallResult: "call_result",
 	FrameScriptCall: "call",
 	FrameScriptOutput: "output",
+	FrameScriptImage: "image",
 	FrameScriptStore: "store",
 	FrameScriptDone: "done",
 } as const;
@@ -95,6 +96,13 @@ export const ScriptOutputFrame = protocolType(
 		.describe("The script printed something for the model."),
 );
 
+export const ScriptImageFrame = protocolType(
+	"ScriptImageFrame",
+	z
+		.object({ type: z.literal(T.FrameScriptImage), id: z.string() })
+		.describe("The script shows the model an image a call returned, by the id NarraFork gave it."),
+);
+
 export const ScriptStoreFrame = protocolType(
 	"ScriptStoreFrame",
 	z
@@ -136,6 +144,7 @@ export const CODE_MODE_TYPES = [
 	ScriptCallResultFrame,
 	ScriptCallFrame,
 	ScriptOutputFrame,
+	ScriptImageFrame,
 	ScriptStoreFrame,
 	ScriptError,
 	ScriptDoneFrame,
@@ -146,7 +155,9 @@ export type ScriptStartFrame = z.infer<typeof ScriptStartFrame>;
 export type ScriptCallResultFrame = z.infer<typeof ScriptCallResultFrame>;
 export type ScriptCallFrame = z.infer<typeof ScriptCallFrame>;
 export type ScriptOutputFrame = z.infer<typeof ScriptOutputFrame>;
+export type ScriptImageFrame = z.infer<typeof ScriptImageFrame>;
 export type ScriptStoreFrame = z.infer<typeof ScriptStoreFrame>;
 export type ScriptError = z.infer<typeof ScriptError>;
 export type ScriptDoneFrame = z.infer<typeof ScriptDoneFrame>;
-export type ScriptFrame = ScriptCallFrame | ScriptOutputFrame | ScriptStoreFrame | ScriptDoneFrame;
+export type ScriptFrame =
+	ScriptCallFrame | ScriptOutputFrame | ScriptImageFrame | ScriptStoreFrame | ScriptDoneFrame;

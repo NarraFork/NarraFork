@@ -9,6 +9,7 @@ const (
 	FrameScriptCallResult = "call_result"
 	FrameScriptCall       = "call"
 	FrameScriptOutput     = "output"
+	FrameScriptImage      = "image"
 	FrameScriptStore      = "store"
 	FrameScriptDone       = "done"
 	ScriptErrorSyntax     = "syntax"
@@ -72,6 +73,13 @@ type ScriptOutputFrame struct {
 	// Always "output".
 	Type string `json:"type"`
 	Text string `json:"text"`
+}
+
+// ScriptImageFrame: The script shows the model an image a call returned, by the id NarraFork gave it.
+type ScriptImageFrame struct {
+	// Always "image".
+	Type string `json:"type"`
+	ID   string `json:"id"`
 }
 
 // ScriptStoreFrame: The script stored a value for later scripts.

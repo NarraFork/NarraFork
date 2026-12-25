@@ -1,4 +1,5 @@
 import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import {
 	communicationSelectors,
 	communicationTargetLabel,
@@ -34,6 +35,7 @@ export type ToolCategory =
 	| "read"
 	| "file"
 	| "bash"
+	| "script"
 	| "search"
 	| "structure"
 	| "structureEdit"
@@ -159,6 +161,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (READ_TOOLS.has(name)) return "read";
 	if (FILE_TOOLS.has(name)) return "file";
 	if (BASH_TOOLS.has(name)) return "bash";
+	if (name === SCRIPT_TOOL_NAME) return "script";
 	if (STRUCTURE_TOOLS.has(name)) return "structure";
 	if (STRUCTURE_EDIT_TOOLS.has(name)) return "structureEdit";
 	if (SEARCH_TOOLS.has(name)) return "search";
@@ -222,6 +225,7 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		case "file":
 			return "violet";
 		case "bash":
+		case "script":
 		case "stop":
 			return "orange";
 		case "search":
@@ -588,6 +592,11 @@ export function getSummary(
 			if (desc) return short(desc, 80);
 			const cmd = extractField(input, "command");
 			return cmd ? short(cmd, 80) : toolName;
+		}
+		case "script": {
+			const description = extractField(input, "description");
+			const code = extractField(input, "code");
+			return short(description || code.trim().split("\n", 1)[0], 80);
 		}
 		case "search": {
 			const pat = extractField(input, "pattern", "glob");

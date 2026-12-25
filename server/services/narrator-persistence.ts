@@ -14,6 +14,7 @@ import type { MessageOriginOptions } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
 import { isNativeModelContextBlock, modelTextFromContentBlocks } from "@shared/native-injection";
+import { NESTED_CALL_TOOL_USE_PREFIX, SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import {
 	getValidReasoningTranslationParts,
 	isReasoningTranslationId,
@@ -22,6 +23,7 @@ import {
 } from "@shared/reasoning-translation";
 import {
 	and,
+	asc,
 	desc,
 	eq,
 	getTableColumns,
@@ -32,6 +34,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { activeDatabaseBackend, db, sqlite } from "../db";
 import {
 	agentMessageTasks,
@@ -167,6 +170,7 @@ import {
 import {
 	copyToolOutputsSync,
 	decodeRelationalToolOutputs,
+	messageToolCallsQueryOptions,
 	toolCallRowQueryOptions,
 	toolOutputSideBytes,
 	writeToolOutputSync,
@@ -378,6 +382,10 @@ export function deleteRecipientMessageRefs(tx: DbTx) {
 	};
 }
 const toolAttemptCreationLock = new AsyncMutex();
+
+/** A script's limit is 500 calls; the list the interface shows never needs more. */
+const MAX_NESTED_CALLS_LISTED = 500;
+const NESTED_CALL_TEXT_CHARS = 200;
 
 /** Compatibility callers may omit the PK only when there is exactly one possible row. */
 async function resolveToolCallWriteId(
@@ -1047,7 +1055,12 @@ export function snapshotMutableForkMessagesTx(
 	const calls = tx
 		.select({ bytes: sql<number>`(${storedBytes(narratorToolCalls)} + ${toolOutputSideBytes})` })
 		.from(narratorToolCalls)
-		.where(inArray(narratorToolCalls.messageId, messageIds))
+		.where(
+			and(
+				inArray(narratorToolCalls.messageId, messageIds),
+				eq(narratorToolCalls.isInternal, false),
+			),
+		)
 		.limit(FORK_SNAPSHOT_MAX_ROWS + 1)
 		.all();
 	if (blocks.length > FORK_SNAPSHOT_MAX_ROWS || calls.length > FORK_SNAPSHOT_MAX_ROWS) overBudget();
@@ -1064,7 +1077,12 @@ export function snapshotMutableForkMessagesTx(
 			original,
 			ref: { id: ref.id, narratorId },
 			toolCalls: tx.query.narratorToolCalls
-				.findMany({ where: eq(narratorToolCalls.messageId, ref.messageId) })
+				.findMany({
+					where: and(
+						eq(narratorToolCalls.messageId, ref.messageId),
+						eq(narratorToolCalls.isInternal, false),
+					),
+				})
 				.sync(),
 		});
 	}
@@ -3574,7 +3592,7 @@ const sqliteNarratorPersistence = {
 				await db.query.narratorMessages.findFirst({
 					where: eq(narratorMessages.id, messageId),
 					...bodyColumns(),
-					with: { toolCalls: toolCallRowQueryOptions() },
+					with: { toolCalls: messageToolCallsQueryOptions() },
 				}),
 			);
 			if (!published) throw new NotFoundError("Assistant message", messageId);
@@ -3936,6 +3954,7 @@ const sqliteNarratorPersistence = {
 			dangerReflectionOverride?: DangerReflectionOverride;
 			questionReflectionOverride?: BooleanOverride;
 			compactUsePrimaryModelOverride?: BooleanOverride;
+			codeModeOverride?: BooleanOverride;
 			autoContinuationOverride?: AutoContinuationOverride;
 			tasksReminderIntervalOverride?: number | null;
 		},
@@ -4566,99 +4585,155 @@ const sqliteNarratorPersistence = {
 		return row.messageId;
 	},
 
-	async createInternalRead(
+	/**
+	 * The row of one tool call a script makes: its own attempt, approval and result, under the
+	 * running script's message. See shared/nested-tool-call.ts.
+	 */
+	async createNestedCall(
 		narratorId: string,
-		parentToolUseId: string,
-		parentBinding: ToolCallBinding,
+		script: { toolUseId: string; binding: ToolCallBinding },
+		toolName: string,
 		input: Record<string, unknown>,
-		sequence: number,
 	) {
 		const messageId = await this.validateToolCallBinding(
 			narratorId,
-			parentToolUseId,
-			parentBinding,
+			script.toolUseId,
+			script.binding,
 		);
-		const parent = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, parentBinding.toolCallId),
-			columns: { toolName: true, status: true },
-		});
-		if (
-			parent?.toolName !== "Eval" ||
-			parent.status !== "running" ||
-			!Number.isSafeInteger(sequence) ||
-			sequence < 1
-		) {
-			throw new ValidationError("Internal Read requires a running Eval parent");
-		}
 		const toolCallId = generateId();
-		const toolUseId = `internal_read_${generateId()}`;
-		const parentReceipt = await this.getToolCallBinding(
-			narratorId,
-			messageId,
-			parentToolUseId,
-			parentBinding.toolCallId,
-		);
+		const toolUseId = `${NESTED_CALL_TOOL_USE_PREFIX}${generateId()}`;
 		const createdAt = new Date().toISOString();
-		// The internal attempt and its execution segment are one transaction.
-		const segmentId = db.transaction((tx) => {
-			const executionSegmentId = insertExecutionSegmentTx(tx, {
-				narratorId,
-				parentSegmentId: parentReceipt.executionSegmentId ?? null,
-				toolCallId,
-				attempt: 1,
-				createdAt,
-			});
-			tx.insert(narratorToolCalls)
-				.values({
-					executionSegmentId,
-					id: toolCallId,
+		const executionSegmentId = await withRunDbRetry("createNestedCall", () =>
+			db.transaction((tx) => {
+				const parent = tx
+					.select({
+						toolName: narratorToolCalls.toolName,
+						status: narratorToolCalls.status,
+						attempt: narratorToolCalls.executionAttempt,
+						executionSegmentId: narratorToolCalls.executionSegmentId,
+					})
+					.from(narratorToolCalls)
+					.where(eq(narratorToolCalls.id, script.binding.toolCallId))
+					.get();
+				if (
+					parent?.toolName !== SCRIPT_TOOL_NAME ||
+					parent.status !== "running" ||
+					parent.attempt !== script.binding.attempt ||
+					!parent.executionSegmentId
+				)
+					throw new ValidationError("Only a running script can call tools");
+				const segmentId = insertExecutionSegmentTx(tx, {
 					narratorId,
-					messageId,
-					toolUseId,
-					toolName: "Read",
-					inputChars: measureSerializedCharacters(input),
-					inputJson: {
-						...input,
-						__internalRead: {
-							parentToolCallId: parentBinding.toolCallId,
-							parentAttempt: parentBinding.attempt,
-							sequence,
-						},
-					},
-					status: "initializing",
-					executionAttempt: 1,
-					executionIdentityVersion: 1,
+					parentSegmentId: parent.executionSegmentId,
+					toolCallId,
+					attempt: 1,
 					createdAt,
-				})
-				.run();
-			return executionSegmentId;
-		});
-		queueContextCharacterRefresh(narratorId, messageId);
+				});
+				tx.insert(narratorToolCalls)
+					.values({
+						executionSegmentId: segmentId,
+						id: toolCallId,
+						narratorId,
+						messageId,
+						toolUseId,
+						toolName,
+						inputChars: measureSerializedCharacters(input),
+						inputJson: input,
+						status: "initializing",
+						executionAttempt: 1,
+						executionIdentityVersion: 1,
+						isInternal: true,
+						createdAt,
+					})
+					.run();
+				return segmentId;
+			}),
+		);
 		return {
 			toolUseId,
-			binding: Object.freeze({ toolCallId, attempt: 1, executionSegmentId: segmentId }),
+			binding: Object.freeze({ toolCallId, attempt: 1, executionSegmentId }),
+			createdAt,
 		};
 	},
 
-	async completeInternalRead(
+	async completeNestedCall(
 		narratorId: string,
 		toolUseId: string,
 		binding: ToolCallBinding,
-		result: import("../lib/agent/types").ToolResult & { durationMs?: number },
+		result: {
+			output: unknown;
+			isError: boolean;
+			errorMessage?: string;
+			durationMs?: number;
+			permissionStartedAt?: number;
+			executionStartedAt?: number;
+			completedAt?: number;
+			input?: Record<string, unknown>;
+		},
 	) {
-		const messageId = await this.validateToolCallBinding(narratorId, toolUseId, binding);
 		await this.updateToolCallResult(
 			toolUseId,
 			{
-				output: result,
+				output: result.output,
 				status: result.isError ? "fail" : "success",
-				errorMessage: result.isError ? result.output : undefined,
+				errorMessage: result.errorMessage,
 				durationMs: result.durationMs,
+				permissionStartedAt: result.permissionStartedAt,
+				executionStartedAt: result.executionStartedAt,
+				completedAt: result.completedAt,
+				input: result.input,
+				// Not a change of the conversation: no client has the row.
 				bumpMessageVersion: false,
+				expectedBinding: { ...binding, narratorId },
 			},
-			messageId,
+			undefined,
 			binding.toolCallId,
 		);
+	},
+
+	/** The calls a script made, oldest first. Small columns only: a detail read has the rest. */
+	async listNestedCalls(narratorId: string, scriptToolCallId: string) {
+		const script = alias(narratorToolCalls, "nested_call_script");
+		const rows = await db
+			.select({
+				toolCallId: narratorToolCalls.id,
+				toolUseId: narratorToolCalls.toolUseId,
+				toolName: narratorToolCalls.toolName,
+				status: narratorToolCalls.status,
+				durationMs: narratorToolCalls.durationMs,
+				errorMessage: sql<
+					string | null
+				>`substr(${narratorToolCalls.errorMessage}, 1, ${NESTED_CALL_TEXT_CHARS})`,
+				// The start of the input is enough to tell the calls apart.
+				inputPreview: sql<
+					string | null
+				>`substr(CAST(${narratorToolCalls.inputJson} AS TEXT), 1, ${NESTED_CALL_TEXT_CHARS})`,
+				createdAt: narratorToolCalls.createdAt,
+			})
+			.from(script)
+			.innerJoin(
+				fileChangeExecutionSegments,
+				eq(fileChangeExecutionSegments.parentSegmentId, script.executionSegmentId),
+			)
+			.innerJoin(
+				narratorToolCalls,
+				eq(narratorToolCalls.id, fileChangeExecutionSegments.sourceToolCallId),
+			)
+			.where(
+				and(
+					eq(script.id, scriptToolCallId),
+					eq(script.narratorId, narratorId),
+					eq(script.toolName, SCRIPT_TOOL_NAME),
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.isInternal, true),
+				),
+			)
+			.orderBy(asc(narratorToolCalls.createdAt), asc(narratorToolCalls.id))
+			.limit(MAX_NESTED_CALLS_LISTED + 1);
+		return {
+			calls: rows.slice(0, MAX_NESTED_CALLS_LISTED),
+			truncated: rows.length > MAX_NESTED_CALLS_LISTED,
+		};
 	},
 
 	/** A retry of this claim cannot start tool I/O twice, including after process recovery. */
@@ -5457,7 +5532,14 @@ const sqliteNarratorPersistence = {
 			};
 			if (recipients.length === 1) return updateOriginal();
 			const originalToolCalls = tx.query.narratorToolCalls
-				.findMany({ where: eq(narratorToolCalls.messageId, messageId), limit: 1_001 })
+				.findMany({
+					// A copy keeps what the conversation shows; a script's own calls stay with the original.
+					where: and(
+						eq(narratorToolCalls.messageId, messageId),
+						eq(narratorToolCalls.isInternal, false),
+					),
+					limit: 1_001,
+				})
 				.sync();
 			if (originalToolCalls.length > 1_000)
 				throw new ValidationError("Message COW exceeds the 1000-tool limit");
@@ -5907,7 +5989,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 
@@ -6022,7 +6104,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 

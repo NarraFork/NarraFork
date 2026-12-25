@@ -1,3 +1,4 @@
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import {
 	Anchor,
@@ -78,6 +79,7 @@ import {
 	useNarratorBrowserSessionsCapability,
 	useNarratorContainerBrowserToolAutoEnableCapability,
 } from "../../../hooks/usePlatform";
+import { useRuntimeSettings } from "../../../hooks/useRuntimeSettings";
 import { useNarratorTerminals, useTreeTerminals } from "../../../hooks/useTerminals";
 import { useUpdateRuntimeSettings } from "../../../hooks/useUpdateRuntimeSettings";
 import { useSwitchWorkspaceContext, useWorkspaceContext } from "../../../hooks/useWorkspaceContext";
@@ -116,6 +118,7 @@ import { modelInheritanceLabel } from "../model/model-inheritance-label";
 import { SubagentModelPoolEditor } from "../model/SubagentModelPoolEditor";
 import { SessionExportFields } from "../session-interchange/SessionExportFields";
 import type { ViewerInfo } from "../useNarratorPanelWS";
+import { BooleanOverrideControl } from "./BooleanOverrideControl";
 import {
 	type AdvancedRowInput,
 	type AdvancedSessionRow,
@@ -355,12 +358,6 @@ function normalizeDangerReflectionOverride(value: unknown): DangerReflectionOver
 		: "inherit";
 }
 
-function resolveBooleanOverride(value: unknown, globalDefault: boolean): boolean {
-	const override = normalizeBooleanOverride(value);
-	if (override === "inherit") return globalDefault;
-	return override === "on";
-}
-
 function resolveDangerReflectionLevel(
 	override: unknown,
 	globalLevel: DangerReflectionLevel,
@@ -482,10 +479,6 @@ function NarratorDetailsContent({
 	);
 	const resolvedDangerReflectionGlobalLevel: DangerReflectionLevel =
 		dangerReflectionGlobalLevel ?? (dangerReflectionGlobal ? "standard" : "off");
-	const planReflectionAutoApproveEffective = resolveBooleanOverride(
-		planReflectionAutoApproveOverride,
-		planReflectionAutoApproveGlobal,
-	);
 	const dangerReflectionEffectiveLevel = resolveDangerReflectionLevel(
 		dangerReflectionOverride,
 		resolvedDangerReflectionGlobalLevel,
@@ -528,6 +521,8 @@ function NarratorDetailsContent({
 	const updateBlockedSkillsMutation = useUpdateBlockedSkills();
 	const clearBlockedSkillsMutation = useClearBlockedSkills();
 	const updateReflectionOverridesMutation = useUpdateReflectionOverrides();
+	const { data: runtimeSettings } = useRuntimeSettings(!REMOTE_BUILD);
+	const codeModeDefault = runtimeSettings?.agent.codeMode ?? false;
 	const qc = useQueryClient();
 	const updateSettingsMutation = useUpdateRuntimeSettings();
 	const { data: currentUser } = useCurrentUser();
@@ -923,6 +918,7 @@ function NarratorDetailsContent({
 		t("details.permissionMode"),
 		t("details.reasoningEffort"),
 		t("details.planReflectionAutoApprove"),
+		t("details.codeMode"),
 		t("details.dangerReflection"),
 		t("details.fastMode"),
 		t("details.relaxedPlan"),
@@ -1551,79 +1547,42 @@ function NarratorDetailsContent({
 					<DetailRow
 						label={t("details.planReflectionAutoApprove")}
 						value={
-							<Stack gap={4} align="stretch">
-								<SegmentedControl
-									size="xs"
-									fullWidth
-									value={planReflectionAutoApproveEffective ? "on" : "off"}
-									onChange={(value) => {
-										const checked = value === "on";
-										const override =
-											checked === planReflectionAutoApproveGlobal
-												? "inherit"
-												: checked
-													? "on"
-													: "off";
-										updateReflectionOverridesMutation.mutate({
-											id: narratorId,
-											planReflectionAutoApproveOverride: override as BooleanOverride,
-										});
-									}}
-									disabled={updateReflectionOverridesMutation.isPending}
-									data={[
-										{ value: "on", label: t("override_on") },
-										{ value: "off", label: t("override_off") },
-									]}
-								/>
-								{planReflectionAutoApproveOverride !== "inherit" && (
-									<Group justify="space-between" mt={2} wrap="nowrap">
-										<Anchor
-											component="button"
-											type="button"
-											size="xs"
-											c="dimmed"
-											style={{ textDecoration: "underline" }}
-											onClick={() =>
-												updateReflectionOverridesMutation.mutate({
-													id: narratorId,
-													planReflectionAutoApproveOverride: "inherit",
+							<BooleanOverrideControl
+								narratorId={narratorId}
+								field="planReflectionAutoApproveOverride"
+								override={planReflectionAutoApproveOverride}
+								defaultValue={planReflectionAutoApproveGlobal}
+								saveDefault={
+									isAdmin
+										? (enabled) =>
+												updateSettingsMutation.mutateAsync({
+													agent: { planReflectionAutoApprove: enabled },
 												})
-											}
-										>
-											{t("override_followDefault")}
-										</Anchor>
-										{isAdmin && (
-											<Anchor
-												component="button"
-												type="button"
-												size="xs"
-												c="dimmed"
-												style={{ textDecoration: "underline" }}
-												onClick={() => {
-													void updateSettingsMutation
-														.mutateAsync({
-															agent: {
-																planReflectionAutoApprove: planReflectionAutoApproveEffective,
-															},
-														})
-														.then(
-															() =>
-																updateReflectionOverridesMutation.mutate({
-																	id: narratorId,
-																	planReflectionAutoApproveOverride: "inherit",
-																}),
-															() => {},
-														);
-												}}
-											>
-												{t("override_setAsDefault")}
-											</Anchor>
-										)}
-									</Group>
-								)}
-							</Stack>
+										: undefined
+								}
+							/>
 						}
 					/>
+					<DetailRow
+						label={t("details.codeMode")}
+						value={
+							<BooleanOverrideControl
+								narratorId={narratorId}
+								field="codeModeOverride"
+								override={normalizeBooleanOverride(narrator?.codeModeOverride)}
+								defaultValue={codeModeDefault}
+								saveDefault={
+									isAdmin
+										? (enabled) =>
+												updateSettingsMutation.mutateAsync({ agent: { codeMode: enabled } })
+										: undefined
+								}
+							/>
+						}
+					/>
+					<Text size="xs" c="dimmed" mt={-4}>
+						{t("details.codeModeDesc")}
+					</Text>
 					<DetailRow
 						label={t("details.dangerReflection")}
 						value={

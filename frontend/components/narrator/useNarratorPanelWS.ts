@@ -83,6 +83,8 @@ const PANEL_EXCLUDED_EVENT_TYPES = [
 	// Message-layer only: replaces a card's nested helper rows.
 	"subagent_nested_changed",
 	"tool_output",
+	// Message-layer only: the calls a script made.
+	"script_call",
 	"subagent_started",
 	"segment_compact_hide",
 	"web_search",

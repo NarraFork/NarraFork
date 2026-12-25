@@ -490,7 +490,12 @@ async function loadTools(messageIds: string[]): Promise<Map<string, ToolRow[]>> 
 			createdAt: narratorToolCalls.createdAt,
 		})
 		.from(narratorToolCalls)
-		.where(inArray(narratorToolCalls.messageId, messageIds))
+		.where(
+			and(
+				inArray(narratorToolCalls.messageId, messageIds),
+				eq(narratorToolCalls.isInternal, false),
+			),
+		)
 		.orderBy(asc(narratorToolCalls.createdAt), asc(narratorToolCalls.id));
 	for (const row of rows) {
 		if (!row.messageId) continue;

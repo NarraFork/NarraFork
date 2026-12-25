@@ -8,6 +8,7 @@ const registry = new actualRegistry.ToolRegistry();
 const connected = new Set<string>();
 const calls: Array<{ serverId: string; name: string; args: Record<string, unknown> }> = [];
 let nextContent: Array<Record<string, unknown>> | undefined;
+let structuredContent: Record<string, unknown> | undefined;
 const actualManager = { ...(await import("../../../server/lib/mcp/manager")) };
 mock.module("../../../server/lib/agent/tool-registry", () => ({
 	...actualRegistry,
@@ -21,7 +22,7 @@ mock.module("../../../server/lib/mcp/manager", () => ({
 			calls.push({ serverId, name, args });
 			const content = nextContent ?? [{ type: "text", text: `${serverId}/${name}` }];
 			nextContent = undefined;
-			return { content };
+			return { content, structuredContent };
 		},
 	},
 }));
@@ -232,6 +233,20 @@ describe("MCP directory preparation and atomic delta commit", () => {
 		expect(calls).toEqual([{ serverId: "server-1", name: "read", args: { value: "input" } }]);
 		connected.clear();
 		expect(definition?.isAvailable?.()).toBe(false);
+	});
+
+	test("a script gets the structured content, a direct call only the text", async () => {
+		await publish([entry("read")]);
+		structuredContent = { rows: [1, 2] };
+		const definition = registry.all().find((tool) => tool.metadata?.mcpToolName === "read");
+		const call = (fromScript?: true) =>
+			definition?.execute({}, {
+				signal: new AbortController().signal,
+				fromScript,
+			} as ToolContext);
+		expect((await call(true))?.scriptValue).toEqual({ rows: [1, 2] });
+		expect(await call()).toEqual({ output: "server-1/read", isError: undefined });
+		structuredContent = undefined;
 	});
 
 	test("MCP 2025-11-25 content blocks are rendered for the model", async () => {
