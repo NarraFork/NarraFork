@@ -110,6 +110,19 @@ describe("subagent → parent Send auto-allow", () => {
 		).toBe(true);
 	});
 
+	test("blank task and resolve do not turn a report to the parent into an approval", async () => {
+		const caller = await child();
+		for (const blank of ["", "  "])
+			expect(
+				await shouldAutoAllowSendWithinScope(CHILD, caller, {
+					id: "parent",
+					message: "report",
+					task: blank,
+					resolve: blank,
+				}),
+			).toBe(true);
+	});
+
 	test("parent auto-allow holds even when parent has a higher permission rank", async () => {
 		const caller = await child();
 		// parent is bypassPermissions (rank 4), child is default (rank 2). Rank-only

@@ -31,6 +31,7 @@ const inbox = await import("../agent-runtime/inbox");
 const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const settingsModule = await import("../../lib/settings");
 const modelSwitch = await import("../subagent-model-switch");
+const { shouldAutoAllowSendWithinScope } = await import("../narrator-permission");
 const { createMailboxStore } = await import("../agent-runtime/mailbox");
 const { getExecutionOwner, setRunControl, tryClaimExecution } =
 	await import("../agent-runtime/ownership");
@@ -514,6 +515,84 @@ test("task and receipt share ordinary deliveries; retries or parallel resolves c
 	}
 });
 
+// Models that fill every optional parameter with "" could not send anything at all.
+test("a blank task or resolve counts as not given, through dispatch and permission alike", async () => {
+	const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(false);
+	const send = (caller: string, args: Record<string, unknown>) => {
+		const { toolUseId, toolCallBinding, signal, locale } = input(caller, []);
+		return sendTool.execute(args, {
+			narratorId: caller,
+			currentToolUseId: toolUseId,
+			toolCallBinding,
+			signal,
+			locale,
+		} as Parameters<typeof sendTool.execute>[1]);
+	};
+	try {
+		for (const [task, resolve] of [
+			["", ""],
+			["  ", "\n"],
+			["", undefined],
+			[undefined, ""],
+		]) {
+			const result = await send("sender-child", {
+				id: "sibling-b",
+				message: "Plain report",
+				task,
+				resolve,
+			});
+			expect(String(result.output)).toContain("Sent to");
+			expect(result.isError).toBeFalsy();
+		}
+		expect(rows("sibling-b")).toHaveLength(4);
+		expect(db.select().from(agentMessageTasks).all()).toHaveLength(0);
+
+		const assigned = await send("sender-child", {
+			id: "sibling-a",
+			message: "",
+			task: "Compare two runs",
+			resolve: "",
+		});
+		expect(assigned.isError).toBeFalsy();
+		const taskId = db.select().from(agentMessageTasks).all()[0]?.sourceInboxId;
+		if (!taskId) throw new Error("Missing assigned task");
+
+		const receipt = { id: "", message: "Result: B", task: "", resolve: taskId };
+		const caller = db.select().from(narrators).where(eq(narrators.id, "sibling-a")).get();
+		expect(await shouldAutoAllowSendWithinScope("sibling-a", caller, receipt)).toBe(true);
+		expect((await send("sibling-a", receipt)).isError).toBeFalsy();
+		expect(db.select().from(agentMessageTasks).all()[0]?.receiptInboxId).toBeTruthy();
+	} finally {
+		wake.mockRestore();
+	}
+});
+
+test("rejected task and resolve calls say nothing was sent and what to change", async () => {
+	const rejected = async (extra: { task?: string; resolve?: string }, targets: string[] = []) =>
+		captureWorkerRejectionThrower(
+			sendSubagentMessageDetailed({ ...input("sender-child", targets), ...extra }),
+		);
+	const both = await rejected({ task: "Compare runs", resolve: "task-1" }, ["sibling-a"]);
+	for (const part of [
+		"Nothing was sent",
+		"To assign new work, keep task and omit resolve",
+		"To report a finished task, keep resolve and omit task and every target",
+		"For an ordinary message, omit both",
+		"call Send again",
+	])
+		await expect(both).toThrow(part);
+	const addressed = await rejected({ resolve: "task-1" }, ["sibling-a"]);
+	for (const part of ["Nothing was sent", "omit id, ids, name and names", "call Send again"])
+		await expect(addressed).toThrow(part);
+	const unknown = await rejected({ resolve: "task-1" });
+	for (const part of ["Nothing was sent", '"task-1" was not found', "Task ID", "call Send again"])
+		await expect(unknown).toThrow(part);
+	const oversized = await rejected({ task: "x".repeat(256 * 1024 + 1) }, ["sibling-a"]);
+	for (const part of ["Nothing was sent", "256 KiB", "call Send again"])
+		await expect(oversized).toThrow(part);
+	expect(rows()).toHaveLength(0);
+});
+
 test("explicit discard retracts queued assignments and reopens unadopted receipts", async () => {
 	const assign = () =>
 		sendSubagentMessageDetailed({
@@ -649,6 +728,60 @@ test("a replayed Send cannot overwrite a later accepted model selection", async 
 			"test:other",
 		);
 	} finally {
+		visible.mockRestore();
+	}
+});
+
+test("a model the delegator chose with Send survives every later run until it chooses again", async () => {
+	const visible = spyOn(settingsModule, "getSubagentVisibleModels").mockReturnValue([
+		"provA:m1",
+		"provB:m2",
+	]);
+	const pools = settingsModule.settings.agent.subagentAllowedModels;
+	const setPool = (models: string[]) => {
+		settingsModule.settings.agent.subagentAllowedModels = {
+			explore: [],
+			plan: [],
+			general: models,
+		};
+	};
+	const modelOf = (id: string) =>
+		db.select().from(narrators).where(eq(narrators.id, id)).get()?.model;
+	const newRun = (id: string) => modelSwitch.reselectSubagentModelForNewRun(id, "sender-user");
+	try {
+		setPool(["provA:m1", "provB:m2"]);
+		db.update(narrators).set({ model: "provA:m1" }).where(eq(narrators.id, "parent-root")).run();
+		// Never chosen by anyone: still follows the delegator to its provider.
+		db.update(narrators).set({ model: "provB:m2" }).where(eq(narrators.id, "sibling-b")).run();
+		expect(await newRun("sibling-b")).toBe(true);
+		expect(modelOf("sibling-b")).toBe("provA:m1");
+
+		await sendSubagentMessageDetailed({
+			...input("parent-root", ["sibling-a"]),
+			model: "provB:m2",
+		});
+		for (let run = 0; run < 3; run++) {
+			expect(await newRun("sibling-a")).toBe(false);
+			expect(modelOf("sibling-a")).toBe("provB:m2");
+		}
+
+		// The pool still bounds an agent's choice after a person narrows it.
+		setPool(["provA:m1"]);
+		expect(await newRun("sibling-a")).toBe(true);
+		expect(modelOf("sibling-a")).toBe("provA:m1");
+		setPool(["provA:m1", "provB:m2"]);
+
+		await sendSubagentMessageDetailed({
+			...input("parent-root", ["sibling-a"]),
+			model: "provB:m2",
+		});
+		await sendSubagentMessageDetailed({ ...input("parent-root", ["sibling-a"]), model: "parent" });
+		expect(modelOf("sibling-a")).toBe("__parent__");
+		// Following again leaves no trace of the earlier choice.
+		db.update(narrators).set({ model: "provB:m2" }).where(eq(narrators.id, "sibling-a")).run();
+		expect(await newRun("sibling-a")).toBe(true);
+	} finally {
+		settingsModule.settings.agent.subagentAllowedModels = pools;
 		visible.mockRestore();
 	}
 });
