@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
-  "catalogVersion": "v2:bundled-65b1ec099a52ffa1bcb5d68d5d454e8c2aefeb6217944a949fde9a4acc11a871",
-  "sourceVersion": "bundled-65b1ec099a52ffa1bcb5d68d5d454e8c2aefeb6217944a949fde9a4acc11a871",
-  "publishedAt": "2026-12-12T11:22:18+08:00",
+  "catalogVersion": "v2:bundled-44e4cfa5e2e9e60979be0f1c458b124e919e6b70b6d5c201439048021ddf8771",
+  "sourceVersion": "bundled-44e4cfa5e2e9e60979be0f1c458b124e919e6b70b6d5c201439048021ddf8771",
+  "publishedAt": "2026-12-25T13:51:23+08:00",
   "models": [
     {
       "id": "auto-smart",
@@ -1485,10 +1485,11 @@
       "status": "verified",
       "matches": {
         "aliases": [
-          "claude-opus-latest"
+          "claude-opus-5.5"
         ],
         "prefixes": [
-          "claude-opus-5-5"
+          "claude-opus-5-5",
+          "claude-opus-5.5"
         ],
         "volatileSuffixes": true
       },
@@ -1558,6 +1559,106 @@
           "xhigh",
           "max"
         ]
+      }
+    },
+    {
+      "id": "claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "family": "claude",
+      "status": "verified",
+      "notes": "Adaptive thinking is always on. Only auto and none are valid for tool_choice. The latest alias is a catalog convenience, not an Anthropic API ID. The direct Claude API does not support speed. Cursor routes Fast by a separate ID; its unpublished token rates are not inferred from standard pricing.",
+      "matches": {
+        "aliases": [
+          "claude-opus-5.6",
+          "claude-opus-latest"
+        ],
+        "prefixes": [
+          "claude-opus-5-6",
+          "claude-opus-5.6"
+        ],
+        "volatileSuffixes": true
+      },
+      "sources": [
+        {
+          "label": "Claude Opus 5.6 model ID, limits and adaptive thinking",
+          "url": "https://platform.claude.com/docs/en/models/opus-5-6/overview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Effort levels and API defaults",
+          "url": "https://platform.claude.com/docs/en/build-with-claude/effort",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Base, cache and batch pricing in USD",
+          "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Fast mode availability by platform",
+          "url": "https://platform.claude.com/docs/en/build-with-claude/fast-mode",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "anthropic",
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "input_cost_per_token": 0.000004,
+        "output_cost_per_token": 0.00002,
+        "cache_read_input_token_cost": 2e-7,
+        "cache_creation_input_token_cost": 0.000005,
+        "cache_creation_input_token_cost_above_1hr": 0.000008,
+        "input_cost_per_token_batches": 0.000002,
+        "output_cost_per_token_batches": 0.00001,
+        "cache_read_input_token_cost_batches": 1e-7,
+        "cache_creation_input_token_cost_batches": 0.0000025,
+        "cache_creation_input_token_cost_above_1hr_batches": 0.000004,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false,
+        "supports_max_reasoning_effort": true,
+        "supports_batch": true,
+        "supports_adaptive_thinking": true,
+        "thinking_always_on": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "medium",
+        "supports_xhigh_reasoning_effort": true,
+        "supports_output_config": true,
+        "supports_assistant_prefill": false,
+        "supports_forced_tool_use": false,
+        "supports_sampling_params": false,
+        "supports_computer_use": true,
+        "supports_anthropic_compaction": true,
+        "supports_native_structured_output": true,
+        "supports_mid_conversation_system": true,
+        "supports_web_search": true,
+        "supports_speed": false,
+        "supports_fast_mode": false,
+        "prompt_cache_min_tokens": 512,
+        "source": "https://platform.claude.com/docs/en/models/opus-5-6/overview"
       }
     },
     {
@@ -1929,11 +2030,11 @@
       "notes": "sub2api accepts low/medium/high/xhigh/max and defaults to high in its Responses bridge. The bridge maps none to between_tools thinking with low effort, not disabled thinking; a full reasoning-off toggle must not be advertised. USD pricing is verified against the official Claude pricing table and Sonnet 5.5 launch announcement; cached input is $0.10 per MTok, not the older upstream table's $0.20.",
       "matches": {
         "aliases": [
-          "claude-sonnet-5.5",
-          "claude-sonnet-latest"
+          "claude-sonnet-5.5"
         ],
         "prefixes": [
-          "claude-sonnet-5-5"
+          "claude-sonnet-5-5",
+          "claude-sonnet-5.5"
         ],
         "volatileSuffixes": true
       },
@@ -2000,6 +2101,106 @@
         "thinking_always_on": true,
         "prompt_cache_min_tokens": 512,
         "supports_web_search": true
+      }
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "family": "claude",
+      "status": "verified",
+      "notes": "Adaptive thinking is always on. Only auto and none are valid for tool_choice. The latest alias is a catalog convenience, not an Anthropic API ID.",
+      "matches": {
+        "aliases": [
+          "claude-sonnet-5.6",
+          "claude-sonnet-latest"
+        ],
+        "prefixes": [
+          "claude-sonnet-5-6",
+          "claude-sonnet-5.6"
+        ],
+        "volatileSuffixes": true
+      },
+      "sources": [
+        {
+          "label": "Claude Sonnet 5.6 model ID, limits and adaptive thinking",
+          "url": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Effort levels and API defaults",
+          "url": "https://platform.claude.com/docs/en/build-with-claude/effort",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Base, cache and batch pricing in USD",
+          "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Fast mode availability by platform",
+          "url": "https://platform.claude.com/docs/en/build-with-claude/fast-mode",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "anthropic",
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 1e-7,
+        "cache_creation_input_token_cost": 0.0000025,
+        "cache_creation_input_token_cost_above_1hr": 0.000004,
+        "input_cost_per_token_batches": 0.000001,
+        "output_cost_per_token_batches": 0.000005,
+        "cache_read_input_token_cost_batches": 5e-8,
+        "cache_creation_input_token_cost_batches": 0.00000125,
+        "cache_creation_input_token_cost_above_1hr_batches": 0.000002,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false,
+        "supports_max_reasoning_effort": true,
+        "supports_batch": true,
+        "supports_adaptive_thinking": true,
+        "thinking_always_on": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "medium",
+        "supports_xhigh_reasoning_effort": true,
+        "supports_output_config": true,
+        "supports_assistant_prefill": false,
+        "supports_forced_tool_use": false,
+        "supports_sampling_params": false,
+        "supports_computer_use": true,
+        "supports_anthropic_compaction": true,
+        "supports_native_structured_output": true,
+        "supports_mid_conversation_system": true,
+        "supports_web_search": true,
+        "supports_speed": false,
+        "supports_fast_mode": false,
+        "prompt_cache_min_tokens": 512,
+        "source": "https://platform.claude.com/docs/en/models/sonnet-5-6/overview"
       }
     },
     {
@@ -2255,7 +2456,8 @@
       "matches": {
         "aliases": [
           "deepseek-v4.1-flash",
-          "deepseek-v4.1-flash-1017"
+          "deepseek-v4.1-flash-1017",
+          "deepseek-v4.1-flash-1214"
         ],
         "prefixes": [
           "deepseek-flash",
@@ -2264,6 +2466,11 @@
         "volatileSuffixes": true
       },
       "sources": [
+        {
+          "label": "DeepSeek 2026-12-14 update: V4.1 Flash 1214 replaces 1017 without a new API route or pricing change",
+          "url": "https://api-docs.deepseek.com/updates/",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
         {
           "label": "DeepSeek Thinking Mode: native low/high/max, default high; none disables thinking",
           "url": "https://api-docs.deepseek.com/guides/thinking_mode",
@@ -5647,6 +5854,126 @@
       }
     },
     {
+      "id": "gemini-4-live-translate",
+      "name": "Gemini 4 Live Translate",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Speech translation over Live API WebSockets only. Text output consists of transcripts. Sessions last up to 60 minutes.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini 4 Live Translate specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-4-live-translate",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 2, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-02-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_audio_token": 0.0000035,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 16384,
+        "max_output_tokens": 32768,
+        "mode": "realtime",
+        "output_cost_per_audio_token": 0.000021,
+        "supported_modalities": [
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "audio"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_function_calling": false,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": false,
+        "supports_reasoning": false,
+        "supports_response_schema": false,
+        "supports_video_input": false,
+        "supports_vision": false,
+        "supports_web_search": false
+      }
+    },
+    {
+      "id": "gemini-4-live",
+      "name": "Gemini 4 Live",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "BidiGenerateContent model. Background reasoning requires non-blocking tools.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini 4 Live specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-4-live",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 2, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-02-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Google AI Studio: Live API thinking levels and defaults",
+          "url": "https://aistudio.google.com/docs/live-api/thinking",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "default_reasoning_effort": "minimal",
+        "input_cost_per_audio_token": 0.000003,
+        "input_cost_per_image_token": 0.000001,
+        "input_cost_per_token": 7.5e-7,
+        "input_cost_per_video_token": 0.000001,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 131072,
+        "max_output_tokens": 65536,
+        "mode": "realtime",
+        "output_cost_per_audio_token": 0.000012,
+        "output_cost_per_token": 0.0000045,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.014,
+          "search_context_size_medium": 0.014,
+          "search_context_size_high": 0.014
+        },
+        "search_free_requests": {
+          "count": 5000,
+          "period": "month",
+          "shared_group": "gemini-3"
+        },
+        "supported_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "audio"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_function_calling": true,
+        "supports_low_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": false,
+        "supports_reasoning": true,
+        "supports_response_schema": false,
+        "supports_video_input": true,
+        "supports_vision": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query"
+      }
+    },
+    {
       "id": "gemini-4-neon",
       "name": "Gemini 4 Neon",
       "family": "gemini",
@@ -5737,6 +6064,52 @@
         "supports_vision": true,
         "supports_web_search": false,
         "tpm": 1000000
+      }
+    },
+    {
+      "id": "gemini-decision-2",
+      "name": "Gemini Decision 2",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "The Decisions API returns probabilities for up to 1,000 questions without generating output tokens.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Decision 2 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-decision-2",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 15, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-15-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 1e-7,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 262144,
+        "mode": "decisions",
+        "output_cost_per_token": 0,
+        "supported_endpoints": [
+          "/v1beta/decisions"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "supported_output_modalities": [],
+        "supports_audio_input": true,
+        "supports_audio_output": false,
+        "supports_function_calling": false,
+        "supports_pdf_input": true,
+        "supports_prompt_caching": false,
+        "supports_reasoning": false,
+        "supports_response_schema": false,
+        "supports_video_input": true,
+        "supports_vision": true,
+        "supports_web_search": false
       }
     },
     {
@@ -6164,6 +6537,178 @@
       }
     },
     {
+      "id": "gemini-helium",
+      "name": "Gemini Helium",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Input and output share 1,048,576 tokens. The synchronous per-request limit is 65,536 output tokens. Caching is implicit only.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Helium specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 18, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-18-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Google AI Studio: Helium thinking defaults, synchronous limits and caching",
+          "url": "https://aistudio.google.com/docs/whats-new-gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_read_input_token_cost": 7.5e-8,
+        "cache_read_input_token_cost_batches": 3.75e-8,
+        "cache_read_input_token_cost_flex": 3.75e-8,
+        "cache_read_input_token_cost_priority": 1.35e-7,
+        "context_window": 1048576,
+        "default_reasoning_effort": "high",
+        "google_maps_grounding_cost_per_query": 0.014,
+        "input_cost_per_token": 0.0000015,
+        "input_cost_per_token_batches": 7.5e-7,
+        "input_cost_per_token_flex": 7.5e-7,
+        "input_cost_per_token_priority": 0.0000027,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "max_tokens": 65536,
+        "mode": "chat",
+        "output_cost_per_reasoning_token": 0.0000075,
+        "output_cost_per_token": 0.0000075,
+        "output_cost_per_token_batches": 0.00000375,
+        "output_cost_per_token_flex": 0.00000375,
+        "output_cost_per_token_priority": 0.0000135,
+        "prompt_cache_min_tokens": 4096,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.014,
+          "search_context_size_medium": 0.014,
+          "search_context_size_high": 0.014
+        },
+        "search_free_requests": {
+          "count": 5000,
+          "period": "month",
+          "shared_group": "gemini-3"
+        },
+        "supported_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": false,
+        "supports_computer_use": true,
+        "supports_function_calling": true,
+        "supports_low_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": true,
+        "supports_native_streaming": true,
+        "supports_pdf_input": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "supports_response_schema": true,
+        "supports_tool_search": true,
+        "supports_url_context": true,
+        "supports_video_input": true,
+        "supports_vision": true,
+        "supports_web_search": true,
+        "supports_xhigh_reasoning_effort": true,
+        "web_search_billing_unit": "per_query"
+      }
+    },
+    {
+      "id": "gemini-live-1",
+      "name": "Gemini Live 1",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Supports Live Interactions and BidiGenerateContent. Context caching is implicit only. Text output consists of transcripts.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Live 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-live-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 16, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-16-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Google AI Studio: Live API thinking levels and defaults",
+          "url": "https://aistudio.google.com/docs/live-api/thinking",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_read_input_audio_token_cost": 1.5e-7,
+        "cache_read_input_image_token_cost": 5e-8,
+        "cache_read_input_token_cost": 3.75e-8,
+        "cache_read_input_video_token_cost": 5e-8,
+        "default_reasoning_effort": "minimal",
+        "input_cost_per_audio_token": 0.000003,
+        "input_cost_per_image_token": 0.000001,
+        "input_cost_per_token": 7.5e-7,
+        "input_cost_per_video_token": 0.000001,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 131072,
+        "max_output_tokens": 65536,
+        "mode": "realtime",
+        "output_cost_per_audio_token": 0.000012,
+        "output_cost_per_token": 0.0000045,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.014,
+          "search_context_size_medium": 0.014,
+          "search_context_size_high": 0.014
+        },
+        "search_free_requests": {
+          "count": 5000,
+          "period": "month",
+          "shared_group": "gemini-3"
+        },
+        "supported_modalities": [
+          "text",
+          "image",
+          "audio",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "audio"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_function_calling": true,
+        "supports_low_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false,
+        "supports_video_input": true,
+        "supports_vision": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query"
+      }
+    },
+    {
       "id": "gemini-live-2.5-flash-preview-native-audio-09-2025",
       "name": "gemini-live-2.5-flash-preview-native-audio-09-2025",
       "status": "verified",
@@ -6229,6 +6774,80 @@
       "family": "gemini"
     },
     {
+      "id": "gemini-live-duplex-1",
+      "name": "Gemini Live Duplex 1",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Live Interactions only. Session rates are USD 0.09/minute for audio plus USD 0.015/minute for video, or USD 0.02/minute in standby. Token rates apply separately to background thinking. Text history can only be seeded at creation.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Live Duplex 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-live-duplex-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 16, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-16-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Google AI Studio: Live API thinking levels and defaults",
+          "url": "https://aistudio.google.com/docs/live-api/thinking",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_read_input_token_cost": 7.5e-8,
+        "default_reasoning_effort": "medium",
+        "input_cost_per_second": 0.0015,
+        "input_cost_per_token": 0.0000015,
+        "input_cost_per_video_per_second": 0.00025,
+        "litellm_provider": "gemini",
+        "mode": "realtime",
+        "output_cost_per_token": 0.0000075,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.014,
+          "search_context_size_medium": 0.014,
+          "search_context_size_high": 0.014
+        },
+        "search_free_requests": {
+          "count": 5000,
+          "period": "month",
+          "shared_group": "gemini-3"
+        },
+        "supported_endpoints": [
+          "/v1beta/interactions/live",
+          "/v1beta/interactions/{id}:webrtc"
+        ],
+        "supported_modalities": [
+          "audio",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "audio"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_function_calling": true,
+        "supports_low_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": false,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "supports_response_schema": false,
+        "supports_video_input": true,
+        "supports_vision": false,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query"
+      }
+    },
+    {
       "id": "gemini-nano-banana-2.1",
       "name": "Gemini Nano Banana 2.1",
       "family": "gemini",
@@ -6281,6 +6900,76 @@
         "aliases": [
           "nano-banana-latest"
         ]
+      }
+    },
+    {
+      "id": "gemini-nano-banana-3",
+      "name": "Gemini Nano Banana 3",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Paid tier only. The per-image estimate is for the default 1K resolution. Higher resolutions and layered output are billed by token count.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Nano Banana 3 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 8, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-08-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "default_reasoning_effort": "medium",
+        "input_cost_per_token": 0.0000015,
+        "input_cost_per_token_batches": 7.5e-7,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 131072,
+        "max_output_tokens": 65536,
+        "mode": "image_generation",
+        "output_cost_per_image": 0.0336,
+        "output_cost_per_image_token": 0.00003,
+        "output_cost_per_image_token_batches": 0.000015,
+        "output_cost_per_reasoning_token": 0.0000075,
+        "output_cost_per_token": 0.0000075,
+        "output_cost_per_token_batches": 0.00000375,
+        "reasoning_effort_levels": [
+          "minimal",
+          "medium",
+          "high"
+        ],
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.014,
+          "search_context_size_medium": 0.014,
+          "search_context_size_high": 0.014
+        },
+        "search_free_requests": {
+          "count": 5000,
+          "period": "month",
+          "shared_group": "gemini-3"
+        },
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "image"
+        ],
+        "supports_audio_input": false,
+        "supports_audio_output": false,
+        "supports_function_calling": false,
+        "supports_low_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_prompt_caching": false,
+        "supports_reasoning": true,
+        "supports_response_schema": false,
+        "supports_video_input": true,
+        "supports_vision": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query"
       }
     },
     {
@@ -6599,6 +7288,93 @@
         "supports_vision": true,
         "supports_web_search": true,
         "web_search_billing_unit": "per_query"
+      }
+    },
+    {
+      "id": "gemini-transcribe-1",
+      "name": "Gemini Transcribe 1",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Prerecorded audio up to eight hours, or 15 minutes with speaker diarization. Supports the Interactions API and generateContent.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Transcribe 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-transcribe-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 10, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-10-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_audio_token": 0.00000125,
+        "input_cost_per_token": 0.00000125,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 262144,
+        "mode": "audio_transcription",
+        "output_cost_per_token": 0.0000075,
+        "supported_modalities": [
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": false,
+        "supports_function_calling": false,
+        "supports_prompt_caching": false,
+        "supports_reasoning": false,
+        "supports_response_schema": false,
+        "supports_video_input": false,
+        "supports_vision": false,
+        "supports_web_search": false
+      }
+    },
+    {
+      "id": "gemini-transcribe-live-1",
+      "name": "Gemini Transcribe Live 1",
+      "family": "gemini",
+      "status": "verified",
+      "notes": "Streaming PCM transcription via the Live API, up to ten minutes per session.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Transcribe Live 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-transcribe-live-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 10, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-10-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_audio_token": 0.0000025,
+        "input_cost_per_token": 0.0000025,
+        "litellm_provider": "gemini",
+        "max_input_tokens": 32768,
+        "max_output_tokens": 8192,
+        "mode": "audio_transcription",
+        "output_cost_per_token": 0.000015,
+        "supported_modalities": [
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": false,
+        "supports_function_calling": false,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": false,
+        "supports_reasoning": false,
+        "supports_response_schema": false,
+        "supports_video_input": false,
+        "supports_vision": false,
+        "supports_web_search": false
       }
     },
     {
@@ -7323,6 +8099,78 @@
         "supports_video_input": false
       },
       "notes": "Official context is stated as 1M without an exact integer; any retained exact context value is separately attributed to pinned LiteLLM. File input is not a distinct catalog modality."
+    },
+    {
+      "id": "glm-5.4",
+      "name": "GLM-5.4",
+      "family": "glm",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Zhipu 2026-12-02 API launch: GLM-5.4 supports Chat Completions, Responses and Messages, with 1M context",
+          "url": "https://docs.bigmodel.cn/cn/update/new-releases.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "Z.AI GLM-5.4: multimodal and file input, text output, preserved thinking, streaming, tools, structured output and context caching",
+          "url": "https://docs.z.ai/guides/llm/glm-5.4.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "Z.AI chat completion schema: 131072 output tokens and mandatory thinking with low/high/max, default max",
+          "url": "https://docs.z.ai/api-reference/llm/chat-completion.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "Z.AI GLM-5.4 USD list rates for input, cached input and output",
+          "url": "https://docs.z.ai/guides/overview/pricing.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        }
+      ],
+      "metadata": {
+        "mode": "chat",
+        "context_window": 1000000,
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 2.6e-7,
+        "max_output_tokens": 131072,
+        "max_tokens": 131072,
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_low_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": false,
+        "supports_xhigh_reasoning_effort": false
+      },
+      "notes": "The API advertises 1M context, represented conservatively as 1000000 tokens, without a separate exact input limit. File input is not a distinct catalog modality. Preserved thinking is enabled by default. Promotional and fast-mode prices are excluded."
     },
     {
       "id": "glm-5",
@@ -12540,6 +13388,59 @@
       "notes": "Reported by an aggregate directory; official API availability and listed specifications have not been independently confirmed."
     },
     {
+      "id": "gpt-6-luna-healthcare",
+      "name": "GPT-6 Luna Healthcare",
+      "family": "gpt",
+      "status": "verified",
+      "notes": "Healthcare configuration for eligible organizations. Web search uses a dedicated medical index. Promotional prices apply at least through December 31, 2026. Base-model capabilities not documented for this configuration are omitted.",
+      "sources": [
+        {
+          "label": "OpenAI API changelog: December 11, 2026",
+          "url": "https://developers.openai.com/api/docs/changelog",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: Healthcare eligibility and search index",
+          "url": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: Standard and Fast Healthcare rates for short and long contexts",
+          "url": "https://developers.openai.com/api/docs/pricing.md#healthcare-model-configurations",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_creation_input_token_cost": 1.25e-7,
+        "cache_creation_input_token_cost_above_12hr": 2.5e-7,
+        "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 5e-7,
+        "cache_creation_input_token_cost_above_272k_tokens": 2.5e-7,
+        "cache_read_input_token_cost": 1e-8,
+        "cache_read_input_token_cost_above_272k_tokens": 2e-8,
+        "cache_read_input_token_cost_above_272k_tokens_priority": 4e-8,
+        "cache_read_input_token_cost_priority": 2e-8,
+        "input_cost_per_token": 1e-7,
+        "input_cost_per_token_above_272k_tokens": 2e-7,
+        "input_cost_per_token_above_272k_tokens_priority": 4e-7,
+        "input_cost_per_token_priority": 2e-7,
+        "litellm_provider": "openai",
+        "long_context_input_cost_multiplier": 2,
+        "long_context_input_token_threshold": 272000,
+        "long_context_output_cost_multiplier": 1.5,
+        "mode": "chat",
+        "output_cost_per_token": 5e-7,
+        "output_cost_per_token_above_272k_tokens": 7.5e-7,
+        "output_cost_per_token_above_272k_tokens_priority": 0.0000015,
+        "output_cost_per_token_priority": 0.000001,
+        "supported_endpoints": [
+          "/v1/responses"
+        ],
+        "supports_prompt_caching": true,
+        "supports_service_tier": true,
+        "supports_web_search": true
+      }
+    },
+    {
       "id": "gpt-6-luna",
       "name": "GPT-6 Luna",
       "family": "gpt",
@@ -12947,6 +13848,59 @@
       }
     },
     {
+      "id": "gpt-6.1-terra-healthcare",
+      "name": "GPT-6.1 Terra Healthcare",
+      "family": "gpt",
+      "status": "verified",
+      "notes": "Healthcare configuration for eligible organizations. Web search uses a dedicated medical index. Promotional prices apply at least through December 31, 2026. Base-model capabilities not documented for this configuration are omitted.",
+      "sources": [
+        {
+          "label": "OpenAI API changelog: December 11, 2026",
+          "url": "https://developers.openai.com/api/docs/changelog",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: Healthcare eligibility and search index",
+          "url": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: Standard and Fast Healthcare rates for short and long contexts",
+          "url": "https://developers.openai.com/api/docs/pricing.md#healthcare-model-configurations",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_creation_input_token_cost": 0.00000125,
+        "cache_creation_input_token_cost_above_12hr": 0.0000025,
+        "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 0.000005,
+        "cache_creation_input_token_cost_above_272k_tokens": 0.0000025,
+        "cache_read_input_token_cost": 5e-8,
+        "cache_read_input_token_cost_above_272k_tokens": 1e-7,
+        "cache_read_input_token_cost_above_272k_tokens_priority": 2e-7,
+        "cache_read_input_token_cost_priority": 1e-7,
+        "input_cost_per_token": 0.000001,
+        "input_cost_per_token_above_272k_tokens": 0.000002,
+        "input_cost_per_token_above_272k_tokens_priority": 0.000004,
+        "input_cost_per_token_priority": 0.000002,
+        "litellm_provider": "openai",
+        "long_context_input_cost_multiplier": 2,
+        "long_context_input_token_threshold": 272000,
+        "long_context_output_cost_multiplier": 1.5,
+        "mode": "chat",
+        "output_cost_per_token": 0.000005,
+        "output_cost_per_token_above_272k_tokens": 0.0000075,
+        "output_cost_per_token_above_272k_tokens_priority": 0.000015,
+        "output_cost_per_token_priority": 0.00001,
+        "supported_endpoints": [
+          "/v1/responses"
+        ],
+        "supports_prompt_caching": true,
+        "supports_service_tier": true,
+        "supports_web_search": true
+      }
+    },
+    {
       "id": "gpt-6.1-terra",
       "name": "GPT-6.1 Terra",
       "family": "gpt",
@@ -13262,6 +14216,61 @@
       }
     },
     {
+      "id": "gpt-6.2-cyber",
+      "name": "GPT-6.2 Cyber",
+      "family": "gpt",
+      "status": "verified",
+      "notes": "Requires Daybreak Red and separate organization approval for GPT-6.2 Cyber. Long-context rates apply above 272,000 input tokens.",
+      "sources": [
+        {
+          "label": "OpenAI: GPT-6.2 Cyber access, limits, features and pricing",
+          "url": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI API changelog: December 21, 2026",
+          "url": "https://developers.openai.com/api/docs/changelog",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_creation_input_token_cost": 0.00005,
+        "cache_creation_input_token_cost_above_12hr": 0.0001,
+        "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 0.0002,
+        "cache_creation_input_token_cost_above_272k_tokens": 0.0001,
+        "cache_read_input_token_cost": 0.000002,
+        "cache_read_input_token_cost_above_272k_tokens": 0.000004,
+        "context_window": 1050000,
+        "input_cost_per_token": 0.00004,
+        "input_cost_per_token_above_272k_tokens": 0.00008,
+        "litellm_provider": "openai",
+        "long_context_input_cost_multiplier": 2,
+        "long_context_input_token_threshold": 272000,
+        "long_context_output_cost_multiplier": 1.5,
+        "max_input_tokens": 922000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "mode": "chat",
+        "output_cost_per_token": 0.0002,
+        "output_cost_per_token_above_272k_tokens": 0.0003,
+        "supported_endpoints": [
+          "/v1/responses"
+        ],
+        "supported_modalities": [
+          "text"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_audio_input": false,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "supports_response_schema": true,
+        "supports_video_input": false,
+        "supports_vision": false
+      }
+    },
+    {
       "id": "gpt-6.2-sol",
       "name": "GPT-6.2 Sol",
       "family": "gpt",
@@ -13373,6 +14382,96 @@
         "ultrafast_promotion_end_at": "2027-03-01T08:00:00Z",
         "ultrafast_multiplier_during_promotion": 3,
         "ultrafast_multiplier_after_promotion": 6
+      }
+    },
+    {
+      "id": "gpt-6.3-astra-healthcare",
+      "name": "GPT-6.3 Astra Healthcare",
+      "family": "gpt",
+      "status": "verified",
+      "notes": "Healthcare configuration for eligible organizations. Web search uses a dedicated medical index. Promotional prices apply at least through December 31, 2026. Base-model capabilities not documented for this configuration are omitted.",
+      "sources": [
+        {
+          "label": "OpenAI API changelog: December 11, 2026",
+          "url": "https://developers.openai.com/api/docs/changelog",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: Healthcare eligibility and search index",
+          "url": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: Standard and Fast Healthcare rates for short and long contexts",
+          "url": "https://developers.openai.com/api/docs/pricing.md#healthcare-model-configurations",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_creation_input_token_cost": 0.00001,
+        "cache_creation_input_token_cost_above_12hr": 0.00002,
+        "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 0.00004,
+        "cache_creation_input_token_cost_above_272k_tokens": 0.00002,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_read_input_token_cost_above_272k_tokens": 8e-7,
+        "cache_read_input_token_cost_above_272k_tokens_priority": 0.0000016,
+        "cache_read_input_token_cost_priority": 8e-7,
+        "input_cost_per_token": 0.000008,
+        "input_cost_per_token_above_272k_tokens": 0.000016,
+        "input_cost_per_token_above_272k_tokens_priority": 0.000032,
+        "input_cost_per_token_priority": 0.000016,
+        "litellm_provider": "openai",
+        "long_context_input_cost_multiplier": 2,
+        "long_context_input_token_threshold": 272000,
+        "long_context_output_cost_multiplier": 1.5,
+        "mode": "chat",
+        "output_cost_per_token": 0.00004,
+        "output_cost_per_token_above_272k_tokens": 0.00006,
+        "output_cost_per_token_above_272k_tokens_priority": 0.00012,
+        "output_cost_per_token_priority": 0.00008,
+        "supported_endpoints": [
+          "/v1/responses"
+        ],
+        "supports_prompt_caching": true,
+        "supports_service_tier": true,
+        "supports_web_search": true
+      }
+    },
+    {
+      "id": "gpt-6.3-astra-law",
+      "name": "GPT-6.3 Astra Law",
+      "family": "gpt",
+      "status": "verified",
+      "notes": "Requires Trusted Access. This legal configuration uses a dedicated legal search index. Promotional rates apply through March 31, 2027. Limits and reasoning controls are not inferred from the general model.",
+      "sources": [
+        {
+          "label": "OpenAI: Astra for Law access and search index",
+          "url": "https://help.openai.com/en/articles/20001528-astra-for-law",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: legal configuration model ID and Standard rates for short and long contexts",
+          "url": "https://developers.openai.com/api/docs/pricing.md#legal-model-configurations",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "cache_creation_input_token_cost": 0.00001,
+        "cache_creation_input_token_cost_above_12hr": 0.00002,
+        "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 0.00004,
+        "cache_creation_input_token_cost_above_272k_tokens": 0.00002,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_read_input_token_cost_above_272k_tokens": 8e-7,
+        "input_cost_per_token": 0.000008,
+        "input_cost_per_token_above_272k_tokens": 0.000016,
+        "litellm_provider": "openai",
+        "long_context_input_cost_multiplier": 2,
+        "long_context_input_token_threshold": 272000,
+        "long_context_output_cost_multiplier": 1.5,
+        "mode": "chat",
+        "output_cost_per_token": 0.00004,
+        "output_cost_per_token_above_272k_tokens": 0.00006,
+        "supports_prompt_caching": true
       }
     },
     {
@@ -14248,6 +15347,53 @@
         "input_cost_per_token_batches": 0.0000025,
         "output_cost_per_image_token_batches": 0.000015,
         "successor_model": "gpt-image-2.6-sunburst"
+      }
+    },
+    {
+      "id": "gpt-live-1.2",
+      "name": "GPT-Live-1.2",
+      "family": "gpt",
+      "status": "verified",
+      "notes": "Live sessions are billed per second: USD 0.05/minute for active audio plus 0.02/minute while sharing video, or 0.02/minute in standby. Backend models and tools are billed separately.",
+      "sources": [
+        {
+          "label": "OpenAI: GPT-Live-1.2 modalities, endpoint and pricing",
+          "url": "https://developers.openai.com/api/docs/models/gpt-live-1.2",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI: active audio, incremental video and standby rates",
+          "url": "https://developers.openai.com/api/docs/pricing#live-session-duration",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "OpenAI API changelog: December 18, 2026",
+          "url": "https://developers.openai.com/api/docs/changelog",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_second": 0.0008333333333333334,
+        "input_cost_per_video_per_second": 0.0003333333333333333,
+        "litellm_provider": "openai",
+        "mode": "realtime",
+        "supported_endpoints": [
+          "/v1/live/sessions"
+        ],
+        "supported_modalities": [
+          "text",
+          "audio",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "audio"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_function_calling": true,
+        "supports_native_streaming": true,
+        "supports_video_input": true
       }
     },
     {
@@ -15660,6 +16806,128 @@
       "notes": "Native xAI metadata is from the pinned LiteLLM registry; direct xAI documentation was unavailable during this audit. Registry output limits are not independently confirmed. Provider-specific pricing and controls, where verified, are recorded in nested variants."
     },
     {
+      "id": "hy4-flash",
+      "name": "Tencent Hy4.1 Flash",
+      "family": "hunyuan",
+      "status": "verified",
+      "notes": "Hy4.1 Flash uses the hy4-flash API ID. TokenHub uses no_think or thinking.type=disabled to turn off reasoning.",
+      "sources": [
+        {
+          "label": "Tencent TokenHub Hy4.1 Flash API ID, limits, modalities and capabilities",
+          "url": "https://cloud.tencent.com/document/product/1823/130051",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "TokenHub protocol support by model",
+          "url": "https://cloud.tencent.com/document/product/1823/130079",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "TokenHub thinking switch and high default",
+          "url": "https://cloud.tencent.com/document/product/1823/131208",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Tencent Cloud international USD rates for Hy4.1 Flash",
+          "url": "https://www.tencentcloud.com/document/product/1300/78937",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 7e-8,
+        "output_cost_per_token": 2.81e-7,
+        "cache_read_input_token_cost": 3e-9,
+        "context_window": 1048576,
+        "max_input_tokens": 983040,
+        "max_output_tokens": 65536,
+        "max_tokens": 65536,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": true,
+        "reasoning_effort_levels": [
+          "high"
+        ],
+        "default_reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "hy4",
+      "name": "Tencent Hy4",
+      "family": "hunyuan",
+      "status": "verified",
+      "notes": "TokenHub uses no_think or thinking.type=disabled to turn off reasoning. USD list rates exclude Tencent's temporary 50% discount through December 31, 2026 (Beijing time).",
+      "sources": [
+        {
+          "label": "Tencent TokenHub model IDs, limits, modalities and capabilities",
+          "url": "https://cloud.tencent.com/document/product/1823/130051",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "TokenHub protocol support by model",
+          "url": "https://cloud.tencent.com/document/product/1823/130079",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "TokenHub thinking switch and high default",
+          "url": "https://cloud.tencent.com/document/product/1823/131208",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Tencent Cloud international USD list prices and discount period",
+          "url": "https://www.tencentcloud.com/document/product/1300/78937",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 8.34e-7,
+        "output_cost_per_token": 0.000002501,
+        "cache_read_input_token_cost": 4.2e-8,
+        "context_window": 1048576,
+        "max_input_tokens": 983040,
+        "max_output_tokens": 65536,
+        "max_tokens": 65536,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": true,
+        "reasoning_effort_levels": [
+          "high"
+        ],
+        "default_reasoning_effort": "high"
+      }
+    },
+    {
       "id": "imagen-3.0-fast-generate-001",
       "name": "Imagen 3.0 Fast Generate 001",
       "family": "imagen",
@@ -15803,25 +17071,80 @@
       },
       "sources": [
         {
+          "label": "Kimi API Platform K2 USD rates and retirement notice",
+          "url": "https://platform.kimi.ai/docs/pricing/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
           "label": "LiteLLM pinned native-namespace record [qwen_ai_platform/kimi-k2.7-code]; code evidence, not official API attestation",
           "url": "https://github.com/BerriAI/litellm/blob/2f448a9ee896d6d3ccb2899be0532bb031d49d95/model_prices_and_context_window.json",
           "verifiedAt": "2026-11-16T09:24:55Z"
         }
       ],
-      "notes": "Native-namespace metadata is recorded from pinned LiteLLM code; without an official source this does not establish a public official model or guarantee current availability. Official model list restricts K2 to pre-November-1 users; official pricing notice says October 31, 2026 for newly registered users. Planned retirement is end of December 2026; not already retired on audit date."
+      "notes": "Native-namespace metadata is recorded from pinned LiteLLM code. The Kimi API Platform restricts K2 to existing users and plans retirement by the end of December 2026. Kimi Code separately offers kimi-for-coding-highspeed with fixed thinking; disabling thinking routes to K2.8 Preview instead."
+    },
+    {
+      "id": "kimi-k2.8-preview",
+      "name": "Kimi K2.8 Preview",
+      "family": "kimi",
+      "status": "verified",
+      "notes": "Kimi Code subscription model. Use kimi-for-coding, not the catalog ID, for requests. Disabling thinking selects the non-thinking version. No standalone API pricing or output limit is documented.",
+      "matches": {
+        "aliases": [
+          "kimi-for-coding"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Kimi Code model table: K2.8 Preview context, multimodal inputs and reasoning controls",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 1048576,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "can_disable_reasoning": true,
+        "supports_none_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": false
+      }
     },
     {
       "id": "kimi-k3.1-pro-highspeed",
       "name": "Kimi K3.1 Pro Highspeed",
       "family": "kimi",
       "status": "verified",
-      "notes": "High-speed K3.1 Pro with the same capabilities. Always thinks; low/high/max effort defaults to max. Sampling parameters are fixed. Open Platform completion limit is 1048576 tokens (default 131072). Open Platform USD pricing is verified from the official pricing page's embedded DocTable data (the rendered text extraction omits its rows). Kimi Coding context is membership-dependent; its unconfirmed output limit and subscription billing must not inherit Open Platform limits or per-token rates.",
+      "notes": "High-speed K3.1 Pro with the same capabilities. Always thinks; low/high/max effort defaults to max on the API and high on Kimi Code. Sampling parameters are fixed. The API maximum completion is 1048576 tokens (default 131072). Kimi Code uses membership-dependent context and subscription billing; its output limit is not documented.",
       "matches": {
         "aliases": [
           "k3.1-pro-highspeed"
         ]
       },
       "sources": [
+        {
+          "label": "Kimi API Platform Highspeed USD rates and cache writes",
+          "url": "https://platform.kimi.ai/docs/pricing/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
         {
           "label": "Kimi K3.1 Pro quickstart: kimi-k3.1-pro-highspeed is the high-speed variant with the K3.1 Pro API contract",
           "url": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart",
@@ -15877,13 +17200,18 @@
       "name": "Kimi K3.1 Pro",
       "family": "kimi",
       "status": "verified",
-      "notes": "Always thinks; low/high/max effort defaults to max. Sampling parameters are fixed. The Open Platform maximum completion is 1048576 tokens (default 131072). Open Platform USD pricing is verified from the official pricing page's embedded DocTable data (the rendered text extraction omits its rows). Kimi Coding uses k3.1-pro and membership-dependent context; its unconfirmed output limit and subscription billing must not inherit Open Platform limits or per-token rates.",
+      "notes": "Always thinks; low/high/max effort defaults to max on the API and high on Kimi Code. Sampling parameters are fixed. The API maximum completion is 1048576 tokens (default 131072). Kimi Code uses k3.1-pro with membership-dependent context and subscription billing; its output limit is not documented.",
       "matches": {
         "aliases": [
           "k3.1-pro"
         ]
       },
       "sources": [
+        {
+          "label": "Kimi API Platform USD rates, cache writes and batch discount",
+          "url": "https://platform.kimi.ai/docs/pricing/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
         {
           "label": "Kimi K3.1 Pro quickstart: API ID, reasoning, completion limits, vision, tools and structured output",
           "url": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart",
@@ -15941,6 +17269,75 @@
       }
     },
     {
+      "id": "kimi-k3.2-flash",
+      "name": "Kimi K3.2 Flash",
+      "family": "kimi",
+      "status": "verified",
+      "notes": "Kimi API Platform access requires contacting sales. The API defaults to max effort and 131072 completion tokens. Kimi Code uses k3.2-flash with three native effort levels (default high) and subscription billing; its output limit is not documented.",
+      "matches": {
+        "aliases": [
+          "k3.2-flash"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Kimi K3.2 Flash API: access, five effort levels, completion limits, vision, streaming, tools and structured output",
+          "url": "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Kimi API Platform USD rates for input, output, cache hits and 5m/1h writes",
+          "url": "https://platform.kimi.ai/docs/pricing/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 6e-9,
+        "cache_creation_input_token_cost": 3e-7,
+        "cache_creation_input_token_cost_above_1hr": 6e-7,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "max_tokens": 1048576,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_low_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": false,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_sampling_params": false
+      }
+    },
+    {
       "id": "kimi-k3",
       "name": "Kimi K3",
       "family": "kimi",
@@ -15993,12 +17390,22 @@
       },
       "sources": [
         {
+          "label": "Kimi K3 API: three effort levels, context, vision, streaming and tools",
+          "url": "https://platform.kimi.ai/docs/guide/kimi-k3-quickstart.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Kimi API Platform USD rates, cache writes and batch discount",
+          "url": "https://platform.kimi.ai/docs/pricing/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
           "label": "LiteLLM pinned native-namespace record [moonshot/kimi-k3]; code evidence, not official API attestation",
           "url": "https://github.com/BerriAI/litellm/blob/2f448a9ee896d6d3ccb2899be0532bb031d49d95/model_prices_and_context_window.json",
           "verifiedAt": "2026-11-16T09:24:55Z"
         }
       ],
-      "notes": "Native-namespace metadata is recorded from pinned LiteLLM code; without an official source this does not establish a public official model or guarantee current availability."
+      "notes": "Native API effort defaults to max. Kimi Code k3 and k3-256k are retiring soon, default to high and route requests with thinking disabled to K2.8 Preview instead. The Kimi Code subscription does not use API pricing."
     },
     {
       "id": "learnlm-1.5-pro-experimental",
@@ -16031,6 +17438,152 @@
         "supports_system_messages": true,
         "supports_tool_choice": true,
         "supports_vision": true
+      }
+    },
+    {
+      "id": "longcat-2.5",
+      "name": "LongCat-2.5",
+      "family": "longcat",
+      "status": "verified",
+      "matches": {
+        "aliases": [
+          "LongCat-2.5"
+        ]
+      },
+      "notes": "LongCat publishes limited-time USD rates. Thinking is a switch, not a graded effort setting.",
+      "sources": [
+        {
+          "label": "LongCat context and output limits",
+          "url": "https://longcat.chat/platform/docs/api/model-params",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat Chat Completions, streaming and thinking switch",
+          "url": "https://longcat.chat/platform/docs/api/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat OpenAI and Anthropic endpoints",
+          "url": "https://longcat.chat/platform/docs/",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat Responses, structured output and tools",
+          "url": "https://longcat.chat/platform/docs/api/responses",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat image and video input",
+          "url": "https://longcat.chat/platform/docs/image-video-understanding",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat-2.5 USD pay-as-you-go rates",
+          "url": "https://longcat.chat/platform/docs/pricing/longcat-2.5",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 6e-9,
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 262144,
+        "max_tokens": 262144,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_native_streaming": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": true
+      }
+    },
+    {
+      "id": "longcat-2.6-flash-preview",
+      "name": "LongCat-2.6-Flash-Preview",
+      "family": "longcat",
+      "status": "verified",
+      "matches": {
+        "aliases": [
+          "LongCat-2.6-Flash-Preview"
+        ]
+      },
+      "notes": "Thinking is a switch. The LongCat-2.5 pay-as-you-go rates do not cover this preview.",
+      "sources": [
+        {
+          "label": "LongCat December 18 preview launch",
+          "url": "https://longcat.chat/platform/docs/change-log",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat context and output limits",
+          "url": "https://longcat.chat/platform/docs/api/model-params",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat Chat Completions, streaming and thinking switch",
+          "url": "https://longcat.chat/platform/docs/api/chat",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat OpenAI and Anthropic endpoints",
+          "url": "https://longcat.chat/platform/docs/",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat Responses, structured output and tools",
+          "url": "https://longcat.chat/platform/docs/api/responses",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "LongCat image and video input",
+          "url": "https://longcat.chat/platform/docs/image-video-understanding",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 262144,
+        "max_tokens": 262144,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": true
       }
     },
     {
@@ -16192,6 +17745,49 @@
       }
     },
     {
+      "id": "lyria-4",
+      "name": "Lyria 4",
+      "family": "lyria",
+      "status": "verified",
+      "notes": "Paid tier on v1beta. Each generation or edit costs USD 0.10 per request. Audio uploads must be instrumental.",
+      "sources": [
+        {
+          "label": "Google AI Studio: Lyria 4 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/lyria-4",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Gemini API release notes: December 15, 2026",
+          "url": "https://aistudio.google.com/docs/changelog#12-15-2026",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "gemini",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "mode": "chat",
+        "output_cost_per_request": 0.1,
+        "supported_modalities": [
+          "text",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text",
+          "audio"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_function_calling": false,
+        "supports_prompt_caching": false,
+        "supports_reasoning": false,
+        "supports_response_schema": false,
+        "supports_video_input": false,
+        "supports_vision": false,
+        "supports_web_search": false
+      }
+    },
+    {
       "id": "lyria-realtime-exp",
       "name": "Lyria Realtime Exp",
       "family": "lyria",
@@ -16219,6 +17815,86 @@
         "supports_vision": false,
         "supports_web_search": false,
         "output_cost_per_image": 0.08
+      }
+    },
+    {
+      "id": "mai-code-2-flash",
+      "name": "MAI Code 2 Flash",
+      "family": "mai",
+      "status": "verified",
+      "notes": "GitHub Copilot rates are promotional until 2027-05-17, when standard input, cached input and output prices become $0.10, $0.01 and $0.50 per million tokens respectively.",
+      "sources": [
+        {
+          "label": "Microsoft MAI Code 2 Flash model card: input, output, total context, modalities and effort levels",
+          "url": "https://microsoft.ai/pdf/MAI-Code-2-And-MAI-Code-2-Flash-Model-Card.pdf",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "chat",
+        "context_window": 1050000,
+        "max_input_tokens": 922000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_function_calling": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true
+      }
+    },
+    {
+      "id": "mai-code-2",
+      "name": "MAI Code 2",
+      "family": "mai",
+      "status": "verified",
+      "notes": "GitHub Copilot rates are promotional until 2027-05-17, when standard input, cached input and output prices become $1, $0.05 and $5 per million tokens respectively.",
+      "sources": [
+        {
+          "label": "Microsoft MAI Code 2 model card: input, output, total context, modalities and effort levels",
+          "url": "https://microsoft.ai/pdf/MAI-Code-2-And-MAI-Code-2-Flash-Model-Card.pdf",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "chat",
+        "context_window": 1050000,
+        "max_input_tokens": 922000,
+        "max_output_tokens": 128000,
+        "max_tokens": 128000,
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_function_calling": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true
       }
     },
     {
@@ -16859,17 +18535,1168 @@
       }
     },
     {
+      "id": "minimax-m4",
+      "name": "MiniMax M4",
+      "family": "minimax",
+      "status": "verified",
+      "matches": {
+        "aliases": [
+          "MiniMax-M4"
+        ]
+      },
+      "sources": [
+        {
+          "label": "MiniMax model releases: M4 launched December 3, 2026",
+          "url": "https://platform.minimax.io/docs/release-notes/models.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "Models.dev: MiniMax API rejects max_tokens above 262144 (December 3 endpoint check)",
+          "url": "https://github.com/anomalyco/models.dev/blob/b5b93e42b112999ffb24a0add29e29c96491bfca/providers/minimax/models/MiniMax-M4.toml",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "MiniMax model comparison: modalities, output limit, caching, sampling and five mandatory thinking levels",
+          "url": "https://platform.minimax.io/docs/guides/text-models-matrix.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "MiniMax model invocation: 1000000-token context and Anthropic Messages, Chat Completions and Responses APIs",
+          "url": "https://platform.minimax.io/docs/guides/text-generation.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "MiniMax standard pay-as-you-go USD rates for input, output and prompt cache reads",
+          "url": "https://platform.minimax.io/docs/pricing/overview.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        }
+      ],
+      "metadata": {
+        "mode": "chat",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "max_tokens": 262144,
+        "input_cost_per_token": 8e-7,
+        "output_cost_per_token": 0.0000031,
+        "cache_read_input_token_cost": 5e-8,
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/messages",
+          "/v1/responses"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": false,
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "supports_minimal_reasoning_effort": false
+      },
+      "notes": "The default output limit is 128K. The 256K maximum includes thinking tokens. Prices are for the standard endpoint; optional US Hosting uses the same model IDs with separate rates."
+    },
+    {
+      "id": "mistral-5-flash",
+      "name": "Mistral 5 Flash",
+      "family": "mistral",
+      "status": "verified",
+      "notes": "Public preview. Limits and prices refer to the direct Mistral API.",
+      "matches": {
+        "aliases": [
+          "mistral-5-0-flash"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Public preview API IDs, limits and capabilities",
+          "url": "https://docs.mistral.ai/models/mistral-5-flash",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Mistral 5 preview pricing",
+          "url": "https://mistral.ai/news/mistral-5/",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Mistral model card: modalities and reasoning effort",
+          "url": "https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Batch discount",
+          "url": "https://docs.mistral.ai/inference/batch-processing",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "mistral",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 256000,
+        "max_tokens": 256000,
+        "input_cost_per_token": 2.1e-7,
+        "output_cost_per_token": 6e-7,
+        "cache_read_input_token_cost": 2.5e-8,
+        "input_cost_per_token_batches": 1.05e-7,
+        "output_cost_per_token_batches": 3e-7,
+        "cache_read_input_token_cost_batches": 1.25e-8,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false,
+        "supports_max_reasoning_effort": true,
+        "supports_batch": true,
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_xhigh_reasoning_effort": false
+      }
+    },
+    {
+      "id": "mistral-5-nano",
+      "name": "Mistral 5 Nano",
+      "family": "mistral",
+      "status": "verified",
+      "notes": "Public preview. Limits and prices refer to the direct Mistral API.",
+      "matches": {
+        "aliases": [
+          "mistral-5-0-nano"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Public preview API IDs, limits and capabilities",
+          "url": "https://docs.mistral.ai/models/mistral-5-nano",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Mistral 5 preview pricing",
+          "url": "https://mistral.ai/news/mistral-5/",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Mistral model card: modalities and reasoning effort",
+          "url": "https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Batch discount",
+          "url": "https://docs.mistral.ai/inference/batch-processing",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "mistral",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 256000,
+        "max_tokens": 256000,
+        "input_cost_per_token": 1.05e-7,
+        "output_cost_per_token": 3e-7,
+        "cache_read_input_token_cost": 1.25e-8,
+        "input_cost_per_token_batches": 5.25e-8,
+        "output_cost_per_token_batches": 1.5e-7,
+        "cache_read_input_token_cost_batches": 6.25e-9,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_reasoning": true,
+        "can_disable_reasoning": false,
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false,
+        "supports_max_reasoning_effort": true,
+        "supports_batch": true,
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_xhigh_reasoning_effort": false
+      }
+    },
+    {
+      "id": "muse-ember-1.0",
+      "name": "Muse Ember 1.0",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Input over 200000 tokens (including cached input) triggers long-context pricing for the full request.",
+      "sources": [
+        {
+          "label": "Meta Muse Ember: model IDs, context, modalities, endpoints and tools",
+          "url": "https://dev.meta.ai/docs/muse-ember",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: reasoning levels and defaults by version",
+          "url": "https://dev.meta.ai/docs/reasoning",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: streaming, sampling, tools and prompt caching",
+          "url": "https://dev.meta.ai/docs/protocols/chat-completions",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: Standard USD pricing and team rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "input_cost_per_token": 1e-7,
+        "cache_read_input_token_cost": 4e-9,
+        "output_cost_per_token": 5e-7,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": true,
+        "supports_system_messages": true,
+        "supports_computer_use": true,
+        "supports_code_execution": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query",
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.0025,
+          "search_context_size_medium": 0.0025,
+          "search_context_size_high": 0.0025
+        },
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "rpm": 3000,
+        "tpm": 4000000,
+        "max_output_tokens": 524288,
+        "max_tokens": 524288,
+        "long_context_input_token_threshold": 200000,
+        "input_cost_per_token_above_200k_tokens": 3e-7,
+        "cache_read_input_token_cost_above_200k_tokens": 1.2e-8,
+        "output_cost_per_token_above_200k_tokens": 0.0000015
+      }
+    },
+    {
+      "id": "muse-ember-1.1",
+      "name": "Muse Ember 1.1",
+      "family": "muse",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Meta Muse Ember: model IDs, context, modalities, endpoints and tools",
+          "url": "https://dev.meta.ai/docs/muse-ember",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: reasoning levels and defaults by version",
+          "url": "https://dev.meta.ai/docs/reasoning",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: streaming, sampling, tools and prompt caching",
+          "url": "https://dev.meta.ai/docs/protocols/chat-completions",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: Standard USD pricing and team rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "input_cost_per_token": 7e-8,
+        "cache_read_input_token_cost": 2e-9,
+        "output_cost_per_token": 3.5e-7,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": true,
+        "supports_system_messages": true,
+        "supports_computer_use": true,
+        "supports_code_execution": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query",
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.0025,
+          "search_context_size_medium": 0.0025,
+          "search_context_size_high": 0.0025
+        },
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "rpm": 3000,
+        "tpm": 4000000,
+        "max_output_tokens": 524288,
+        "max_tokens": 524288
+      }
+    },
+    {
+      "id": "muse-glimmer-1.0",
+      "name": "Muse Glimmer 1.0",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Open-weight 30B model. The default context is 128K, not a fixed maximum. Its chat template accepts reasoning_strength (low, medium, high or xhigh; default high), not the reasoning_effort parameter used by Glimmer 1.5.",
+      "matches": {
+        "aliases": [
+          "muse-glimmer-30b",
+          "meta-models/Muse-Glimmer-30B",
+          "meta-models/Muse-Glimmer-30B-GGUF",
+          "meta-models/Muse-Glimmer-30B-ExecuTorch-PTE"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Meta Muse Glimmer 1.0 checkpoint: default text context (max_position_embeddings)",
+          "url": "https://huggingface.co/meta-models/Muse-Glimmer-30B/raw/main/config.json",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Glimmer: versions, context and modalities",
+          "url": "https://dev.meta.ai/docs/muse-glimmer",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Glimmer: official checkpoint IDs",
+          "url": "https://dev.meta.ai/docs/muse-glimmer/get-the-model",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Glimmer 1.0: reasoning strength and single tool calls",
+          "url": "https://dev.meta.ai/docs/muse-glimmer/prompting",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 131072,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": false,
+        "supports_system_messages": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": false,
+        "supports_reasoning": true
+      }
+    },
+    {
+      "id": "muse-glimmer-1.5",
+      "name": "Muse Glimmer 1.5",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Open-weight 30B model, not hosted on Meta Model API. Serving limits and pricing depend on the runtime or provider.",
+      "matches": {
+        "aliases": [
+          "muse-glimmer-1.5-30b",
+          "meta-models/Muse-Glimmer-1.5-30B",
+          "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+          "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+          "meta-models/Muse-Glimmer-1.5-30B-INT4",
+          "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Meta Muse Glimmer: versions, context and modalities",
+          "url": "https://dev.meta.ai/docs/muse-glimmer",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Glimmer: official checkpoint IDs",
+          "url": "https://dev.meta.ai/docs/muse-glimmer/get-the-model",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Glimmer 1.5: chat template, reasoning effort and parallel tools",
+          "url": "https://dev.meta.ai/docs/muse-glimmer/prompting",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_system_messages": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "default_reasoning_effort": "xhigh",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": false
+      }
+    },
+    {
+      "id": "muse-image-1.0",
+      "name": "Muse Image 1.0",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Built-in image and web search and code execution are included in the image price. Do not send a web_search tool. Image refinement uses reasoning_strength (low or high, default high), not reasoning_effort.",
+      "sources": [
+        {
+          "label": "Meta Muse Image 1: generation, editing and Responses API support",
+          "url": "https://dev.meta.ai/docs/muse-image",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: image pricing and rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "image_generation",
+        "output_cost_per_image": 0.01,
+        "supported_endpoints": [
+          "/v1/images/generations",
+          "/v1/images/edits",
+          "/v1/responses"
+        ],
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "image"
+        ],
+        "supports_image_size": true,
+        "rpm": 150
+      }
+    },
+    {
+      "id": "muse-image-2.0",
+      "name": "Muse Image 2.0",
+      "family": "muse",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Meta Muse Image 2: generation and editing endpoints, input limit and size controls",
+          "url": "https://dev.meta.ai/docs/muse-image",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: image pricing and rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "image_generation",
+        "output_cost_per_image": 0.01,
+        "supported_endpoints": [
+          "/v1/images/generations",
+          "/v1/images/edits"
+        ],
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supported_output_modalities": [
+          "image"
+        ],
+        "max_images_per_prompt": 10,
+        "supports_image_size": true,
+        "rpm": 150
+      }
+    },
+    {
+      "id": "muse-realtime-voice-1.0",
+      "name": "Muse Realtime Voice 1.0",
+      "family": "muse",
+      "status": "verified",
+      "notes": "WebSocket sessions cost $0.02 per connected minute, including silence, metered per second. Audio replies include a transcript. Function calls require delegation; model and web search charges are separate.",
+      "sources": [
+        {
+          "label": "Meta Model API: session pricing and delegation costs",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Realtime Voice: WebSocket endpoint, modalities and delegation",
+          "url": "https://dev.meta.ai/docs/muse-realtime-voice",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "realtime",
+        "supported_endpoints": [
+          "/v1/voice/realtime"
+        ],
+        "supported_modalities": [
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "audio",
+          "text"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "supports_native_streaming": true,
+        "supports_function_calling": false,
+        "supports_vision": false
+      }
+    },
+    {
+      "id": "muse-spark-1.1",
+      "name": "Muse Spark 1.1",
+      "family": "muse",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Meta Muse Spark: model IDs, context, modalities, endpoints and tools",
+          "url": "https://dev.meta.ai/docs/muse-spark",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: reasoning levels and defaults by version",
+          "url": "https://dev.meta.ai/docs/reasoning",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: streaming, sampling, tools and prompt caching",
+          "url": "https://dev.meta.ai/docs/protocols/chat-completions",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: Standard USD pricing and team rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "input_cost_per_token": 0.00000125,
+        "cache_read_input_token_cost": 1.5e-7,
+        "output_cost_per_token": 0.00000425,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": true,
+        "supports_system_messages": true,
+        "supports_computer_use": true,
+        "supports_code_execution": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query",
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.0025,
+          "search_context_size_medium": 0.0025,
+          "search_context_size_high": 0.0025
+        },
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": false,
+        "rpm": 3000,
+        "tpm": 4000000
+      }
+    },
+    {
+      "id": "muse-spark-1.2",
+      "name": "Muse Spark 1.2",
+      "family": "muse",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Meta Muse Spark: model IDs, context, modalities, endpoints and tools",
+          "url": "https://dev.meta.ai/docs/muse-spark",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: reasoning levels and defaults by version",
+          "url": "https://dev.meta.ai/docs/reasoning",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: streaming, sampling, tools and prompt caching",
+          "url": "https://dev.meta.ai/docs/protocols/chat-completions",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: Standard USD pricing and team rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "input_cost_per_token": 0.00000125,
+        "cache_read_input_token_cost": 1.5e-7,
+        "output_cost_per_token": 0.00000425,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": true,
+        "supports_system_messages": true,
+        "supports_computer_use": true,
+        "supports_code_execution": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query",
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.0025,
+          "search_context_size_medium": 0.0025,
+          "search_context_size_high": 0.0025
+        },
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": false,
+        "rpm": 3000,
+        "tpm": 4000000
+      }
+    },
+    {
+      "id": "muse-spark-1.3",
+      "name": "Muse Spark 1.3",
+      "family": "muse",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Meta Muse Spark: model IDs, context, modalities, endpoints and tools",
+          "url": "https://dev.meta.ai/docs/muse-spark",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: reasoning levels and defaults by version",
+          "url": "https://dev.meta.ai/docs/reasoning",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: streaming, sampling, tools and prompt caching",
+          "url": "https://dev.meta.ai/docs/protocols/chat-completions",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: Standard USD pricing and team rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "input_cost_per_token": 0.00000125,
+        "cache_read_input_token_cost": 1.5e-7,
+        "output_cost_per_token": 0.00000425,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": true,
+        "supports_system_messages": true,
+        "supports_computer_use": true,
+        "supports_code_execution": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query",
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.0025,
+          "search_context_size_medium": 0.0025,
+          "search_context_size_high": 0.0025
+        },
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "rpm": 3000,
+        "tpm": 4000000
+      }
+    },
+    {
+      "id": "muse-spark-open",
+      "name": "Muse Spark Open",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Open-weight release (816B total, 42B active), separate from the hosted Muse Spark models. Serving limits and prices depend on the runtime or provider.",
+      "matches": {
+        "aliases": [
+          "muse-spark-open-816b-a42b",
+          "meta-models/Muse-Spark-Open-816B-A42B",
+          "meta-models/Muse-Spark-Open-816B-A42B-NVFP4"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Meta Muse Spark Open: context and modalities",
+          "url": "https://dev.meta.ai/docs/muse-spark-open",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Spark Open: official checkpoint IDs",
+          "url": "https://dev.meta.ai/docs/muse-spark-open/get-the-model",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Muse Spark Open: chat template, reasoning effort and parallel tools",
+          "url": "https://dev.meta.ai/docs/muse-spark-open/prompting",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1048576,
+        "max_input_tokens": 1048576,
+        "mode": "chat",
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_system_messages": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "default_reasoning_effort": "xhigh",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": false
+      }
+    },
+    {
+      "id": "muse-video-2.0",
+      "name": "Muse Video 2.0",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Asynchronous generation of 4–30 second 720p clips with audio. Input and output video seconds are billed separately. Audio and reference images are included.",
+      "sources": [
+        {
+          "label": "Meta Muse Video 2: job endpoint, reference limits and output format",
+          "url": "https://dev.meta.ai/docs/muse-video",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: video pricing and rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "video_generation",
+        "input_cost_per_video_per_second": 0.08,
+        "output_cost_per_second": 0.08,
+        "supported_endpoints": [
+          "/v1/videos"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "video",
+          "audio"
+        ],
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_audio_output": true,
+        "max_images_per_prompt": 20,
+        "max_videos_per_prompt": 5,
+        "max_audio_per_prompt": 5,
+        "rpm": 20
+      }
+    },
+    {
+      "id": "muse-voice-transcribe-1.0",
+      "name": "Muse Voice Transcribe 1.0",
+      "family": "muse",
+      "status": "verified",
+      "notes": "Live and file transcription both cost $0.18 per hour of audio, metered in whole seconds.",
+      "sources": [
+        {
+          "label": "Meta Model API: Muse Voice Transcribe modalities and endpoints",
+          "url": "https://dev.meta.ai/docs/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: audio pricing",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "mode": "audio_transcription",
+        "input_cost_per_second": 0.00005,
+        "supported_endpoints": [
+          "/v1/asr/realtime",
+          "/v1/asr/transcribe"
+        ],
+        "supported_modalities": [
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_audio_input": true,
+        "supports_audio_output": false,
+        "supports_native_streaming": true
+      }
+    },
+    {
       "id": "muse-wonder-1-0",
       "name": "Muse Wonder 1.0",
       "family": "muse",
-      "status": "unverified",
+      "status": "verified",
+      "notes": "The Meta Model API ID is muse-wonder-1.0. Muse Wonder Full is exclusive to Muse Code, not a separate API model or effort level. The 131072-token output limit is from Devin only.",
+      "matches": {
+        "aliases": [
+          "muse-wonder-1.0"
+        ]
+      },
+      "sources": [
+        {
+          "label": "Meta Muse Wonder: model ID, context, modalities, endpoints and tools",
+          "url": "https://dev.meta.ai/docs/muse-wonder",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: reasoning levels and defaults by version",
+          "url": "https://dev.meta.ai/docs/reasoning",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: streaming, sampling, tools and prompt caching",
+          "url": "https://dev.meta.ai/docs/protocols/chat-completions",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "Meta Model API: Standard USD pricing and team rate limits",
+          "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
       "metadata": {
+        "context_window": 1048576,
         "max_input_tokens": 1048576,
-        "max_output_tokens": 131072,
+        "input_cost_per_token": 0.000004,
+        "cache_read_input_token_cost": 2e-7,
+        "output_cost_per_token": 0.00002,
         "mode": "chat",
-        "supports_function_calling": true,
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video",
+          "audio"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
         "supports_vision": true,
-        "source": "NUG devin channel upstream model list (models_snapshot.json, devin models list 2026-11-05)"
+        "supports_video_input": true,
+        "supports_audio_input": true,
+        "supports_pdf_input": true,
+        "supports_function_calling": true,
+        "supports_parallel_function_calling": true,
+        "supports_tool_choice": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_sampling_params": true,
+        "supports_system_messages": true,
+        "supports_computer_use": true,
+        "supports_code_execution": true,
+        "supports_web_search": true,
+        "web_search_billing_unit": "per_query",
+        "search_context_cost_per_query": {
+          "search_context_size_low": 0.0025,
+          "search_context_size_medium": 0.0025,
+          "search_context_size_high": 0.0025
+        },
+        "supports_reasoning": true,
+        "thinking_always_on": true,
+        "can_disable_reasoning": false,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "max",
+        "supports_none_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true,
+        "rpm": 3000,
+        "tpm": 4000000
       }
     },
     {
@@ -18822,6 +21649,62 @@
       "notes": "Native-namespace metadata is recorded from pinned LiteLLM code; without an official source this does not establish a public official model or guarantee current availability.  Official thinking-mode list states hybrid thinking enabled by default; no undocumented effort enum is inferred."
     },
     {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4-35B-A3B",
+      "family": "qwen",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Alibaba Model Studio December 2026 Qwen4-35B-A3B model card: multimodal input, capabilities, context, output and regional pricing",
+          "url": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        },
+        {
+          "label": "Alibaba OpenAI-compatible Chat Completions API: Qwen4 native effort mapping, default high, none to disable thinking and up to 262144 thinking tokens",
+          "url": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        }
+      ],
+      "metadata": {
+        "mode": "chat",
+        "context_window": 1000000,
+        "max_output_tokens": 262144,
+        "max_tokens": 262144,
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_native_streaming": true,
+        "supports_prompt_caching": true,
+        "supports_web_search": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "default_reasoning_effort": "high",
+        "can_disable_reasoning": true,
+        "supports_none_reasoning_effort": true,
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": false,
+        "supports_minimal_reasoning_effort": false
+      },
+      "notes": "Maximum input is stated as 983K with thinking or 991K without it. Output is limited to 256K with thinking or 128K without it, subject to the shared context window. Effort aliases minimal, medium and max map to low, high and xhigh respectively. Beijing pricing is regional and not converted to USD."
+    },
+    {
       "id": "qwen4-max",
       "name": "qwen4-max",
       "family": "qwen",
@@ -18874,6 +21757,125 @@
         }
       ],
       "notes": "Maximum completion 262144 includes thinking plus answer; non-thinking output max 131072. Maximum input 991808 non-thinking / 983616 thinking; total context 1000000. No USD price inferred from official regional CNY prices."
+    },
+    {
+      "id": "step-5-preview",
+      "name": "Step 5 Preview",
+      "family": "step",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Step 5 Preview specifications, modalities, tools and three effort levels",
+          "url": "https://platform.stepfun.ai/docs/en/guides/models/step-5-preview.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "StepFun Responses API model support",
+          "url": "https://platform.stepfun.ai/docs/en/api-reference/responses/responses-create.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "StepFun international USD pricing including cache hits",
+          "url": "https://platform.stepfun.ai/docs/en/guides/pricing/details.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.0000027,
+        "cache_read_input_token_cost": 1e-7,
+        "context_window": 1000000,
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_tokens": 65536,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_native_streaming": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": false,
+        "supports_max_reasoning_effort": false
+      }
+    },
+    {
+      "id": "step-5",
+      "name": "Step 5",
+      "family": "step",
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Step 5 specifications, modalities, tools, reasoning and API protocols",
+          "url": "https://platform.stepfun.ai/docs/en/guides/models/step-5.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        },
+        {
+          "label": "StepFun international USD pricing including cache hits",
+          "url": "https://platform.stepfun.ai/docs/en/guides/pricing/details.md",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.0000027,
+        "cache_read_input_token_cost": 1e-7,
+        "context_window": 1000000,
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 65536,
+        "max_tokens": 65536,
+        "mode": "chat",
+        "supported_endpoints": [
+          "/v1/chat/completions",
+          "/v1/responses",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_output_modalities": [
+          "text"
+        ],
+        "supports_vision": true,
+        "supports_video_input": true,
+        "supports_function_calling": true,
+        "supports_response_schema": true,
+        "supports_prompt_caching": true,
+        "supports_native_streaming": true,
+        "supports_reasoning": true,
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "supports_low_reasoning_effort": true,
+        "supports_xhigh_reasoning_effort": true,
+        "supports_max_reasoning_effort": true
+      }
     },
     {
       "id": "swe-1.6",
@@ -19722,12 +22724,6 @@
         ],
         "supports_parallel_function_calling": true
       },
-      "matches": {
-        "aliases": [
-          "claude-opus-latest",
-          "github_copilot/claude-opus-latest"
-        ]
-      },
       "modelId": "claude-opus-5-5"
     },
     {
@@ -19815,6 +22811,171 @@
       },
       "status": "unverified",
       "modelId": "claude-opus-5-5"
+    },
+    {
+      "id": "claude-opus-5.6@github-copilot",
+      "name": "Claude Opus 5.6",
+      "providerKey": "github-copilot",
+      "upstreamModelIds": [
+        "claude-opus-5.6",
+        "github_copilot/claude-opus-5.6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "GitHub Copilot supported models and base token prices",
+          "url": "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "supports_batch": false,
+        "cache_creation_input_token_cost_above_1hr": null,
+        "litellm_provider": "github_copilot"
+      },
+      "matches": {
+        "aliases": [
+          "claude-opus-latest",
+          "github_copilot/claude-opus-latest"
+        ]
+      },
+      "modelId": "claude-opus-5-6"
+    },
+    {
+      "id": "claude-opus-5-6@cursor",
+      "name": "Claude Opus 5.6",
+      "providerKey": "cursor",
+      "upstreamModelIds": [
+        "claude-opus-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Cursor model IDs and standard rates before regional or plan adjustments",
+          "url": "https://cursor.com/docs/models",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "supports_batch": false,
+        "cache_creation_input_token_cost_above_1hr": null
+      },
+      "modelId": "claude-opus-5-6"
+    },
+    {
+      "id": "claude-opus-5-6-fast@cursor",
+      "name": "Claude Opus 5.6 Fast",
+      "providerKey": "cursor",
+      "upstreamModelIds": [
+        "claude-opus-5-6-fast"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Cursor model IDs and standard rates before regional or plan adjustments",
+          "url": "https://cursor.com/docs/models",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": null,
+        "output_cost_per_token": null,
+        "cache_read_input_token_cost": null,
+        "cache_creation_input_token_cost": null,
+        "cache_creation_input_token_cost_above_1hr": null,
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "supports_batch": false,
+        "supports_fast_mode": true
+      },
+      "modelId": "claude-opus-5-6"
+    },
+    {
+      "id": "global.anthropic.claude-opus-5-6@bedrock",
+      "name": "Claude Opus 5.6",
+      "providerKey": "bedrock",
+      "upstreamModelIds": [
+        "global.anthropic.claude-opus-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Amazon Bedrock global inference profile and feature availability",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "bedrock",
+        "supports_web_search": false,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null
+      },
+      "modelId": "claude-opus-5-6"
+    },
+    {
+      "id": "claude-opus-5-6@vertex_ai",
+      "name": "Claude Opus 5.6",
+      "providerKey": "vertex_ai",
+      "upstreamModelIds": [
+        "claude-opus-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Anthropic model IDs by platform",
+          "url": "https://platform.claude.com/docs/en/models/overview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Google Cloud: speed parameter and 2x token pricing for fast mode",
+          "url": "https://docs.cloud.google.com/gemini/platform/models/partner-models/claude/fast-mode",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "vertex_ai",
+        "supports_fast_mode": true,
+        "supports_speed": true,
+        "provider_specific_entry": {
+          "fast": 2
+        }
+      },
+      "modelId": "claude-opus-5-6"
+    },
+    {
+      "id": "claude-opus-5-6@azure",
+      "name": "Claude Opus 5.6",
+      "providerKey": "azure",
+      "upstreamModelIds": [
+        "claude-opus-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Anthropic model IDs by platform",
+          "url": "https://platform.claude.com/docs/en/models/overview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "azure"
+      },
+      "modelId": "claude-opus-5-6"
     },
     {
       "id": "claude-opus-5@cursor",
@@ -20070,12 +23231,6 @@
         ],
         "supports_parallel_function_calling": true
       },
-      "matches": {
-        "aliases": [
-          "claude-sonnet-latest",
-          "github_copilot/claude-sonnet-latest"
-        ]
-      },
       "modelId": "claude-sonnet-5-5"
     },
     {
@@ -20158,6 +23313,137 @@
       },
       "status": "unverified",
       "modelId": "claude-sonnet-5-5"
+    },
+    {
+      "id": "claude-sonnet-5.6@github-copilot",
+      "name": "Claude Sonnet 5.6",
+      "providerKey": "github-copilot",
+      "upstreamModelIds": [
+        "claude-sonnet-5.6",
+        "github_copilot/claude-sonnet-5.6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "GitHub Copilot supported models and base token prices",
+          "url": "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "supports_batch": false,
+        "cache_creation_input_token_cost_above_1hr": null,
+        "litellm_provider": "github_copilot"
+      },
+      "matches": {
+        "aliases": [
+          "claude-sonnet-latest",
+          "github_copilot/claude-sonnet-latest"
+        ]
+      },
+      "modelId": "claude-sonnet-5-6"
+    },
+    {
+      "id": "claude-sonnet-5-6@cursor",
+      "name": "Claude Sonnet 5.6",
+      "providerKey": "cursor",
+      "upstreamModelIds": [
+        "claude-sonnet-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Cursor model IDs and standard rates before regional or plan adjustments",
+          "url": "https://cursor.com/docs/models",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "supports_batch": false,
+        "cache_creation_input_token_cost_above_1hr": null
+      },
+      "modelId": "claude-sonnet-5-6"
+    },
+    {
+      "id": "global.anthropic.claude-sonnet-5-6@bedrock",
+      "name": "Claude Sonnet 5.6",
+      "providerKey": "bedrock",
+      "upstreamModelIds": [
+        "global.anthropic.claude-sonnet-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Amazon Bedrock global inference profile and feature availability",
+          "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "bedrock",
+        "supports_web_search": false,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null
+      },
+      "modelId": "claude-sonnet-5-6"
+    },
+    {
+      "id": "claude-sonnet-5-6@vertex_ai",
+      "name": "Claude Sonnet 5.6",
+      "providerKey": "vertex_ai",
+      "upstreamModelIds": [
+        "claude-sonnet-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Anthropic model IDs by platform",
+          "url": "https://platform.claude.com/docs/en/models/overview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        },
+        {
+          "label": "Fast mode availability by platform",
+          "url": "https://platform.claude.com/docs/en/build-with-claude/fast-mode",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "vertex_ai",
+        "supports_fast_mode": false,
+        "supports_speed": false
+      },
+      "modelId": "claude-sonnet-5-6"
+    },
+    {
+      "id": "claude-sonnet-5-6@azure",
+      "name": "Claude Sonnet 5.6",
+      "providerKey": "azure",
+      "upstreamModelIds": [
+        "claude-sonnet-5-6"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Anthropic model IDs by platform",
+          "url": "https://platform.claude.com/docs/en/models/overview",
+          "verifiedAt": "2026-12-25T05:27:48Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "azure"
+      },
+      "modelId": "claude-sonnet-5-6"
     },
     {
       "id": "claude-sonnet-5@cursor",
@@ -23055,6 +26341,54 @@
       "modelId": "gemini-4-hydrogen"
     },
     {
+      "id": "gemini-4-live-translate@gemini",
+      "name": "Gemini 4 Live Translate (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-4-live-translate"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini 4 Live Translate specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-4-live-translate",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 16384,
+        "max_output_tokens": 32768
+      },
+      "modelId": "gemini-4-live-translate"
+    },
+    {
+      "id": "gemini-4-live@gemini",
+      "name": "Gemini 4 Live (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-4-live"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini 4 Live specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-4-live",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "modelId": "gemini-4-live"
+    },
+    {
       "id": "gemini-4-neon@devin",
       "name": "Gemini 4 Neon",
       "providerKey": "devin",
@@ -23139,6 +26473,26 @@
         "max_input_tokens": 262144
       },
       "modelId": "gemini-decision-1"
+    },
+    {
+      "id": "gemini-decision-2@gemini",
+      "name": "Gemini Decision 2 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-decision-2"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Decision 2 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-decision-2",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 262144
+      },
+      "modelId": "gemini-decision-2"
     },
     {
       "id": "gemini-embedding-001@gemini",
@@ -23294,6 +26648,199 @@
       "modelId": "gemini-gemma-2-9b-it"
     },
     {
+      "id": "gemini-helium@gemini",
+      "name": "Gemini Helium (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-helium"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Helium specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 1048576,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "default_reasoning_effort": "high"
+      },
+      "modelId": "gemini-helium"
+    },
+    {
+      "id": "gemini-helium-low@antigravity",
+      "name": "Gemini Helium Low",
+      "providerKey": "antigravity",
+      "upstreamModelIds": [
+        "gemini-helium-low"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google Antigravity: Gemini Helium context and thinking levels",
+          "url": "https://antigravity.google/docs/models/#gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 524288,
+        "max_input_tokens": 524288,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "low"
+        ],
+        "default_reasoning_effort": "low",
+        "supports_minimal_reasoning_effort": false,
+        "supports_xhigh_reasoning_effort": false
+      },
+      "modelId": "gemini-helium"
+    },
+    {
+      "id": "gemini-helium-medium@antigravity",
+      "name": "Gemini Helium Medium",
+      "providerKey": "antigravity",
+      "upstreamModelIds": [
+        "gemini-helium-medium"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google Antigravity: Gemini Helium context and thinking levels",
+          "url": "https://antigravity.google/docs/models/#gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 524288,
+        "max_input_tokens": 524288,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "medium"
+        ],
+        "default_reasoning_effort": "medium",
+        "supports_minimal_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_xhigh_reasoning_effort": false
+      },
+      "modelId": "gemini-helium"
+    },
+    {
+      "id": "gemini-helium-high@antigravity",
+      "name": "Gemini Helium High",
+      "providerKey": "antigravity",
+      "upstreamModelIds": [
+        "gemini-helium-high"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google Antigravity: Gemini Helium default effort, context and thinking levels",
+          "url": "https://antigravity.google/docs/models/#gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 524288,
+        "max_input_tokens": 524288,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "high"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_minimal_reasoning_effort": false,
+        "supports_low_reasoning_effort": false,
+        "supports_xhigh_reasoning_effort": false
+      },
+      "modelId": "gemini-helium"
+    },
+    {
+      "id": "gemini-helium-xhigh@antigravity",
+      "name": "Gemini Helium Extra High",
+      "providerKey": "antigravity",
+      "upstreamModelIds": [
+        "gemini-helium-xhigh"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google Antigravity: Gemini Helium context and Extra CLI model ID",
+          "url": "https://antigravity.google/docs/models/#gemini-helium",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 524288,
+        "max_input_tokens": 524288,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "xhigh"
+        ],
+        "default_reasoning_effort": "xhigh",
+        "supports_minimal_reasoning_effort": false,
+        "supports_low_reasoning_effort": false
+      },
+      "modelId": "gemini-helium"
+    },
+    {
+      "id": "gemini-helium@cursor",
+      "name": "Gemini Helium (Cursor)",
+      "providerKey": "cursor",
+      "upstreamModelIds": [
+        "gemini-helium"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Cursor models and pricing: Gemini Helium, no long-context or cache write surcharge",
+          "url": "https://cursor.com/docs/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 0.0000015,
+        "cache_read_input_token_cost": 7.5e-8,
+        "output_cost_per_token": 0.0000075,
+        "context_window": 1048576
+      },
+      "modelId": "gemini-helium"
+    },
+    {
+      "id": "gemini-live-1@gemini",
+      "name": "Gemini Live 1 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-live-1"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Live 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-live-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "modelId": "gemini-live-1"
+    },
+    {
       "id": "gemini-live-2.5-flash-preview-native-audio-09-2025@gemini",
       "name": "gemini-live-2.5-flash-preview-native-audio-09-2025 (gemini)",
       "providerKey": "gemini",
@@ -23306,6 +26853,30 @@
         "max_output_tokens": 65535
       },
       "modelId": "gemini-live-2.5-flash-preview-native-audio-09-2025"
+    },
+    {
+      "id": "gemini-live-duplex-1@gemini",
+      "name": "Gemini Live Duplex 1 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-live-duplex-1"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Live Duplex 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-live-duplex-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "reasoning_effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ]
+      },
+      "modelId": "gemini-live-duplex-1"
     },
     {
       "id": "gemini-nano-banana-2.1@gemini",
@@ -23353,6 +26924,32 @@
         "supports_video_input": true
       },
       "modelId": "gemini-nano-banana-2.1"
+    },
+    {
+      "id": "gemini-nano-banana-3@gemini",
+      "name": "Gemini Nano Banana 3 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-nano-banana-3"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Nano Banana 3 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 131072,
+        "max_output_tokens": 65536,
+        "reasoning_effort_levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "modelId": "gemini-nano-banana-3"
     },
     {
       "id": "gemini-omni-1.1-flash-preview@vertex_ai",
@@ -23523,6 +27120,48 @@
         "max_output_tokens": 65536
       },
       "modelId": "gemini-robotics-er-2-streaming-preview"
+    },
+    {
+      "id": "gemini-transcribe-1@gemini",
+      "name": "Gemini Transcribe 1 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-transcribe-1"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Transcribe 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-transcribe-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 262144
+      },
+      "modelId": "gemini-transcribe-1"
+    },
+    {
+      "id": "gemini-transcribe-live-1@gemini",
+      "name": "Gemini Transcribe Live 1 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "gemini-transcribe-live-1"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Gemini Transcribe Live 1 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/gemini-transcribe-live-1",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 32768,
+        "max_output_tokens": 8192
+      },
+      "modelId": "gemini-transcribe-live-1"
     },
     {
       "id": "gemma-3-27b-it@gemini",
@@ -25850,6 +29489,101 @@
       "modelId": "grok-4.7"
     },
     {
+      "id": "hy4-flash@opencode",
+      "name": "Hy4.1 Flash Free",
+      "providerKey": "opencode",
+      "upstreamModelIds": [
+        "hy4-flash-free"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "OpenCode Hy4.1 Flash Free model ID, zero rates and reasoning levels",
+          "url": "https://opencode.ai/inference/v1/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": 0,
+        "output_cost_per_token": 0,
+        "cache_read_input_token_cost": 0,
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supports_none_reasoning_effort": true
+      },
+      "modelId": "hy4-flash"
+    },
+    {
+      "id": "hy4-flash@opencode_go",
+      "name": "Hy4.1 Flash",
+      "providerKey": "opencode_go",
+      "upstreamModelIds": [
+        "hy4-flash"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "OpenCode Go Hy4.1 Flash endpoint, rates and reasoning levels",
+          "url": "https://opencode.ai/inference/go/v1/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supports_none_reasoning_effort": true
+      },
+      "modelId": "hy4-flash"
+    },
+    {
+      "id": "hy4@opencode",
+      "name": "Hy4",
+      "providerKey": "opencode",
+      "upstreamModelIds": [
+        "hy4"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "OpenCode Hy4 endpoint, rates and reasoning levels",
+          "url": "https://opencode.ai/inference/v1/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supports_none_reasoning_effort": true
+      },
+      "modelId": "hy4"
+    },
+    {
+      "id": "hy4@opencode_go",
+      "name": "Hy4",
+      "providerKey": "opencode_go",
+      "upstreamModelIds": [
+        "hy4"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "OpenCode Go Hy4 endpoint, rates and reasoning levels",
+          "url": "https://opencode.ai/inference/go/v1/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supports_none_reasoning_effort": true
+      },
+      "modelId": "hy4"
+    },
+    {
       "id": "imagen-3.0-fast-generate-001@gemini",
       "name": "Imagen 3.0 Fast Generate 001 (gemini)",
       "providerKey": "gemini",
@@ -25998,6 +29732,39 @@
       },
       "status": "unverified",
       "modelId": "kimi-k2.6"
+    },
+    {
+      "id": "kimi-k2.7-code@kimi-coding:highspeed",
+      "name": "Kimi Coding K2.7 Code Highspeed",
+      "providerKey": "kimi-coding",
+      "upstreamModelIds": [
+        "kimi-for-coding-highspeed"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Kimi Code: K2.7 Code Highspeed has fixed thinking, 256K context and image/video input; disabling thinking reroutes to K2.8 Preview",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": null,
+        "output_cost_per_token": null,
+        "cache_read_input_token_cost": null,
+        "supports_batch": null,
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "max_input_tokens": 262144,
+        "max_output_tokens": null,
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ]
+      },
+      "modelId": "kimi-k2.7-code"
     },
     {
       "id": "kimi-k2.7-code@moonshot:highspeed",
@@ -26175,6 +29942,30 @@
       "modelId": "kimi-k2.7-code"
     },
     {
+      "id": "kimi-k2.8-preview@kimi-coding",
+      "name": "Kimi Coding K2.8 Preview",
+      "providerKey": "kimi-coding",
+      "upstreamModelIds": [
+        "kimi-for-coding"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Kimi Code: kimi-for-coding ID, supported protocols and thinking mode routing",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ]
+      },
+      "modelId": "kimi-k2.8-preview"
+    },
+    {
       "id": "kimi-k3.1-pro-highspeed@kimi-coding",
       "name": "Kimi Coding K3.1 Pro Highspeed",
       "providerKey": "kimi-coding",
@@ -26184,9 +29975,9 @@
       "status": "verified",
       "sources": [
         {
-          "label": "Kimi Code model table: k3.1-pro-highspeed, same K3.1 Pro capabilities with faster output and higher quota consumption",
-          "url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-          "verifiedAt": "2026-10-24T00:00:00Z"
+          "label": "Kimi Code model table: k3.1-pro-highspeed, faster output, higher quota consumption and high default effort",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
         }
       ],
       "metadata": {
@@ -26195,6 +29986,7 @@
         "cache_read_input_token_cost": null,
         "cache_creation_input_token_cost": null,
         "cache_creation_input_token_cost_above_1hr": null,
+        "default_reasoning_effort": "high",
         "max_input_tokens": 1048576,
         "max_output_tokens": null,
         "max_tokens": null,
@@ -26221,9 +30013,9 @@
       "status": "verified",
       "sources": [
         {
-          "label": "Kimi Code model table: k3.1-pro, up to 1M tier-gated context, image/video input and always-on low/high/max effort (default max)",
-          "url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-          "verifiedAt": "2026-10-24T00:00:00Z"
+          "label": "Kimi Code model table: k3.1-pro, up to 1M tier-gated context, image/video input and always-on low/high/max effort (default high)",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
         }
       ],
       "metadata": {
@@ -26232,6 +30024,13 @@
         "cache_read_input_token_cost": null,
         "cache_creation_input_token_cost": null,
         "cache_creation_input_token_cost_above_1hr": null,
+        "supports_batch": null,
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "default_reasoning_effort": "high",
         "max_input_tokens": 1048576,
         "max_output_tokens": null,
         "max_tokens": null,
@@ -26276,6 +30075,128 @@
       },
       "status": "unverified",
       "modelId": "kimi-k3.1-pro"
+    },
+    {
+      "id": "kimi-k3.2-flash@kimi-coding",
+      "name": "Kimi Coding K3.2 Flash",
+      "providerKey": "kimi-coding",
+      "upstreamModelIds": [
+        "k3.2-flash"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Kimi Code model table and effort routing for k3.2-flash",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": null,
+        "output_cost_per_token": null,
+        "cache_read_input_token_cost": null,
+        "cache_creation_input_token_cost": null,
+        "cache_creation_input_token_cost_above_1hr": null,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": null,
+        "max_tokens": null,
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "reasoning_effort_levels": [
+          "low",
+          "high",
+          "max"
+        ],
+        "default_reasoning_effort": "high",
+        "supports_xhigh_reasoning_effort": false
+      },
+      "modelId": "kimi-k3.2-flash"
+    },
+    {
+      "id": "kimi-k3@kimi-coding",
+      "name": "Kimi Coding K3",
+      "providerKey": "kimi-coding",
+      "upstreamModelIds": [
+        "k3"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Kimi Code: k3 is retiring soon; up to 1M context, image/video input and high default effort",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": null,
+        "output_cost_per_token": null,
+        "cache_read_input_token_cost": null,
+        "cache_creation_input_token_cost": null,
+        "cache_creation_input_token_cost_above_1hr": null,
+        "supports_batch": null,
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": null,
+        "max_tokens": null,
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "default_reasoning_effort": "high"
+      },
+      "modelId": "kimi-k3"
+    },
+    {
+      "id": "kimi-k3@kimi-coding:256k",
+      "name": "Kimi Coding K3 256K",
+      "providerKey": "kimi-coding",
+      "upstreamModelIds": [
+        "k3-256k"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Kimi Code: k3-256k is retiring soon; 256K context, image but not video input, high default effort",
+          "url": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "input_cost_per_token": null,
+        "output_cost_per_token": null,
+        "cache_read_input_token_cost": null,
+        "cache_creation_input_token_cost": null,
+        "cache_creation_input_token_cost_above_1hr": null,
+        "supports_batch": null,
+        "input_cost_per_token_batches": null,
+        "output_cost_per_token_batches": null,
+        "cache_read_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_batches": null,
+        "cache_creation_input_token_cost_above_1hr_batches": null,
+        "max_input_tokens": 262144,
+        "max_output_tokens": null,
+        "max_tokens": null,
+        "supported_endpoints": [
+          "/v1/responses",
+          "/v1/chat/completions",
+          "/v1/messages"
+        ],
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supports_video_input": false,
+        "default_reasoning_effort": "high"
+      },
+      "modelId": "kimi-k3"
     },
     {
       "id": "kimi-k3@cursor",
@@ -26387,6 +30308,36 @@
         "max_output_tokens": 8192
       },
       "modelId": "learnlm-1.5-pro-experimental"
+    },
+    {
+      "id": "longcat-2.5@opencode_go",
+      "name": "LongCat-2.5",
+      "providerKey": "opencode_go",
+      "upstreamModelIds": [
+        "longcat-2.5"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "OpenCode Go LongCat-2.5 endpoint, limits, modalities and rates",
+          "url": "https://opencode.ai/inference/go/v1/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "context_window": 1000000,
+        "max_input_tokens": 1000000,
+        "cache_creation_input_token_cost": 0,
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ],
+        "supported_modalities": [
+          "text",
+          "image"
+        ],
+        "supports_video_input": false
+      },
+      "modelId": "longcat-2.5"
     },
     {
       "id": "lyria-002@vertex_ai",
@@ -26546,6 +30497,27 @@
       "modelId": "lyria-3.5"
     },
     {
+      "id": "lyria-4@gemini",
+      "name": "Lyria 4 (gemini)",
+      "providerKey": "gemini",
+      "upstreamModelIds": [
+        "lyria-4"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "Google AI Studio: Lyria 4 specifications and pricing",
+          "url": "https://aistudio.google.com/docs/models/lyria-4",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536
+      },
+      "modelId": "lyria-4"
+    },
+    {
       "id": "lyria-realtime-exp@gemini",
       "name": "Lyria Realtime Exp (gemini)",
       "providerKey": "gemini",
@@ -26558,6 +30530,54 @@
         "max_output_tokens": 65536
       },
       "modelId": "lyria-realtime-exp"
+    },
+    {
+      "id": "mai-code-2-flash@github-copilot",
+      "name": "MAI Code 2 Flash",
+      "providerKey": "github-copilot",
+      "upstreamModelIds": [
+        "mai-code-2-flash",
+        "github_copilot/mai-code-2-flash"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "GitHub Copilot model pricing and promotional period",
+          "url": "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "github_copilot",
+        "input_cost_per_token": 5e-8,
+        "cache_read_input_token_cost": 5e-9,
+        "output_cost_per_token": 2.5e-7
+      },
+      "modelId": "mai-code-2-flash"
+    },
+    {
+      "id": "mai-code-2@github-copilot",
+      "name": "MAI Code 2",
+      "providerKey": "github-copilot",
+      "upstreamModelIds": [
+        "mai-code-2",
+        "github_copilot/mai-code-2"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "GitHub Copilot model pricing and promotional period",
+          "url": "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "litellm_provider": "github_copilot",
+        "input_cost_per_token": 5e-7,
+        "cache_read_input_token_cost": 2.5e-8,
+        "output_cost_per_token": 0.0000025
+      },
+      "modelId": "mai-code-2"
     },
     {
       "id": "mimo-v2-flash@novita",
@@ -27220,6 +31240,28 @@
       "modelId": "minimax-m3"
     },
     {
+      "id": "minimax-m4@minimax:highspeed",
+      "name": "MiniMax-M4-Highspeed",
+      "providerKey": "minimax",
+      "upstreamModelIds": [
+        "MiniMax-M4-Highspeed"
+      ],
+      "status": "verified",
+      "metadata": {
+        "input_cost_per_token": 0.0000016,
+        "output_cost_per_token": 0.0000062,
+        "cache_read_input_token_cost": 1e-7
+      },
+      "sources": [
+        {
+          "label": "MiniMax M4 Highspeed pay-as-you-go USD token and cache prices",
+          "url": "https://platform.minimax.io/docs/pricing/overview.md",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        }
+      ],
+      "modelId": "minimax-m4"
+    },
+    {
       "id": "muse-wonder-1-0@devin",
       "name": "Muse Wonder 1 0",
       "providerKey": "devin",
@@ -27231,7 +31273,17 @@
         "muse-wonder-1-0-minimal",
         "muse-wonder-1-0-xhigh"
       ],
-      "metadata": {},
+      "metadata": {
+        "max_output_tokens": 131072,
+        "max_tokens": 131072,
+        "input_cost_per_token": null,
+        "cache_read_input_token_cost": null,
+        "output_cost_per_token": null,
+        "search_context_cost_per_query": null,
+        "rpm": null,
+        "tpm": null,
+        "source": "NUG devin channel upstream model list (models_snapshot.json, devin models list 2026-11-05)"
+      },
       "status": "unverified",
       "modelId": "muse-wonder-1-0"
     },
@@ -30783,6 +34835,31 @@
       "modelId": "qwen3.8-omni-flash"
     },
     {
+      "id": "qwen4-35b-a3b@dashscope:cn-beijing",
+      "name": "qwen4-35b-a3b",
+      "providerKey": "dashscope",
+      "upstreamModelIds": [
+        "qwen4-35b-a3b"
+      ],
+      "status": "verified",
+      "metadata": {
+        "pricing_currency": "CNY",
+        "input_cost_per_token": 4e-7,
+        "output_cost_per_token": 0.0000024,
+        "cache_read_input_token_cost": 2e-8,
+        "cache_creation_input_token_cost": 5e-7,
+        "cache_creation_input_token_cost_above_1hr": 8e-7
+      },
+      "sources": [
+        {
+          "label": "Alibaba Beijing CNY list prices, including 5m and 1h cache creation",
+          "url": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "verifiedAt": "2026-12-25T05:21:48Z"
+        }
+      ],
+      "modelId": "qwen4-35b-a3b"
+    },
+    {
       "id": "qwen4-max@dashscope:cn-beijing",
       "name": "qwen4-max",
       "providerKey": "dashscope",
@@ -30803,6 +34880,28 @@
         }
       ],
       "modelId": "qwen4-max"
+    },
+    {
+      "id": "step-5@opencode_go",
+      "name": "Step 5",
+      "providerKey": "opencode_go",
+      "upstreamModelIds": [
+        "step-5"
+      ],
+      "status": "verified",
+      "sources": [
+        {
+          "label": "OpenCode Go Step 5 endpoint, limits, rates and reasoning levels",
+          "url": "https://opencode.ai/inference/go/v1/models",
+          "verifiedAt": "2026-12-25T00:00:00Z"
+        }
+      ],
+      "metadata": {
+        "supported_endpoints": [
+          "/v1/chat/completions"
+        ]
+      },
+      "modelId": "step-5"
     },
     {
       "id": "swe-1.6@devin",
