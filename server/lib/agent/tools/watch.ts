@@ -20,32 +20,21 @@ const parameters = z.object({
 		.min(1)
 		.max(MAX_WATCH_PATTERN_CHARS)
 		.optional()
-		.describe(
-			"For terminal/Bash: case-sensitive literal output to match. Without a pattern, observe exit/completion or the deadline.",
-		),
-	timeout: looseNumber(
-		"Observation deadline in milliseconds (default 600000, maximum 86400000). Reaching it posts a mailbox message and does not stop the target.",
-	),
+		.describe("Exact text to wait for; without it, waits for exit"),
+	timeout: looseNumber("Milliseconds; default 600000, maximum 86400000"),
 	start_at: z
 		.enum(["last_observation", "now"])
 		.optional()
-		.describe(
-			"Terminal only: observe since this session's last returned read/write snapshot (default), or only new output from now.",
-		),
+		.describe("Terminal: from your last read (default) or only new output"),
 });
 
 export const watchTool: ToolDefinition = {
 	name: "Watch",
-	description:
-		"Observe a terminal or an owned background Bash task without blocking. " +
-		"Returns an observation handle immediately; end your turn or do independent work. " +
-		"A text match, completion, or deadline delivers its result through the mailbox. " +
-		"A target's ordinary completion notice fulfils all watches of that recipient/run; it is not repeated. " +
-		"Already-finished targets return their saved result immediately without registering a watch. " +
-		"Observation handles are not watch targets: use the original target ID; inspect a handle with TeamStatus action get_task. " +
-		"Timeout ends only the observation, never the target. Stop({ type: 'bash', id: watchHandle }) cancels only the watch. " +
-		"Terminal matching uses rendered output, not command exit status; use Terminal.write.notify_on to atomically send and observe without matching the input echo. " +
-		"Timeout is in milliseconds (Terminal.write.timeout remains in seconds).",
+	description: `Observe a terminal or your own background Bash task without waiting. It returns a handle at once, and a text match, completion or the deadline arrives later as a message. Background tasks already notify you when they end, so use this for output you want to catch earlier.
+
+- id is the terminal or task, not a watch handle. A finished target returns its result immediately.
+- The deadline ends only the watch, never the target. Stop({ type: "bash", id: <handle> }) cancels the watch.
+- To send input and watch for its result, use Terminal write with notify_on.`,
 	parameters,
 	async execute(args, ctx): Promise<ToolResult> {
 		// Frozen tool declarations can still send the historical agent variant.

@@ -30,7 +30,7 @@ describe("communication capability policy", () => {
 		expect(sendProperties.await).toBeUndefined();
 		expect(sendProperties.timeout).toBeUndefined();
 		expect(sendProperties.replyTo).toBeUndefined();
-		expect(sendProperties.resume).toBeDefined();
+		expect(sendProperties.resume).toBeUndefined();
 		expect(sendProperties.model).toBeDefined();
 		const watchProperties = zodToJsonSchema(watchTool.parameters).properties as {
 			type: { enum: string[] };

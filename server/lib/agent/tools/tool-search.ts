@@ -7,7 +7,7 @@ import type { ToolDefinition } from "../types";
 export const toolSearchTool: ToolDefinition = {
 	name: "ToolSearch",
 	description:
-		"Find and load optional tools by capability. Searches only authorized auto-mode tools, not manual or resident tools. Describe what you need in English or Chinese. Each MCP match loads only that tool; built-in matches load their routine group. Limit counts these selections. Newly loaded tools are declared on the next model request and may execute immediately after loading, including parallel calls in the current response. Already loaded matches are reported without duplicate notices. Use this tool to discover capabilities; do not simulate unavailable tools through shell commands or internal service calls.",
+		"Find and load optional tools by name or by what you need, in English or Chinese. The system prompt lists them. Loaded tools can be called right away. Do not imitate a missing tool with shell commands.",
 	parameters: z.object({
 		query: z.string().trim().min(1).max(512),
 		limit: z.number().int().min(1).max(5).default(3),

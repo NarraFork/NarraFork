@@ -46,9 +46,8 @@ describe("ExitPlanMode inline-plan toggle", () => {
 		]);
 
 		const desc = resolveDescription(config);
-		expect(desc).toContain('`mode: "inline"`');
-		expect(desc).toContain('`mode: "file"`');
-		expect(desc).toContain("complete actual plan body in `inline_plan`");
+		expect(desc).toContain('- "inline": the complete plan text is in inline_plan');
+		expect(desc).toContain('- "file"');
 	});
 
 	it("keeps the static union even when runtime inline submission is disabled", () => {
@@ -70,7 +69,7 @@ describe("ExitPlanMode inline-plan toggle", () => {
 		]);
 		const desc = resolveDescription(config);
 		expect(desc).toBe(resolveDescription(makeConfig(true)));
-		expect(desc).toContain("runtime validates these restrictions");
+		expect(desc).toContain("is checked");
 	});
 
 	it("keeps mode required but never lets it be promoted away by NUG padding", () => {

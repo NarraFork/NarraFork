@@ -73,161 +73,95 @@ import { COMMANDS, MAX_BATCH_OPERATIONS, MAX_FILE_BYTES } from "./commands";
 import type { DiffHunks } from "./diff";
 import { resolveToRange, type ValidatedSpec, validateSpec } from "./resolve";
 
-const DESCRIPTION = `Change a file by STRUCTURE rather than by quoting its text.
+const DESCRIPTION = `Change a file by structure: name a symbol or an address instead of quoting the old text. Prefer it to Edit for a whole declaration or a line range, and to sed/awk. Edit is still better for a small exact replacement.
 
-Addresses the same way StructView reads, so a symbol you just inspected can be rewritten
-without re-quoting it: \`symbol: "PaymentService.charge"\` selects that method's full body.
+dry_run defaults to true: the first call only shows the range and a preview. Pass dry_run: false to write.
 
-Prefer this over Edit when the change is a WHOLE declaration or a positional range —
-replacing a 200-line method needs its name here, not its entire old body quoted back — and
-over a Read-then-Write round trip, which sends the file through the conversation twice.
-Prefer it over \`sed\`/\`awk\` in Bash: this runs the same addressing with a dry-run preview,
-snapshot evidence and revert support. Edit is still right for a small, surgical string
-replacement you can name exactly.
+Commands: replace, delete, insert (before), append (after), copy and move (within this file, to to_symbol or to_address, else the end), and substitute (regex inside the selection, one line at a time, so no match can span lines).
 
-Commands:
-- replace: swap the selected node/range's body for \`content\`
-- delete: remove the selected node/range (whole lines)
-- insert: put \`content\` immediately before the selection
-- append: put \`content\` immediately after the selection
-- substitute: regex-replace inside the selection only (\`pattern\` + \`replacement\`, flags g/i).
-  Runs one line at a time, so \`^\`/\`$\` anchor per line and no pattern can span a line break.
-  Refused before anything is written, with nothing changed: a pattern that matches between
-  characters (\`x*\`, \`\\b\`) more than once on a line, and a \`replacement\` referencing a
-  capture group the pattern does not have — JS writes such a reference through as literal
-  text, or expands an unknown \`$<name>\` to nothing, neither of which reports an error.
-- copy: duplicate the selection to another position in the SAME file
-- move: relocate the selection to another position in the SAME file
+Select with exactly one of:
+- symbol: \`Class.method\`, or \`name#2\` among duplicates. Needs a parsed language.
+- address: \`42\`, \`10,20\`, \`10,$\`, \`/regex/\`, \`/from/,/to/\`; ends can be mixed. Any text file.
 
-Addressing (give exactly ONE):
-- \`symbol\` — a declaration name, \`Class.method\` for a member, \`name#2\` to disambiguate.
-  Needs a parsed language; run StructView first to see what is available.
-- \`address\` — sed-style and grammar-free: \`42\`, \`10,20\`, \`10,$\`, \`$\`, \`/regex/\`,
-  \`/from/,/to/\`. Endpoints mix, so \`/section marker/,$\` means "this landmark to EOF"
-  and \`/start/,120\` / \`10,/end/\` anchor one end only. Works on any text file.
+content is re-indented to the selection.
 
-For copy/move, the destination is \`to_symbol\` or \`to_address\` (same syntax), with
-\`placement: "before" | "after"\` (default "after"). Omit both to append at end of file.
-A destination overlapping the source is refused. A moved block keeps its doc comment and
-decorators, and is re-indented to its destination.
-
-MOVING A RANGE TO A DIFFERENT FILE — use the stash, not a copy-paste through your context:
-  1. \`StructView mode=stash file_path=src.ts address="1495,$"\` → returns a handle.
-  2. \`StructSed command=append file_path=dest.ts address="1" from_stash=<handle> keep=true create_if_missing=true dry_run=false\`
-  3. \`StructSed command=delete file_path=src.ts from_stash=<handle> dry_run=false\`
-The text goes straight from one file to the other; it never passes through the
-conversation, so nothing is retyped and no output cap applies. Works by line address as
-well as by symbol.
-\`keep: true\` in step 2 matters: a handle is released once written, and step 3 still needs
-it. Step 3 takes its RANGE from the stash and verifies the text is still there, so it
-cannot delete the wrong lines if the file shifted in between — re-typing the address is
-what used to make that happen. It relocates and says so, or refuses; either way the
-delete releases the handle.
-Not atomic: if step 3 fails the range exists in both files, which is the safe direction
-(nothing is lost). One call cannot write two files — the write pipeline freezes a single
-path per tool call.
-
-\`content\` is re-indented to the selection's own indent, so a block written at column 0
-lands correctly inside a nested class. Internal relative indentation is preserved.
-
-\`dry_run\` defaults to TRUE: the first call reports the resolved range and a preview
-without touching the file. Pass \`dry_run: false\` to apply.`;
+To move code to another file without it passing through the conversation:
+1. StructView mode=stash on the source returns a handle.
+2. StructSed command=append, file_path=<target>, address="1", from_stash=<handle>, keep=true, create_if_missing=true, dry_run=false
+3. StructSed command=delete, file_path=<source>, from_stash=<handle>, dry_run=false
+Step 3 checks that the text is still there and refuses otherwise. If it fails, the code exists in both files and nothing is lost.`;
 
 const rawJsonSchema = {
 	type: "object",
 	properties: {
 		file_path: {
-			description: "Absolute path to the file to change.",
+			description: "File to change",
 			type: "string",
 		},
 		command: {
-			description: "Which mutation to apply.",
 			type: "string",
 			enum: [...COMMANDS],
 		},
 		symbol: {
-			description:
-				'Structural address: declaration name. "Class.method" targets a member; "name#2" picks among duplicates. Mutually exclusive with `address`.',
+			description: "Symbol to select",
 			type: "string",
 		},
 		kind: {
-			description: "Restrict the structural address to these kinds (comma-separated).",
+			description: "Limit symbol to these kinds, comma-separated",
 			type: "string",
 		},
 		address: {
-			description:
-				'Line/regex address: "42", "10,20", "10,$", "$", "/regex/", "/from/,/to/", or a mixed ' +
-				'range like "/from/,$", "/from/,120", "10,/to/". Needs no parser. Mutually exclusive with `symbol`.',
+			description: "Lines to select",
 			type: "string",
 		},
 		content: {
-			description: "New text for replace/insert/append. Re-indented to the selection.",
+			description: "New text for replace, insert and append",
 			type: "string",
 		},
 		to_symbol: {
-			description:
-				"For copy/move: destination declaration name (same syntax as `symbol`). Mutually exclusive with `to_address`.",
+			description: "copy/move destination symbol",
 			type: "string",
 		},
 		to_address: {
-			description:
-				"For copy/move: destination line/regex address (same syntax as `address`). Mutually exclusive with `to_symbol`.",
+			description: "copy/move destination address",
 			type: "string",
 		},
 		placement: {
-			description:
-				'For copy/move: put the block before or after the destination. Defaults to "after".',
+			description: "Side of the destination; default after",
 			type: "string",
 			enum: ["before", "after"],
 		},
 		pattern: {
-			description: "For substitute: the regex to match inside the selection.",
+			description: "substitute: regex",
 			type: "string",
 		},
 		replacement: {
-			description:
-				"For substitute: the replacement text ($1 / $<name> for capture groups, $& for the " +
-				"whole match). A reference the pattern does not declare is rejected, not guessed.",
+			description: "substitute: text; $1, $<name> and $& work",
 			type: "string",
 		},
 		flags: {
-			description:
-				'For substitute: regex flags. Only "g" and "i" are supported; "m" and "s" are ' +
-				"rejected because the substitution is already per-line.",
+			description: 'substitute: "g" and "i"',
 			type: "string",
 		},
 		dry_run: {
-			description:
-				"Preview instead of writing. Defaults to TRUE; pass false to actually apply the change.",
+			description: "Default true",
 			type: "boolean",
 		},
 		from_stash: {
-			description:
-				"Stash handle from StructView mode=stash. For replace/insert/append it supplies the " +
-				"CONTENT instead of `content` — the text stays server-side and never passes through " +
-				"the context, which is how a range moves between files without being retyped. For " +
-				"delete it supplies the RANGE instead of `address`/`symbol`, verified against the " +
-				"file's current text so a shifted file cannot cause the wrong lines to be removed. " +
-				"Released once written; a dry run does not consume it.",
+			description: "Handle that supplies the content, or for delete the range",
 			type: "string",
 		},
 		keep: {
-			description:
-				"Keep the `from_stash` handle after a successful write, so one stash can be used " +
-				"again — needed when an append is followed by a delete that removes the original. " +
-				"Defaults to false (released on use).",
+			description: "Keep the handle after writing; default false",
 			type: "boolean",
 		},
 		create_if_missing: {
-			description:
-				"Create the file when it does not exist, instead of failing. Defaults to false. " +
-				"Only replace/insert/append may create a file (they carry their own content); use " +
-				'address "1" to write into the new empty file.',
+			description: 'Create the file; use with address "1"',
 			type: "boolean",
 		},
 		operations: {
 			description:
-				"Apply SEVERAL operations to this file as one unit. Each entry takes the same fields as a single call (command, symbol/address, content, pattern, replacement, flags, to_symbol/to_address, placement). Every address is relative to the file as it is NOW, not to the result of earlier entries; overlapping ranges are rejected. Either all operations apply or none do. When present, the top-level command/address fields are ignored.",
+				"Several operations on this file, all or none, with the same fields as a single call. Addresses refer to the file as it is now, and ranges must not overlap. Use it instead of the top-level command and address.",
 			type: "array",
 			items: { type: "object" },
 		},
@@ -258,47 +192,23 @@ export const structSedTool: ToolDefinition = {
 	description: DESCRIPTION,
 	rawJsonSchema: withDeviceParam(rawJsonSchema),
 	parameters: z.object({
-		file_path: z.string().describe("Absolute path to the file to change."),
-		command: z
-			.enum(COMMANDS)
-			.optional()
-			.describe("Which mutation to apply. Required unless `operations` is given."),
-		symbol: z.string().optional().describe("Structural address: declaration name."),
-		kind: z.string().optional().describe("Restrict the structural address to these kinds."),
-		address: z.string().optional().describe("Line/regex address; needs no parser."),
-		content: z.string().optional().describe("New text for replace/insert/append."),
-		to_symbol: z.string().optional().describe("For copy/move: destination declaration name."),
-		to_address: z.string().optional().describe("For copy/move: destination line/regex address."),
-		placement: z
-			.enum(["before", "after"])
-			.optional()
-			.describe('For copy/move: side of the destination. Defaults to "after".'),
-		pattern: z.string().optional().describe("For substitute: the regex to match."),
-		replacement: z.string().optional().describe("For substitute: the replacement text."),
-		flags: z.string().optional().describe('For substitute: flags, "g" and "i" only.'),
-		dry_run: z.boolean().optional().describe("Preview instead of writing. Defaults to true."),
-		from_stash: z
-			.string()
-			.optional()
-			.describe(
-				"Stash handle from StructView mode=stash: the content for replace/insert/append, " +
-					"or the verified range for delete. Released on use.",
-			),
-		keep: z
-			.boolean()
-			.optional()
-			.describe("Keep the from_stash handle after writing. Defaults to false."),
-		create_if_missing: z
-			.boolean()
-			.optional()
-			.describe(
-				"Create the file when absent instead of failing. Defaults to false. " +
-					"replace/insert/append only.",
-			),
-		operations: z
-			.array(z.record(z.string(), z.unknown()))
-			.optional()
-			.describe("Several operations applied to this file as one unit, or none at all."),
+		file_path: z.string(),
+		command: z.enum(COMMANDS).optional(),
+		symbol: z.string().optional(),
+		kind: z.string().optional(),
+		address: z.string().optional(),
+		content: z.string().optional(),
+		to_symbol: z.string().optional(),
+		to_address: z.string().optional(),
+		placement: z.enum(["before", "after"]).optional(),
+		pattern: z.string().optional(),
+		replacement: z.string().optional(),
+		flags: z.string().optional(),
+		dry_run: z.boolean().optional(),
+		from_stash: z.string().optional(),
+		keep: z.boolean().optional(),
+		create_if_missing: z.boolean().optional(),
+		operations: z.array(z.record(z.string(), z.unknown())).optional(),
 	}),
 
 	execute: withFileToolNoDispatch("StructSed", async (args, ctx, flow): Promise<ToolResult> => {

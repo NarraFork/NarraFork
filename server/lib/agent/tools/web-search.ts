@@ -12,18 +12,10 @@ const domainListSchema = z.array(z.string().min(1)).max(20).optional();
 
 export const webSearchTool: ToolDefinition = {
 	name: "WebSearch",
-	description:
-		"\n- Allows the agent to search the web and use the results to inform responses\n" +
-		"- Provides up-to-date information for current events and recent data\n" +
-		"- Search routing is controlled by Settings → Web search: native model search, gateway-managed search, custom search APIs, and optional search subagents\n" +
-		"- Use this tool for accessing information beyond the model's knowledge cutoff\n" +
-		"\nCRITICAL REQUIREMENT - You MUST follow this:\n" +
-		'  - After answering the user\'s question, include a "Sources:" section when search results contain URLs\n' +
-		"  - In the Sources section, list relevant URLs from the search results as markdown links\n" +
-		"\nUsage notes:\n" +
-		"  - Provide a specific purpose when the search requires synthesis, verification, or may use the search-subagent channel\n" +
-		"  - Domain filtering is supported to include or block specific websites\n" +
-		"  - Use exact dates/years in queries for recent information and time-sensitive topics",
+	description: `Search the web for current information.
+
+- Use exact dates in queries about recent events. Give a purpose when results need checking or synthesis.
+- When you use the results, end your answer with a "Sources:" list of markdown links.`,
 	rawJsonSchema: {
 		type: "object",
 		properties: {
@@ -33,8 +25,7 @@ export const webSearchTool: ToolDefinition = {
 				minLength: 2,
 			},
 			purpose: {
-				description:
-					"Why this search is needed and what should be verified or synthesized. Required when the configured search-subagent channel is used.",
+				description: "What to verify or synthesize",
 				type: "string",
 			},
 			allowed_domains: {
@@ -48,11 +39,11 @@ export const webSearchTool: ToolDefinition = {
 				items: { type: "string" },
 			},
 			recency_days: {
-				description: "Prefer results from this many recent days when supported by the channel",
+				description: "Prefer results this recent",
 				type: "number",
 			},
 			max_results: {
-				description: "Maximum number of results requested when supported by the channel",
+				description: "Maximum results",
 				type: "number",
 			},
 		},
@@ -60,12 +51,12 @@ export const webSearchTool: ToolDefinition = {
 		additionalProperties: false,
 	},
 	parameters: z.object({
-		query: z.string().min(2).describe("Search query string"),
-		purpose: z.string().optional().describe("Specific purpose for this search"),
-		allowed_domains: domainListSchema.describe("Only include results from these domains"),
-		blocked_domains: domainListSchema.describe("Block results from these domains"),
-		recency_days: looseNumber("Prefer results from this many recent days"),
-		max_results: looseNumber("Maximum number of results requested"),
+		query: z.string().min(2),
+		purpose: z.string().optional(),
+		allowed_domains: domainListSchema,
+		blocked_domains: domainListSchema,
+		recency_days: looseNumber(),
+		max_results: looseNumber(),
 	}),
 	isAvailable: () => {
 		const scope = getSearchExecutionScope();

@@ -78,77 +78,38 @@ export const readTool: ToolDefinition = {
 			};
 		},
 	},
-	description:
-		"Reads a file from the local filesystem or the narrator's Dynamic Spec virtual files. You can access any file directly by using this tool.\n" +
-		"Assume this tool is able to read all local files on the machine. If the User provides a path to a file assume that path is valid. It is okay to read a file that does not exist; an error will be returned.\n\n" +
-		"FOR A LARGE SOURCE FILE, PREFER StructView: `mode=report` or `mode=outline` gives the " +
-		"structure in a fraction of the tokens, then `mode=extract symbol=X` returns just the " +
-		"declaration you need, and `mode=find` locates a symbol when you do not yet know which " +
-		"file holds it. Paging through thousands of lines here to find one function is the " +
-		"expensive way to answer a question StructView answers directly. Read remains the right " +
-		"tool for small files, config, data, logs, images and PDFs, and whenever you genuinely " +
-		"need the complete contents.\n\n" +
-		"Use targeted, bounded reads by default so only the relevant lines enter the context window.\n\n" +
-		"Usage:\n" +
-		"- The file_path parameter may be an absolute path, a path relative to the current working directory, or a spec:// URI for Dynamic Spec virtual files.\n" +
-		"- When you do not already know the relevant lines, use Glob to locate files and Grep to locate symbols or text before reading.\n" +
-		"- For routine inspection, provide both offset and a positive limit. offset is a 1-based starting line and limit is the smallest number of lines that gives enough context (for example, offset: 120, limit: 80).\n" +
-		"- Continue paging with offset = previous offset + previous limit when more context is needed; do not reread the whole file as a safety measure.\n" +
-		"- Do NOT use limit: -1 (read_all) for routine inspection, exploration, or because the complete file might be useful. Use it only when the user explicitly requests the complete file, or a complete parse/rewrite truly requires it and the file is small enough; page through large files instead.\n" +
-		"- Omitting offset and limit reads from the beginning; large files may be automatically limited, so do not rely on omitted parameters for complete content.\n" +
-		"- Dynamic Spec examples: spec://tasks.json, spec://index.md, spec://behavior_fence. spec:// paths are virtual and do not need to be absolute.\n" +
-		"- Any lines longer than 2000 characters will be truncated. Results use cat -n format, with line numbers starting at 1.\n" +
-		"- Image files (e.g. PNG, JPG) are returned as visual content.\n" +
-		"- Audio (WAV, MP3, M4A, M4B, AAC, FLAC, OGG) and video (MP4, WebM, MOV, MPEG) files are returned as native media, never as a transcript or extracted frames. Maximum size: 100 MiB. Unsupported models receive an ordinary-file reference and an explicit notice that the media contents were not read. offset, limit and pages do not slice media.\n" +
-		'- This tool can read PDF files (.pdf). For large PDFs (more than 10 pages), you MUST provide the pages parameter to read specific page ranges (e.g., pages: "1-5"). Reading a large PDF without the pages parameter will fail. Maximum 20 pages per request.\n' +
-		"- This tool can read Jupyter notebooks (.ipynb files) and returns all cells with their outputs, combining code, text, and visualizations.\n" +
-		"- This tool can only read files, not directories. To read a directory, use an ls command via the Bash tool.\n" +
-		"- If you read a file that exists but has empty contents you will receive a system reminder warning in place of file contents.",
+	description: `Read a file. Paths may be absolute, relative to the working directory, or spec:// URIs.
+
+- Read only the lines you need: locate them with Grep, then pass offset (1-based) and a small limit, and page on from there. Use limit: -1 only when the user asks for the whole file or a complete rewrite needs it. Large files are cut when no limit is given.
+- For a large source file, StructView (report, outline, extract) costs far fewer tokens.
+- Output lines look like \`   12│text\`; the number and │ are not part of the file. Lines over 2000 characters are cut.
+- Images come back as images. Audio and video (up to 100 MiB) come back as media, not transcripts; if the model cannot take them you are told they were not read. A directory path returns its listing.
+- PDF files are not parsed. Extract their text with a command-line tool first.`,
 	rawJsonSchema: withDeviceParam({
 		type: "object",
 		properties: {
 			file_path: {
-				description:
-					"Absolute or current-working-directory-relative path, or a spec:// Dynamic Spec URI, to read",
+				description: "File to read",
 				type: "string",
 			},
 			offset: {
-				description:
-					"1-based line number to start reading from. For targeted reads, pair with a positive limit and start near the relevant lines; do not omit the range just to read extra context.",
+				description: "First line, 1-based",
 				type: "number",
 			},
 			limit: {
-				description:
-					"Number of lines to read. Prefer a small positive value that covers only the needed context. -1 means read_all (from offset to EOF) and is restricted to explicit complete-file needs; do not use it for routine inspection or exploration.",
+				description: "Number of lines; -1 reads to the end",
 				type: "number",
-			},
-			pages: {
-				description:
-					'Page range for PDF files (e.g., "1-5", "3", "10-20"). Only applicable to PDF files. Maximum 20 pages per request.',
-				type: "string",
 			},
 		},
 		required: ["file_path"],
 		additionalProperties: false,
 	}),
 	parameters: z.object({
-		file_path: z
-			.string()
-			.describe(
-				"Absolute or current-working-directory-relative path, or a spec:// Dynamic Spec URI, to read",
-			),
-		offset: looseNumber(
-			"1-based line number to start reading from. For targeted reads, pair with a positive limit and start near the relevant lines; do not omit the range just to read extra context.",
-		),
-		limit: looseNumber(
-			"Number of lines to read. Prefer a small positive value that covers only the needed context. -1 means read_all (from offset to EOF) and is restricted to explicit complete-file needs; do not use it for routine inspection or exploration.",
-		),
-		pages: z
-			.string()
-			.optional()
-			.describe(
-				'Page range for PDF files (e.g., "1-5", "3", "10-20"). Only applicable to PDF files. Maximum 20 pages per request.',
-			),
+		file_path: z.string(),
+		offset: looseNumber(),
+		limit: looseNumber(),
+		// PDFs were never parsed: accepted for old calls, no longer advertised.
+		pages: z.string().optional(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const specError = toolSpecPathError("Read", args);

@@ -100,40 +100,26 @@ describe("spec:// Read/Write/Edit/Grep", () => {
 	});
 
 	test("model-facing file tool descriptions advertise Dynamic Spec usage", () => {
-		const readSchema = readTool.rawJsonSchema as {
-			properties: { file_path: { description: string } };
-		};
-		const writeSchema = writeTool.rawJsonSchema as {
-			properties: { file_path: { description: string } };
-		};
-		const editSchema = editTool.rawJsonSchema as {
-			properties: { file_path: { description: string } };
-		};
 		const grepSchema = grepTool.rawJsonSchema as {
 			properties: { path: { description: string } };
 		};
 
-		expect(readTool.description).toContain("spec://tasks.json");
+		// The Dynamic Spec section of the system prompt teaches how to use these files.
+		expect(readTool.description).toContain("spec://");
 		expect(readTool.description).not.toContain("spec://HOW_TO_USE_SPEC.md");
-		expect(readSchema.properties.file_path.description).toContain("spec://");
 
 		expect(writeTool.description).toContain("spec://tasks.json");
-		expect(writeTool.description).toContain("spec://behavior_fence");
-		expect(writeTool.description).toContain("Every open task must be finite and executable");
 		// The `protected` guidance must stay in the description, whatever its wording:
 		// a protected task is a commitment the model cannot retract, so it must not be
 		// set casually. Asserted by the flag name rather than a full sentence so
 		// rephrasing does not fail the test, but silently dropping it does.
-		expect(writeTool.description).toContain("protected:true");
-		expect(writeSchema.properties.file_path.description).toContain("spec://");
+		expect(writeTool.description).toContain("protected: true");
 
 		expect(editTool.description).toContain("spec://tasks.json");
-		expect(editTool.description).toContain("Every open task must be finite and executable");
-		expect(editTool.description).toContain("protected:true");
+		expect(editTool.description).toContain("protected: true");
 		expect(editTool.description).not.toContain("spec://HOW_TO_USE_SPEC.md");
-		expect(editSchema.properties.file_path.description).toContain("spec://");
 
-		expect(grepTool.description).toContain('path to "spec://"');
-		expect(grepSchema.properties.path.description).toContain("Dynamic Spec");
+		expect(grepTool.description).toContain('path "spec://"');
+		expect(grepSchema.properties.path.description).toContain("spec://");
 	});
 });

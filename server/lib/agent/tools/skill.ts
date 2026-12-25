@@ -88,8 +88,11 @@ export async function warmSkillCache(skillRoot: string): Promise<void> {
 	await warmSkillCacheForContext({ projectGitPath: skillRoot, cwd: skillRoot });
 }
 
-const SKILL_DESCRIPTION =
-	'Execute a skill within the main conversation\n\nWhen users ask you to perform tasks, check if any of the available skills match. Skills provide specialized capabilities and domain knowledge.\n\nWhen users reference a "slash command" or "/<something>" (e.g., "/commit", "/review-pr"), they are referring to a skill. Use this tool to invoke it.\n\nHow to invoke:\n- Use this tool with the skill name and optional arguments\n- Examples:\n  - `skill: "pdf"` - invoke the pdf skill\n  - `skill: "commit", args: "-m \'Fix bug\'"` - invoke with arguments\n  - `skill: "review-pr", args: "123"` - invoke with arguments\n  - `skill: "ms-office-suite:pdf"` - invoke using fully qualified name\n\nImportant:\n- Available skills are listed in system-reminder messages in the conversation\n- When a skill matches the user\'s request, this is a BLOCKING REQUIREMENT: invoke the relevant Skill tool BEFORE generating any other response about the task\n- NEVER mention a skill without actually calling this tool\n- Do not invoke a skill that is already running\n- Do not use this tool for built-in CLI commands (like /help, /clear, etc.)\n- If you see a <command-name> tag in the current conversation turn, the skill has ALREADY been loaded - follow the instructions directly instead of calling this tool again';
+const SKILL_DESCRIPTION = `Load a skill: instructions for a specific kind of task. Available skills are listed under <available_skills>.
+
+- When a skill matches the request, or the user writes /<name>, load it before doing anything else on the task.
+- Do not mention a skill without loading it, load one that is already running, or use this for built-in commands such as /help and /clear.
+- If the turn already contains a <command-name> tag, the skill is loaded: follow it.`;
 
 /** Dynamic prompt context, separate from the static Skill tool declaration. */
 export function buildSkillsContext(
@@ -130,24 +133,20 @@ export const skillTool: ToolDefinition = {
 		type: "object",
 		properties: {
 			name: {
-				description: "The name of the skill to load",
-				type: "string",
-			},
-			skill: {
-				description: "The skill name (alias for name)",
+				description: "Skill name",
 				type: "string",
 			},
 			args: {
-				description: "Optional arguments for the skill",
+				description: "Arguments",
 				type: "string",
 			},
 		},
 		additionalProperties: false,
 	},
 	parameters: z.object({
-		name: z.string().optional().describe("The name of the skill to load"),
-		skill: z.string().optional().describe("The skill name (alias for name)"),
-		args: z.string().optional().describe("Optional arguments for the skill"),
+		name: z.string().optional(),
+		skill: z.string().optional(),
+		args: z.string().optional(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const {

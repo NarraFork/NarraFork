@@ -57,17 +57,11 @@ async function grepSpecFiles(args: {
 	};
 }
 
-const DESCRIPTION = `A powerful search tool built on ripgrep
+const DESCRIPTION = `Search file contents with ripgrep. Use it instead of running grep or rg in Bash.
 
-  Usage:
-  - ALWAYS use Grep for search tasks. NEVER invoke \`grep\` or \`rg\` as a Bash command. The Grep tool has been optimized for correct permissions and access.
-  - Supports full regex syntax (e.g., "log.*Error", "function\\s+\\w+")
-  - Filter files with glob parameter (e.g., "*.js", "**/*.tsx") or type parameter (e.g., "js", "py", "rust")
-  - Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts
-  - Dynamic Spec support: set path to "spec://" (or a spec:// subpath) to search the narrator's virtual Dynamic Spec files
-  - Use Agent tool for open-ended searches requiring multiple rounds
-  - Pattern syntax: Uses ripgrep (not grep) - literal braces need escaping (use \`interface\\{\\}\` to find \`interface{}\` in Go code)
-  - Multiline matching: By default patterns match within single lines only. For cross-line patterns like \`struct \\{[\\s\\S]*?field\`, use \`multiline: true\``;
+- pattern is a ripgrep regex: escape literal braces (\`interface\\{\\}\`). Set multiline: true to match across lines.
+- Narrow with glob or type. output_mode: "files_with_matches" (default), "content" or "count".
+- path "spec://" searches the Dynamic Spec.`;
 
 export const grepTool: ToolDefinition = {
 	name: "Grep",
@@ -89,70 +83,56 @@ export const grepTool: ToolDefinition = {
 		type: "object",
 		properties: {
 			pattern: {
-				description: "The regular expression pattern to search for in file contents",
+				description: "Regular expression",
 				type: "string",
 			},
 			path: {
-				description:
-					'File or directory to search in (rg PATH), or "spec://" to search Dynamic Spec virtual files. Defaults to current working directory.',
+				description: "File, directory or spec://. Default: working directory",
 				type: "string",
 			},
 			glob: {
-				description: 'Glob pattern to filter files (e.g. "*.js", "*.{ts,tsx}") - maps to rg --glob',
+				description: 'Only files matching this glob, e.g. "*.{ts,tsx}"',
 				type: "string",
 			},
 			output_mode: {
-				description:
-					'Output mode: "content" shows matching lines (supports -A/-B/-C context, -n line numbers, head_limit), "files_with_matches" shows file paths (supports head_limit), "count" shows match counts (supports head_limit). Defaults to "files_with_matches".',
+				description: "Default files_with_matches",
 				type: "string",
 				enum: ["content", "files_with_matches", "count"],
 			},
 			"-B": {
-				description:
-					'Number of lines to show before each match (rg -B). Requires output_mode: "content", ignored otherwise.',
+				description: "Lines before each match (content mode)",
 				type: "number",
 			},
 			"-A": {
-				description:
-					'Number of lines to show after each match (rg -A). Requires output_mode: "content", ignored otherwise.',
+				description: "Lines after each match (content mode)",
 				type: "number",
 			},
 			"-C": {
-				description: "Alias for context.",
-				type: "number",
-			},
-			context: {
-				description:
-					'Number of lines to show before and after each match (rg -C). Requires output_mode: "content", ignored otherwise.',
+				description: "Lines before and after each match (content mode)",
 				type: "number",
 			},
 			"-n": {
-				description:
-					'Show line numbers in output (rg -n). Requires output_mode: "content", ignored otherwise. Defaults to true.',
+				description: "Line numbers (content mode, default true)",
 				type: "boolean",
 			},
 			"-i": {
-				description: "Case insensitive search (rg -i)",
+				description: "Ignore case",
 				type: "boolean",
 			},
 			type: {
-				description:
-					"File type to search (rg --type). Common types: js, py, rust, go, java, etc. More efficient than include for standard file types.",
+				description: "File type: js, py, rust, go…",
 				type: "string",
 			},
 			head_limit: {
-				description:
-					'Limit output to first N lines/entries, equivalent to "| head -N". Works across all output modes: content (limits output lines), files_with_matches (limits file paths), count (limits count entries). Defaults to 0 (unlimited).',
+				description: "Return only the first N lines or entries",
 				type: "number",
 			},
 			offset: {
-				description:
-					'Skip first N lines/entries before applying head_limit, equivalent to "| tail -n +N | head -N". Works across all output modes. Defaults to 0.',
+				description: "Skip the first N lines or entries",
 				type: "number",
 			},
 			multiline: {
-				description:
-					"Enable multiline mode where . matches newlines and patterns can span lines (rg -U --multiline-dotall). Default: false.",
+				description: "Let patterns span lines",
 				type: "boolean",
 			},
 		},
@@ -160,46 +140,20 @@ export const grepTool: ToolDefinition = {
 		additionalProperties: false,
 	}),
 	parameters: z.object({
-		pattern: z.string().describe("The regular expression pattern to search for in file contents"),
-		path: z
-			.string()
-			.optional()
-			.describe(
-				'File or directory to search in (rg PATH), or "spec://" to search Dynamic Spec virtual files. Defaults to current working directory.',
-			),
-		glob: z
-			.string()
-			.optional()
-			.describe('Glob pattern to filter files (e.g. "*.js", "*.{ts,tsx}") - maps to rg --glob'),
-		output_mode: z
-			.enum(["content", "files_with_matches", "count"])
-			.optional()
-			.describe(
-				'Output mode: "content" shows matching lines, "files_with_matches" shows file paths (default), "count" shows match counts.',
-			),
-		"-B": looseNumber("Number of lines to show before each match (rg -B). Content mode only."),
-		"-A": looseNumber("Number of lines to show after each match (rg -A). Content mode only."),
-		"-C": looseNumber("Alias for context."),
-		context: looseNumber(
-			"Number of lines to show before and after each match (rg -C). Content mode only.",
-		),
-		"-n": z
-			.boolean()
-			.optional()
-			.describe("Show line numbers in output (rg -n). Content mode only. Defaults to true."),
-		"-i": z.boolean().optional().describe("Case insensitive search (rg -i)"),
-		type: z
-			.string()
-			.optional()
-			.describe("File type to search (rg --type). Common types: js, py, rust, go, java, etc."),
-		head_limit: looseNumber("Limit output to first N lines/entries. Defaults to 0 (unlimited)."),
-		offset: looseNumber("Skip first N lines/entries before applying head_limit. Defaults to 0."),
-		multiline: z
-			.boolean()
-			.optional()
-			.describe(
-				"Enable multiline mode where . matches newlines and patterns can span lines (rg -U --multiline-dotall). Default: false.",
-			),
+		pattern: z.string(),
+		path: z.string().optional(),
+		glob: z.string().optional(),
+		output_mode: z.enum(["content", "files_with_matches", "count"]).optional(),
+		"-B": looseNumber(),
+		"-A": looseNumber(),
+		"-C": looseNumber(),
+		context: looseNumber(),
+		"-n": z.boolean().optional(),
+		"-i": z.boolean().optional(),
+		type: z.string().optional(),
+		head_limit: looseNumber(),
+		offset: looseNumber(),
+		multiline: z.boolean().optional(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const specError = toolSpecPathError("Grep", args);

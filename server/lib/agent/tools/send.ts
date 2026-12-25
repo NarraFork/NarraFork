@@ -4,60 +4,41 @@ import { SUBAGENT_NOTICE_MAX_LENGTH } from "@shared/notification-center";
 import { z } from "zod/v4";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 
-const USER_TARGET_DESCRIPTION =
-	"Username of one person. Bots post to the person's bot chat (Markdown, up to 32,000 characters). " +
-	`Subagents send a one-way in-app notification (plain text, up to ${SUBAGENT_NOTICE_MAX_LENGTH} characters) only to someone who can read this session. ` +
-	"Ordinary primary sessions cannot send to users. Do not combine with agent targets, task, resolve, doInterrupt, resume or model.";
+const USER_TARGET_DESCRIPTION = `Username of one person. Bots: their chat (Markdown, 32,000 characters). Subagents: a one-way notification (${SUBAGENT_NOTICE_MAX_LENGTH} characters) to someone who can read this session. Not for ordinary primary sessions, and not with agent targets.`;
 
-const INTERRUPT_DESCRIPTION =
-	"Interrupt an active child subagent after queuing the message. Use only for an urgent correction that requires stopping current work, never for status polling.";
+const INTERRUPT_DESCRIPTION = "Interrupt a running child for an urgent correction";
 
 const SHOW_TO_USER_DESCRIPTION =
-	"Agent messages only. The person watching this session skims it in an overview where an " +
-	"agent message collapses to one line. Set true when they would want to read this message " +
-	"in full without opening it: a finding, a conclusion, a decision, a blocker, or a hand-off " +
-	"of results. Leave it unset for routine coordination such as assigning or adjusting work. " +
-	"It changes only how the message is displayed: every message stays expandable, and " +
-	"delivery, permissions and the text the recipient reads are the same either way. " +
-	"Ignored for Send({ user }), which is addressed to the person directly.";
+	"Set for a finding, conclusion, decision or blocker the person watching should read in full";
 
-const TASK_DESCRIPTION =
-	"Task to assign to the recipient. Its original receiving message ID is the task ID. An assignment is not a repeat-until-done instruction.";
-const RESOLVE_DESCRIPTION =
-	"Original receiving message ID of your assigned task. Send a single completion receipt to its original sender; retries never create another receipt.";
+const TASK_DESCRIPTION = "Work to assign";
+const RESOLVE_DESCRIPTION = "ID of the message that gave you the task";
 
-const RESUME_DESCRIPTION =
-	"Legacy explicit restart request for a direct child. A new ordinary message already wakes an idle or stopped subagent.";
-const MODEL_DESCRIPTION =
-	'Direct child subagents only: switch the model with a newly accepted message ("parent" follows the delegator).';
+const MODEL_DESCRIPTION = 'Direct child only: switch its model ("parent" follows you)';
 
 function buildRawJsonSchema(): Record<string, unknown> {
 	const properties: Record<string, unknown> = {
 		id: {
-			description:
-				'Target session ID or unambiguous alias. Subagents may use "parent" for their currently reachable delegator.',
+			description: 'Session ID or alias; "parent" is your delegator',
 			type: "string",
 		},
 		ids: {
-			description:
-				"Target session IDs or unambiguous aliases. May mix reachable parent/main, group members and exact peers for ordinary messages.",
+			description: "Several IDs or aliases",
 			type: "array",
 			items: { type: "string" },
 		},
 		name: {
-			description:
-				"Target session title, alias, handle, or unique ID prefix. Use a full ID to disambiguate.",
+			description: "Title, handle or unique ID prefix",
 			type: "string",
 		},
 		names: {
-			description:
-				"Target session titles, aliases, handles, or unique ID prefixes. Ambiguous names are rejected.",
+			description: "Several titles or handles",
 			type: "array",
 			items: { type: "string" },
 		},
 		task: { description: TASK_DESCRIPTION, type: "string" },
 		resolve: { description: RESOLVE_DESCRIPTION, type: "string" },
-		message: { description: "Message to send to the target session(s).", type: "string" },
+		message: { description: "Text to send", type: "string" },
 		show_to_user: { description: SHOW_TO_USER_DESCRIPTION, type: "boolean" },
 		doInterrupt: {
 			description: INTERRUPT_DESCRIPTION,
@@ -65,7 +46,6 @@ function buildRawJsonSchema(): Record<string, unknown> {
 		},
 	};
 
-	properties.resume = { description: RESUME_DESCRIPTION, type: "boolean" };
 	properties.model = { description: MODEL_DESCRIPTION, type: "string" };
 	properties.user = { description: USER_TARGET_DESCRIPTION, type: "string" };
 
@@ -81,43 +61,26 @@ function buildRawJsonSchema(): Record<string, unknown> {
 
 export const sendTool: ToolDefinition = {
 	name: "Send",
-	description:
-		"Send an ordinary asynchronous message to reachable sessions. You can mix parent and sibling targets, group members and explicitly connected peers. Use a full narrator ID for ambiguous aliases. Connections are not transitive and do not grant control or history access. " +
-		"Messages are queued at a safe input boundary; they do not start a second parent loop or guarantee immediate reading. A new direct message wakes an eligible stopped subagent. Duplicate receipts do not wake it again. Each target is accepted independently after whole-call authorization. " +
-		"Use task to assign work and resolve to send its one completion receipt. A recipient reports its own results explicitly via Send; do not expect a child's final answer to be forwarded. Send only actionable messages, not progress checks or acknowledgements. Use show_to_user: true to display a finding or decision in full. Use ContextBrief for a read-only, non-blocking context brief about an accessible session's existing context. Send never waits for a reply. Agent messages have a 256 KiB UTF-8 body limit.",
+	description: `Send a message to other sessions: your parent, children, siblings or connected peers. It is queued, wakes a stopped subagent, and never waits for a reply.
+
+- task assigns work. resolve sends the one completion receipt for a task you were given.
+- Send what the recipient must act on: results, new facts, changed requirements. Not progress checks or acknowledgements.
+- show_to_user: true shows a finding or decision in full to the person watching.
+- To read a session's context without messaging it, use ContextBrief.
+- Up to 256 KiB per message.`,
 	parameters: z.object({
-		id: z
-			.string()
-			.optional()
-			.describe(
-				'Target session ID or unambiguous alias. Subagents may use "parent" for their currently reachable delegator.',
-			),
-		ids: z
-			.array(z.string())
-			.optional()
-			.describe(
-				"Target session IDs or unambiguous aliases. May mix reachable parent/main, group members and exact peers for ordinary messages.",
-			),
-		name: z
-			.string()
-			.optional()
-			.describe(
-				"Target session title, alias, handle, or unique ID prefix. Use a full ID to disambiguate.",
-			),
-		names: z
-			.array(z.string())
-			.optional()
-			.describe(
-				"Target session titles, aliases, handles, or unique ID prefixes. Ambiguous names are rejected.",
-			),
-		message: z.string().optional().describe("Message to send to the target session(s)."),
-		task: z.string().optional().describe(TASK_DESCRIPTION),
-		resolve: z.string().optional().describe(RESOLVE_DESCRIPTION),
-		show_to_user: z.boolean().optional().describe(SHOW_TO_USER_DESCRIPTION),
-		user: z.string().optional().describe(USER_TARGET_DESCRIPTION),
-		doInterrupt: z.boolean().optional().describe(INTERRUPT_DESCRIPTION),
-		resume: z.boolean().optional().describe(RESUME_DESCRIPTION),
-		model: z.string().optional().describe(MODEL_DESCRIPTION),
+		id: z.string().optional(),
+		ids: z.array(z.string()).optional(),
+		name: z.string().optional(),
+		names: z.array(z.string()).optional(),
+		message: z.string().optional(),
+		task: z.string().optional(),
+		resolve: z.string().optional(),
+		show_to_user: z.boolean().optional(),
+		user: z.string().optional(),
+		doInterrupt: z.boolean().optional(),
+		resume: z.boolean().optional(),
+		model: z.string().optional(),
 	}),
 	rawJsonSchema: buildRawJsonSchema(),
 	async execute(args, ctx): Promise<ToolResult> {

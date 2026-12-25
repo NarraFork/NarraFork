@@ -901,6 +901,6 @@ describe("telling", () => {
 		expect(root.output).toContain("use Ask");
 		const fromSub = await askUserQuestionTool.execute(input, ctx(sub, w.alice.id));
 		expect(fromSub.output).not.toContain("use Ask");
-		expect(askUserQuestionTool.description).toContain("there `async: true` is refused");
+		expect(askUserQuestionTool.description).toContain("async is refused: use Ask");
 	});
 });

@@ -388,7 +388,7 @@ describe("Send({ user })", () => {
 
 	test("distinguishes bot chat from the subagent's one-way notification", () => {
 		const props = sendTool.rawJsonSchema?.properties as Record<string, { description: string }>;
-		expect(props.user.description).toContain("one-way in-app notification");
+		expect(props.user.description).toContain("one-way notification");
 	});
 
 	test("delivers into the person's conversation, found by username", async () => {

@@ -70,8 +70,8 @@ describe("AskUserQuestion", () => {
 			"options",
 		]);
 		const questionProps = items?.properties as Record<string, { description?: string }>;
-		expect(questionProps.header?.description).toContain("SHORT title");
-		expect(questionProps.description?.description).toContain("FULL question text");
+		expect(questionProps.header?.description).toContain("Short title");
+		expect(questionProps.description?.description).toContain("full question");
 		expect(items?.additionalProperties).toBe(false);
 		const optionProps = (
 			items?.properties as {
@@ -183,14 +183,11 @@ describe("AskUserQuestion — async mode predicates", () => {
 	});
 
 	test("the description tells the model header is short and description holds the prompt", () => {
-		expect(askUserQuestionTool.description).toContain("ONLY these two field names");
-		expect(askUserQuestionTool.description).toContain("SHORT title");
-		expect(askUserQuestionTool.description).toContain("FULL prompt");
-		expect(askUserQuestionTool.description).toContain("Do not cram the long prompt into `header`");
-		expect(askUserQuestionTool.description).toContain("simple A/B choices");
-		expect(askUserQuestionTool.description).toContain("background in top-level `context`");
-		expect(askUserQuestionTool.description).toContain("Omit option descriptions");
-		expect(askUserQuestionTool.description).toContain("why you recommend one");
+		expect(askUserQuestionTool.description).toContain("header is a short title");
+		expect(askUserQuestionTool.description).toContain("full question goes in description");
+		expect(askUserQuestionTool.description).toContain("background goes in context");
+		// Models invent these names; the runtime repairs them, but the text should prevent it.
+		expect(askUserQuestionTool.description).toContain("no question, label or content");
 	});
 });
 
