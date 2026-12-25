@@ -664,6 +664,53 @@ describe("delivery to the bot", () => {
 		);
 	});
 
+	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"files for a remote-device bot land on the server, not in the device path",
+		async () => {
+			accepted.length = 0;
+			const localWorktree = mkdtempSync(
+				join(process.env.NARRAFORK_HOME as string, "bot-remote-local-"),
+			);
+			const remoteDeviceId = "remote-bot-device";
+			const remoteCwd = "/remote-bot-workspace";
+			const remoteBot = await makeNarrator({
+				title: "Remote File Bot",
+				traits: [BOT_TRAIT, "standalone"],
+				visibility: "public",
+				writeAudience: "public",
+				cwd: remoteCwd,
+			});
+			db.update(narrators)
+				.set({
+					defaultDeviceId: remoteDeviceId,
+					workspaceDirectories: {
+						[remoteDeviceId]: { cwd: remoteCwd, pathFlavor: "posix" },
+						local: { cwd: localWorktree, pathFlavor: "posix" },
+					},
+				})
+				.where(eq(narrators.id, remoteBot))
+				.run();
+			const room = await resolveBotRoom(remoteBot, alice);
+			const draft = await createChatAttachment(
+				room.id,
+				alice,
+				textFile("remote-brief.md", "# Remote Brief"),
+			);
+			await postMessage({
+				roomId: room.id,
+				senderUserId: alice,
+				text: "",
+				attachmentIds: [draft.id],
+			});
+			expect(accepted[0]?.text).toContain("remote-brief.md");
+			const copies = readdirSync(join(localWorktree, ".narrafork", "attached"));
+			expect(copies).toHaveLength(1);
+			expect(readFileSync(join(localWorktree, ".narrafork", "attached", copies[0]), "utf-8")).toBe(
+				"# Remote Brief",
+			);
+		},
+	);
+
 	test("a post the bot can't take is refused: nothing recorded, the files left to retry", async () => {
 		accepted.length = 0;
 		const room = await resolveBotRoom(fileBot, bob);

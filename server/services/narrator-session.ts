@@ -37,7 +37,6 @@ import {
 	MAX_STAGED_ATTACHMENTS_TOTAL_BYTES,
 } from "@shared/text-file-types";
 import { watchNoticeFromTask } from "@shared/watch-command";
-import { parseWorkspaceDirectoryMap, readDeviceDirectory } from "@shared/workspace-directories";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db, sqlite } from "../db";
 import {
@@ -208,7 +207,11 @@ import {
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
 import { gitService } from "./git-service";
 import { cancelModelTrace } from "./modeltrace-service";
-import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
+import {
+	isFormerChapterSessionWithoutDirectory,
+	resolveNarratorSessionCwd,
+	storedNarratorLocalCwd,
+} from "./narrator-cwd";
 import {
 	clearStreamingSnapshot,
 	type EventHooks,
@@ -1664,32 +1667,9 @@ async function createNarrator(
 	let projectRoutineConfig: RoutineModeConfig | undefined;
 	const executionDeviceId =
 		initialOAuthRuntime?.defaultDeviceId ?? narrator.defaultDeviceId ?? "local";
-	const committedLocalCwd =
-		narrator.workspaceContext?.revision === narrator.workspaceRevision &&
-		narrator.workspaceContext.deviceId === "local"
-			? narrator.workspaceContext.cwd
-			: null;
-	/**
-	 * `narrator.cwd` is the *currently effective* directory, which on a remote device is
-	 * a path that does not exist on this server. The session's own local directory — the
-	 * base for local tool calls and skills, and what a switch back to `local` restores —
-	 * is the `local` entry of the per-device map.
-	 */
-	const localDeviceCwd =
-		executionDeviceId === "local"
-			? null
-			: readDeviceDirectory(parseWorkspaceDirectoryMap(narrator.workspaceDirectories), "local")
-					?.cwd;
-	// A former chapter session's directory came from its committed workspace first (its
-	// own cwd column was often never written); every other session keeps its own cwd first.
-	// On a remote device `narrator.cwd` is the device's path, never this server's.
-	const storedLocalCwd = isFormerChapterSessionWithoutDirectory({
-		cwd: null,
-		traits: narrator.traits,
-	})
-		? committedLocalCwd || narrator.cwd
-		: narrator.cwd || committedLocalCwd;
-	const storedCwd = executionDeviceId === "local" ? storedLocalCwd : (localDeviceCwd ?? null);
+	// The session's own local directory: the base for local tool calls, skills and
+	// attachment copies, and what a switch back to `local` restores.
+	const storedCwd = storedNarratorLocalCwd(narrator, executionDeviceId);
 	if (
 		executionDeviceId === "local" &&
 		isFormerChapterSessionWithoutDirectory({ cwd: storedCwd, traits: narrator.traits })
