@@ -204,9 +204,7 @@ export const readTool: ToolDefinition = {
 		}
 
 		// ── Directory handling: list contents instead of erroring ──
-		let initialStat:
-			| Awaited<ReturnType<ExecutionBackend["statFile"]>>
-			| undefined;
+		let initialStat: Awaited<ReturnType<ExecutionBackend["statFile"]>> | undefined;
 		try {
 			initialStat = await backend.statFile(ioPath);
 			if (initialStat?.isDirectory) {
