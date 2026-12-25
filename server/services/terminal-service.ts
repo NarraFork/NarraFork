@@ -26,6 +26,7 @@ import {
 	dtachService,
 	findProcessesByArg,
 	getDescendantPids,
+	type ProcessInfo,
 	ProcessSnapshot,
 } from "../terminal/dtach-service";
 import { HeldOutputBudget, type HeldOutputQueue } from "../terminal/held-output";
@@ -89,102 +90,17 @@ export type TerminalReadObserver = (
 	sequence: number,
 ) => void;
 
-export interface TerminalProcessInfo {
-	pid: number;
-	ppid: number;
-	command: string;
-	state: string;
-	rss: number;
-	cpu: number;
-	elapsed: string;
+export interface TerminalProcessInfo extends ProcessInfo {
+	/** Started from the prompt, so closing the terminal interrupts it (`ProcessSnapshot.isShellJob`). */
+	job: boolean;
 }
 
-/** Batch-fetch process info for multiple PIDs in a single ps call. */
-async function getProcessInfoBatch(pids: number[]): Promise<Map<number, TerminalProcessInfo>> {
-	const result = new Map<number, TerminalProcessInfo>();
-	if (pids.length === 0) return result;
-	try {
-		if (IS_WINDOWS) {
-			const pwsh = Bun.which("pwsh") ?? Bun.which("powershell.exe");
-			if (!pwsh) return result;
-			const pidList = pids.join(",");
-			const proc = Bun.spawn(
-				[
-					pwsh,
-					"-NoProfile",
-					"-NonInteractive",
-					"-Command",
-					`Get-Process -Id ${pidList} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)|$($_.Parent.Id)|$($_.ProcessName)|$($_.WorkingSet64)|$($_.CPU)" }`,
-				],
-				{ stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true },
-			);
-			const output = await Promise.race([
-				proc.exited.then(async (code) => {
-					if (code !== 0) return null;
-					return new Response(proc.stdout).text();
-				}),
-				new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
-			]);
-			try {
-				proc.kill();
-			} catch {
-				// already exited
-			}
-			if (!output) return result;
-			for (const line of output.trim().split(/\r?\n/)) {
-				const parts = line.split("|");
-				if (parts.length < 5) continue;
-				const pid = Number.parseInt(parts[0], 10);
-				if (Number.isNaN(pid)) continue;
-				const ppid = Number.parseInt(parts[1], 10);
-				result.set(pid, {
-					pid,
-					ppid: Number.isNaN(ppid) ? 0 : ppid,
-					command: parts[2] || "",
-					state: "running",
-					rss: Math.round((Number.parseInt(parts[3], 10) || 0) / 1024),
-					cpu: Number.parseFloat(parts[4]) || 0,
-					elapsed: "",
-				});
-			}
-			return result;
-		}
-		const proc = Bun.spawn(
-			["ps", "-o", "pid=,ppid=,comm=,stat=,rss=,%cpu=,etime=", "-p", pids.join(",")],
-			{ stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true },
-		);
-		const output = await Promise.race([
-			proc.exited.then(async (code) => {
-				if (code !== 0) return null;
-				return new Response(proc.stdout).text();
-			}),
-			new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-		]);
-		try {
-			proc.kill();
-		} catch {
-			// already exited
-		}
-		if (!output) return result;
-		for (const line of output.trim().split("\n")) {
-			const parts = line.trim().split(/\s+/);
-			if (parts.length < 7) continue;
-			const pid = Number.parseInt(parts[0], 10);
-			if (Number.isNaN(pid)) continue;
-			result.set(pid, {
-				pid,
-				ppid: Number.parseInt(parts[1], 10),
-				command: parts[2],
-				state: parts[3],
-				rss: Number.parseInt(parts[4], 10),
-				cpu: Number.parseFloat(parts[5]),
-				elapsed: parts[6],
-			});
-		}
-	} catch {
-		// fallback: empty
-	}
-	return result;
+/** The shell and all its descendants. */
+function shellProcesses(snapshot: ProcessSnapshot, shellPid: number): TerminalProcessInfo[] {
+	return [shellPid, ...snapshot.getDescendants(shellPid)].flatMap((pid) => {
+		const info = snapshot.getInfo(pid);
+		return info ? [{ ...info, job: snapshot.isShellJob(shellPid, pid) }] : [];
+	});
 }
 
 interface ActiveTerminal {
@@ -1570,13 +1486,7 @@ export const terminalService = {
 	 */
 	async getProcesses(terminalId: string): Promise<TerminalProcessInfo[]> {
 		const shellPid = await this.getShellPid(terminalId);
-		if (!shellPid) return [];
-
-		const allPids = [shellPid, ...(await getDescendantPids(shellPid))];
-		const infoMap = await getProcessInfoBatch(allPids);
-		return allPids
-			.map((pid) => infoMap.get(pid))
-			.filter((info): info is TerminalProcessInfo => info !== undefined);
+		return shellPid ? shellProcesses(await ProcessSnapshot.create(), shellPid) : [];
 	},
 
 	/**
@@ -1594,15 +1504,7 @@ export const terminalService = {
 
 		for (const terminalId of terminalIds) {
 			const shellPid = await this._getShellPidWithSnapshot(terminalId, snap);
-			if (!shellPid) {
-				result.set(terminalId, []);
-				continue;
-			}
-			const allPids = [shellPid, ...snap.getDescendants(shellPid)];
-			const processes = allPids
-				.map((pid) => snap.getInfo(pid))
-				.filter((info): info is TerminalProcessInfo => info !== null);
-			result.set(terminalId, processes);
+			result.set(terminalId, shellPid ? shellProcesses(snap, shellPid) : []);
 		}
 		return result;
 	},

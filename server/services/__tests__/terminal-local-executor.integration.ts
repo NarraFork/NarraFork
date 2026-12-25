@@ -18,6 +18,7 @@ import {
 	localExecutorSupervisor,
 	readProcessRecord,
 } from "../../lib/local-executor/supervisor";
+import { IS_WINDOWS } from "../../lib/platform";
 import { settings } from "../../lib/settings";
 import { sendRpc } from "../device-connection-service";
 import { terminalService } from "../terminal-service";
@@ -107,6 +108,15 @@ test(
 			"the shell pid after the restart",
 			async () => (await terminalService.getShellPid(terminal.id)) === pid,
 		);
+
+		// Git Bash's ps cannot list the columns, so there is no process list there.
+		if (!IS_WINDOWS) {
+			const jobs = async () =>
+				(await terminalService.getProcesses(terminal.id)).filter((process) => process.job);
+			await until("the idle shell to have no jobs", async () => (await jobs()).length === 0);
+			terminalService.write(terminal.id, "sleep 1000\n");
+			await until("the running command", async () => (await jobs()).length === 1);
+		}
 
 		await terminalService.kill(terminal.id);
 		expect(db.select().from(terminals).where(eq(terminals.id, terminal.id)).get()?.status).toBe(
