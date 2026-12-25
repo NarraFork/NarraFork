@@ -36,6 +36,7 @@
 	"collapseSidebar": "折叠侧栏",
 	"expandSidebar": "展开侧栏",
 	"revealInExplorer": "在资源管理器中打开",
+	"revealInFinder": "在 Finder 中显示",
 	"newNarratorHere": "在此目录新建叙述者",
 	"newNarratorInFolder": "在此新建会话",
 	"newNarratorJoinFolderFailed": "会话已创建，但未能加入该文件夹",

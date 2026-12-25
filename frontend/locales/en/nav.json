@@ -36,6 +36,7 @@
 	"collapseSidebar": "Collapse sidebar",
 	"expandSidebar": "Expand sidebar",
 	"revealInExplorer": "Reveal in File Manager",
+	"revealInFinder": "Reveal in Finder",
 	"newNarratorHere": "New narrator in this directory",
 	"newNarratorInFolder": "New session here",
 	"newNarratorJoinFolderFailed": "Session created, but it could not be added to the folder",

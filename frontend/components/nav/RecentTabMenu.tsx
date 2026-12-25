@@ -37,6 +37,7 @@ import {
 } from "@tabler/icons-react";
 import { useLayoutEffect, useState } from "react";
 import { useGitIdentityVisibility } from "../../hooks/useGitIdentityVisibility";
+import { usePlatform } from "../../hooks/usePlatform";
 import { preloadCreateNarratorModal } from "../narrator/CreateNarratorLazyModal";
 import { FolderGitIdentityMenu } from "./FolderGitIdentityMenu";
 import { RecentTabDetails } from "./RecentTabDetailCard";
@@ -281,6 +282,7 @@ export function TabContextMenu({
 	t,
 }: TabContextMenuProps) {
 	const gitIdentityVisibility = useGitIdentityVisibility();
+	const platform = usePlatform();
 	const position = useMenuPosition(x, y);
 	return (
 		<>
@@ -447,7 +449,9 @@ export function TabContextMenu({
 						<UnstyledButton px="xs" py={4} onClick={onReveal} style={{ borderRadius: 4 }}>
 							<Group gap={8} wrap="nowrap">
 								<IconFolder size={14} />
-								<Text size="sm">{t("revealInExplorer")}</Text>
+								<Text size="sm">
+									{t(platform === "macos" ? "revealInFinder" : "revealInExplorer")}
+								</Text>
 							</Group>
 						</UnstyledButton>
 					)}{" "}
