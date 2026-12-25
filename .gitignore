@@ -185,6 +185,8 @@ drizzle-postgres/meta/_generation_pending.json
 # The builtin plugin embedding is produced by this script at build time, so a fresh clone
 # (and the cross-platform build that calls it) must have it.
 !scripts/generate-builtin-plugins.ts
+# Regenerates the export names the Canvas compiler uses; compiler.test.ts imports it.
+!scripts/generate-gen-ui-exports.ts
 !scripts/check-sqlite-migration-assets.ts
 !scripts/finalize-sqlite-resource-migration.ts
 !scripts/lib/__tests__/finalize-sqlite-resource-migration.test.ts

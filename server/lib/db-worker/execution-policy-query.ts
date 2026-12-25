@@ -6,9 +6,8 @@ import type {
 import { narratorProjectIdSql } from "../narrator-project-sql";
 import {
 	MAX_POLICY_SOURCE_DEPTH,
-	readRuntimeRegistrationColumn,
 	RUNTIME_REGISTRATION_MAX_BYTES,
-} from "../validators/runtime-registration";
+} from "../runtime-registration-limits";
 
 export const EXECUTION_POLICY_RULE_LIMIT = 2_000;
 const MAX_FACTS_BYTES = 256 * 1024 * 1024;
@@ -25,6 +24,14 @@ export interface ExecutionPolicyFacts {
 	commandBlacklist: NonNullable<LegacyExecutionPolicyRuleSet["commandBlacklist"]>;
 }
 
+export interface ExecutionPolicySnapshot extends ExecutionPolicyFacts {
+	/**
+	 * Stored runtime registrations along the chain, as text. The caller must check them: the
+	 * validator would cost every read thread several MiB of code.
+	 */
+	registrations: string[];
+}
+
 const ruleColumns = `id, enabled, narrator_id AS narratorId,
 	target_kind AS targetKind, target_value AS targetValue, device_scope AS deviceScope,
 	created_at AS createdAt, updated_at AS updatedAt`;
@@ -34,7 +41,7 @@ export function readExecutionPolicySnapshot(
 	db: Database,
 	narratorId: string,
 	signal: AbortSignal,
-): ExecutionPolicyFacts {
+): ExecutionPolicySnapshot {
 	return db.transaction(() => readExecutionPolicyFacts(db, narratorId, signal))();
 }
 
@@ -42,7 +49,7 @@ function readExecutionPolicyFacts(
 	db: Database,
 	narratorId: string,
 	signal: AbortSignal,
-): ExecutionPolicyFacts {
+): ExecutionPolicySnapshot {
 	if (!narratorId) throw new Error("Permission policy requires a narrator ID");
 	let bytes = 0;
 	function checkBytes(row: Record<string, unknown>) {
@@ -63,6 +70,7 @@ function readExecutionPolicyFacts(
 			THEN 'false' ELSE runtime_registration_json END AS registration
 		FROM narrators WHERE id = ?`);
 	const inheritedNarratorIds: string[] = [];
+	const registrations: string[] = [];
 	const contextProjects = new Set<string>();
 	let projectId: string | null = null;
 	let next: string | null = narratorId;
@@ -76,9 +84,7 @@ function readExecutionPolicyFacts(
 		}
 		const narrator = narratorQuery.get(next);
 		if (!narrator) throw new Error(`Narrator not found: ${next}`);
-		if (narrator.registration !== null) {
-			readRuntimeRegistrationColumn(JSON.parse(narrator.registration));
-		}
+		if (narrator.registration !== null) registrations.push(narrator.registration);
 		inheritedNarratorIds.push(next);
 		projectId ??= narrator.projectId;
 		if (narrator.projectId) contextProjects.add(narrator.projectId);
@@ -131,6 +137,7 @@ function readExecutionPolicyFacts(
 	}
 
 	return {
+		registrations,
 		inheritedNarratorIds,
 		projectId,
 		projectIds: [...contextProjects],
