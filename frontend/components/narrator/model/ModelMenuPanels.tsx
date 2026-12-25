@@ -61,11 +61,17 @@ export function useModelMenuPlacement(
 				return;
 			}
 			const width = Math.min(providers ? 342 : 312, room);
-			const right = rect.right - (Number.parseFloat(menu.style.marginLeft) || 0);
+			const applied = Number.parseFloat(menu.style.marginLeft) || 0;
+			const right = rect.right - applied;
 			// At a right-aligned trigger, reserve just enough space for the second pane.
-			const offset = Math.min(0, view.x + view.width - width - gap * 2 - right);
-			const margin = offset ? `${offset}px` : "";
-			if ((menu.style.marginLeft || "") !== margin) menu.style.marginLeft = margin;
+			let offset = Math.min(0, view.x + view.width - width - gap * 2 - right);
+			// This write is observed too. Layout rounds a fractional margin (page zoom makes the
+			// viewport fractional), so chasing the exact value never settles and hangs the page.
+			if (Math.abs(offset - applied) < 1) offset = applied;
+			else {
+				offset = Math.round(offset);
+				menu.style.marginLeft = offset ? `${offset}px` : "";
+			}
 			const anchor = root.current?.querySelector<HTMLElement>("[data-open]");
 			const top = providers ? rect.top : (anchor?.getBoundingClientRect().top ?? rect.top) - 4;
 			Object.assign(side.style, {
