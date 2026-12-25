@@ -258,7 +258,8 @@ test("upload skips recorded files that are unchanged locally and present remotel
 	});
 
 	expect(result).toEqual({ filesTransferred: 2, bytesTransferred: 8 });
-	expect(resumeStats()).toEqual(["/remote/dir/a.txt", "/remote/dir/b.txt"]);
+	// Both files are probed concurrently, so only the set of probes is fixed.
+	expect(resumeStats().sort()).toEqual(["/remote/dir/a.txt", "/remote/dir/b.txt"]);
 	expect(begins()).toEqual(["/remote/dir/b.txt"]);
 	expect(Buffer.concat(uploadedFrames.map((frame) => frame.payload)).toString()).toBe("bbbb");
 	expect(resume.recorded).toEqual([
@@ -287,10 +288,15 @@ test("directory download runs a bounded number of files at once", async () => {
 	}
 	let active = 0;
 	let maxActive = 0;
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	onBegin = async () => {
 		active++;
 		maxActive = Math.max(maxActive, active);
-		await Bun.sleep(15);
+		if (active === 4) release();
+		await gate;
 		active--;
 	};
 	const progressBytes: number[] = [];
@@ -326,9 +332,23 @@ test("a failed directory file aborts its siblings and stops scheduling", async (
 			mtimeMs: entry.mtimeMs,
 		});
 	}
+	let othersArrived = 0;
+	let releaseFailing!: () => void;
+	let releaseOthers!: () => void;
+	const failingCanStart = new Promise<void>((resolve) => {
+		releaseFailing = resolve;
+	});
+	const othersCanFinish = new Promise<void>((resolve) => {
+		releaseOthers = resolve;
+	});
 	onBegin = async (params) => {
-		if (String(params.remotePath).endsWith("file-2.bin")) throw new Error("begin failed");
-		await Bun.sleep(30);
+		if (String(params.remotePath).endsWith("file-2.bin")) {
+			await failingCanStart;
+			releaseOthers();
+			throw new Error("begin failed");
+		}
+		if (++othersArrived === 3) releaseFailing();
+		await othersCanFinish;
 	};
 
 	await expect(
@@ -356,11 +376,16 @@ test("directory upload runs files concurrently and sums progress", async () => {
 	}
 	let active = 0;
 	let maxActive = 0;
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	onBegin = async (params) => {
 		if (params.direction !== "upload") return;
 		active++;
 		maxActive = Math.max(maxActive, active);
-		await Bun.sleep(15);
+		if (active === 4) release();
+		await gate;
 		active--;
 	};
 	const progress: number[] = [];
