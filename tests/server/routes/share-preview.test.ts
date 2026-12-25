@@ -273,11 +273,12 @@ describe("share preview HTTP", () => {
 		expect(html).toContain('<button type="submit" class="primary">Go</button>');
 		expect(html).not.toMatch(/evil|<script|<animate/);
 	});
-	test("a stylesheet inside SVG cannot smuggle markup past the allow-list", async () => {
+	test("markup inside an SVG stylesheet goes through the allow-list too", async () => {
 		const { html } = await previewHtml(
 			'<svg><style><a href="https://evil.test"><img src=x onerror=evil()></style></svg>',
 		);
-		expect(html).not.toMatch(/<a|<img/);
+		// Browsers read this <style> as markup, not CSS, so its tags are filtered like any others.
+		expect(html).toBe('<svg><style><a><img src="x" /></a></style></svg>');
 	});
 	test("HTML drops everything that would leave the page or pull something in", async () => {
 		const { html } = await previewHtml(
