@@ -4,8 +4,6 @@
  * Split out so `apply`, `resolve` and the tool shell can all import the command set and the
  * limits without depending on each other.
  */
-import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
-
 export const COMMANDS = [
 	"replace",
 	"substitute",
@@ -50,18 +48,13 @@ export const MAX_FILE_BYTES = 2_000_000;
 export const MAX_PREVIEW_LINES = 80;
 
 /**
- * Cap on operations per batch.
+ * Cap on operations per batch, counted as entries in `operations`, not as matches.
  *
- * Bounds both the resolution work (each operation may run `locate`) and the preview size.
- * A larger refactor should be split into several calls, so a dry run stays readable.
- *
- * The hard ceiling is the recorded input's field budget: a batch records one field per
- * operation plus the `operations` count, and `FILE_CHANGE_LIMITS.fileToolRequestFields`
- * admits 16 fields total. Exceeding it does not degrade — the write is refused outright —
- * so the cap is derived from that budget rather than set to a number that looks generous
- * and then fails at write time.
+ * Bounds the resolution work (each operation may run `locate`) and the operation list a dry
+ * run prints. Same number as an OutlineEdit batch, so the model has one limit to remember.
+ * The recorded input does not constrain it: a batch is one field however many it holds.
  */
-export const MAX_BATCH_OPERATIONS = FILE_CHANGE_LIMITS.fileToolRequestFields - 1;
+export const MAX_BATCH_OPERATIONS = 200;
 
 /** Context lines kept around each changed hunk in the card's diff. */
 export const DIFF_CONTEXT_LINES = 3;

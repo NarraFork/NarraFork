@@ -7,12 +7,14 @@ import {
 	narrators,
 	narratorToolCalls,
 } from "../../../../db/schema";
+import { applyToolCall } from "../../../../services/file-state-rebuild";
 import { generateId } from "../../../id";
 import type { ExecutionBackend } from "../../execution/backend";
 import { posixPathSemantics, windowsPathSemantics } from "../../execution/path-semantics";
 import { peekStash, putStash, resetStash } from "../../structural/stash";
 import type { ToolContext } from "../../types";
 import { structSedTool } from "../struct-sed";
+import { MAX_BATCH_OPERATIONS } from "../struct-sed/commands";
 import { previewStructSedChange } from "../struct-sed/tool";
 
 function context(windows = false) {
@@ -224,9 +226,72 @@ test("bound remote batch persists all resolved operations and required device sn
 			.get();
 		const input = row?.inputJson as Record<string, unknown>;
 		expect(input.device).toBe("device-a");
-		expect(input.operations).toBe(2);
-		expect(JSON.parse(input.op1 as string).resolvedStartLine).toBe(1);
-		expect(JSON.parse(input.op2 as string).resolvedStartLine).toBe(2);
+		const recorded = JSON.parse(input.operations as string);
+		expect(recorded).toHaveLength(2);
+		expect(recorded[0].resolvedStartLine).toBe(1);
+		expect(recorded[1].resolvedStartLine).toBe(2);
+	} finally {
+		fixture.cleanup();
+	}
+});
+
+test("a full remote batch replays from its record to the exact bytes it wrote", async () => {
+	const { ctx, backend, path } = context();
+	const before = Array.from({ length: 800 }, (_, i) => `line ${i + 1} "引号" \\ tab\t😀\r\n`).join(
+		"",
+	);
+	const beforeBytes = Buffer.from(before);
+	backend.statFile = async () =>
+		({ isDirectory: false, isFile: true, size: beforeBytes.length }) as never;
+	backend.readFileBytes = async () => ({
+		bytes: beforeBytes,
+		truncated: false,
+		totalSize: beforeBytes.length,
+	});
+	let written = "";
+	backend.conditionalWriteFileBytes = async (_target, bytes) => {
+		written = Buffer.from(bytes).toString();
+	};
+	const fixture = bind(ctx, backend, path);
+	// Every fourth line, cycling through commands that grow, shrink and keep the line count.
+	const operations = Array.from({ length: MAX_BATCH_OPERATIONS }, (_, i) => {
+		const address = String(i * 4 + 1);
+		switch (i % 5) {
+			case 0:
+				return { command: "replace", address, content: `R${i} "x"\nsecond \\ line` };
+			case 1:
+				return { command: "delete", address };
+			case 2:
+				return { command: "insert", address, content: `I${i}\n\t缩进` };
+			case 3:
+				return { command: "append", address, content: `A${i}` };
+			default:
+				return { command: "substitute", address, pattern: "(line) (\\d+)", replacement: "$2 $1" };
+		}
+	});
+	try {
+		const result = await structSedTool.execute(
+			{ file_path: path, dry_run: false, operations },
+			ctx,
+		);
+		expect(result.isError).not.toBe(true);
+		const row = db
+			.select()
+			.from(narratorToolCalls)
+			.where(eq(narratorToolCalls.id, fixture.toolCallId))
+			.get();
+		if (!row) throw new Error("tool call row is missing");
+		const replayed = applyToolCall(before, {
+			toolUseId: row.toolUseId,
+			toolName: row.toolName,
+			inputJson: row.inputJson,
+			status: "success",
+			messageId: row.messageId,
+			seq: 1,
+			createdAt: row.createdAt,
+		});
+		expect(written).toContain('R0 "x"\r\nsecond');
+		expect(replayed).toBe(written);
 	} finally {
 		fixture.cleanup();
 	}

@@ -160,8 +160,7 @@ const rawJsonSchema = {
 			type: "boolean",
 		},
 		operations: {
-			description:
-				"Several operations on this file, all or none, with the same fields as a single call. Addresses refer to the file as it is now, and ranges must not overlap. Use it instead of the top-level command and address.",
+			description: `Up to ${MAX_BATCH_OPERATIONS} operations on this file, all or none, with the same fields as a single call. Addresses refer to the file as it is now, and ranges must not overlap. Use it instead of the top-level command and address.`,
 			type: "array",
 			items: { type: "object" },
 		},
@@ -227,7 +226,7 @@ export const structSedTool: ToolDefinition = {
 		}
 		if (rawBatch && rawBatch.length > MAX_BATCH_OPERATIONS) {
 			return {
-				output: `A batch is limited to ${MAX_BATCH_OPERATIONS} operations; this call has ${rawBatch.length}. Split it into several calls.`,
+				output: `A batch is limited to ${MAX_BATCH_OPERATIONS} operations; this call has ${rawBatch.length}. Split it into several calls; line numbers shift after each one.`,
 				isError: true,
 			};
 		}
@@ -564,17 +563,11 @@ export const structSedTool: ToolDefinition = {
 			// batched write failed with "File-change input must contain only JSON scalar fields",
 			// which made the whole batch feature unusable outside a dry run.
 			//
-			// So each operation travels as ONE JSON string. Per-operation scalar columns
-			// (`op1_command`, `op1_start`…) would blow the 16-field budget at five operations,
-			// while this stays at `operations` + N and keeps every field's value a string.
+			// So the whole batch travels as ONE JSON string. A field per operation tied the batch
+			// limit to the 16-field budget shared by every file tool.
 			const recordedInput: Record<string, unknown> = isBatch
-				? {
-						operations: resolvedOps.length,
-						...Object.fromEntries(
-							resolvedOps.map((op) => [`op${op.spec.index}`, JSON.stringify(recordOne(op))]),
-						),
-					}
-				: (recordOne(first) as Record<string, unknown>);
+				? { operations: JSON.stringify(resolvedOps.map(recordOne)) }
+				: recordOne(first);
 
 			// Default-on preview. The model sees the resolved range and the result before
 			// anything is written, which is the check a structural address does not carry.
