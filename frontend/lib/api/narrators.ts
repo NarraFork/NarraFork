@@ -1890,6 +1890,12 @@ export const narratorsApi = {
 		request<BrokenModelScanResponse>(
 			`/narrators/broken-models${opts?.includeArchived ? "?includeArchived=true" : ""}`,
 		),
+	/** Unarchived sessions pinned to each provider prefix. */
+	getProviderUsage: (prefixes: string[], signal?: AbortSignal) =>
+		request<{ sessions: Record<string, number> }>(
+			`/narrators/broken-models/provider-usage?${new URLSearchParams(prefixes.map((prefix) => ["prefix", prefix]))}`,
+			{ signal },
+		),
 	migrateBrokenModelNarrators: (payload: {
 		targetModel: string;
 		narratorIds: string[];

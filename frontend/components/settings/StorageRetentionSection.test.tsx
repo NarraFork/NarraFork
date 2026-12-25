@@ -18,6 +18,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import en from "../../locales/en/settings.json";
 import zh from "../../locales/zh-CN/settings.json";
+import { ConfirmDialogContext, type ConfirmOptions } from "../common/confirm-dialog-context";
 import { BlockBackfillCard } from "./BlockBackfillCard";
 import { DatabaseIntegrityCard } from "./DatabaseIntegrityCard";
 import { DatabaseLockDiagnosticsCard } from "./DatabaseLockDiagnosticsCard";
@@ -42,6 +43,9 @@ let settings: ReturnType<typeof spyOn<typeof api, "getSettings">>;
 let save: ReturnType<typeof spyOn<typeof api, "updateSettings">>;
 let scan: ReturnType<typeof spyOn<typeof api, "startStorageScan">>;
 const settled = mock(() => {});
+/** The confirmations shown so far, and the answer they get. */
+let asked: ConfirmOptions[];
+let accept: boolean;
 
 function job(target: StorageRetentionTarget = "toolCallPayloads"): StorageHistoryJob {
 	return {
@@ -167,6 +171,8 @@ beforeEach(async () => {
 	});
 	scan = spyOn(api, "startStorageScan");
 	settled.mockClear();
+	asked = [];
+	accept = true;
 	i18n = createInstance();
 	await i18n.init({
 		lng: "en",
@@ -199,7 +205,16 @@ async function render(node: ReactNode = <StorageRetentionSection onSettled={sett
 		root.render(
 			<I18nextProvider i18n={i18n}>
 				<QueryClientProvider client={client}>
-					<MantineProvider env="test">{node}</MantineProvider>
+					<ConfirmDialogContext
+						value={{
+							confirm: async (options) => {
+								asked.push(options);
+								return accept;
+							},
+						}}
+					>
+						<MantineProvider env="test">{node}</MantineProvider>
+					</ConfirmDialogContext>
 				</QueryClientProvider>
 			</I18nextProvider>,
 		),
@@ -228,6 +243,15 @@ async function choose(target: StorageRetentionTarget, value: string) {
 	await act(async () => {
 		Object.defineProperty(input, "value", { configurable: true, value });
 		input.dispatchEvent(new window.Event("change", { bubbles: true }));
+	});
+	await flush();
+}
+async function toggleAuto(target: StorageRetentionTarget, checked: boolean) {
+	const toggle = row(target).querySelector<HTMLInputElement>('input[type="checkbox"]');
+	if (!toggle) throw new Error("Missing automatic cleanup switch");
+	await act(async () => {
+		toggle.checked = checked;
+		toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
 	});
 	await flush();
 }
@@ -288,13 +312,7 @@ test("saves only relevant fields of the changed target; automatic switches remai
 		storageRetention: { toolCallPayloads: { retentionDays: 90 } },
 	});
 	await choose("messageHistory", "365");
-	const toggle = row("toolCallPayloads").querySelector<HTMLInputElement>('input[type="checkbox"]');
-	if (!toggle) throw new Error("Missing automatic cleanup switch");
-	await act(async () => {
-		toggle.checked = true;
-		toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-	});
-	await flush();
+	await toggleAuto("toolCallPayloads", true);
 	expect(save.mock.calls.at(-1)?.[0]).toEqual({
 		storageRetention: { toolCallPayloads: { autoCleanup: true } },
 	});
@@ -416,6 +434,83 @@ test.each(["blur", "enter"] as const)(
 		expect(save).toHaveBeenCalledTimes(1);
 	},
 );
+
+test("choosing days alone deletes nothing, says so, and is not questioned", async () => {
+	await render();
+	await choose("messageHistory", "30");
+	expect(asked).toHaveLength(0);
+	expect(row("messageHistory").textContent).toContain(en.storageRetentionAutoOff);
+});
+
+test("starting automatic cleanup asks first, and declining saves nothing", async () => {
+	server.storageRetention.messageHistory = { retentionDays: 90, autoCleanup: false };
+	accept = false;
+	await render();
+	await toggleAuto("messageHistory", true);
+	expect(asked).toHaveLength(1);
+	expect(asked[0].title).toBe(
+		i18n.t("settings:storageRetentionConfirmEnableTitle", {
+			days: 90,
+			target: en.storageRetentionTarget_messageHistory,
+		}),
+	);
+	expect(save).not.toHaveBeenCalled();
+
+	await render(asked[0].message);
+	expect(document.body.textContent).toContain("About 42 items (2.0 KB)");
+	// A whole-day boundary, so repeated confirmations share the server's cached count.
+	const today = new Date();
+	expect(preview.mock.calls.at(-1)?.[0].cutoffAt).toBe(
+		new Date(today.getFullYear(), today.getMonth(), today.getDate() - 90).toISOString(),
+	);
+	expect(document.body.textContent).toContain(en.storageRetentionDescription_messageHistory);
+});
+
+test("shortening an active rule asks first; lengthening it or turning it off does not", async () => {
+	server.storageRetention.messageHistory = { retentionDays: 180, autoCleanup: true };
+	accept = false;
+	await render();
+	await choose("messageHistory", "30");
+	expect(asked).toHaveLength(1);
+	expect(asked[0].confirmLabel).toBe(en.storageRetentionConfirmShorten);
+	expect(save).not.toHaveBeenCalled();
+	expect(server.storageRetention.messageHistory.retentionDays).toBe(180);
+
+	await choose("messageHistory", "365");
+	await toggleAuto("messageHistory", false);
+	expect(asked).toHaveLength(1);
+	expect(server.storageRetention.messageHistory).toEqual({
+		retentionDays: 365,
+		autoCleanup: false,
+	});
+});
+
+test("declining a shorter custom rule restores the saved number", async () => {
+	server.storageRetention.toolCallPayloads = { retentionDays: 470, autoCleanup: true };
+	accept = false;
+	await render();
+	const input = row("toolCallPayloads").querySelector<HTMLInputElement>(
+		'input:not([type="checkbox"])',
+	);
+	if (!input) throw new Error("Missing saved custom days field");
+	await type(input, "40");
+	await commitDays(input);
+	expect(asked).toHaveLength(1);
+	expect(save).not.toHaveBeenCalled();
+	expect(input.value).toBe("470");
+});
+
+test("a failed count is stated plainly in the confirmation", async () => {
+	server.storageRetention.messageHistory = { retentionDays: 90, autoCleanup: false };
+	preview.mockImplementation(async () => {
+		throw new Error("Preview unavailable");
+	});
+	await render();
+	await toggleAuto("messageHistory", true);
+	expect(save).toHaveBeenCalledTimes(1);
+	await render(asked[0].message);
+	expect(document.body.textContent).toContain(en.storageRetentionConfirmCountFailed);
+});
 
 test("manual cleanup previews the local-day boundary and starts that exact cutoff without saving rules or confirming twice", async () => {
 	await render();

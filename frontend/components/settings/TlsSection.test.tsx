@@ -17,6 +17,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import en from "../../locales/en/settings.json";
 import zh from "../../locales/zh-CN/settings.json";
+import { ConfirmDialogContext, type ConfirmOptions } from "../common/confirm-dialog-context";
+import type { TlsSectionProps } from "./TlsSection";
 
 const realReactI18nextModule = { ...(await import("react-i18next")) };
 // Both module mocks MUST spread the real modules: bun's mock.module is process-global
@@ -29,6 +31,33 @@ const queryClient = new realReactQueryModule.QueryClient({
 	defaultOptions: { mutations: { retry: false } },
 });
 const saveSettings = mock(async (patch: Record<string, unknown>) => patch);
+
+const generate = mock(async () => ({ certPath: "/c.pem", keyPath: "/k.pem" }));
+/** The confirmations shown so far, and the answer they get. */
+const asked: ConfirmOptions[] = [];
+let accept = true;
+let tlsProps: Partial<TlsSectionProps> = {};
+
+function TlsUnderTest() {
+	return (
+		<ConfirmDialogContext
+			value={{
+				confirm: async (options) => {
+					asked.push(options);
+					return accept;
+				},
+			}}
+		>
+			<TlsSection
+				httpsEnabled={false}
+				savedCertFile=""
+				hasUnsavedChanges={false}
+				onCertIssued={() => {}}
+				{...tlsProps}
+			/>
+		</ConfirmDialogContext>
+	);
+}
 
 /** Controllable query result: swapping `.current` simulates a refetch landing. */
 const queryState: { current: { data: unknown } } = { current: { data: undefined } };
@@ -54,9 +83,7 @@ mock.module("../../lib/api", () => ({
 		...realApiModule.api,
 		getTlsStatus: async () => queryState.current.data,
 		updateSettings: saveSettings,
-		generateTlsWithCa: async () => {
-			throw new Error("not exercised by this test");
-		},
+		generateTlsWithCa: generate,
 		regenerateTlsCa: async () => {
 			throw new Error("not exercised by this test");
 		},
@@ -139,9 +166,7 @@ function renderSection(settingsProbe = false): HTMLElement {
 	act(() => {
 		root.render(
 			<realReactQueryModule.QueryClientProvider client={queryClient}>
-				<MantineProvider>
-					{settingsProbe ? <SettingsProbe /> : <TlsSection onCertIssued={() => {}} />}
-				</MantineProvider>
+				<MantineProvider>{settingsProbe ? <SettingsProbe /> : <TlsUnderTest />}</MantineProvider>
 			</realReactQueryModule.QueryClientProvider>,
 		);
 	});
@@ -156,7 +181,7 @@ function rerender() {
 		root.render(
 			<realReactQueryModule.QueryClientProvider client={queryClient}>
 				<MantineProvider>
-					<TlsSection onCertIssued={() => {}} />
+					<TlsUnderTest />
 				</MantineProvider>
 			</realReactQueryModule.QueryClientProvider>,
 		);
@@ -174,6 +199,10 @@ afterEach(() => {
 	queryState.current = { data: undefined };
 	queryClient.clear();
 	saveSettings.mockClear();
+	generate.mockClear();
+	asked.length = 0;
+	accept = true;
+	tlsProps = {};
 });
 
 afterAll(() => {
@@ -213,6 +242,63 @@ describe("TlsSection — SAN editor initialization", () => {
 		const text = container.textContent ?? "";
 		expect(text).toContain("nas.local");
 		expect(text).not.toContain("other.home.arpa");
+	});
+});
+
+describe("TlsSection — issuing asks first", () => {
+	async function issue(container: HTMLElement, label: string) {
+		const button = [...container.querySelectorAll("button")].find(
+			(entry) => entry.textContent === label,
+		);
+		if (!button) throw new Error(`Missing button ${label}`);
+		await act(async () => {
+			button.click();
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		});
+	}
+	/** The confirmation text, rendered in place of the section. */
+	function confirmationText(): string {
+		act(() => currentRoot?.render(<MantineProvider>{asked.at(-1)?.message}</MantineProvider>));
+		return currentContainer?.textContent ?? "";
+	}
+
+	test("with HTTPS off, the button and the confirmation say it turns HTTPS on", async () => {
+		// An existing certificate does not matter: issuing still turns HTTPS on.
+		queryState.current = { data: tlsStatus([]) };
+		accept = false;
+		await issue(renderSection(), "tlsGenerateCert");
+		expect(asked).toHaveLength(1);
+		expect(asked[0].confirmLabel).toBe("tlsEnableConfirmAction");
+		expect(generate).not.toHaveBeenCalled();
+		const text = confirmationText();
+		expect(text).toContain("tlsEnableConfirmMessage");
+		expect(text).not.toContain("tlsConfirmUnsaved");
+		expect(text).not.toContain("tlsConfirmReplacesCert");
+	});
+
+	test("with HTTPS on, re-issuing has its own confirmation and runs once accepted", async () => {
+		queryState.current = { data: tlsStatus([]) };
+		tlsProps = { httpsEnabled: true, savedCertFile: "/home/u/.narrafork/tls/cert.pem" };
+		await issue(renderSection(), "tlsReissue");
+		expect(asked[0].confirmLabel).toBe("tlsReissueConfirmAction");
+		expect(generate).toHaveBeenCalledTimes(1);
+		const text = confirmationText();
+		expect(text).toContain("tlsReissueConfirmMessage");
+		expect(text).not.toContain("tlsConfirmReplacesCert");
+	});
+
+	test("mentions unsaved changes and a certificate that would be replaced", async () => {
+		queryState.current = { data: tlsStatus([]) };
+		accept = false;
+		tlsProps = {
+			httpsEnabled: true,
+			savedCertFile: "/etc/letsencrypt/live/a/fullchain.pem",
+			hasUnsavedChanges: true,
+		};
+		await issue(renderSection(), "tlsReissue");
+		const text = confirmationText();
+		expect(text).toContain("tlsConfirmReplacesCert");
+		expect(text).toContain("tlsConfirmUnsaved");
 	});
 });
 

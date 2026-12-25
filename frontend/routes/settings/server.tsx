@@ -6,16 +6,27 @@ import { DataDirectorySecurityCheckButton } from "../../components/DataDirectory
 import { MainThreadProfilerCard } from "../../components/settings/MainThreadProfilerCard";
 import { MemoryDiagnosticsCard } from "../../components/settings/MemoryDiagnosticsCard";
 import { ServerSystemSection } from "../../components/settings/ServerSystemSection";
-import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
+import { readInstanceSettings, useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 
 export const Route = createFileRoute("/settings/server")({
 	component: SettingsServerPage,
 });
 
+/** 签发证书时服务端会自己存好这几项，它们没保存不算会丢的修改。 */
+const FIELDS_STORED_BY_ISSUING = new Set(["tlsEnabled", "tlsCertFile", "tlsKeyFile"]);
+
 function SettingsServerPage() {
 	const { t } = useTranslation("settings");
 	const is = useInstanceSettingsContext();
 	const [pwaUpdating, setPwaUpdating] = useState(false);
+	const draft: object = is;
+	const hasUnsavedChanges =
+		is.isDirty &&
+		Object.entries(readInstanceSettings(is.settings)).some(
+			([key, saved]) =>
+				!FIELDS_STORED_BY_ISSUING.has(key) &&
+				JSON.stringify(Reflect.get(draft, key)) !== JSON.stringify(saved),
+		);
 
 	const handlePwaUpdate = async () => {
 		setPwaUpdating(true);
@@ -51,6 +62,8 @@ function SettingsServerPage() {
 				setTlsPassphrase={is.setTlsPassphrase}
 				tlsCaFile={is.tlsCaFile}
 				setTlsCaFile={is.setTlsCaFile}
+				savedTls={is.settings?.server?.tls}
+				hasUnsavedChanges={hasUnsavedChanges}
 				onTlsCertIssued={(tlsCertFile, tlsKeyFile) =>
 					is.acceptSaved({ tlsEnabled: true, tlsCertFile, tlsKeyFile })
 				}

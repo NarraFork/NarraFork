@@ -254,6 +254,7 @@ import {
 	narratorVisibilitySchema,
 	narratorWriteAudienceSchema,
 	permissionDecisionSchema,
+	providerUsageQuerySchema,
 	reorderBufferSchema,
 	restoreNarratorDraftSchema,
 	retryFailedCompactSchema,
@@ -305,6 +306,7 @@ import { coerceAskQuestions } from "../services/ask-user-question-coerce";
 import { generateAskUserQuestionAnswers } from "../services/ask-user-question-reflection";
 import { lastServedProvider } from "../services/auto-sticky-source";
 import {
+	countNarratorsByProvider,
 	hasBrokenModelMigrationUndo,
 	migrateBrokenModelNarrators,
 	scanBrokenModelNarrators,
@@ -2420,6 +2422,13 @@ narratorRoutes.get("/broken-models", requireAdmin, async (c) => {
 	const includeArchived = c.req.query("includeArchived") === "true";
 	const scan = await scanBrokenModelNarrators({ includeArchived });
 	return c.json({ ...scan, undoAvailable: hasBrokenModelMigrationUndo() });
+});
+
+// Asked before a provider is removed or disabled: how many sessions that would strand.
+narratorRoutes.get("/broken-models/provider-usage", requireAdmin, async (c) => {
+	const parsed = providerUsageQuerySchema.safeParse(c.req.queries("prefix") ?? []);
+	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	return c.json({ sessions: await countNarratorsByProvider(parsed.data) });
 });
 
 narratorRoutes.post("/broken-models/migrate", requireAdmin, async (c) => {

@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
 import { formatLocaleDate } from "../../lib/intl-format";
+import { useConfirmDialog } from "../common/confirm-dialog-context";
 
 // Client-side pre-check only; the server (`parseSanEntries`) is the authority.
 // Entries are tested lowercased to match the server's DNS canonicalization —
@@ -40,7 +41,16 @@ function formatExpiry(iso: string | null): string | null {
 	return formatLocaleDate(iso) || iso;
 }
 
+/** The certificate file NarraFork issues itself: `<data dir>/tls/cert.pem`. */
+const OWN_CERT_FILE_RE = /[\\/]tls[\\/]cert\.pem$/;
+
 export interface TlsSectionProps {
+	/** Whether the server serves HTTPS now (the saved setting, not the unsaved switch). */
+	httpsEnabled: boolean;
+	/** The saved certificate file, which issuing replaces. */
+	savedCertFile: string;
+	/** Whether the page holds unsaved changes that the redirect after issuing would drop. */
+	hasUnsavedChanges: boolean;
 	/** Push newly issued cert paths into the parent settings form state. */
 	onCertIssued: (certPath: string, keyPath: string) => void;
 }
@@ -50,8 +60,14 @@ export interface TlsSectionProps {
  * with user-managed SANs. Trusting the CA on a device is a one-time import;
  * re-issuing the server cert (new SANs, changed LAN IP) needs no client work.
  */
-export function TlsSection({ onCertIssued }: TlsSectionProps) {
+export function TlsSection({
+	httpsEnabled,
+	savedCertFile,
+	hasUnsavedChanges,
+	onCertIssued,
+}: TlsSectionProps) {
 	const { t } = useTranslation("settings");
+	const confirm = useConfirmDialog();
 	const queryClient = useQueryClient();
 	const [generating, setGenerating] = useState(false);
 	const [regeneratingCa, setRegeneratingCa] = useState(false);
@@ -91,6 +107,29 @@ export function TlsSection({ onCertIssued }: TlsSectionProps) {
 
 	const handleGenerate = async () => {
 		if (!validateSans(sanInput)) return;
+		const accepted = await confirm({
+			title: t(httpsEnabled ? "tlsReissueConfirmTitle" : "tlsEnableConfirmTitle"),
+			message: (
+				<Stack gap="xs">
+					<Text size="sm">
+						{t(httpsEnabled ? "tlsReissueConfirmMessage" : "tlsEnableConfirmMessage")}
+					</Text>
+					{savedCertFile && !OWN_CERT_FILE_RE.test(savedCertFile) && (
+						<Text size="sm" style={{ overflowWrap: "anywhere" }}>
+							{t("tlsConfirmReplacesCert", { path: savedCertFile })}
+						</Text>
+					)}
+					{hasUnsavedChanges && (
+						<Alert color="yellow" icon={<IconAlertTriangle size={16} />} variant="light" py={6}>
+							{t("tlsConfirmUnsaved")}
+						</Alert>
+					)}
+				</Stack>
+			),
+			confirmLabel: t(httpsEnabled ? "tlsReissueConfirmAction" : "tlsEnableConfirmAction"),
+			confirmColor: "red",
+		});
+		if (!accepted) return;
 		setGenerating(true);
 		setActionResult(null);
 		try {
@@ -238,11 +277,7 @@ export function TlsSection({ onCertIssued }: TlsSectionProps) {
 							: undefined
 					}
 				>
-					{generating
-						? t("tlsGenerating")
-						: data?.certExists
-							? t("tlsReissue")
-							: t("tlsGenerateCert")}
+					{generating ? t("tlsGenerating") : httpsEnabled ? t("tlsReissue") : t("tlsGenerateCert")}
 				</Button>
 				{data?.caExists && (
 					<>

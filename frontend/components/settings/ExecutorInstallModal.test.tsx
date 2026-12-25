@@ -4,10 +4,30 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { InstallScriptResult, RemoteDevice } from "../../lib/api/devices";
+import { ConfirmDialogContext, type ConfirmOptions } from "../common/confirm-dialog-context";
 
 const realMantine = { ...(await import("@mantine/core")) };
 const realApi = { ...(await import("../../lib/api")) };
 const realI18n = { ...(await import("react-i18next")) };
+/** Whether a stray click or Esc would close the install dialog. */
+let dismissable = true;
+/** The confirmations shown so far, and the answer they get. */
+let asked: ConfirmOptions[] = [];
+let accept = true;
+function Confirm({ children }: { children: ReactNode }) {
+	return (
+		<ConfirmDialogContext
+			value={{
+				confirm: async (options) => {
+					asked.push(options);
+					return accept;
+				},
+			}}
+		>
+			{children}
+		</ConfirmDialogContext>
+	);
+}
 const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
 mock.module("@mantine/core", () => ({
 	...realMantine,
@@ -18,8 +38,20 @@ mock.module("@mantine/core", () => ({
 	Text: Box,
 	Divider: Box,
 	Loader: Box,
-	Modal: ({ opened, children }: { opened: boolean; children: ReactNode }) =>
-		opened ? <div>{children}</div> : null,
+	Modal: ({
+		opened,
+		children,
+		closeOnClickOutside,
+		closeOnEscape,
+	}: {
+		opened: boolean;
+		children: ReactNode;
+		closeOnClickOutside?: boolean;
+		closeOnEscape?: boolean;
+	}) => {
+		dismissable = closeOnClickOutside !== false && closeOnEscape !== false;
+		return opened ? <div>{children}</div> : null;
+	},
 	Collapse: ({ expanded, children }: { expanded: boolean; children: ReactNode }) =>
 		expanded ? <div>{children}</div> : null,
 	Button: ({ children, onClick }: { children: ReactNode; onClick?: () => void }) => (
@@ -175,6 +207,8 @@ async function setup(
 	requests = [];
 	copiedCommands = [];
 	rotations = 0;
+	asked = [];
+	accept = true;
 	diagnosticsCalls = 0;
 	deliveries = [];
 	resolveLinux = undefined;
@@ -209,7 +243,9 @@ async function setup(
 	await act(async () =>
 		root?.render(
 			<QueryClientProvider client={client}>
-				<ExecutorInstallModal device={selectedDevice} onClose={() => {}} />
+				<Confirm>
+					<ExecutorInstallModal device={selectedDevice} onClose={() => {}} />
+				</Confirm>
 			</QueryClientProvider>,
 		),
 	);
@@ -254,7 +290,9 @@ test("automatically generates, ignores stale results and reuses configuration wi
 	await act(async () =>
 		root?.render(
 			<QueryClientProvider client={client}>
-				<ExecutorInstallModal device={null} onClose={() => {}} />
+				<Confirm>
+					<ExecutorInstallModal device={null} onClose={() => {}} />
+				</Confirm>
 			</QueryClientProvider>,
 		),
 	);
@@ -386,7 +424,9 @@ test("loopback installation requires confirmation again after URL or device chan
 	await act(async () =>
 		root?.render(
 			<QueryClientProvider client={client}>
-				<ExecutorInstallModal device={{ ...device, id: "other-device" }} onClose={() => {}} />
+				<Confirm>
+					<ExecutorInstallModal device={{ ...device, id: "other-device" }} onClose={() => {}} />
+				</Confirm>
 			</QueryClientProvider>,
 		),
 	);
@@ -443,7 +483,9 @@ test("switching devices hides old output and ignores its late responses", async 
 	await act(async () =>
 		root?.render(
 			<QueryClientProvider client={client}>
-				<ExecutorInstallModal device={{ ...device, id: "other-device" }} onClose={() => {}} />
+				<Confirm>
+					<ExecutorInstallModal device={{ ...device, id: "other-device" }} onClose={() => {}} />
+				</Confirm>
 			</QueryClientProvider>,
 		),
 	);
@@ -468,11 +510,32 @@ test("closing disables the real diagnostics query polling", async () => {
 	await act(async () =>
 		root?.render(
 			<QueryClientProvider client={client}>
-				<ExecutorInstallModal device={null} onClose={() => {}} />
+				<Confirm>
+					<ExecutorInstallModal device={null} onClose={() => {}} />
+				</Confirm>
 			</QueryClientProvider>,
 		),
 	);
 	const before = diagnosticsCalls;
 	await settle(2200);
 	expect(diagnosticsCalls).toBe(before);
+});
+
+test("issuing a typed key asks first, then holds the dialog open while the key shows", async () => {
+	await setup();
+	await click("Advanced options");
+	await click("executorInstallTokenDeliveryManual");
+	await act(async () => resolveLinux?.({ ...generated("unix"), tokenDelivery: "prompt" }));
+	await settle();
+	expect(dismissable).toBe(true);
+	accept = false;
+	await click("executorInstallRevealKey");
+	expect(asked).toHaveLength(1);
+	expect(rotations).toBe(0);
+	expect(dismissable).toBe(true);
+	accept = true;
+	await click("executorInstallRevealKey");
+	expect(rotations).toBe(1);
+	expect(container.textContent).toContain("executorInstallKeyRotatedNotice");
+	expect(dismissable).toBe(false);
 });

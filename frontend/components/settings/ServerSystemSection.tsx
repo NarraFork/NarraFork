@@ -68,6 +68,10 @@ export interface ServerSystemSectionProps {
 	setTlsPassphrase: (v: string) => void;
 	tlsCaFile: string;
 	setTlsCaFile: (v: string) => void;
+	/** The stored TLS settings: what the server uses now, not this page's draft. */
+	savedTls?: { enabled?: boolean; certFile?: string };
+	/** Unsaved changes other than the TLS fields that issuing a certificate stores itself. */
+	hasUnsavedChanges: boolean;
 	/** The server has already stored the new paths and turned HTTPS on. */
 	onTlsCertIssued: (certPath: string, keyPath: string) => void;
 	// Update source. Network proxy is managed through the shared settings/proxy page.
@@ -112,6 +116,8 @@ export function ServerSystemSection({
 	setTlsPassphrase,
 	tlsCaFile,
 	setTlsCaFile,
+	savedTls,
+	hasUnsavedChanges,
 	onTlsCertIssued,
 	updateSource,
 	setUpdateSource,
@@ -255,7 +261,12 @@ export function ServerSystemSection({
 				/>
 			)}
 			{settingsFeatureCapability.tlsGeneration ? (
-				<TlsSection onCertIssued={onTlsCertIssued} />
+				<TlsSection
+					httpsEnabled={savedTls?.enabled === true}
+					savedCertFile={savedTls?.certFile ?? ""}
+					hasUnsavedChanges={hasUnsavedChanges}
+					onCertIssued={onTlsCertIssued}
+				/>
 			) : (
 				<Alert color="yellow" icon={<IconAlertTriangle size={16} />} variant="light" py={6}>
 					{tlsGenerationDisabledReason}

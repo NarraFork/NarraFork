@@ -38,6 +38,7 @@ import {
 import { describeApiError } from "../../lib/api-error";
 import { ApiError } from "../../lib/api/client";
 import { type ProviderKeyInfo, providerKeysApi } from "../../lib/api/provider-keys";
+import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { QuotaSnapshotIndicator } from "../narrator/model/QuotaSnapshotIndicator";
 import { CredentialNetworkEditor } from "./CredentialNetworkEditor";
 
@@ -96,6 +97,7 @@ export function ProviderKeysPanel({
 }) {
 	const { t } = useTranslation("settings");
 	const qc = useQueryClient();
+	const confirm = useConfirmDialog();
 	const quotas = useQuotaSnapshots();
 	const refresh = useRefreshQuotaSnapshots();
 	const hasQuota =
@@ -166,6 +168,24 @@ export function ProviderKeysPanel({
 		if (!id) return;
 		ids.splice(index + delta, 0, id);
 		run.mutate(() => providerKeysApi.reorder(providerId, ids));
+	};
+
+	const remove = async (entry: ProviderKeyInfo) => {
+		const name = entry.label ? `${entry.label} · ${entry.masked}` : entry.masked;
+		const accepted = await confirm({
+			title: t("providerKeys.removeTitle"),
+			message: (
+				<Stack gap="xs">
+					<Text size="sm">{t("providerKeys.removeMessage", { name })}</Text>
+					<Text size="sm">
+						{t(list.length === 1 ? "providerKeys.removeLast" : "providerKeys.removeOffHint")}
+					</Text>
+				</Stack>
+			),
+			confirmLabel: t("providerKeys.removeAction"),
+			confirmColor: "red",
+		});
+		if (accepted) run.mutate(() => providerKeysApi.remove(entry.id));
 	};
 
 	return (
@@ -273,7 +293,7 @@ export function ProviderKeysPanel({
 										variant="subtle"
 										color="red"
 										aria-label={t("providerKeys.remove")}
-										onClick={() => run.mutate(() => providerKeysApi.remove(entry.id))}
+										onClick={() => void remove(entry)}
 									>
 										<IconTrash size={14} />
 									</ActionIcon>

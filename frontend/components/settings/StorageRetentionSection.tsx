@@ -22,6 +22,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useConfirmDialog } from "../common/confirm-dialog-context";
 
 export const STORAGE_HISTORY_QUERY_KEY = ["storage", "history-jobs"] as const;
 const TARGETS: StorageRetentionTarget[] = ["toolCallPayloads", "messageHistory"];
@@ -52,6 +53,47 @@ export function storageHistoryCutoff(date: string): string | null {
 	if (value.getFullYear() !== year || value.getMonth() !== month - 1 || value.getDate() !== day)
 		return null;
 	return value.toISOString();
+}
+
+/** What the background cleanup will delete, shown inside the confirmation. Never blocks it. */
+function AutomaticCleanupNotice({
+	target,
+	days,
+}: {
+	target: StorageRetentionTarget;
+	days: number;
+}) {
+	const { t } = useTranslation("settings");
+	// The start of a local day, like the manual cleanup: the server reuses one count per day
+	// boundary, while the current time of day would make it scan again for every confirmation.
+	const cutoffAt = storageHistoryCutoff(localDate(days));
+	const preview = useQuery({
+		queryKey: ["storage-history-preview", target, cutoffAt],
+		queryFn: async ({ signal }) => {
+			if (!cutoffAt) throw new Error("Invalid cleanup date");
+			return (await api.previewStorageHistory({ target, cutoffAt }, signal)).preview;
+		},
+		retry: false,
+		gcTime: 0,
+	});
+	return (
+		<Stack gap="xs">
+			<Text size="sm">{t("storageRetentionConfirmSchedule")}</Text>
+			<Text size="sm" aria-live="polite">
+				{preview.data
+					? t("storageRetentionConfirmCount", {
+							count: preview.data.count,
+							size: bytes(preview.data.approxBytes),
+						})
+					: t(
+							preview.isError
+								? "storageRetentionConfirmCountFailed"
+								: "storageRetentionConfirmCounting",
+						)}
+			</Text>
+			<Text size="sm">{t(`storageRetentionDescription_${target}`)}</Text>
+		</Stack>
+	);
 }
 
 type Operation =
@@ -165,6 +207,7 @@ function RetentionRow({
 }) {
 	const { t } = useTranslation("settings");
 	const client = useQueryClient();
+	const confirm = useConfirmDialog();
 	const [custom, setCustom] = useState(false);
 	const [customDays, setCustomDays] = useState<number | string>(rule.retentionDays ?? "");
 	const customDirty = useRef(false);
@@ -183,11 +226,36 @@ function RetentionRow({
 		if (!custom) setCustomDays(rule.retentionDays ?? "");
 	}, [custom, rule.retentionDays]);
 
-	function commitCustomDays() {
+	/** Asks first when the change makes automatic cleanup start, or reach newer content. */
+	async function apply(patch: Partial<StorageRetentionRule>): Promise<boolean> {
+		const { retentionDays, autoCleanup } = { ...rule, ...patch };
+		if (autoCleanup && retentionDays !== null) {
+			const starting = !rule.autoCleanup || rule.retentionDays === null;
+			if (starting || retentionDays < (rule.retentionDays ?? 0)) {
+				const values = { days: retentionDays, target: t(`storageRetentionTarget_${target}`) };
+				const accepted = await confirm({
+					title: starting
+						? t("storageRetentionConfirmEnableTitle", values)
+						: t("storageRetentionConfirmShortenTitle", values),
+					message: <AutomaticCleanupNotice target={target} days={retentionDays} />,
+					confirmLabel: t(
+						starting ? "storageRetentionConfirmEnable" : "storageRetentionConfirmShorten",
+					),
+					confirmColor: "red",
+				});
+				if (!accepted) return false;
+			}
+		}
+		save.mutate(patch);
+		return true;
+	}
+
+	async function commitCustomDays() {
 		if (!customDirty.current || typeof customDays !== "number" || settingsUnavailable) return;
 		if (!Number.isInteger(customDays) || customDays < 1 || customDays > 36_500) return;
 		customDirty.current = false;
-		if (customDays !== rule.retentionDays) save.mutate({ retentionDays: customDays });
+		if (customDays === rule.retentionDays) return;
+		if (!(await apply({ retentionDays: customDays }))) setCustomDays(rule.retentionDays ?? "");
 	}
 	const selection =
 		custom || (rule.retentionDays !== null && !DAY_OPTIONS.includes(rule.retentionDays))
@@ -285,8 +353,8 @@ function RetentionRow({
 								// Expanding the editor is not permission to apply a shorter default window.
 								setCustomDays(rule.retentionDays ?? "");
 							} else if (value === "all") {
-								save.mutate({ retentionDays: null, autoCleanup: false });
-							} else save.mutate({ retentionDays: Number(value) });
+								void apply({ retentionDays: null, autoCleanup: false });
+							} else void apply({ retentionDays: Number(value) });
 						}}
 					/>
 					{selection === "custom" && (
@@ -305,11 +373,11 @@ function RetentionRow({
 								setCustomDays(value);
 								customDirty.current = true;
 							}}
-							onBlur={commitCustomDays}
+							onBlur={() => void commitCustomDays()}
 							onKeyDown={(event) => {
 								if (event.key !== "Enter") return;
 								event.preventDefault();
-								commitCustomDays();
+								void commitCustomDays();
 							}}
 						/>
 					)}
@@ -320,11 +388,18 @@ function RetentionRow({
 							mb={4}
 							checked={rule.autoCleanup}
 							disabled={settingsUnavailable || save.isPending}
-							onChange={(event) => save.mutate({ autoCleanup: event.currentTarget.checked })}
+							onChange={(event) => void apply({ autoCleanup: event.currentTarget.checked })}
 						/>
 					)}
 					{save.isPending && <Loader size={12} mb={4} />}
 				</Group>
+				{rule.retentionDays !== null && (
+					<Text size="xs" c="dimmed">
+						{rule.autoCleanup
+							? t("storageRetentionAutoOn", { days: rule.retentionDays })
+							: t("storageRetentionAutoOff")}
+					</Text>
+				)}
 				{job && (
 					<Group gap="xs" aria-live="polite">
 						{running && <Loader size={12} />}

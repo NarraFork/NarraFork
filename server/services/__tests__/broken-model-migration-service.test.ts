@@ -20,6 +20,7 @@ import {
 import { settings } from "../../lib/settings";
 import {
 	applyModelMigration,
+	countNarratorsByProvider,
 	hasBrokenModelMigrationUndo,
 	migrateBrokenModelNarrators,
 	scanBrokenModelNarrators,
@@ -125,6 +126,25 @@ afterEach(async () => {
 
 afterAll(() => {
 	restoreSettings();
+});
+
+describe("counting the sessions pinned to a provider", () => {
+	test("counts unarchived primary narrators per exact prefix", async () => {
+		const [used, similar, unused] = ["used_%", "used_%2", "unused"].map((name) => `${TAG}-${name}`);
+		await createNarrator({ suffix: "count-1", model: `${used}:model-a` });
+		await createNarrator({ suffix: "count-2", model: `${used}:model-b:free` });
+		await createNarrator({ suffix: "count-other", model: `${similar}:model-a` });
+		await createNarrator({ suffix: "count-auto", model: "auto:model-a" });
+		await createNarrator({ suffix: "count-null", model: null });
+		await createNarrator({ suffix: "count-sub", model: `${used}:model-a`, type: "subagent" });
+		await createNarrator({ suffix: "count-old", model: `${used}:model-a`, status: "archived" });
+
+		expect(await countNarratorsByProvider([used, similar, unused])).toEqual({
+			[used]: 2,
+			[similar]: 1,
+			[unused]: 0,
+		});
+	});
 });
 
 describe("broken model scan classification", () => {
