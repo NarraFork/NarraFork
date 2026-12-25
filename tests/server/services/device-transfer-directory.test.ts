@@ -147,7 +147,12 @@ function begins(): string[] {
 
 function resumeStats(): string[] {
 	return rpcCalls
-		.filter((call) => call.method === "transfer.stat" && call.params.recursive !== true)
+		.filter(
+			(call) =>
+				call.method === "transfer.stat" &&
+				call.params.recursive !== true &&
+				!String(call.params.path).endsWith(".nfmeta"),
+		)
 		.map((call) => String(call.params.path));
 }
 

@@ -675,6 +675,47 @@ describe("directory resume checkpoints", () => {
 	});
 });
 
+describe("task upload resume binding", () => {
+	test("task uploads are resumable so receivers keep their resume checkpoints", async () => {
+		const fileUploads: { resumable?: boolean }[] = [];
+		const directoryUploads: { resumable?: boolean }[] = [];
+		const manager = createDeviceTransferTaskManager(store, {
+			statRemote: async () => ({ exists: false, isDirectory: false, size: 0, mtimeMs: 0 }),
+			downloadFile: async () => ({ transferId: "unused", bytes: 0 }),
+			uploadFile: async (args) => {
+				fileUploads.push({ resumable: args.resumable });
+				return { transferId: "upload", bytes: 1 };
+			},
+			downloadDirectory: async () => ({ filesTransferred: 0, bytesTransferred: 0 }),
+			uploadDirectory: async (args) => {
+				directoryUploads.push({ resumable: args.resumable });
+				return { filesTransferred: 0, bytesTransferred: 0 };
+			},
+			statLocal: stat,
+		});
+		const source = join(fileRoot, "resumable-upload.bin");
+		await Bun.write(source, "x");
+		const single = await manager.start({
+			deviceId,
+			direction: "upload",
+			remotePath: "/remote/resumable.bin",
+			localPath: source,
+		});
+		await waitFor(async () => (await manager.get(deviceId, single.id))?.status === "completed");
+		const directory = await manager.start({
+			deviceId,
+			direction: "upload",
+			remotePath: "/remote/resumable-dir",
+			localPath: fileRoot,
+			recursive: true,
+		});
+		await waitFor(async () => (await manager.get(deviceId, directory.id))?.status === "completed");
+
+		expect(fileUploads).toEqual([{ resumable: true }]);
+		expect(directoryUploads).toEqual([{ resumable: true }]);
+	});
+});
+
 async function waitFor(
 	predicate: () => boolean | Promise<boolean>,
 	timeoutMs = 2_000,

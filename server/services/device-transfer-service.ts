@@ -731,6 +731,13 @@ export async function uploadFile(args: {
 	remotePlatformOs?: string;
 	progress?: TransferProgressMeta;
 	signal?: AbortSignal;
+	/**
+	 * The transfer may be paused and resumed later. The receiver only keeps its
+	 * resume checkpoint for an upload bound to the source digest at `begin`, so
+	 * this computes the whole-file SHA-256 up front; a one-off upload skips that
+	 * read and hashes the chunks it sends instead.
+	 */
+	resumable?: boolean;
 	_slotHeld?: boolean;
 }): Promise<{ transferId: string; bytes: number }> {
 	return withTransferSlot(args.deviceId, args._slotHeld ?? false, () => uploadFileInner(args));
@@ -743,6 +750,7 @@ async function uploadFileInner(args: {
 	remotePlatformOs?: string;
 	progress?: TransferProgressMeta;
 	signal?: AbortSignal;
+	resumable?: boolean;
 }): Promise<{ transferId: string; bytes: number }> {
 	const { deviceId, localPath } = args;
 	if (!isDeviceOnline(deviceId)) throw new Error(`Device ${deviceId} is offline`);
@@ -756,11 +764,22 @@ async function uploadFileInner(args: {
 	const totalChunks = fileSize === 0 ? 0 : Math.ceil(fileSize / cs);
 	const transferId = `tx_${generateId()}`;
 	const verify = settings.devices?.transferVerify ?? "crc32c";
-	const contentDigest = await hashFileSha256(src, args.signal);
 	const supportsContentIdentity = hasDeviceProtocolFeature(
 		deviceId,
 		FEATURE_TRANSFER_UPLOAD_CONTENT_IDENTITY_V1,
 	);
+	// An upload is bound to the source digest up front when it may be paused and
+	// resumed (a task row), or when the receiver still holds a checkpoint from a
+	// previous failed attempt: the identity is what lets that receiver trust and
+	// continue its partial file. A first attempt has neither and skips the pre-pass,
+	// hashing the chunks it reads instead.
+	const bindIdentity =
+		supportsContentIdentity &&
+		(args.resumable === true ||
+			(await remoteUploadCheckpointExists(deviceId, remoteDest, args.signal)));
+	const contentIdentity = bindIdentity
+		? { algorithm: "sha256" as const, digest: await hashFileSha256(src, args.signal) }
+		: undefined;
 	// Own the local handle before starting any remote receiver. Even a failed or
 	// timed-out begin may have reached the executor, so it needs the same abort
 	// cleanup as a transfer that already started sending.
@@ -788,7 +807,7 @@ async function uploadFileInner(args: {
 				totalChunks,
 				mtimeMs: info.mtimeMs,
 				verify,
-				contentIdentity: { algorithm: "sha256", digest: contentDigest },
+				...(contentIdentity ? { contentIdentity } : {}),
 			},
 			{ signal: args.signal },
 		)) as TransferBeginResult;
@@ -797,11 +816,23 @@ async function uploadFileInner(args: {
 			(sum, index) => sum + Math.max(0, Math.min(cs, fileSize - index * cs)),
 			0,
 		);
+
+		// A resumable upload already knows its digest; a one-off hashes the chunks
+		// as they are read (in order, see OrderedChunkHasher), so the source is
+		// read once instead of twice. A receiver that resumed without an identity
+		// is outside that contract and gets a plain separate pass.
+		let digest = contentIdentity?.digest;
+		let hasher: OrderedChunkHasher | null = null;
+		if (!digest) {
+			if (already.size > 0) digest = await hashFileSha256(src, args.signal);
+			else hasher = new OrderedChunkHasher(totalChunks);
+		}
+
 		if (totalChunks === 0) {
 			const complete = (await sendRpc(
 				deviceId,
 				"transfer.complete",
-				{ transferId, sha256: contentDigest },
+				{ transferId, sha256: digest ?? hasher?.digest() },
 				{ signal: args.signal },
 			)) as { ok: boolean; error?: string };
 			if (!complete.ok) throw new Error(complete.error ?? "remote finalize failed");
@@ -828,6 +859,7 @@ async function uploadFileInner(args: {
 				if (bytesRead === 0) throw new Error("Upload source ended before the chunk was complete");
 				filled += bytesRead;
 			}
+			if (hasher) await hasher.add(chunkIndex, buf);
 			await waitForDrain(deviceId, args.signal);
 			if (stopped) return;
 			if (args.signal?.aborted) throw new Error("upload aborted");
@@ -875,15 +907,18 @@ async function uploadFileInner(args: {
 		for (const result of results) {
 			if (result.status === "rejected") throw result.reason;
 		}
+		if (hasher) digest = hasher.digest();
 
-		// Signal completion with the same digest used to bind resume state. The
-		// executor hashes the received file, detecting source changes during upload.
+		// Signal completion with the source's SHA-256: the identity bound at begin
+		// when the upload was resumable, otherwise the digest computed over the
+		// chunks as they were sent. The executor hashes the received file, so a
+		// source that changed mid-upload is caught either way.
 		const complete = (await sendRpc(
 			deviceId,
 			"transfer.complete",
 			{
 				transferId,
-				sha256: contentDigest,
+				sha256: digest,
 			},
 			{ signal: args.signal },
 		)) as { ok: boolean; error?: string };
@@ -1073,6 +1108,8 @@ export async function uploadDirectory(args: {
 	signal?: AbortSignal;
 	onProgress?: (progress: TransferProgressUpdate) => void;
 	resume?: DirectoryTransferResume;
+	/** Passed to every per-file upload; see {@link uploadFile}. */
+	resumable?: boolean;
 }): Promise<DirectoryTransferResult> {
 	// A directory transfer holds a single device slot for its whole run; the
 	// per-file uploads below pass _slotHeld so they don't each acquire one.
@@ -1106,6 +1143,7 @@ export async function uploadDirectory(args: {
 				remoteDest: remoteFile,
 				remotePlatformOs: platformOs,
 				signal: args.signal,
+				resumable: args.resumable,
 				_slotHeld: true,
 				progress: {
 					direction: "upload",
@@ -1498,6 +1536,71 @@ async function hashFileSha256(path: string, signal?: AbortSignal): Promise<strin
 	return hash.digest("hex");
 }
 
+/**
+ * Whether the receiver holds an upload checkpoint for `remoteDest`.
+ *
+ * Only a checkpoint with a written manifest can be resumed, and only an upload
+ * that arrives with a content identity may resume it. Probing first keeps the
+ * common first attempt on the single-read path.
+ */
+async function remoteUploadCheckpointExists(
+	deviceId: string,
+	remoteDest: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	try {
+		const manifest = await statRemote(deviceId, `${remoteDest}.nfmeta`, { signal });
+		return manifest.exists && !manifest.isDirectory && manifest.size > 0;
+	} catch {
+		// The check is an optimization: a failed probe means a plain fresh upload,
+		// which reports its own error if the device is actually unreachable.
+		return false;
+	}
+}
+
+/**
+ * SHA-256 over chunks that are read concurrently but hashed in file order.
+ *
+ * Upload workers read and send chunks in parallel, so chunk `i+1` can be ready
+ * before `i`. `add` hashes what it can and parks a chunk that arrived too early
+ * until the gap is filled; the worker awaits its own `add`, so at most one
+ * buffer per worker is ever parked.
+ */
+class OrderedChunkHasher {
+	private readonly hash = createHash("sha256");
+	private next = 0;
+	private readonly parked = new Map<number, { bytes: Buffer; release: () => void }>();
+
+	constructor(private readonly totalChunks: number) {}
+
+	async add(index: number, bytes: Buffer): Promise<void> {
+		if (index !== this.next) {
+			let release!: () => void;
+			const done = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			this.parked.set(index, { bytes, release });
+			return done;
+		}
+		this.hash.update(bytes);
+		this.next++;
+		while (this.parked.has(this.next)) {
+			const entry = this.parked.get(this.next)!;
+			this.parked.delete(this.next);
+			this.hash.update(entry.bytes);
+			this.next++;
+			entry.release();
+		}
+	}
+
+	digest(): string {
+		if (this.next !== this.totalChunks) {
+			throw new Error(`Upload digest is missing ${this.totalChunks - this.next} chunks`);
+		}
+		return this.hash.digest("hex");
+	}
+}
+
 interface LocalManifest {
 	chunkSize: number;
 	fileSize: number;
@@ -1859,6 +1962,9 @@ export function createDeviceTransferTaskManager(
 								signal: run.controller.signal,
 								onProgress: progressWriter.report,
 								resume,
+								// A task row is exactly what makes pause/resume possible, so its
+								// uploads bind the receiver's checkpoint to the source digest up front.
+								resumable: true,
 							});
 			} else if (task.direction === "download") {
 				const remote = await operations.statRemote(task.deviceId, task.remotePath, {
@@ -1891,6 +1997,7 @@ export function createDeviceTransferTaskManager(
 					localPath: task.localPath,
 					remoteDest: task.remotePath,
 					signal: run.controller.signal,
+					resumable: true,
 					progress: {
 						direction: "upload",
 						filesDone: 0,
