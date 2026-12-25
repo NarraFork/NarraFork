@@ -620,6 +620,10 @@ describe("immediate key pool changes keep the real settings draft safe", () => {
 		const originalEditor = container.querySelector('input[type="password"]');
 		const removeButton = container.querySelector(`[aria-label="${text("providerKeys.remove")}"]`);
 		if (!removeButton) throw new Error("Missing A's last-key delete button");
+		// Declining the confirmation keeps the key.
+		await click(removeButton);
+		expect(remove).not.toHaveBeenCalled();
+		confirmAnswer = true;
 		await click(removeButton);
 		expect(pendingARead).toBe(true);
 		await act(async () => {
@@ -743,6 +747,7 @@ describe("immediate key pool changes keep the real settings draft safe", () => {
 			if (section === "command-code") {
 				const enabled = container.querySelector(`[aria-label="${text("commandcode.enabled")}"]`);
 				if (!enabled) throw new Error("Missing Command Code enable switch after discard");
+				confirmAnswer = true;
 				await click(enabled);
 			} else
 				await type(
@@ -944,6 +949,7 @@ describe("immediate key pool changes keep the real settings draft safe", () => {
 	}
 
 	test("reorder and successive removals save the current first key mask, then an empty field", async () => {
+		confirmAnswer = true;
 		useRealProviderDetails = true;
 		let pool = [
 			{ ...entry("key-a", "********aaaa"), disabled: true },
@@ -1823,7 +1829,8 @@ describe("provider add nested route", () => {
 		expect(saveCalls).toBe(0);
 		expect(container.textContent).toContain(text("unsavedSave"));
 		expect(container.textContent).toContain(text("unsavedDiscard"));
-		// 保存条是唯一的提交点：点「保存更改」后才写连接与 settings。
+		// 保存条是唯一的提交点：点「保存更改」并确认停用后才写连接与 settings。
+		confirmAnswer = true;
 		await click(button("unsavedSave"));
 		expect(updateSpy).toHaveBeenCalledTimes(1);
 		expect(updateSpy.mock.calls[0]?.[0]).toBe(true);
@@ -1834,6 +1841,7 @@ describe("provider add nested route", () => {
 	});
 
 	test("TokenDance detail enable switch drafts locally too", async () => {
+		confirmAnswer = true;
 		serverSettings = {
 			...clone(initialSettings),
 			tokendance: {
@@ -1900,6 +1908,7 @@ describe("provider add nested route", () => {
 		expect(container.textContent).toContain(text("unsavedSave"));
 		expect(cardIndex("codex")).toBeLessThan(cardIndex("CommandCode"));
 		// 保存后才重排一次：codex 在平台分区内沉底。
+		confirmAnswer = true;
 		await click(button("unsavedSave"));
 		expect(saveCalls).toBe(1);
 		expect(
@@ -2007,8 +2016,13 @@ describe("草稿删除供应商", () => {
 		expect(queryProviderButton("Existing provider")).toBeDefined();
 	});
 
-	test("详情删除只在保存时提交供应商列表", async () => {
+	test("详情删除只在保存并确认后提交供应商列表", async () => {
 		await deleteFromDetail();
+		// 不确认就不保存，草稿还在。
+		await click(button("unsavedSave"));
+		expect(saveCalls).toBe(0);
+		expect(container.textContent).toContain(text("unsavedSave"));
+		confirmAnswer = true;
 		await click(button("unsavedSave"));
 		expect(saveCalls).toBe(1);
 		expect(savedPayloads[0]?.customApiProviders).toEqual([]);

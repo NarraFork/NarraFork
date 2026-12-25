@@ -61,7 +61,7 @@ keywords:
   - 更新交接
   - 异常关闭
 status: draft
-verified_at: 0af161d2365dca0e6d3579851d77113fca6d7ebd
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 # 实例锁、完整性与重启恢复
 
@@ -81,7 +81,7 @@ verified_at: 0af161d2365dca0e6d3579851d77113fca6d7ebd
 - 普通重启：收到信号时 `prepareSignalRestartRecovery` 把仍在 `working/waiting` 的叙述者写入 `restart-recovery.json`（≤1000 目标、≤256KB，原子换名）；下次启动 `prepareOrdinaryRestartRecovery` 读它并按工具状态落成续接记录：已开始执行或有文件变更操作的工具直接标失败并说明结果未知、不重试（`restartToolDisposition`），待审批的保留为待审批。带 `--no-auto-resume` 时只保护事实，用户点“继续”才恢复（`manuallyResumeRestartRecovery`）。
 - 更新后恢复：`update-recovery-service.ts` 读取 `updates/planned-update-recovery.json`；`classifyRecoveryManifestOwnership` 判定清单仅为证据、本进程不是接班进程或交接标记不匹配时就丢弃清单，避免每次启动重放。恢复项带 5 分钟租约、30 秒续租；非幂等的延迟工具/待审批工具租约过期后标为「执行结果未知」，不重跑。
 - 系统准备关机/维护（`lib/system-lifecycle.ts`，由 `services/system-lifecycle-service.ts` 接上更新协调器）：阶段 `idle → preparing → prepared → shutting_down`，失败为 `failed`。`prepare` 先经更新协调器排一个 `system_shutdown` 更新并关闭工具准入，等后台 bash 与普通工具排空，再把恢复快照写成 `resumeOnNextStartup: true`；`shutdown` = 准备完成后以原因 `system_prepared_shutdown` 请求管理员关闭（该原因与 `replacement_started` 一样保留有检查点的进程和浏览器会话，`preservesRecoveryOnShutdown`）。取消或失败会走清理回滚；清理自己失败则停在 `failed` 并保留 epoch，等取消重试，不会回到 `idle`。
-- HTTP（`/api/system/lifecycle`，`routes/system-lifecycle.ts`）：`GET /notice` 任何登录用户只得 `phase` 和 `shutdownRequested`；`GET /status`、`POST /prepare`、`/shutdown`、`/cancel` 仅管理员（成功 202，冲突 409）；管理器面板用的 `POST /shutdown` 与 `POST /signal`（原因 `signal`，等同 Ctrl+C 的完整优雅退出）挂在全局会话认证之前，凭回环 + 管理器令牌或管理员会话。前端：`SystemMaintenanceBadge` 在维护期显示不可关闭的黄色徽标，`SystemShutdownCard` 是设置里的管理员入口（准备/关闭/取消，关闭要二次确认）。
+- HTTP（`/api/system/lifecycle`，`routes/system-lifecycle.ts`）：`GET /notice` 任何登录用户只得 `phase` 和 `shutdownRequested`；`GET /status`、`POST /prepare`、`/shutdown`、`/cancel` 仅管理员（成功 202，冲突 409）；管理器面板用的 `POST /shutdown` 与 `POST /signal`（原因 `signal`，等同 Ctrl+C 的完整优雅退出）挂在全局会话认证之前，凭回环 + 管理器令牌或管理员会话。前端：`SystemMaintenanceBadge` 在维护期显示不可关闭的黄色徽标，`SystemShutdownCard` 是设置里的管理员入口，界面上叫「暂停所有会话」（prepare）、「优雅关闭」（shutdown）和「继续运行」（cancel），暂停和关闭都要先确认。
 - 更新交接（无缝更新）：新进程带 `NARRAFORK_GRACEFUL_RESTART_*` 环境变量启动，在加载 `./main` 之前由 `waitForPreviousServerShutdown` 凭一次性令牌请求旧进程关闭，并等到端口被释放（总等待 60 秒，单次请求 30 秒）才继续绑定（`lib/restart-handoff.ts`）。Windows 管理器托管时，替换进程以 `--manager` 而不是 `--serve` 启动，让新管理器接手并终止旧管理器，否则旧 exe 会被一直锁住（`lib/replacement-launch.ts:replacementLaunchArgs`）；后继进程必须比旧服务和管理器都活得久，Windows 用 `CreateProcessW`、其他平台 `detached` + `unref`（`spawnReplacementProcess`、`windows-replacement-process.ts`）。
 - 冷启动续接的严格身份：`instance-process-identity.ts` 为冷续接提供「同一实例」证据（machine/boot/pid 与时间命名空间），探测有 1.5 秒、64KB 上限，与启动时放行式的锁判定分开。
 - 数据库层韧性（`lib/db-resilience.ts`）：`checkIntegrity`/`quickCheck`、`tryWalRecovery`、`recoverWithCli`（`sqlite3 .recover`）以及每 5 分钟一次的维护节拍（`createWalUpkeepTick`，由 `sqlite-lifecycle.ts` 启动）：每第六次附带 `PRAGMA optimize`；生产环境开了 `backgroundCheckpoints`，节拍不再做 WAL 检查点，检查点由后台线程负责（见[主线程性能规则](main-thread.md)），只有测试环境仍由节拍做 PASSIVE 检查点。`finishCleanly` 停掉后台线程并把主连接恢复为 `wal_autocheckpoint = 1000`。

@@ -15,9 +15,13 @@ import {
 } from "../../lib/api";
 import en from "../../locales/en/settings.json";
 import zh from "../../locales/zh-CN/settings.json";
+import type { ConfirmOptions } from "../common/confirm-dialog-context";
 import { BlockBackfillCard } from "./BlockBackfillCard";
 
 let databaseSupported = false;
+/** The confirmations shown so far, and the answer they get. */
+const asked: ConfirmOptions[] = [];
+let accept = true;
 
 mock.module("../../hooks/usePlatform", () => ({
 	useDatabaseCapability: () => ({ supported: databaseSupported }),
@@ -47,7 +51,10 @@ mock.module("../../hooks/usePlatform", () => ({
 	useStorageDatabasePreviewCapability: () => ({ supported: databaseSupported }),
 }));
 mock.module("../common/confirm-dialog-context", () => ({
-	useConfirmDialog: () => async () => true,
+	useConfirmDialog: () => async (options: ConfirmOptions) => {
+		asked.push(options);
+		return accept;
+	},
 }));
 const { StorageSection } = await import("./StorageSection");
 
@@ -123,6 +130,8 @@ beforeEach(() => {
 		},
 	});
 	cleanup = spyOn(api, "cleanupStorage");
+	asked.length = 0;
+	accept = true;
 });
 afterEach(async () => {
 	await act(async () => root.unmount());
@@ -234,6 +243,40 @@ test.each(["en", "zh-CN"])(
 		expect(card?.querySelector("button")).toBeNull();
 	},
 );
+
+test("deleting shared files is a labelled button whose confirmation names what goes", async () => {
+	cached.mockResolvedValue({
+		cached: true,
+		data: {
+			...result,
+			categories: [{ key: "shares", sizeBytes: 4096, details: { shareCount: 12 } }],
+		},
+	});
+	cleanup.mockResolvedValue({ ok: true, removed: 12, freedBytes: 4096 });
+	accept = false;
+	const i18n = await render();
+	await click(document.querySelector<HTMLElement>('[data-storage-category="shares"]'));
+	const card = document.querySelector('[data-storage-detail="shares"]');
+	if (!card) throw new Error("Missing shared files card");
+	await click(button(en.storageCleanupShares, card));
+	expect(asked).toEqual([
+		{
+			title: en.storageCleanupSharesTitle,
+			message: i18n.t("storageCleanupSharesConfirm", {
+				ns: "settings",
+				count: 12,
+				size: "4.0 KB",
+			}),
+			confirmLabel: en.storageCleanupDelete,
+			confirmColor: "red",
+		},
+	]);
+	expect(cleanup).not.toHaveBeenCalled();
+
+	accept = true;
+	await click(button(en.storageCleanupShares, card));
+	expect(cleanup).toHaveBeenCalledWith("shares");
+});
 
 function sessionPreview(
 	target: "archivedSessions" | "staleSessions",

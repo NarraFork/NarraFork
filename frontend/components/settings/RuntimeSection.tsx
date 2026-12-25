@@ -1,17 +1,14 @@
-import {
-	ActionIcon,
-	Alert,
-	Badge,
-	Button,
-	Group,
-	Loader,
-	Paper,
-	Stack,
-	Text,
-	Tooltip,
-} from "@mantine/core";
+import { Alert, Badge, Button, Group, Loader, Paper, Stack, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconBox, IconBrowser, IconRefresh, IconTerminal2, IconTrash } from "@tabler/icons-react";
+import {
+	IconBox,
+	IconBrowser,
+	IconPlayerStop,
+	IconRefresh,
+	IconTerminal2,
+	IconTrash,
+	IconX,
+} from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -107,10 +104,41 @@ export function RuntimeSection() {
 		}
 	};
 
+	const cleanupConfirmation = (target: "terminals" | "containers" | "browsers") => {
+		switch (target) {
+			case "terminals":
+				return {
+					title: t("runtimeCleanupTerminalsTitle"),
+					message: t("runtimeCleanupTerminalsConfirm", {
+						exited: scanResult?.terminals.exited ?? 0,
+						orphans: scanResult?.terminals.orphanSockets ?? 0,
+						running: scanResult?.terminals.running ?? 0,
+					}),
+					confirmLabel: t("runtimeCleanupTerminalsAction"),
+				};
+			case "containers":
+				return {
+					title: t("runtimeCleanupContainersTitle", {
+						count: scanResult?.containers.running ?? 0,
+					}),
+					message: t("runtimeCleanupContainersConfirm"),
+					confirmLabel: t("runtimeCleanupContainersAction"),
+				};
+			case "browsers":
+				return {
+					title: t("runtimeCleanupBrowsersTitle", {
+						count: scanResult?.browsers.activeSessions ?? 0,
+					}),
+					message: t("runtimeCleanupBrowsersConfirm"),
+					confirmLabel: t("runtimeCleanupBrowsersAction"),
+				};
+		}
+	};
+
 	const handleCleanup = async (target: "terminals" | "containers" | "browsers") => {
 		const targetCapability = cleanup[target];
 		if (!targetCapability.supported) return;
-		if (!(await confirm({ message: t("runtimeCleanupConfirm") }))) return;
+		if (!(await confirm({ ...cleanupConfirmation(target), confirmColor: "red" }))) return;
 		setCleaningTarget(target);
 		try {
 			const res = await api.cleanupRuntime(target);
@@ -243,8 +271,8 @@ export function RuntimeSection() {
 				<Stack gap="xs">
 					{/* Terminals */}
 					<Paper p="sm" radius="sm" withBorder>
-						<Group justify="space-between" align="center" wrap="nowrap">
-							<Group gap="sm" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+						<Group justify="space-between" align="center" wrap="wrap">
+							<Group gap="sm" wrap="nowrap" style={{ flex: "1 1 240px", minWidth: 0 }}>
 								<IconTerminal2 size={18} />
 								<div style={{ flex: 1, minWidth: 0 }}>
 									<Group gap="xs" align="center">
@@ -291,25 +319,31 @@ export function RuntimeSection() {
 									)}
 								</div>
 							</Group>
-							<Tooltip label={terminalsCleanupDisabledReason ?? t("runtimeCleanupTerminals")}>
-								<ActionIcon
-									variant="subtle"
-									color="red"
-									size="sm"
-									disabled={!canCleanTerminals || cleaningTarget === "terminals"}
-									loading={cleaningTarget === "terminals"}
-									onClick={() => handleCleanup("terminals")}
-								>
-									<IconTrash size={14} />
-								</ActionIcon>
+							<Tooltip
+								label={terminalsCleanupDisabledReason}
+								disabled={!terminalsCleanupDisabledReason}
+							>
+								<span style={{ marginLeft: "auto" }}>
+									<Button
+										variant="light"
+										color="red"
+										size="compact-xs"
+										leftSection={<IconTrash size={14} />}
+										disabled={!canCleanTerminals || cleaningTarget === "terminals"}
+										loading={cleaningTarget === "terminals"}
+										onClick={() => handleCleanup("terminals")}
+									>
+										{t("runtimeCleanupTerminals")}
+									</Button>
+								</span>
 							</Tooltip>
 						</Group>
 					</Paper>
 
 					{/* Containers */}
 					<Paper p="sm" radius="sm" withBorder>
-						<Group justify="space-between" align="center" wrap="nowrap">
-							<Group gap="sm" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+						<Group justify="space-between" align="center" wrap="wrap">
+							<Group gap="sm" wrap="nowrap" style={{ flex: "1 1 240px", minWidth: 0 }}>
 								<IconBox size={18} />
 								<div style={{ flex: 1, minWidth: 0 }}>
 									<Group gap="xs" align="center">
@@ -354,25 +388,31 @@ export function RuntimeSection() {
 									)}
 								</div>
 							</Group>
-							<Tooltip label={containersCleanupDisabledReason ?? t("runtimeCleanupContainers")}>
-								<ActionIcon
-									variant="subtle"
-									color="red"
-									size="sm"
-									disabled={!canCleanContainers || cleaningTarget === "containers"}
-									loading={cleaningTarget === "containers"}
-									onClick={() => handleCleanup("containers")}
-								>
-									<IconTrash size={14} />
-								</ActionIcon>
+							<Tooltip
+								label={containersCleanupDisabledReason}
+								disabled={!containersCleanupDisabledReason}
+							>
+								<span style={{ marginLeft: "auto" }}>
+									<Button
+										variant="light"
+										color="red"
+										size="compact-xs"
+										leftSection={<IconPlayerStop size={14} />}
+										disabled={!canCleanContainers || cleaningTarget === "containers"}
+										loading={cleaningTarget === "containers"}
+										onClick={() => handleCleanup("containers")}
+									>
+										{t("runtimeCleanupContainers")}
+									</Button>
+								</span>
 							</Tooltip>
 						</Group>
 					</Paper>
 
 					{/* Browsers */}
 					<Paper p="sm" radius="sm" withBorder>
-						<Group justify="space-between" align="center" wrap="nowrap">
-							<Group gap="sm" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+						<Group justify="space-between" align="center" wrap="wrap">
+							<Group gap="sm" wrap="nowrap" style={{ flex: "1 1 240px", minWidth: 0 }}>
 								<IconBrowser size={18} />
 								<div style={{ flex: 1, minWidth: 0 }}>
 									<Group gap="xs" align="center">
@@ -408,17 +448,23 @@ export function RuntimeSection() {
 									)}
 								</div>
 							</Group>
-							<Tooltip label={browsersCleanupDisabledReason ?? t("runtimeCleanupBrowsers")}>
-								<ActionIcon
-									variant="subtle"
-									color="red"
-									size="sm"
-									disabled={!canCleanBrowsers || cleaningTarget === "browsers"}
-									loading={cleaningTarget === "browsers"}
-									onClick={() => handleCleanup("browsers")}
-								>
-									<IconTrash size={14} />
-								</ActionIcon>
+							<Tooltip
+								label={browsersCleanupDisabledReason}
+								disabled={!browsersCleanupDisabledReason}
+							>
+								<span style={{ marginLeft: "auto" }}>
+									<Button
+										variant="light"
+										color="red"
+										size="compact-xs"
+										leftSection={<IconX size={14} />}
+										disabled={!canCleanBrowsers || cleaningTarget === "browsers"}
+										loading={cleaningTarget === "browsers"}
+										onClick={() => handleCleanup("browsers")}
+									>
+										{t("runtimeCleanupBrowsers")}
+									</Button>
+								</span>
 							</Tooltip>
 						</Group>
 					</Paper>

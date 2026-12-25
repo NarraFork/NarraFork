@@ -103,7 +103,7 @@ keywords:
   - ROUTING_GRANT_CONFLICT
   - 允许 Agent 修改选源规则
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 # 设置与数据目录
 
@@ -156,7 +156,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 设置向导是否完成存在 `settings.setupWizardCompleted`；首次读取时若为空，从 `user_preferences.setup_wizard_completed` 迁移并写回，之后不再扫库（`routes/user-preferences.ts:instanceSetupWizardCompleted`）。向导步骤 `WIZARD_STEPS = provider → basic → deps → network → complete`（`frontend/components/settings/SetupWizard.tsx`）。
 - 外部直接改 `settings.json`（管理器面板、手工编辑）的两条生效通道：`settings-file-watcher.ts` 监听数据目录（不是文件，因为保存是原子 rename）并重载配置；`settings-address-watcher.ts` 比较监听地址与当前运行配置，不一致才触发 HTTP 监听器热重绑，避免 PATCH 保存的同一次变更重绑两次。管理器面板写的字段（监听地址、品牌等）在服务自己保存时由 `settings-manager-fields.ts:preserveExternalManagerFields` 保留，只有服务自己没改过该字段时才保留磁盘值。
 - 数据目录安全检查：`inspectApplicationDataDirectory` 沿祖先链（≤128 层）检查权限与属主，预算 5 秒；超预算报 `unknown` 而不是权限错误；`GET /api/settings/data-directory-security`（管理员得完整路径，其他人得精简视图）；`POST /api/settings/data-directory-security/repair` 仅管理员、要求 `{ confirmed: true }`、不接受路径参数、请求体 ≤1KB，且每次都按数据库里的当前角色重新授权；非 Windows 且仅叶子目录权限问题才可自动修复（`lib/data-directory-security.ts`、`routes/data-directory-security.ts`）。同一检查也用于写入准入（`requireApplicationDataDirectory`）。
-- 内置 HTTPS：证书和 CA 放在 `tls/`；`reissueBuiltinTlsOnStartup` 在绑定 HTTPS 之前执行，只处理内置证书（路径、CA 签发关系都吻合、无口令），在 SAN 变化、有效期超过 825 天或剩余不足 30 天时重签叶子证书且保留 CA；外部证书和 CA 绝不动（`lib/tls.ts`）。自定义 SAN 最多 `MAX_CUSTOM_SANS = 50`。管理接口在 `/api/settings/tls`（状态、SAN、生成、重建 CA、下载 `ca.pem`，`routes/tls.ts`），前端 `TlsSection`。
+- 内置 HTTPS：证书和 CA 放在 `tls/`；`reissueBuiltinTlsOnStartup` 在绑定 HTTPS 之前执行，只处理内置证书（路径、CA 签发关系都吻合、无口令），在 SAN 变化、有效期超过 825 天或剩余不足 30 天时重签叶子证书且保留 CA；外部证书和 CA 绝不动（`lib/tls.ts`）。自定义 SAN 最多 `MAX_CUSTOM_SANS = 50`。管理接口在 `/api/settings/tls`（状态、SAN、生成、重建 CA、下载 `ca.pem`，`routes/tls.ts`），前端 `TlsSection`。生成接口会同时打开 HTTPS 并重新监听，所以签发前先确认：HTTPS 没开时按钮和确认写明会启用它，已开时按重新签发说明；已保存的证书文件不是内置的、或有别的未保存修改时，确认里另外说明。
 - `installationId`/`claudeDeviceId` 存在 settings 的 `clientFingerprint` 下，首次访问时惰性生成，`regenerateInstallationId` 可轮换（`lib/installation-id.ts`）。
 - 前端设置页：`/settings` 布局（`routes/settings.tsx`）里 `useInstanceSettings` 持有整份实例设置草稿并经 Context 分发给各子页（`settings/agent|server|…`），保存走 `settingsApi.updateSettings`（`lib/api/settings.ts`）；右下角的保存条在有未保存的实例设置时出现，供应商页有自己的保存条，实例的那条叠在它上方；`/admin` 与 `/admin/runtime` 只是重定向到 `/settings/providers`、`/settings/runtime`；非管理员访问管理员页面被重定向到 `/settings/profile`。桌面侧栏吸顶在 `var(--nf-wco-strip-height, 0px)`，高度同样减去它：WCO 下停在外壳的标题栏条下面而不是被盖住。
 - 提供商密钥不落在 settings.json：保存时由 `withoutProviderKeys` 剥离，存入独立密钥库并在加载时回灌（`provider-keys-projection.ts`、`syncProviderKeys`/`hydrateProviderKeys`）；搜索头部密钥同理（`search-header-secrets.ts`）。

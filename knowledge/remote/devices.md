@@ -100,7 +100,7 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: ba65398e76813acb1f82da8d895d5279f432b9aa
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 # 设备与远程执行
 
@@ -111,7 +111,7 @@ verified_at: ba65398e76813acb1f82da8d895d5279f432b9aa
 ## 关键规则
 - 两种连接方向（`remote_devices.connectionMode`）：`reverse`（默认，执行器拨入服务端 `/ws/device`）和 `direct`（服务端拨向 `directUrl`，断线按 2s 起翻倍、上限 60s 退避重拨，`device-connection-service.ts`）。两种方向共用同一套 RPC 逻辑（`DeviceTransport`）。
 - 重连宽限（`device-connection-service.ts:isDeviceReconnecting`，`DEVICE_RECONNECT_GRACE_MS` = 2 分钟）：内存里记每台设备最后在线的时刻（断开时记下；启动时在把残留的 `online` 行改回 `offline` 之前读一遍，当时还是 `online` 的按启动时刻算，其余按 `lastSeenAt`）。离线不到 2 分钟算「正在重连」，这段时间 SwitchDevice/TransferFile 不写卸载通知（见[工具体系](../agent/tools/index.md)）。启动时那次置离线跳过读期间已经拨进来的设备。
-- 令牌：`rdev_` 加随机串，库里只存 SHA-256（`tokenHash`），明文只在创建或轮换时返回一次（`device-service.ts:generateDeviceToken`、`rotateDeviceToken`）。
+- 令牌：`rdev_` 加随机串，库里只存 SHA-256（`tokenHash`），明文只在创建或轮换时返回一次（`device-service.ts:generateDeviceToken`、`rotateDeviceToken`）。设置页的轮换和安装弹窗里的「签发一把可输入的密钥」都会断开设备，先确认再执行；明文显示期间点外面或按 Esc 不会关掉弹窗。
 - 握手：服务端与执行器各出 32 字节 nonce，互相发 HMAC 证明（key 由 tokenHash 派生，transcript 含 role），`device-auth.ts` 与 Go 侧共用格式；握手超时 10s；协议版本 `DEVICE_PROTOCOL_VERSION = 1`。`DeviceScopeError` 的码（`device-service.ts:DeviceScopeErrorCode`）：`DEVICE_SCOPE_FORBIDDEN`（`device-service.ts` 的授权检查：设备是别人私有的，或项目范围不匹配，403）；其余在 `terminal-service.ts` 创建远程终端时抛：`DEVICE_OFFLINE`（设备未连接）、`DEVICE_PTY_UNAVAILABLE`（能力未声明 `pty`）、`DEVICE_PLATFORM_UNSUPPORTED`（Windows 设备暂不支持交互终端）、`DEVICE_EXECUTOR_UPGRADE_REQUIRED`（缺 `pty.ready-stream.v1` 特性）。
 - 可用性有两条轴：项目轴（`scope: global|project`，project 设备要求项目精确匹配）和用户轴（`ownerScope: private|shared`，private 只有创建者可用）（`isDeviceAuthorized`）。设备管理（改名、轮换、吊销）仅限管理员或创建者（`canManageDevice`）；列表接口对非管理员只返回自己注册的设备。
 - direct 模式也可以监听 Unix socket：`--listen unix:/绝对路径`（`config.go:ListenUnixPath`/`validateUnixListen`，Windows 不支持，TLS 不适用，令牌和设备号照样必填）。`transport/listen_unix.go:listenUnix` 要求 socket 所在目录是本用户拥有、无组/他人权限的真目录（不存在就建成 0700，已存在但权限宽的拒绝，不替用户改），socket 设为 0600；路径上已有 socket 时先连一下：只有连接被拒（ECONNREFUSED，确实无人监听）才删掉重建；有人应答、或因其他原因连不上（比如活着的数据报 socket 回 EPROTOTYPE、权限、超时）都拒绝启动，不是 socket 的文件也拒绝。`unix:` 后面不是绝对路径时仍按 TCP 的 host:port 解析（如主机名叫 unix 的 `unix:7900`）。之上仍是同一个 HTTP/WS 服务和 HMAC 握手（`listen.go:Server.Run`）。TCP 监听可加 `--listen-file <绝对路径>`（只用于无 TLS 的 TCP，不能配 unix 或 TLS，必须同时有 `--listen`）：绑定后把实际地址和 pid 写进去（配合 `127.0.0.1:0`），正常退出时删掉仍是自己写的那份；Windows 上的本地执行器靠它连接。供本机 NarraFork 连接本地执行器用（第二期，见[本地执行器](../executor/local-executor.md)）。连接表以端点 ID 为键：设备用行 ID，本地执行器用保留 ID `local-executor`，没有设备行，握手凭据由它的 supervisor 给出（`device-connection-service.ts:startLocalExecutorDial`）。Windows 升级期间还有一个保留 ID `local-executor-predecessor`（排空中的前任执行器）：发给 `local-executor`、`params.sessionId` 在前任持有名单里的调用改发给它（`routeLocalExecutorCall`、`setLocalExecutorPredecessorSessions`；名单变化发 `device:session_routes`，`sessionEndpointOf` 告诉调用方某会话实际由哪条连接服务）。远程设备在 `supervise` 下升级时同样有前任：反连 hello 带 `draining: true` 的连接登记在 `<设备 ID>~draining`（`remotePredecessorConnectionId`）下，与设备连接并存而不替换它，也不改设备在库里的在线状态；登记后立即向它要 `session.list`，列出的会话之后的调用直接发给它（每台设备最多记 `MAX_REMOTE_PREDECESSOR_ROUTES` 条、ID 不超过 256 字符，超出的不记，调用仍靠设备的 "held" 回答转过去）；没列到的，设备回 "session held by the previous executor"（`HELD_BY_PREDECESSOR_ERROR`）时 `sendRpc` 把这次调用转给前任并记住这条路由（调用方传的连接代数属于设备连接，转发时不带）；前任此时没连着就按离线失败（`DeviceOfflineError`，不记路由，下次仍先问设备，前任走了设备就回 not found）。前任断开时忘掉它的全部路由并发 `device:session_routes`，于是等待中的读者回头再问设备；`disconnectDevice`（吊销）同时断开前任。直连（server 拨执行器）的 hello 不按 draining 处理：`supervise` 不监听。受管执行器启动时槽位已有排空标记（被重新拉起服务记录里的会话）就在第一次 hello 前把 `Client` 设为排空，免得这一次短暂的连接被当成设备的当前连接、挤掉新执行器（`main.go`）。

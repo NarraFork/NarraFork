@@ -1,6 +1,5 @@
 import {
 	Accordion,
-	ActionIcon,
 	Alert,
 	Badge,
 	Button,
@@ -537,12 +536,47 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		}
 	};
 
+	const cleanupConfirmation = ({ key, target }: CleanupTarget) => {
+		const category = getCategory(key);
+		const size = formatBytes(category?.sizeBytes ?? 0);
+		const confirmLabel = t("storageCleanupDelete");
+		switch (target) {
+			case "uploads":
+				return {
+					title: t("storageCleanupUploadsTitle"),
+					message: t("storageCleanupUploadsConfirm", { size }),
+					confirmLabel,
+				};
+			case "chatAttachments":
+				return {
+					title: t("storageCleanupChatAttachmentsTitle"),
+					message: t("storageCleanupChatAttachmentsConfirm", { size }),
+					confirmLabel,
+				};
+			case "shares":
+				return {
+					title: t("storageCleanupSharesTitle"),
+					message: t("storageCleanupSharesConfirm", {
+						count: Number(category?.details?.shareCount ?? 0),
+						size,
+					}),
+					confirmLabel,
+				};
+			case "containers":
+				return {
+					title: t("storageCleanupContainersTitle"),
+					message: t("storageCleanupContainersConfirm"),
+					confirmLabel,
+				};
+		}
+	};
+
 	const handleCleanup = async (target: CleanupTarget) => {
 		if (!storageHealthReady) return;
 		const cleanupCap = cleanupOperationCapabilities[target.target];
 		if (cleanupCap.supported === false) return;
 		if (target.target === "uploads" && cleanupCap.preservesMessageImageRefs === false) return;
-		if (!(await confirm({ message: t("storageCleanupConfirm") }))) return;
+		if (!(await confirm({ ...cleanupConfirmation(target), confirmColor: "red" }))) return;
 		setCleaningTarget(target.key);
 		try {
 			const res = await api.cleanupStorage(target.target);
@@ -1132,8 +1166,8 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 									{categoryProgress}
 									<Paper data-storage-detail={key} p="sm" radius="sm" withBorder>
 										<Stack gap="sm">
-											<Group justify="space-between" align="center" wrap="nowrap">
-												<Group gap="sm" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+											<Group justify="space-between" align="center" wrap="wrap">
+												<Group gap="sm" wrap="nowrap" style={{ flex: "1 1 240px", minWidth: 0 }}>
 													{CATEGORY_ICONS[key]}
 													<div style={{ flex: 1, minWidth: 0 }}>
 														<Group gap="xs" align="center" wrap="wrap">
@@ -1164,19 +1198,21 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 												</Group>
 												{cleanupTarget && (
 													<Tooltip
-														label={cleanupUnsupportedReason ?? t(cleanupTarget.labelKey as never)}
+														label={cleanupUnsupportedReason}
+														disabled={!cleanupUnsupportedReason}
 													>
-														<span>
-															<ActionIcon
-																variant="subtle"
+														<span style={{ marginLeft: "auto" }}>
+															<Button
+																variant="light"
 																color="red"
-																size="sm"
+																size="compact-xs"
+																leftSection={<IconTrash size={14} />}
 																disabled={cleanupDisabled}
 																loading={cleaningTarget === key}
 																onClick={() => handleCleanup(cleanupTarget)}
 															>
-																<IconTrash size={14} />
-															</ActionIcon>
+																{t(cleanupTarget.labelKey as never)}
+															</Button>
 														</span>
 													</Tooltip>
 												)}

@@ -7,6 +7,7 @@ import { I18nextProvider } from "react-i18next";
 import { quotaSnapshotsReadKey } from "../../hooks/useQuotaSnapshots";
 import narrator from "../../locales/en/narrator.json";
 import settings from "../../locales/en/settings.json";
+import { ConfirmDialogContext } from "../common/confirm-dialog-context";
 import { CommandCodeSection } from "./CommandCodeSection";
 import { ProviderKeysPanel } from "./ProviderKeysPanel";
 
@@ -17,7 +18,9 @@ function render(component: React.ReactNode, qc: QueryClient) {
 		return renderToStaticMarkup(
 			<QueryClientProvider client={qc}>
 				<I18nextProvider i18n={i18n}>
-					<MantineProvider>{component}</MantineProvider>
+					<ConfirmDialogContext value={{ confirm: async () => false }}>
+						<MantineProvider>{component}</MantineProvider>
+					</ConfirmDialogContext>
 				</I18nextProvider>
 			</QueryClientProvider>,
 		);

@@ -11,6 +11,8 @@ anchors:
   - frontend/components/providers/ModelList.tsx
   - frontend/components/providers/ModelRow.tsx
   - frontend/components/providers/provider-add-routing.test.tsx
+  - frontend/components/providers/provider-impact.ts
+  - frontend/components/providers/ProviderImpactNotice.tsx
   - frontend/components/providers/NUGProvidersSection.tsx
   - frontend/components/providers/PluginProviderSection.tsx
   - frontend/components/providers/ProviderCard.tsx
@@ -53,7 +55,7 @@ keywords:
   - CustomApiProviderSection
   - /providers/:id/models
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 # 设置页与路由
 
@@ -68,6 +70,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 供应商页在设置布局中可从模型详情把当前来源或自动选择指定为默认、摘要模型：写共享实例草稿后跳转到模型页确认保存，不提交整份供应商配置。
 - 离开 `/settings/providers`（含其子路径）时未保存的供应商草稿由[设置的离开确认](../../platform/settings.md)拦下，可保存、放弃或继续编辑。
 - 接口地址缺 `/v1` 而自动补上后请求成功时，`anthropic-provider.ts` 发 `provider_baseurl_fix_suggested`（`broadcastToAdmins`，每个地址 30 秒内一次）；`ProviderBaseUrlFixHost` 只给管理员弹窗，确认后调用管理员接口 `POST /api/settings/fix-provider-baseurl`。
+- 保存会删除或停用供应商时（`provider-impact.ts:affectedProviders` 对比已保存的快照和草稿，平台与插件供应商也算），`saveProvidersState` 先弹确认，不确认就不保存、草稿留着。`ProviderImpactNotice` 列出绑定的未归档会话数（`GET /api/narrators/broken-models/provider-usage`，管理员，统计不出来也能确认）和用到它的模型用途。删除时服务端清空摘要、翻译、提示词优化和子代理模型（`purgeStaleAgentModelRefs`），但不动默认模型，所以确认里单独提醒另选默认模型。
 - 草稿重放与保存见 `provider-settings-rebase.ts`、`provider-settings-save.ts`、`provider-create-flow.ts`。
 - 本机导入：`/api/provider-import/local/{detect,scan,resolve}`（管理员）扫描本机 claude、codex、opencode、deepseek-harness 的配置，`resolve` 一次最多 32 个 id（`local-provider-import.ts`、`shared/local-provider-import.ts`、`LocalProviderImport.tsx`）。
 - 模型列表路由：`/api/anthropic|openai|gemini|nug/models` 与 `/providers/:id/models(/refresh)` 缓存各连接发现的模型；其中 `GET /providers/:id/models` 经来源模板过滤缓存（`listCachedTemplateModels`，细节见 [模型目录与来源](../model-catalog/sourcing.md)），各路由文件在加载时用 `registerModelListReader` 登记自己的缓存读取器。NUG 另有的端点见 [网关类提供商](gateways.md)。

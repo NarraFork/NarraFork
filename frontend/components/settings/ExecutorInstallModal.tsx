@@ -31,6 +31,7 @@ import {
 	suggestedInstallServerBaseUrl,
 } from "../../lib/device-install-url";
 import { formatLocaleTime } from "../../lib/intl-format";
+import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { CopyButton } from "../common/CopyButton";
 import {
 	InstallCommandCache,
@@ -56,6 +57,7 @@ export function ExecutorInstallModal({
 	onClose: () => void;
 }) {
 	const { t } = useTranslation("settings");
+	const confirm = useConfirmDialog();
 	const deviceId = device?.id;
 	const [initializedDevice, setInitializedDevice] = useState<string | undefined>();
 	const [target, setTarget] = useState<ExecutorInstallTarget | null>(null);
@@ -80,6 +82,7 @@ export function ExecutorInstallModal({
 	} | null>(null);
 	/** Plaintext key for the manual path only, issued on request. Never persisted. */
 	const [revealedToken, setRevealedToken] = useState<string | null>(null);
+	const [confirmingKey, setConfirmingKey] = useState(false);
 
 	const { data: manifestData, isLoading: manifestLoading } = useQuery({
 		queryKey: ["executorManifest"],
@@ -280,6 +283,23 @@ export function ExecutorInstallModal({
 			}),
 	});
 
+	const issueKey = async (target: RemoteDevice) => {
+		setConfirmingKey(true);
+		try {
+			const accepted = await confirm({
+				title: t("executorInstallRevealKeyConfirmTitle", { name: target.name }),
+				message: t("executorInstallRevealKeyConfirmMessage", { name: target.name }),
+				confirmLabel: t("executorInstallRevealKeyConfirmAction"),
+				confirmColor: "red",
+			});
+			if (accepted) revealKeyMut.mutate(target.id);
+		} finally {
+			setConfirmingKey(false);
+		}
+	};
+	// A key on screen is shown only once: a stray click or Esc must not lose it.
+	const holdOpen = confirmingKey || revealKeyMut.isPending || !!revealedToken;
+
 	/** Any option change invalidates the generated command and its ticket. */
 	const invalidate = () => {
 		setResult(null);
@@ -290,7 +310,14 @@ export function ExecutorInstallModal({
 	const manifest = manifestData?.manifest;
 
 	return (
-		<Modal opened={!!device} onClose={onClose} title={t("executorInstallTitle")} size="xl">
+		<Modal
+			opened={!!device}
+			onClose={onClose}
+			title={t("executorInstallTitle")}
+			size="xl"
+			closeOnClickOutside={!holdOpen}
+			closeOnEscape={!holdOpen}
+		>
 			{!device ? null : manifestLoading ? (
 				<Loader />
 			) : !manifest ? (
@@ -442,7 +469,7 @@ export function ExecutorInstallModal({
 														variant="light"
 														size="xs"
 														loading={revealKeyMut.isPending}
-														onClick={() => revealKeyMut.mutate(device.id)}
+														onClick={() => void issueKey(device)}
 													>
 														{t("executorInstallRevealKey")}
 													</Button>

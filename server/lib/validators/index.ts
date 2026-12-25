@@ -166,6 +166,7 @@ export {
 	narratorVisibilitySchema,
 	narratorWriteAudienceSchema,
 	permissionDecisionSchema,
+	providerUsageQuerySchema,
 	reorderBufferSchema,
 	restoreNarratorDraftSchema,
 	retryFailedCompactSchema,

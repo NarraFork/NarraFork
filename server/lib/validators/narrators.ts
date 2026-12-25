@@ -737,6 +737,9 @@ export const migrateBrokenModelNarratorsSchema = z.object({
 	includeArchived: z.boolean().optional(),
 });
 
+/** Provider prefixes whose pinned sessions are counted, from repeated `prefix` parameters. */
+export const providerUsageQuerySchema = z.array(z.string().min(1).max(1024)).min(1).max(50);
+
 // === Browser session interaction ===
 
 const browserCoordinateSchema = z.object({

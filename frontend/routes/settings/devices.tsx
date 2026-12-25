@@ -231,7 +231,15 @@ function SettingsDevicesPage() {
 							onTransfer={() => setTransferDevice(device)}
 							onInstall={() => setInstallDevice(device)}
 							isAdmin={isAdmin}
-							onRotate={() => rotateMut.mutate(device.id)}
+							onRotate={async () => {
+								const ok = await confirm({
+									title: t("deviceRotateConfirmTitle", { name: device.name }),
+									message: t("deviceRotateConfirmMessage", { name: device.name }),
+									confirmLabel: t("deviceRotateConfirmAction"),
+									confirmColor: "red",
+								});
+								if (ok) rotateMut.mutate(device.id);
+							}}
 							onDelete={async () => {
 								const ok = await confirm({
 									title: t("deviceDeleteConfirmTitle"),
@@ -1091,7 +1099,16 @@ function TokenModal({ issued, onClose }: { issued: IssuedToken | null; onClose: 
 			})
 		: "";
 	return (
-		<Modal opened={!!issued} onClose={onClose} title={t("deviceTokenModalTitle")} size="lg">
+		// The key is shown only once, so only the button below closes this dialog.
+		<Modal
+			opened={!!issued}
+			onClose={onClose}
+			title={t("deviceTokenModalTitle")}
+			size="lg"
+			closeOnClickOutside={false}
+			closeOnEscape={false}
+			withCloseButton={false}
+		>
 			{issued ? (
 				<Stack>
 					<Alert color="yellow">{t("deviceTokenWarning")}</Alert>
@@ -1129,6 +1146,9 @@ function TokenModal({ issued, onClose }: { issued: IssuedToken | null; onClose: 
 							</Text>
 						</Stack>
 					) : null}
+					<Group justify="flex-end">
+						<Button onClick={onClose}>{t("deviceTokenSaved")}</Button>
+					</Group>
 				</Stack>
 			) : null}
 		</Modal>

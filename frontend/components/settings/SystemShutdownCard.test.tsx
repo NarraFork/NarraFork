@@ -175,6 +175,7 @@ describe("SystemShutdownCard", () => {
 			'"bash":2,"executions":3,"resumable":4,"paused":5,"blockers":1',
 		);
 		await click("systemRecoveryPrepare");
+		expect(confirmations).toBe(1);
 		expect(actions).toEqual(["prepare"]);
 		expect(container.textContent).toContain("systemRecoveryPrepared");
 		expect(client.getQueryData<SystemLifecycleNotice>(["system-lifecycle-notice"])).toEqual({
@@ -183,6 +184,7 @@ describe("SystemShutdownCard", () => {
 		});
 		expect(button("systemRecoveryPrepare").disabled).toBe(true);
 		await click("systemRecoveryCancel");
+		expect(confirmations).toBe(1);
 		expect(actions).toEqual(["prepare", "cancel"]);
 		expect(button("systemRecoveryPrepare").disabled).toBe(false);
 	});
@@ -192,6 +194,14 @@ describe("SystemShutdownCard", () => {
 		await click("systemShutdownAction");
 		expect(confirmations).toBe(1);
 		expect(actions).toEqual([]);
+	});
+	test("declining the pause confirmation keeps every session running", async () => {
+		accepted = false;
+		await render();
+		await click("systemRecoveryPrepare");
+		expect(confirmations).toBe(1);
+		expect(actions).toEqual([]);
+		expect(button("systemRecoveryPrepare").disabled).toBe(false);
 	});
 	test("shutdown can be requested directly and terminal status stops polling", async () => {
 		await render();
