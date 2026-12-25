@@ -7,12 +7,15 @@ export const GEN_UI_ENTRY = "App.tsx";
 /** Repository knowledge: `.md` text that links to pages (a canvas directory or an HTML file). */
 export const KNOWLEDGE_DIRECTORY = "knowledge";
 
+/** The part of a path below a `knowledge/` directory, or undefined when it is not in one. */
+export function insideKnowledge(path: string): string | undefined {
+	return new RegExp(`(?:^|/)${KNOWLEDGE_DIRECTORY}/(.+)$`).exec(path.replaceAll("\\", "/"))?.[1];
+}
+
 /** Which files under `knowledge/` open as a page instead of source. A canvas needs a directory
  * of its own, because everything beside its App.tsx belongs to the build. */
 export function knowledgePageKind(path: string): "canvas" | "html" | null {
-	const inside = new RegExp(`(?:^|/)${KNOWLEDGE_DIRECTORY}/(.+)$`).exec(
-		path.replaceAll("\\", "/"),
-	)?.[1];
+	const inside = insideKnowledge(path);
 	if (!inside) return null;
 	if (inside.endsWith(`/${GEN_UI_ENTRY}`)) return "canvas";
 	return /\.html?$/i.test(inside) ? "html" : null;

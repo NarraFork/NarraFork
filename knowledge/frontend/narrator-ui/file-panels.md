@@ -31,7 +31,7 @@ keywords:
   - 引用按钮
   - narrafork_selection_buttons
 status: draft
-verified_at: 46298744c42b4d572a1cfe1e290a7460c695b616
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 # 文件面板
 
@@ -44,6 +44,7 @@ verified_at: 46298744c42b4d572a1cfe1e290a7460c695b616
   - 其余（二进制/图片等）：`FileViewerContent`。
   - 三者都是 `lazy()` 懒加载；面板从未可见过不渲染内容（`displayed` ref）。远程设备不回退到本地读取。
 - `knowledge/` 下的页面默认以预览打开（`shared/gen-ui-files.ts:knowledgePageKind`：子目录里的 `App.tsx` 是画布，`.html`/`.htm` 是网页），所以知识正文里的普通相对链接点开就是页面，不是源码。带行号的链接仍打开源码；这类文件不读也不提供「设为默认」的模式偏好。`gen-ui/KnowledgePage.tsx` 负责渲染：网页显示编辑器里的当前文字，画布按磁盘上已保存的文件构建（见[与人交互的工具](../../agent/tools/interaction.md)）。
+- `knowledge/` 下的 `.md` 在没有保存过其他默认方式时直接打开渲染，因为正文里的链接只有渲染后才能点；带行号的链接按原来的默认方式打开。
 - 大文件闸门（`LargeFileGate.tsx:filePanelLoadPolicy`）：>`MAX_FILE_PANEL_BYTES`（1GiB，`shared/file-reference.ts`）`blocked`；>1MiB（`FILE_PANEL_AUTO_LOAD_BYTES`）`confirm`；否则 `auto`。分页读取单页 `FILE_PANEL_PAGE_BYTES`=256KiB。
 - 查看器（`file-viewer/`）三种模式 `preview | node | raw`；markdown 才有 preview，json/toml/ini 才有 node，yaml 不做 node 视图（`structured-parse.ts`：任何不完全理解的结构整体解析失败，回落 raw；节点数与深度有上限）。`FileViewerContent` 经 `/api/fs/preview` 流式读取并按字符数封顶；`FilePreviewModal` 文本上限 `MAX_FILE_PREVIEW_TEXT_CHARS`=120000，图片/PDF blob 上限 25MiB。
 - 文本与代码的左侧行号：Monaco 源码使用原生行号；只读文本和分页视图使用[内容渲染器](message-list.md)的行号。软换行不增加编号，分页查看的行号每页从 1 开始，不表示全文件位置。
