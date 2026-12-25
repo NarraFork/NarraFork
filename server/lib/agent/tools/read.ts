@@ -204,9 +204,12 @@ export const readTool: ToolDefinition = {
 		}
 
 		// ── Directory handling: list contents instead of erroring ──
+		let initialStat:
+			| Awaited<ReturnType<ExecutionBackend["statFile"]>>
+			| undefined;
 		try {
-			const stat = await backend.statFile(ioPath);
-			if (stat?.isDirectory) {
+			initialStat = await backend.statFile(ioPath);
+			if (initialStat?.isDirectory) {
 				return await listDirectory(file_path, ioPath, backend);
 			}
 		} catch {
@@ -345,7 +348,8 @@ export const readTool: ToolDefinition = {
 
 		// ── Text file handling ──
 		try {
-			const stat = await backend.statFile(ioPath);
+			// The directory check already stat'd this path; retry only if that call failed.
+			const stat = initialStat !== undefined ? initialStat : await backend.statFile(ioPath);
 			const fileSize = stat?.size ?? Bun.file(ioPath).size;
 			// Large-file streaming reads from a local fs stream; only reachable for
 			// the local backend. Remote backends use the bounded byte-read path.
