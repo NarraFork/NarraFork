@@ -130,7 +130,7 @@ keywords:
   - manualSources
   - inputLimited
 status: draft
-verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
+verified_at: c0169812699377b89bea4924a5f117a0785e1999
 ---
 # 来源组与模型列表
 
@@ -196,6 +196,7 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ## 改它时
 - 加一类来源：`sourcing/templates.ts` 描述它（每个模板都带 `listModels`，由 `byId` 统一补上），目录持有者要 `registerModelListReader` 注册读取器，`source-groups.ts` 派生视图，`presets.ts` 经 `GET /api/sourcing/templates` 给前端；设置或插件注册表修订号变化才重建来源组。
 - 改库身份或归类：`server/routes/model-library.test.ts` 测建议、拒绝、移动、拆分、撤销、上下架、名额用尽、导入冲突和前缀冲突，以及参数归属和最后自动来源保护。改前缀失败与重试见 `provider-prefix-model-data.test.ts`。`shared/model-selection.test.ts` 守住用途引用、渠道和失效值。
+- 测归类建议时，用仅标点不同、未注册为目录别名的上游 ID。已登记的别名（如 `claude-opus-5.5`）按强匹配归类，不经过建议确认。
 - 改 `auto:` 排序或可用性：`auto-route-strategy.ts` 与 `auto-route-signals.ts` 一起看，可用性函数只能读内存。`shared/auto-route-strategy.test.ts` 测条件优先级与原因，`model-options-index.test.ts` 测先排序后分页和游标失效，`frontend/lib/model-routing.test.ts` 测手选绑定不混入预测，`ModelRoutingEditor.test.tsx` 测范围切换、冲突、撤销与下架例外。
 - 改 NUG 模型刷新：冷却由服务端协调器统一管，前端守卫只是优化，不能代替。
 - 改 broken model 迁移默认勾选：服务端分类与前端 `broken-model-selection.ts` 一起改。

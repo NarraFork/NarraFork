@@ -46,7 +46,9 @@ const opus = "claude-opus-5-5",
 const a = `libraryA:${opus}`,
 	b = `libraryB:${opus}`,
 	manual = `libraryGateway:devin:${opus}`;
-const kiro = "libraryGateway:kiro:claude-opus-5.5",
+// Suggestions require a punctuation-only spelling that isn't a registered alias.
+const kiroModel = `kiro:${opus.replaceAll("-", ".")}`;
+const kiro = `libraryGateway:${kiroModel}`,
 	medium = "libraryGateway:relay:claude-opus-5-5-medium",
 	unknown = "libraryA:private-model:beta";
 const values = [a, b, manual, kiro, medium, unknown];
@@ -122,7 +124,7 @@ beforeEach(() => {
 			name: "gateway",
 			apiKey: "not-in-library",
 			baseUrl: "https://example.invalid",
-			defaultModel: "kiro:claude-opus-5.5",
+			defaultModel: kiroModel,
 		},
 	];
 	setNugCachedModels(
