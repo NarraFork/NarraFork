@@ -610,17 +610,30 @@ describe("block reindex", () => {
 	test("a slice is written a block at a time, in short transactions", async () => {
 		await lostIndex();
 		const slow = slowWrites();
-		const transactions = spyOn(sqlite, "transaction");
-		let count = 0;
+		// Blocks each transaction indexed. Other work on this connection may commit in between, so
+		// the number of transactions alone says nothing about the slice.
+		const indexedBlocks = () =>
+			(sqlite.query("SELECT count(*) AS n FROM narrator_blocks_fts_docsize").get() as { n: number })
+				.n;
+		const written: number[] = [];
+		const transaction = sqlite.transaction.bind(sqlite);
+		const transactions = spyOn(sqlite, "transaction").mockImplementation(((
+			run: (...args: unknown[]) => unknown,
+		) =>
+			transaction((...args: unknown[]) => {
+				const before = indexedBlocks();
+				const result = run(...args);
+				if (indexedBlocks() !== before) written.push(indexedBlocks() - before);
+				return result;
+			})) as typeof sqlite.transaction);
 		try {
 			expect(await backfill.runBlockJobSlice(slow.reader)).toBe(true);
-			count = transactions.mock.calls.length;
 		} finally {
 			slow.restore();
 			transactions.mockRestore();
 		}
 		// Five envelopes, six blocks: the step's two blocks went in two transactions.
-		expect(count).toBe(6);
+		expect(written).toEqual([1, 1, 1, 1, 1, 1]);
 		expect(backfill.blockBackfillStatus().reindex).toMatchObject({ complete: true, processed: 5 });
 		for (const term of indexedOnce) expect(indexed(term)).toHaveLength(1);
 	}, 20_000);

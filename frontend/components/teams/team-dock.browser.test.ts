@@ -504,9 +504,19 @@ test("a coordinator's first open lays out the team column, which survives reload
 	});
 	await page.click("[data-testid=team-work-panel] [data-testid=team-work-row]");
 	await page.waitForSelector("[data-testid=team-work-item]", { timeout: 15_000 });
+	// The panel's tab takes the item's name a moment after its body shows.
+	const itemTitles = ["Fix CSV export timezone", "Rate-limit login"];
+	await page.waitForFunction(
+		(titles: string[]) =>
+			[...document.querySelectorAll(".dv-tab")].some((tab) =>
+				titles.includes(tab.textContent?.trim() ?? ""),
+			),
+		{ timeout: 15_000 },
+		itemTitles,
+	);
 	const withItem = await groups(page);
 	const item = withItem.find((group) =>
-		group.tabs.some((tab) => ["Fix CSV export timezone", "Rate-limit login"].includes(tab.title)),
+		group.tabs.some((tab) => itemTitles.includes(tab.title)),
 	) as Group;
 	expect(item).toBeDefined();
 	expect(item.tabs).toHaveLength(1);

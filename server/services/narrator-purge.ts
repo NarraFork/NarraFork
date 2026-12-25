@@ -85,6 +85,8 @@ const MAX_PACE_MS = 30_000;
  * detached reader clears its link, so a later attempt continues on what is left.
  */
 const MATERIALIZE_PAGES = 10_000;
+/** The test drain has no retry to hand back to, so its one attempt gets the longest time allowed. */
+const DRAIN_MATERIALIZE_TIMEOUT_MS = 30_000;
 
 /**
  * Child tables removed in shards before the narrators row, in order: those the session can fill
@@ -265,7 +267,10 @@ async function purgeNarrator(
 
 	// Live sessions that still borrow this one's pre-compact refs copy what they keep first:
 	// the refs go next, and the self-FK would abort the final delete.
-	await materializeChildrenOf(narratorId, { maxPages: MATERIALIZE_PAGES });
+	await materializeChildrenOf(narratorId, {
+		maxPages: MATERIALIZE_PAGES,
+		timeoutMs: paced ? undefined : DRAIN_MATERIALIZE_TIMEOUT_MS,
+	});
 
 	// The tombstone permanently closes display access. Page the indexed success ledger
 	// before deleting refs or transferring shared tools; a restart can safely repeat it.

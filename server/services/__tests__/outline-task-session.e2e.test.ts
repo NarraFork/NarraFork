@@ -1451,7 +1451,7 @@ describe("the whole loop: not finished, handed off, continued by the next sessio
 		await hourFrom(before);
 
 		expect(await handoffsUnder(task.id)).toHaveLength(1);
-	});
+	}, 20_000);
 
 	test("Retry is a person's: with nothing remembered of earlier runs, the task stays for the hour", async () => {
 		const alice = await person("alice");

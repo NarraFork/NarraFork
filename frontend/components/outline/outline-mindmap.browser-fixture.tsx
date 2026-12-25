@@ -1052,6 +1052,28 @@ export function mapTypographyPending(): boolean {
 	return surface().map.typographyPending;
 }
 
+/**
+ * One more slider step, then a wheel pan and three frames of drawing, all in one task: the
+ * setting's settle timer cannot run in between, however slow the machine is.
+ */
+export function panWhileTypographyMoves(
+	lineHeight: TypographySettings["lineHeightScalePercent"],
+	deltaY: number,
+): { panned: boolean; pending: boolean; slotMismatches: number } {
+	setTypography({ lineHeightScalePercent: lineHeight });
+	const m = surface().map;
+	m.flush();
+	const from = m.ty;
+	const stage = document.querySelector("[data-testid=outline-map]") as HTMLElement;
+	stage.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+	for (let i = 0; i < 3; i++) m.flush();
+	return {
+		panned: m.ty !== from,
+		pending: m.typographyPending,
+		slotMismatches: mapSlotMismatches(),
+	};
+}
+
 /** Drawn nodes whose layout slot is not their drawn height (a stale size: overlap or a gap). */
 export function mapSlotMismatches(): number {
 	const m = surface().map;

@@ -402,17 +402,35 @@ describe("legacy Git worktree compatibility", () => {
 	test("legacy verification propagates cancellation instead of converting it to an incomplete list", async () => {
 		const run = ports.runGit;
 		const controller = new AbortController();
+		// Cancel from inside the verification itself: its first step resolves Git's registration
+		// directory. A timer started with the listing lost to a verification that finished first.
+		const { paths } = new LocalBackend();
+		let listed = false;
+		let cancelledInVerification = false;
+		target.backend = Object.assign(new LocalBackend(), {
+			paths: {
+				...paths,
+				resolve: (...parts: Parameters<typeof paths.resolve>) => {
+					if (listed && parts.at(-1) === "worktrees") {
+						cancelledInVerification = true;
+						controller.abort(new Error("Registration verification cancelled"));
+					}
+					return paths.resolve(...parts);
+				},
+			},
+		});
 		ports.runGit = async (workspace, args, abort, writing) => {
 			if (!run) throw new Error("Missing fixture runner");
 			if (args[0] !== "worktree" || args[1] !== "list") return run(workspace, args, abort, writing);
 			if (args.includes("-z")) return unsupportedZ;
 			const result = await run(workspace, [...args, "-z"], abort, writing);
-			setTimeout(() => controller.abort(new Error("Registration verification cancelled")), 0);
+			listed = true;
 			return { ...result, stdout: result.stdout.replaceAll("\0", "\n") };
 		};
 		await expect(
 			service.list("actor", "narrator", { workspaceKey: "workspace" }, controller.signal),
 		).rejects.toThrow("Registration verification cancelled");
+		expect(cancelledInVerification).toBe(true);
 		expect(writes).toBe(0);
 	});
 
