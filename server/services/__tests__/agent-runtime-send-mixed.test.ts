@@ -786,23 +786,27 @@ test("a model the delegator chose with Send survives every later run until it ch
 	}
 });
 
-test("only a newly enqueued Send pins its switched model", async () => {
+test("only a newly enqueued Send records its switched model as chosen", async () => {
 	const visible = spyOn(settingsModule, "getSubagentVisibleModels").mockReturnValue([
 		"test:model",
 		"test:other",
 	]);
-	const mark = modelSwitch.markExplicitSubagentModelPin;
-	const pin = spyOn(modelSwitch, "markExplicitSubagentModelPin").mockImplementation((id, model) => {
-		expect(rows(id)).toHaveLength(1);
-		expect(db.select().from(narrators).where(eq(narrators.id, id)).get()?.model).toBe(model);
-		mark(id, model);
-	});
+	const apply = modelSwitch.applySubagentModelSwitch;
+	const applied = spyOn(modelSwitch, "applySubagentModelSwitch").mockImplementation(
+		async (id, plan, options) => {
+			expect(rows(id)).toHaveLength(1);
+			await apply(id, plan, options);
+			const row = db.select().from(narrators).where(eq(narrators.id, id)).get();
+			expect(row?.model).toBe(plan.model);
+			expect(row?.traits).toContain("model-assigned");
+		},
+	);
 	try {
 		const message = { ...input("parent-root", ["sibling-a"]), model: "test:other" };
 		await sendSubagentMessageDetailed(message);
 		await sendSubagentMessageDetailed(message);
-		expect(pin).toHaveBeenCalledTimes(1);
-		pin.mockClear();
+		expect(applied).toHaveBeenCalledTimes(1);
+		applied.mockClear();
 		const previousModel = db
 			.select()
 			.from(narrators)
@@ -816,13 +820,13 @@ test("only a newly enqueued Send pins its switched model", async () => {
 			model: "test:other",
 		});
 		expect(result.targets[0]?.status).toBe("failed");
-		expect(pin).not.toHaveBeenCalled();
+		expect(applied).not.toHaveBeenCalled();
 		expect(db.select().from(narrators).where(eq(narrators.id, "sibling-b")).get()?.model).toBe(
 			previousModel,
 		);
 	} finally {
 		sqlite.exec("DROP TRIGGER IF EXISTS reject_model_recipient");
-		pin.mockRestore();
+		applied.mockRestore();
 		visible.mockRestore();
 	}
 });

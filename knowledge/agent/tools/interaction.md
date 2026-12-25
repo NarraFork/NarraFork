@@ -57,6 +57,7 @@ verified_at: 46298744c42b4d572a1cfe1e290a7460c695b616
 
 ## 关键规则
 - Send 的会话目标与用户目标互斥。`user` 为非空用户名时，不能与代理目标、`task`、`resolve`、`doInterrupt`、`resume` 或 `model` 混用。收件人按用户名精确匹配优先，其次唯一的不区分大小写匹配，容许前导 `@`。
+- Send 的 `task`、`resolve`、`user` 为空或只有空白时当作没填（模型常把可选字符串填成 `""`），投递与自动放行都经 `shared/communication-tool.ts:givenSendText` 判断。`task` 和 `resolve` 都有内容、`resolve` 带了目标、任务 ID 不属于本会话、`task` 超过 256 KiB 时整次拒发；报错写明没有发出、每种意图该保留和去掉哪些参数、改好后再次调用。
 - Bot 发给人的消息写入其与收件人的聊天（最多 32000 字符）。普通子代理只能给有权读取本会话的人发单向站内通知（最多 512 个 UTF-16 代码单元；超长拒发，不截断）；对方可在通知中心直接读全文，也可打开来源会话。不创建聊天室、不触发站外通知，也不等待回复。普通主会话不能使用用户目标。
 - `show_to_user` 只改变代理间消息在概览里的展示（折叠成一行 vs 展开），不影响送达与权限；对 `Send({user})` 忽略。
 - Notification：`list_channels` 查询某个确切用户的钉钉/飞书渠道状态，`send` 主动发送；必须恰好给 `user_id` 或 `username` 之一，不能枚举用户；`title` ≤120、`message` ≤4000，`channels` 最多 2 个且去重，选中但不可用的渠道不发送也不改投。只读或严格计划模式、或叙述者已不存在时拒绝发送（`NotificationSendForbiddenError`，`notification-service.ts:assertNotificationSendAllowed` 每次发送都重读叙述者当前模式）；查用户、叙述者与偏好都在读 Worker 上（`worker-required`），Worker 不可用时发送失败，不回主线程；其他错误统一返回通用文案，避免泄露查询或 webhook 地址。

@@ -75,12 +75,11 @@ import { legacyFastModeMirror } from "../lib/fast-mode";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
-	addTrait,
 	hasTrait,
+	MODEL_ASSIGNED_TRAIT,
 	MODEL_PICKED_TRAIT,
 	parseSubstatus,
 	parseTraits,
-	removeTrait,
 } from "../lib/narrator-utils";
 import { forcesRelaxedPlan, type PermissionMode } from "../lib/permission-modes";
 import { policyDependentsWhere, runDeliverToOf } from "../lib/runtime-source";
@@ -3801,11 +3800,16 @@ const sqliteNarratorPersistence = {
 	},
 
 	/**
-	 * Store the model a narrator runs on. `pickedByUser` records on a subagent that a person
-	 * chose it, so later runs keep it. Without it the record survives only while the model stays
-	 * the same, and following the parent never carries one.
+	 * Store the model a narrator runs on. `pickedBy` records on a subagent that a person or its
+	 * delegator chose it, so later runs keep it. Without it the record survives only while the
+	 * model stays the same, and following the parent never carries one. A delegator restating a
+	 * person's pick leaves it the person's.
 	 */
-	async updateModel(narratorId: string, model: string, options: { pickedByUser?: boolean } = {}) {
+	async updateModel(
+		narratorId: string,
+		model: string,
+		options: { pickedBy?: "user" | "delegator" } = {},
+	) {
 		await narratorTraitsLock.acquire(narratorId, async () => {
 			const now = new Date().toISOString();
 			db.transaction((tx) => {
@@ -3816,18 +3820,26 @@ const sqliteNarratorPersistence = {
 					.where(eq(narrators.id, narratorId))
 					.get();
 				const traits = parseTraits(current?.traits);
-				const wasPicked = hasTrait(traits, MODEL_PICKED_TRAIT);
-				const picked =
-					current?.type === "subagent" &&
-					model !== FOLLOW_PARENT_MODEL &&
-					(options.pickedByUser === true || (wasPicked && current.model === model));
+				const previous = ([MODEL_PICKED_TRAIT, MODEL_ASSIGNED_TRAIT] as const).find((mark) =>
+					hasTrait(traits, mark),
+				);
+				const kept = current?.model === model ? previous : undefined;
+				let mark: string | undefined;
+				if (current?.type === "subagent" && model !== FOLLOW_PARENT_MODEL) {
+					if (options.pickedBy === "user" || kept === MODEL_PICKED_TRAIT) mark = MODEL_PICKED_TRAIT;
+					else if (options.pickedBy === "delegator") mark = MODEL_ASSIGNED_TRAIT;
+					else mark = kept;
+				}
 				tx.update(narrators)
 					.set({
 						model,
-						...(picked !== wasPicked && {
-							traits: picked
-								? addTrait(traits, MODEL_PICKED_TRAIT)
-								: removeTrait(traits, MODEL_PICKED_TRAIT),
+						...(mark !== previous && {
+							traits: [
+								...traits.filter(
+									(trait) => trait !== MODEL_PICKED_TRAIT && trait !== MODEL_ASSIGNED_TRAIT,
+								),
+								...(mark ? [mark] : []),
+							],
 						}),
 						updatedAt: now,
 					})
