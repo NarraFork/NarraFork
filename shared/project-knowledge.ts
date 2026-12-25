@@ -1,4 +1,4 @@
-/** Read-only browsing of a project's `knowledge/` files: tree, search, one page, backlinks. */
+/** Read-only browsing of a project's `knowledge/` files: list, search, one page, links. */
 
 export type KnowledgeFileKind = "text" | "html" | "canvas";
 
@@ -9,10 +9,21 @@ export interface KnowledgeFile {
 	title: string;
 }
 
+export interface KnowledgeListedFile extends KnowledgeFile {
+	/** The header's summary, cut to one row's worth. */
+	summary: string;
+}
+
 export interface KnowledgeListResponse {
-	files: KnowledgeFile[];
+	files: KnowledgeListedFile[];
 	/** `knowledge/` holds more files than are listed. */
 	truncated: boolean;
+}
+
+/** Which file's text links to which place, for the map's connections. */
+export interface KnowledgeLinksResponse {
+	/** `to` as written, resolved from the root: a file, or a directory without its index. */
+	links: Array<{ from: string; to: string }>;
 }
 
 export interface KnowledgeSearchHit extends KnowledgeFile {

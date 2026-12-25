@@ -36,6 +36,7 @@ import {
 import {
 	buildKnowledgeCanvas,
 	listKnowledge,
+	listKnowledgeLinks,
 	readKnowledgePage,
 	searchKnowledge,
 } from "../services/project-knowledge";
@@ -462,14 +463,22 @@ projectRoutes.get("/:id/sessions", async (c) => {
 });
 
 /**
- * The project's `knowledge/` files, read-only: the list, search, one page with its backlinks, and
- * a canvas built for display. Members only, like starting a session in the project's directory
+ * The project's `knowledge/` files, read-only: the list, the links between them, search, one page
+ * with its backlinks, and a canvas built for display. Members only, like starting a session in the project's directory
  * (`services/project-knowledge.ts`). SQLite only (503 on PG).
  */
 projectRoutes.get("/:id/knowledge", async (c) => {
 	requireSqliteProjectMutation("Project knowledge");
 	c.header("Cache-Control", "no-store");
 	return c.json(await listKnowledge(c.req.param("id"), projectPrincipalOf(c), c.req.raw.signal));
+});
+
+projectRoutes.get("/:id/knowledge/links", async (c) => {
+	requireSqliteProjectMutation("Project knowledge");
+	c.header("Cache-Control", "no-store");
+	return c.json(
+		await listKnowledgeLinks(c.req.param("id"), projectPrincipalOf(c), c.req.raw.signal),
+	);
 });
 
 projectRoutes.get("/:id/knowledge/search", async (c) => {

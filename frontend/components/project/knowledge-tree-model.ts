@@ -1,11 +1,11 @@
-import type { KnowledgeFile } from "@shared/project-knowledge";
+import type { KnowledgeFile, KnowledgeListedFile } from "@shared/project-knowledge";
 
-/** A directory (with its `index.md` as `file`) or a single file of the browse page's tree. */
+/** A directory (with its `index.md` as `file`) or a single file of the knowledge tree. */
 export interface KnowledgeTreeNode {
 	/** The directory's or the file's path. */
 	id: string;
 	title: string;
-	file?: KnowledgeFile;
+	file?: KnowledgeListedFile;
 	children: KnowledgeTreeNode[];
 }
 
@@ -18,8 +18,11 @@ export function knowledgeNodeId(file: Pick<KnowledgeFile, "path" | "kind">): str
 		: file.path;
 }
 
-/** The hierarchy is the directories': no order or parent is stored anywhere else. */
-export function buildKnowledgeTree(files: readonly KnowledgeFile[]): KnowledgeTreeNode[] {
+/**
+ * `knowledge/` itself with everything under it, null without files. The hierarchy is the
+ * directories': no order or parent is stored anywhere else.
+ */
+export function knowledgeRoot(files: readonly KnowledgeListedFile[]): KnowledgeTreeNode | null {
 	const nodes = new Map<string, KnowledgeTreeNode>();
 	const roots: KnowledgeTreeNode[] = [];
 	const nodeAt = (id: string): KnowledgeTreeNode => {
@@ -41,8 +44,12 @@ export function buildKnowledgeTree(files: readonly KnowledgeFile[]): KnowledgeTr
 		for (const node of list) sort(node.children);
 	};
 	sort(roots);
-	// `knowledge/` itself is not a row to unfold: its index is the first page of the list.
-	const [root] = roots;
+	return roots[0] ?? null;
+}
+
+/** Rows of the file list. `knowledge/` is not a row to unfold: its index is the first page. */
+export function buildKnowledgeTree(files: readonly KnowledgeListedFile[]): KnowledgeTreeNode[] {
+	const root = knowledgeRoot(files);
 	if (!root) return [];
 	return root.file ? [{ ...root, children: [] }, ...root.children] : root.children;
 }

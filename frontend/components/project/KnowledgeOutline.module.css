@@ -1,0 +1,228 @@
+/* The knowledge outline and map (`KnowledgeOutline.tsx`, `KnowledgeMap.tsx`). */
+
+.row {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
+	min-width: 0;
+	padding-block: 2px;
+	content-visibility: auto;
+	contain-intrinsic-size: auto calc(var(--nf-type-body-line) + 4px);
+}
+
+/* One guide line per level above the row, so depth is seen without counting spaces. */
+.guides {
+	flex: none;
+	align-self: stretch;
+	margin-block: -2px;
+	background: repeating-linear-gradient(
+		to right,
+		transparent 0 9px,
+		var(--mantine-color-default-border) 9px 10px,
+		transparent 10px 18px
+	);
+}
+
+.toggle,
+.bullet {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: var(--nf-type-body-line);
+	color: var(--mantine-color-dimmed);
+	border-radius: var(--mantine-radius-sm);
+}
+
+.dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: currentColor;
+}
+
+/* Closed with something inside: the dot keeps a halo. */
+.dot[data-closed="true"] {
+	box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 25%, transparent);
+}
+
+.content {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-size: var(--nf-type-body-size);
+	line-height: var(--nf-type-body-line);
+}
+
+.content[data-heading="true"] {
+	font-weight: 700;
+}
+
+.content :global(pre),
+.content :global(table) {
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+/* One block each: no outer margins. Two classes deep, over the markdown renderer's own. */
+.content :global(.nf-type-scope) :global([data-md-body]) > *,
+.content :global(.nf-type-scope) :global(p),
+.content :global(.nf-type-scope) :global(blockquote),
+.content :global(.nf-type-scope) :global(pre),
+.content :global(.nf-type-scope) :global(table) {
+	margin-block: 0;
+}
+
+.page {
+	font-weight: 600;
+	color: var(--mantine-color-anchor);
+	text-align: start;
+}
+
+.page:hover {
+	text-decoration: underline;
+}
+
+/* ── The map ── */
+
+.map {
+	position: relative;
+	height: calc(100dvh - 220px);
+	min-height: 360px;
+	border: 1px solid var(--mantine-color-default-border);
+	border-radius: var(--mantine-radius-md);
+	overflow: hidden;
+}
+
+/* Panning is scrolling: touch, trackpad, keyboard and scrollbars work as anywhere else. */
+.stage {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	cursor: grab;
+}
+
+.stage[data-dragging="true"] {
+	cursor: grabbing;
+	user-select: none;
+}
+
+.world {
+	position: relative;
+	transform-origin: 0 0;
+}
+
+.lines {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+}
+
+.branch {
+	fill: none;
+	stroke: var(--mantine-color-dimmed);
+	stroke-opacity: 0.5;
+	stroke-width: 1.2;
+}
+
+.connection {
+	fill: none;
+	stroke: var(--mantine-primary-color-filled);
+	stroke-dasharray: 4 4;
+	stroke-opacity: 0.35;
+	stroke-width: 1.2;
+}
+
+.connection[data-lit="true"] {
+	stroke-dasharray: none;
+	stroke-opacity: 0.95;
+	stroke-width: 1.8;
+}
+
+.connection[data-lit="false"] {
+	stroke-opacity: 0.08;
+}
+
+.node {
+	position: absolute;
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	padding: 4px 10px;
+	border: 1px solid transparent;
+	border-radius: var(--mantine-radius-sm);
+	background: var(--mantine-color-body);
+	font-size: 13px;
+	line-height: 18px;
+	text-align: start;
+	cursor: pointer;
+}
+
+.node[data-kind="page"] {
+	border-color: var(--mantine-color-default-border);
+	background: var(--mantine-color-default-hover);
+	font-weight: 600;
+}
+
+.node[data-kind="heading"] {
+	border-color: var(--mantine-color-default-border);
+	font-weight: 600;
+}
+
+.node[data-kind="text"] {
+	color: var(--mantine-color-dimmed);
+}
+
+/* What the selected node is connected to. */
+.node[data-lit="true"] {
+	border-color: var(--mantine-primary-color-filled);
+}
+
+.node[data-selected="true"] {
+	border-color: var(--mantine-primary-color-filled);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--mantine-primary-color-filled) 35%, transparent);
+}
+
+.label {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.fold {
+	position: absolute;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 20px;
+	height: 20px;
+	padding-inline: 4px;
+	border: 1px solid var(--mantine-color-default-border);
+	border-radius: 10px;
+	background: var(--mantine-color-body);
+	color: var(--mantine-color-dimmed);
+	font-size: 11px;
+	line-height: 1;
+	transform: translate(-4px, -50%);
+}
+
+.controls {
+	position: absolute;
+	right: 8px;
+	top: 8px;
+}
+
+.card {
+	position: absolute;
+	left: 8px;
+	bottom: 8px;
+	width: min(360px, calc(100% - 16px));
+	max-height: 45%;
+	overflow-y: auto;
+}
