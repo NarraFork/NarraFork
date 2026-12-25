@@ -14,6 +14,7 @@ anchors:
   - shared/routine-modes.ts
   - server/lib/agent/tools/learning-guide.ts
   - server/lib/agent/tools/number-param.ts
+  - server/lib/agent/tools/__tests__/tool-definition-budget.test.ts
 keywords:
   - toolRegistry
   - ToolRegistry
@@ -31,7 +32,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: d394ceacb1681024523e0ca581410269ca0da606
+verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 ---
 # 工具体系
 
@@ -45,6 +46,7 @@ verified_at: d394ceacb1681024523e0ca581410269ca0da606
 - 三种加载模式 `manual` / `auto` / `resident`（`shared/routine-modes.ts`）：manual 只有 `/load` 才进会话；resident 新会话预加载；auto 不预加载，但能被 ToolSearch 发现并按组加载。ToolSearch 只检索已授权的 auto 工具；MCP 命中只加载该工具，内置命中加载其 routine 组；`limit` 1–5，默认 3，query 1–512 字符，整体 10s 超时；排序用有界 BM25（`tool-search-index.ts`）。
 - 定时运行可按当前模式收到 Recall 提示（`getScheduledRecallHint`）：`auto` 通过已可用的 ToolSearch 发现，`resident` 只有 Recall 可调用才提示。提示不预装工具，也不放宽能力限制或审批。
 - 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。加载/卸载通知由 `narrator-epochs.ts:reconcileEpoch` 在请求准备时按漂移补写；MCP 服务器或会话设备正在重连（重启后 2 分钟宽限，见 [MCP 集成](../mcp.md)、[设备与远程执行](../../remote/devices.md)）时，它的工具不写卸载通知、仍列在可用工具里，回来了也不写加载通知；宽限过后仍不在才写卸载通知。
+- 工具定义的体量：core 工具的名称、描述和参数说明随每次请求发出，`tools/__tests__/tool-definition-budget.test.ts` 给每个工具设了字符上限，并检查告诉模型的参数都有代码读取。参数怎么用只写一处：有 `rawJsonSchema` 的工具写在那里，zod 一侧只管校验。退役的参数（如 Bash 的 `strict_serial`、Send 的 `resume`）留在 zod 里照收，从 `rawJsonSchema` 去掉，名单在 `tools.test.ts` 的 `ACCEPTED_BUT_NOT_ADVERTISED`。
 - 并行与串行：Read/Grep/WebFetch/Watch/Send 等只读类工具可并行，Stop、Pipeline、计划模式、设备/目录切换、Worktree、Team 等是串行屏障（`shared/tool-parallel-groups.ts`）。
 - 知识库管理员类会话（Knowledge Steward）会在 toolFilter 中拒绝 WebSearch/WebFetch（`KNOWLEDGE_KIND_DENY_CORE`）。
 
@@ -73,5 +75,6 @@ verified_at: d394ceacb1681024523e0ca581410269ca0da606
 - 加一个内置工具：在 `tools/index.ts` 的 core 或 optional provider 里登记；可选工具要同步 `OPTIONAL_TOOL_NAMES` 和 `materializeOptionalTools`，供 `OPTIONAL_TOOLS` 惰性读取；工具名必须符合 `^[a-zA-Z0-9_-]+$`（`tool-name.test.ts`）；工具定义必须是静态数据属性，不能用 getter 读设置或模型池（`tools/__tests__/static-definitions.test.ts` 会失败）；只管理员可加载的要加进 `services/tool-load-markers.ts:ADMIN_ONLY_LOAD_TOOLS`。
 - 同时要看的外围：权限分类在 `services/narrator-permission.ts`，并行/串行屏障在 `shared/tool-parallel-groups.ts`（`tool-execution-groups.test.ts`），可选工具的加载与装载状态在 `tool-loading-service.ts`（`tool-search-service.test.ts`、`optional-tool-state.test.ts`、`loop-tool-loading.test.ts`），ToolSearch 排序在 `tool-search-index.ts`（`tool-search-index.test.ts`）。
 - 前缀保持是缓存不变量：同一上下文纪元内请求的 `tools` 数组固定，卸载不缩减声明，只由执行器拒绝已卸载的工具；改加载逻辑别破坏它。
+- 改 core 工具的描述：只影响新上下文纪元，旧会话到压缩或换模型才换新文字。系统提示词或模式提示里已有的规则（大纲计划格式、模型池、Dynamic Spec）不在描述里重复。
 - 旧别名 `Shell` 回退到 `Bash`，改名要保留（`tool-registry-legacy-alias.test.ts`）。
 - 新增一类工具时在对应子节点（文件/命令/网页/交互/流程/管理）补充说明。

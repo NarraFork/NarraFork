@@ -10,7 +10,7 @@ export function withDeviceParam(baseSchema: Record<string, unknown>): Record<str
 			device: {
 				type: "string",
 				description:
-					'Execution target for this operation. Omit to use the session default. "local" means the NarraFork server. Consult the current execution-device context for available targets; execution permissions are checked at call time.',
+					'Device id to run on. Omit for the session default; "local" is the NarraFork server.',
 			},
 		},
 	};

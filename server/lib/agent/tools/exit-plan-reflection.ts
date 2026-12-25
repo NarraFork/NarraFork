@@ -455,13 +455,7 @@ export function cleanupExitPlanReflection(requestId: string): void {
 export const exitPlanConfirmTool: ToolDefinition = {
 	name: EXIT_PLAN_CONFIRM_TOOL_NAME,
 	reflectionOnly: true,
-	description: describeReflectionOnlyTool(
-		"Confirm that the ExitPlanMode plan is ready to present to the user for approval. " +
-			"This is only for an active ExitPlanMode plan reflection, not the ordinary plan-mode turn. " +
-			"In the ordinary plan-mode turn, call ExitPlanMode to submit the plan; do not call this " +
-			"reflection decision tool. Use it only after checking that the plan is concrete, actionable, " +
-			"and has no obvious gaps.",
-	),
+	description: describeReflectionOnlyTool("Plan review: the plan is ready to show to the user."),
 	parameters: z.object({
 		confirm: z.literal(true).describe("Must be true to confirm the ExitPlanMode plan."),
 		reflection: z
@@ -494,11 +488,7 @@ export const exitPlanConfirmAndCompactTool: ToolDefinition = {
 	name: EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME,
 	reflectionOnly: true,
 	description: describeReflectionOnlyTool(
-		"Confirm that the ExitPlanMode plan is ready and should be approved with a context reset. " +
-			"This is only for an active ExitPlanMode plan reflection, not the ordinary plan-mode turn. " +
-			"In the ordinary plan-mode turn, call ExitPlanMode to submit the plan; do not call this " +
-			"reflection decision tool. Use it only when the plan contains enough detail to continue safely " +
-			"after clearing prior conversation context.",
+		"Plan review: the plan is ready, and the conversation context should be cleared before it is carried out. Only when the plan holds everything needed to continue.",
 	),
 	parameters: z.object({
 		confirm: z.literal(true).describe("Must be true to confirm and reset context."),
@@ -534,10 +524,7 @@ export const exitPlanReviseTool: ToolDefinition = {
 	name: EXIT_PLAN_REVISE_TOOL_NAME,
 	reflectionOnly: true,
 	description: describeReflectionOnlyTool(
-		"Reject the current ExitPlanMode plan before it reaches the user. This is only for an active " +
-			"ExitPlanMode plan reflection, not the ordinary plan-mode turn. In the ordinary plan-mode turn, " +
-			"call ExitPlanMode to submit the plan; do not call this reflection decision tool. Use it when the " +
-			"plan needs more detail, has unresolved decisions, or should be revised first.",
+		"Plan review: send the plan back with concrete changes to make before the user sees it.",
 	),
 	parameters: z.object({
 		confirm: z.literal(true).describe("Must be true to request plan revision."),
@@ -572,12 +559,7 @@ export const planReviewTool: ToolDefinition = {
 	name: PLAN_REVIEW_TOOL_NAME,
 	reflectionOnly: true,
 	description: describeReflectionOnlyTool(
-		"Give the verdict of a plan review of a plan in the outline (the plan an outline session's " +
-			"ExitPlanMode submitted). This is only for an active plan review, not the ordinary plan-mode " +
-			"turn: in the ordinary plan-mode turn, call ExitPlanMode to submit the plan; do not call this " +
-			'review tool. verdict "ok" with no comments: you have no concerns, and the plan is approved as ' +
-			'a draft on the user\'s behalf. verdict "concerns" with 1 to 20 comments: they are written under ' +
-			"the plan and the user decides with them in view; the plan is not sent back to the planner.",
+		'Plan review for a plan in the outline. "ok" without comments approves it as a draft for the user. "concerns" with 1 to 20 comments writes them under the plan for the user to decide; the plan is not sent back.',
 	),
 	parameters: z.object({
 		verdict: z

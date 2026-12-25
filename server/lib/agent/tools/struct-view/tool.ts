@@ -32,110 +32,78 @@ import { runElementTree, runInterface, runUsages } from "./modes/structure";
 import { runLandmarks, runPrint } from "./modes/text";
 import { parseKinds } from "./nodes";
 
-const DESCRIPTION = `Read and analyze a source file by its structure rather than by line ranges.
+const DESCRIPTION = `Read a source file by its structure instead of by line ranges. It costs far fewer tokens than paging through a large file and counts exactly, where a regex miscounts. Use Grep for free text (log messages, config values).
 
-Use this INSTEAD of paging through a large file with Read, and instead of \`grep -c\` for
-counting things inside one file — the AST counts are exact where a regex silently
-undercounts (e.g. \`grep -c 'useState('\` misses the generic form \`useState<T>(\`).
+Modes that take file_path, except find:
+- report: start here for an unfamiliar file: summary, skeleton, top calls, largest and likely unused symbols.
+- outline (default): declarations with line ranges, plus structural calls (useEffect, describe, app.route). with_refs adds in-file reference counts.
+- extract: the full body of \`symbol\`. line_numbers: false returns bare source that StructSed can take.
+- find: which file declares \`symbol\`, across the repository. Use it instead of grepping for a definition.
+- usages: other files that reference \`symbol\`: "confirmed" ones import it, "unverified" ones only share the name.
+- api: exported declarations, signatures only. imports: imports and exports.
+- enclosing: the function or class around \`position\`.
+- refs: how often and where each name appears in this file, fewest first; 1 means unused here. calls: call and JSX counts, narrowed by \`filter\`.
+- tree: nested JSX components (lowercase HTML tags are left out), with conditions and maps marked.
+- landmarks: section banners, #region blocks and TODO/FIXME markers.
+- interface: what extracting an \`address\` or \`symbol\` would need as parameters and exports.
+- stash: keep an \`address\` or \`symbol\` on the server and return a handle for StructSed from_stash. This is how to move code between files without retyping it. The source is not changed. With neither argument it lists your handles.
+- print: lines selected by \`address\`; works on any text file.
 
-Reach for this first when you are about to:
-- **grep for where something is defined** → \`mode=find\` (needs no file_path; returns real declarations, not call sites or comments)
-- **read a long file to understand it** → \`mode=report\`, then \`mode=extract\` for the one symbol
-- **grep to see who uses a symbol** → \`mode=usages\` (parses each hit; follows one barrel re-export)
-- **copy code out of one file to put it in another** → \`mode=stash\`, then StructSed \`from_stash\`
+Address syntax: \`42\`, \`10,20\`, \`10,$\`, \`$\`, \`/regex/\`, \`/from/,/to/\`; ends can be mixed (\`/marker/,$\`).
 
-Grep is still better for free-text search across files (log messages, config values, strings); this tool answers questions about CODE STRUCTURE.
-
-Modes:
-- report: START HERE for an unfamiliar file. One call returns the summary, layered skeleton, top calls, single-reference (likely dead) symbols and the largest symbols. Replaces the 6-8 calls that analysis otherwise takes.
-- outline (default): declaration skeleton — classes/functions/methods/types with line ranges, plus statement-level structural calls (useEffect, describe, app.route) with their dependency arrays. Add \`with_refs: true\` to annotate each entry with its in-file reference count.
-- extract: the full body of one symbol. \`symbol: "Class.method"\` targets a member; a bare name matches at any depth; \`symbol: "name#2"\` picks among duplicates. Destructured names are searchable too. Pass \`line_numbers: false\` for bare source with no \`123│\` prefixes — that output can go straight into StructSed's \`content\`, so moving a symbol needs no manual de-numbering.
-- api: exported/public declarations, signatures only, bodies hidden.
-- enclosing: given a line (from Grep output, a stack trace, a diff), which function/class it belongs to. Returns the symbol chain, e.g. "PaymentService.charge".
-- imports: the file's imports plus its exported symbols.
-- tree: nested element (JSX) skeleton — which components are rendered, how deep, and which are behind a condition or a .map. Attribute values are omitted. Answers what outline cannot for UI files, whose render block is often most of the file.
-- refs: every declaration with how many times its name appears in this file AND the lines it appears on, fewest first. \`refs: 1\` means "defined and never used here" — the fastest dead-code signal available. The positions answer the follow-up a bare count cannot: whether all uses sit inside a range you mean to extract.
-- calls: call frequency inside the file, with \`filter\` for a prefix (\`filter: "use"\` for hooks). Also lists JSX component usage counts.
-- landmarks: the boundaries the AUTHOR drew — section banners (\`// --- Scroll state ---\`), \`#region\` blocks, and TODO/FIXME/HACK markers. outline reports what a file declares; this reports where its writer thought the seams were, which is the better starting point for splitting a long file. Needs no parser.
-- interface: given a line range (\`address\`) or a \`symbol\`, what extracting it would require — which outside symbols it uses (become parameters), which of its own symbols are used outside (must be exported), and which are self-contained (move with it). Answers "is this a clean seam and what's the signature", the question outline cannot.
-- usages: where a \`symbol\` is referenced in OTHER files. ripgrep prefilters, then the parser drops comment/string matches. Results split into **confirmed** (the file imports the name from this module, aliases followed to their local name) and **unverified** (same name, no import this check could tie to the definition — possibly a different symbol, possibly reached via a re-export). Still name-based, not type-resolved, so confirm before renaming or deleting. This is the cross-file view refs/report cannot give.
-- find: WHICH FILE declares a \`symbol\`, across the whole repo — the one mode that needs no \`file_path\`. **Start here when you do not yet know where something lives, instead of grepping for it.** ripgrep narrows the candidates, then each is parsed and only real declarations are kept, so call sites, comments and strings drop out and each hit reports its kind and line. Feed the result straight into another mode's \`file_path\`.
-- stash: hold a range (by \`address\` or \`symbol\`) server-side and get back a handle. **This is how you move code between files.** The content never enters your context, so nothing has to be retyped — pass the handle to StructSed as \`from_stash\`, which supplies the content when writing and the verified range when deleting the original. Also the only way to move a block larger than this tool's output cap, since a truncated block would corrupt the target. Stashing does NOT modify the source; remove the original with a separate StructSed delete. Pass \`name\` for a readable handle (\`stash_scroll-fns\`) instead of an opaque id; a name already in use is refused, not overwritten. Called with NEITHER \`address\` nor \`symbol\`, it LISTS what you are currently holding (source range, size, expiry — never the content), which is how you recover a handle you no longer recognise.
-- print: sed-style line/regex output filtering. Needs no parser, so it works on any text file (config, log, unsupported language).
-
-Addresses for print: \`42\` (one line), \`10,20\` (range), \`10,$\` (to EOF), \`$\` (last line), \`/regex/\` (each matching line), \`/from/,/to/\` (block). Range endpoints mix freely, so \`/section marker/,$\` takes a landmark to EOF and \`/start/,120\` or \`10,/end/\` anchor one end only.
-
-Notes:
-- Accurate structure needs the language's parser installed (Settings → Structural Parsing). Without it, outline/extract fall back to text heuristics and say so; tree/refs/calls/report need the parser and report that plainly rather than guessing.
-- Counts and structure are syntactic and single-file: two same-named symbols collapse together, and a symbol used only in OTHER files still shows refs: 1. Confirm cross-file usage with Grep before deleting anything.`;
+Without the language's parser, outline and extract fall back to heuristics and say so. Counts are by name within one file: check usages before deleting anything.`;
 
 const rawJsonSchema: Record<string, unknown> = {
 	type: "object",
 	properties: {
 		file_path: {
-			description:
-				"Absolute path to the file to inspect. Omit for mode=find, which searches the repository.",
+			description: "File to inspect; omit for find",
 			type: "string",
 		},
 		mode: {
-			description:
-				"What to return. Defaults to 'outline'. Use 'extract' with `symbol`, 'enclosing' with `position`, 'print' with `address'.",
+			description: "Default outline",
 			type: "string",
 			enum: MODES,
 		},
 		symbol: {
-			description:
-				'For mode=extract: the symbol to return. "Class.method" targets a member; a bare name matches at any depth. Append "#N" to pick the Nth match among duplicates. For mode=find/usages: the bare name to locate across the repository.',
+			description: '"Class.method", a bare name at any depth, or "name#2" among duplicates',
 			type: "string",
 		},
 		name: {
-			description:
-				'For mode=stash: an optional readable name for the handle (e.g. "scroll-fns" → stash_scroll-fns), so two handles in flight cannot be confused. 1-40 chars of A-Z a-z 0-9 . - _. A name already in use is rejected rather than overwritten.',
+			description: "stash: a readable handle name (1-40 of A-Z a-z 0-9 . - _), not already in use",
 			type: "string",
 		},
 		kind: {
 			description:
-				'Comma-separated declaration kinds to keep (e.g. "function,method" or "interface,type"). Applies to outline, extract and api. For mode=landmarks it filters landmark kinds instead: "section", "region", "marker".',
+				'Kinds to keep, comma-separated: "function,method"; for landmarks "section", "region", "marker"',
 			type: "string",
 		},
 		depth: {
-			description:
-				"For mode=outline and mode=tree: maximum nesting depth. Outline defaults to 2 (top level plus one, so classes show their members); tree defaults to 6. Use 1 for a top-level-only skeleton.",
+			description: "outline (default 2) and tree (default 6): nesting depth",
 			type: "number",
 		},
 		with_refs: {
-			description:
-				"For mode=outline: annotate each entry with how many times its name appears in this file (definition included). Requires an installed language parser.",
+			description: "outline: add reference counts",
 			type: "boolean",
 		},
 		filter: {
-			description:
-				'For mode=calls: keep only callees containing this substring (e.g. "use" for React hooks).',
+			description: 'calls: only callees containing this, e.g. "use"',
 			type: "string",
 		},
 		limit: {
-			description: "For mode=refs and mode=calls: maximum rows to return. Defaults to 25.",
+			description: "refs and calls: rows, default 25",
 			type: "number",
 		},
-		include_html: {
-			description:
-				"For mode=tree: include lowercase HTML host elements. Off by default, since components carry the structure.",
-			type: "boolean",
-		},
 		address: {
-			description:
-				'For mode=print: line number, "start,end", "start,$", "$", "/regex/", "/from/,/to/", ' +
-				'or a mixed range like "/from/,$", "/from/,120", "10,/to/".',
+			description: "See address syntax",
 			type: "string",
 		},
 		line_numbers: {
-			description:
-				"For mode=print and mode=extract: prefix output lines with their numbers. " +
-				"Defaults to true. Set false on extract to get bare source suitable for StructSed content.",
+			description: "extract and print; default true",
 			type: "boolean",
 		},
 		position: {
-			description: 'For mode=enclosing: a line number, or "line:column".',
+			description: 'enclosing: line or "line:column"',
 			type: "string",
 		},
 	},
@@ -162,34 +130,20 @@ export const structViewTool: ToolDefinition = {
 	description: DESCRIPTION,
 	rawJsonSchema: withDeviceParam(rawJsonSchema),
 	parameters: z.object({
-		file_path: z
-			.string()
-			.optional()
-			.describe("Absolute path to the file to inspect. Not needed for mode=find."),
-		mode: z.enum(MODES).optional().describe("What to return. Defaults to 'outline'."),
-		symbol: z
-			.string()
-			.optional()
-			.describe("For mode=extract/usages/find: the symbol to return or locate."),
-		name: z
-			.string()
-			.optional()
-			.describe("For mode=stash: optional readable handle name (stash_<name>)."),
-		kind: z.string().optional().describe("Comma-separated declaration kinds to keep."),
-		depth: looseNumber("For mode=outline/tree: maximum nesting depth."),
-		address: z.string().optional().describe("For mode=print: line/range/regex address."),
-		line_numbers: z
-			.boolean()
-			.optional()
-			.describe(
-				"For mode=print and mode=extract: prefix line numbers. Defaults to true. " +
-					"Set false on extract to get bare source you can pass to StructSed's content.",
-			),
-		position: z.string().optional().describe('For mode=enclosing: line number or "line:column".'),
-		with_refs: z.boolean().optional().describe("For mode=outline: annotate reference counts."),
-		filter: z.string().optional().describe("For mode=calls: substring filter on the callee."),
-		limit: looseNumber("For mode=refs/calls: maximum rows. Defaults to 25."),
-		include_html: z.boolean().optional().describe("For mode=tree: include HTML host elements."),
+		file_path: z.string().optional(),
+		mode: z.enum(MODES).optional(),
+		symbol: z.string().optional(),
+		name: z.string().optional(),
+		kind: z.string().optional(),
+		depth: looseNumber(),
+		address: z.string().optional(),
+		line_numbers: z.boolean().optional(),
+		position: z.string().optional(),
+		with_refs: z.boolean().optional(),
+		filter: z.string().optional(),
+		limit: looseNumber(),
+		// Never reached the structural worker, so it is accepted but no longer advertised.
+		include_html: z.boolean().optional(),
 	}),
 	metadata: { readOnly: true },
 

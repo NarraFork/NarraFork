@@ -43,7 +43,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 ---
 # 文件工具
 
@@ -51,13 +51,13 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 
 ## 关键规则
 - 所有文件工具的参数 schema 都经 `withDeviceParam` 增加可选的 `device` 字段，由 `getToolBackend(ctx, device)` 选出后端；相对路径按后端基准目录解析（`read.ts`、`glob.ts`）。
-- Read：`offset` 从 1 开始，`limit` 为 -1 表示读到文件尾，此时输出上限约 100000 字符；长于 2000 字符的行被截断；超过 5MB 的文本文件不整文件读入，改走流式；未给范围的大文件默认只显示 2000 行。支持图片（上限 5MB）、音视频原生媒体（上限 `MAX_MEDIA_FILE_SIZE`）、PDF（`pages`）、ipynb（`read.ts` 顶部常量）。
-- Write：整文件覆盖；换行风格和文本编码沿用原文件（`detectLineEnding`、`decodeFileBytes`），二进制文件不计行统计；`spec://` 路径走 `specVfsService.writeSpecFile`，`spec://behavior_fence` 需要一次性授权。工具描述要求改已有文件前先 Read，但我在 `write.ts` 中未找到对应的强制检查（未核实是否在别处强制）。
+- Read：`offset` 从 1 开始，`limit` 为 -1 表示读到文件尾，此时输出上限约 100000 字符；长于 2000 字符的行被截断；超过 5MB 的文本文件不整文件读入，改走流式；未给范围的大文件默认只显示 2000 行。支持图片（上限 5MB）、音视频原生媒体（上限 `MAX_MEDIA_FILE_SIZE`）（`read.ts` 顶部常量）。没有 PDF 和 notebook 解析：PDF 会当文本返回原始字节，ipynb 返回原始 JSON；`pages` 只为旧调用保留，不再告诉模型。路径是目录时返回目录列表。
+- Write：整文件覆盖；换行风格和文本编码沿用原文件（`detectLineEnding`、`decodeFileBytes`），二进制文件不计行统计；`spec://` 路径走 `specVfsService.writeSpecFile`，`spec://behavior_fence` 需要一次性授权。Write 和 Edit 的工具描述只建议先 Read，代码不检查。
 - Edit：按“替换器链”依次尝试匹配：精确、按行去空白、块首尾锚点、空白归一、缩进宽松、转义归一、边界去空白、上下文感知、多次出现（`edit.ts:REPLACERS`）。非 `replace_all` 时，某个替换器给出的匹配不唯一就换下一个；所有替换器都不唯一则报“找到多个匹配”，都找不到报“old_string not found”；`old_string` 与 `new_string` 相同直接拒绝。统计行数用实际被替换的文本，而非模型给的 `old_string`（`ReplaceResult.matchedText`）。
 - 写入落盘由 `file-change-runtime.ts:executeLocalFileChange` 统一处理（构造前后字节、行统计、历史证据），同一文件的写入经 `file-write-queue.ts` 排队：等待默认 30s，每文件最多 64 个等待者，总共 1024；超出分别报 `file_busy` / `queue_full`。Write/Edit/StructSed 之后调用 `trackFileChange` 记录归因，并可附带与其他会话任务重叠的提示。
 - Glob：最多 500 条结果，按修改时间排序，`dot` 默认 false；对平台密钥目录拒绝枚举（`isSecretPlatformPath`）；不枚举 `spec://`。
 - Grep：基于 ripgrep，输出模式 `content` / `files_with_matches`（默认）/ `count`，`head_limit` + `offset` 分页，原始输出上限 10MB 后截断并提示收窄范围；`path` 为 `spec://` 时搜索规格虚拟文件。
-- StructView（`struct-view/`）：只读结构视图，模式有 outline、extract、print、enclosing、api、imports、tree、refs、calls、report、landmarks、interface、usages、find、stash；只有 `find` 是仓库级（`REPO_MODES`），其他需要 `file_path`。文件上限 4MB、输出上限 60000 字符（`constants.ts`）。
+- StructView（`struct-view/`）：只读结构视图，模式有 outline、extract、print、enclosing、api、imports、tree、refs、calls、report、landmarks、interface、usages、find、stash；`tree` 只列组件，`include_html` 没有接到解析 Worker，仍可传但不再告诉模型；只有 `find` 是仓库级（`REPO_MODES`），其他需要 `file_path`。文件上限 4MB、输出上限 60000 字符（`constants.ts`）。
 - StructSed（`struct-sed/`）：按符号（`Class.method`、`name#2`）或行/正则地址做 replace / substitute / delete / insert / append / copy / move；可经 stash 跨文件搬运代码而不经过对话，`delete` 可用 `from_stash` 作范围；文件上限 2,000,000 字节，预览最多 80 行（`commands.ts`）。`diff.ts` 在[共用差异 Worker](../../platform/workers.md)里先裁相同首尾，再用 `Bun.diff.hunks` 算零上下文差异；超过 4,000 次编辑时合并成一个粗略区间展示。每次调用在写入前一次计算卡片与行数；审批直接复用预览产物。Worker 故障时预览显式失败，实际写入可省略卡片和统计，绝不在主线程重算。
 - 结构解析内核 `structural/`：先注册 tree-sitter 提供者，再注册启发式提供者作为兜底，`resolveProvider` 按注册顺序选择（`structural/index.ts`）；tree-sitter 语法包按需下载（`grammar-store.ts`，缓存目录取自 `getNarraforkHome()` 而非设置模块，结构分析 Worker 因此不加载设置单例）。
 

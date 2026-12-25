@@ -22,28 +22,20 @@ export const globTool: ToolDefinition = {
 		},
 	},
 	description:
-		"- Fast file pattern matching tool that works with any codebase size\n" +
-		'- Supports glob patterns like "**/*.js" or "src/**/*.ts"\n' +
-		"- Returns matching file paths sorted by modification time\n" +
-		"- Use this tool when you need to find local filesystem files by name patterns\n" +
-		'- This tool does not enumerate spec:// Dynamic Spec virtual files; use Grep with path "spec://" or Read known spec:// files instead\n' +
-		"- When you are doing an open ended search that may require multiple rounds of globbing and grepping, use the Agent tool instead\n" +
-		"- You can call multiple tools in a single response. It is always better to speculatively perform multiple searches in parallel if they are potentially useful.",
+		'Find files by name pattern, such as "src/**/*.ts". Returns paths sorted by modification time. Does not list spec:// files. Run independent searches in parallel.',
 	rawJsonSchema: withDeviceParam({
 		type: "object",
 		properties: {
 			pattern: {
-				description: "The glob pattern to match files against",
+				description: "Glob pattern",
 				type: "string",
 			},
 			path: {
-				description:
-					'The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - simply omit it for the default behavior. Must be a valid directory path if provided.',
+				description: "Directory to search. Omit it for the working directory.",
 				type: "string",
 			},
 			dot: {
-				description:
-					"Whether to match dotfiles and dot-directories (paths starting with '.'). Defaults to false. Set to true to include hidden files/directories such as .env or .config.",
+				description: "Also match dotfiles and dot-directories. Default false.",
 				type: "boolean",
 			},
 		},
@@ -51,12 +43,9 @@ export const globTool: ToolDefinition = {
 		additionalProperties: false,
 	}),
 	parameters: z.object({
-		pattern: z.string().describe("Glob pattern to match files, e.g. '**/*.ts' or 'src/*.json'"),
-		path: z.string().optional().describe("Base directory to search from. Defaults to cwd"),
-		dot: z
-			.boolean()
-			.optional()
-			.describe("Match hidden files/directories (paths starting with '.'). Defaults to false"),
+		pattern: z.string(),
+		path: z.string().optional(),
+		dot: z.boolean().optional(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const specError = toolSpecPathError("Glob", args);

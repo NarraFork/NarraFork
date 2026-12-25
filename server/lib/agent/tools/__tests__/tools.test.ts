@@ -149,22 +149,14 @@ describe("Read", () => {
 	});
 
 	test("describes bounded reads and restricts read-all mode", () => {
-		expect(readTool.description).toContain("provide both offset and a positive limit");
-		expect(readTool.description).toContain("Do NOT use limit: -1 (read_all)");
-		expect(readTool.description).toContain("Glob");
+		expect(readTool.description).toContain("Read only the lines you need");
+		expect(readTool.description).toContain("Use limit: -1 only when");
 		expect(readTool.description).toContain("Grep");
-
-		const zodSchema = zodToJsonSchema(readTool.parameters);
-		const zodProperties = zodSchema.properties as Record<string, { description?: string }>;
-		expect(zodProperties.offset.description).toContain("1-based");
-		expect(zodProperties.limit.description).toContain("small positive value");
-		expect(zodProperties.limit.description).toContain("do not use it for routine inspection");
 
 		const rawSchema = resolveToolJsonSchema(readTool);
 		const rawProperties = rawSchema.properties as Record<string, { description?: string }>;
 		expect(rawProperties.offset.description).toContain("1-based");
-		expect(rawProperties.limit.description).toContain("small positive value");
-		expect(rawProperties.limit.description).toContain("read_all");
+		expect(rawProperties.limit.description).toContain("-1 reads to the end");
 	});
 
 	test("limit=-1 bypasses the default large-file line cap", async () => {
@@ -891,8 +883,8 @@ describe("Bash", () => {
 			string,
 			{ description?: string }
 		>;
-		expect(bashTool.description).toContain("Executes a given bash command");
-		expect(properties.command.description).toContain("non-empty command");
+		expect(bashTool.description).toContain("Run a bash command");
+		expect(properties.command.description).toBeDefined();
 		expect(properties.run_in_background.description).not.toContain("Forbidden");
 		expect(properties).not.toHaveProperty("stop");
 	});
@@ -1194,11 +1186,9 @@ describe("zodToJsonSchema", () => {
 	test("converts grep tool schema without error", () => {
 		const json = zodToJsonSchema(grepTool.parameters);
 		expect(json.type).toBe("object");
-		const props = json.properties as Record<string, { type?: string; description?: string }>;
+		const props = json.properties as Record<string, { type?: string }>;
 		expect(props.pattern.type).toBe("string");
-		expect(props.pattern.description).toBeDefined();
 		expect(props.glob.type).toBe("string");
-		expect(props.glob.description).toBeDefined();
 	});
 
 	test("converts all tool schemas without error", () => {
@@ -1263,7 +1253,7 @@ describe("Agent tool rawJsonSchema", () => {
 		const schema = requireRawJsonSchema(agentTool);
 		const props = schema.properties ?? {};
 		expect(props.timeout?.type).toBe("number");
-		expect(props.timeout?.description).toContain("no wall-clock limit");
+		expect(props.timeout?.description).toContain("0 for no limit");
 		expect(
 			agentTool.parameters.safeParse({ title: "x", prompt: "inspect", timeout: 2_147_483_648 })
 				.success,
@@ -1277,10 +1267,10 @@ describe("Agent tool rawJsonSchema", () => {
 		}
 	});
 
-	test("model description preserves selection rules without dynamic candidates", () => {
+	test("model description points at the prompt's model list without dynamic candidates", () => {
 		const schema = requireRawJsonSchema(agentTool);
 		const props = schema.properties ?? {};
-		expect(props.model?.description).toContain("Explicit models must also be allowed by the pool");
+		expect(props.model?.description).toContain("model list in the system prompt");
 		expect(props.model?.description).not.toContain("Available models:");
 	});
 
@@ -1307,10 +1297,8 @@ describe("Agent tool rawJsonSchema", () => {
 		const zodSchema = zodToJsonSchema(agentTool.parameters);
 		const zodKeys = Object.keys(zodSchema.properties as Record<string, unknown>);
 		const rawKeys = Object.keys(requireRawJsonSchema(agentTool).properties ?? {});
-		// Zod and rawJsonSchema now use the same parameter names
-		for (const key of zodKeys) {
-			expect(rawKeys).toContain(key);
-		}
+		// The deprecated alias still parses but is no longer advertised.
+		expect(zodKeys.filter((key) => !rawKeys.includes(key))).toEqual(["subagent_type"]);
 	});
 
 	test("rawJsonSchema.required matches Zod required fields", () => {
@@ -1349,20 +1337,20 @@ describe("Watch observation contract", () => {
 		const schema = zodToJsonSchema(watchTool.parameters) as TestJsonSchema;
 		expect(schema.properties?.timeout?.description).toContain("600000");
 		expect(schema.properties?.timeout?.description).toContain("86400000");
-		expect(watchTool.description).toContain("without blocking");
+		expect(watchTool.description).toContain("without waiting");
 		expect(watchTool.description).toContain("never the target");
 		expect(watchTool.description).not.toContain("Use Await");
 	});
 });
 
 describe("Skill tool rawJsonSchema", () => {
-	test("exposes runtime-supported name alias without over-requiring skill", () => {
+	test("advertises name only, while the skill alias keeps parsing", () => {
 		const schema = requireRawJsonSchema(skillTool);
 		const props = schema.properties ?? {};
 		expect(props.name).toBeDefined();
-		expect(props.skill).toBeDefined();
+		expect(props.skill).toBeUndefined();
 		expect(props.args).toBeDefined();
-		expect(schema.required ?? []).not.toContain("skill");
+		expect(skillTool.parameters.parse({ skill: "pdf" })).toEqual({ skill: "pdf" });
 	});
 });
 
@@ -1373,6 +1361,16 @@ describe("Skill tool rawJsonSchema", () => {
 // tool-executor's safeParse runs (so Zod must still accept `plan`). This is a deliberate
 // divergence, not a parity bug.
 const KNOWN_SCHEMA_MISMATCHES = new Set(["WebFetch", "ExitPlanMode"]);
+
+/** Old spellings that keep parsing but are no longer advertised, so models stop using them. */
+const ACCEPTED_BUT_NOT_ADVERTISED: Record<string, string[]> = {
+	Agent: ["subagent_type"],
+	Bash: ["strict_serial"],
+	Grep: ["context"],
+	Read: ["pages"],
+	Send: ["resume"],
+	Skill: ["skill"],
+};
 
 const toolsWithRawJsonSchema = [
 	agentTool,
@@ -1404,9 +1402,9 @@ describe("rawJsonSchema parity for all tools", () => {
 			const zodSchema = zodToJsonSchema(tool.parameters);
 			const zodKeys = Object.keys((zodSchema.properties as Record<string, unknown>) ?? {});
 			const rawKeys = Object.keys(requireRawJsonSchema(tool).properties ?? {});
-			for (const key of zodKeys) {
-				expect(rawKeys).toContain(key);
-			}
+			expect(zodKeys.filter((key) => !rawKeys.includes(key))).toEqual(
+				ACCEPTED_BUT_NOT_ADVERTISED[tool.name] ?? [],
+			);
 		});
 
 		(skip ? test.skip : test)(

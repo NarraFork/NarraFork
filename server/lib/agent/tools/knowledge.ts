@@ -58,20 +58,13 @@ const KNOWLEDGE_TOOL_MAP_HINT =
 export const knowledgeSearchTool: ToolDefinition = {
 	name: "KnowledgeSearch",
 	description:
-		"Search the project knowledge base (full-text + tag). Returns matching entries (id, title, snippet, tags) that the current user is allowed to read. By default this reflects YOUR personal library: entries you have an active personal version of are matched and shown from it (marked '(personal)'; '(personal ⚠ behind main)' when it has drifted behind the latest global version). Pass useDraft:false to search only the committed global versions. Use this to find documented errors, procedures, FAQs, and reference material before answering or acting. Standalone personal entries are included even before publication; use their personalEntryId with KnowledgeRead. For global or linked entries use entryId to fetch full content.",
+		'Search the project knowledge base for documented errors, procedures and reference material. Returns id, title, snippet and tags of entries the user may read. Your personal versions are searched too and marked "(personal)". Open a result with KnowledgeRead, using its entryId or personalEntryId.',
 	parameters: z.object({
-		query: z
-			.string()
-			.describe("Search keywords (full-text). Use specific terms, error codes, etc."),
+		query: z.string().describe("Keywords"),
 		tag: z.string().optional().describe("Optional tag to filter by"),
 		collectionId: z.string().optional().describe("Optional collection id to scope the search"),
 		limit: looseNumber("Max results (default 10, max 30)"),
-		useDraft: z
-			.boolean()
-			.optional()
-			.describe(
-				"Default true: your active personal versions shadow the global version. Set false to search only committed versions.",
-			),
+		useDraft: z.boolean().optional().describe("false searches only published versions"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { query, tag, collectionId, limit, useDraft } = args as {
@@ -163,24 +156,11 @@ function knowledgeReadLogId(value: string): string {
 export const knowledgeReadTool: ToolDefinition = {
 	name: "KnowledgeRead",
 	description:
-		"Read knowledge by exactly one of entryId (global entry) or personalEntryId (your personal entry from KnowledgeSearch/KnowledgeLibrary, including unpublished standalone entries). Publication is never required for personal reads. personalEntryId returns that exact personal version and cannot be combined with useDraft:false. By default, if YOU have an active personal version of the entry that is up to date with main, its content is returned (your working copy). If your personal version has DRIFTED behind the latest main, the current global version is returned instead, with a hint to rebase via KnowledgeEdit and a diff when available. Pass useDraft:false to always read the committed global version. Access is checked against the current user's clearance and tags; entries you cannot access return as not found.",
+		"Read one knowledge entry, by entryId (global) or personalEntryId (yours, published or not). An up-to-date personal version of a global entry is returned in its place; if yours is behind, you get the global version and a hint to rebase. Entries you may not read are reported as not found.",
 	parameters: z.object({
-		entryId: z
-			.string()
-			.optional()
-			.describe("Global knowledge entry id; mutually exclusive with personalEntryId"),
-		personalEntryId: z
-			.string()
-			.optional()
-			.describe(
-				"Your personal entry id from KnowledgeLibrary or KnowledgeSearch; no publication required",
-			),
-		useDraft: z
-			.boolean()
-			.optional()
-			.describe(
-				"Default true: return your active personal version if you have one (up to date). Set false to read the committed global version.",
-			),
+		entryId: z.string().optional(),
+		personalEntryId: z.string().optional(),
+		useDraft: z.boolean().optional().describe("false returns the published version"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { entryId, personalEntryId, useDraft } = args as {
@@ -396,19 +376,12 @@ const LIBRARY_MAX_LIMIT = 100;
 
 export const knowledgeLibraryTool: ToolDefinition = {
 	name: "KnowledgeLibrary",
-	description:
-		"Orient yourself in the knowledge base (read-only, no approval needed). Actions:\n" +
-		"- list_collections: the collections the current user may READ (already ACL-filtered), each marked writable:true when they may write into it directly. Use this to get a collectionId for KnowledgeCreate instead of asking the user for one.\n" +
-		"- list_mine: YOUR personal library entries (the ones KnowledgeCreate makes by default) — id, title, whether it is linked to a global entry or standalone, its publish target collection, drift status, and open publish-request status.\n" +
-		"Returns metadata summaries only, never entry content — use KnowledgeRead with personalEntryId from list_mine for bodies, without publishing.",
+	description: `List what you can work with in the knowledge base; metadata only.
+- list_collections: collections you can read, with writable: true where you can write. Gives the collectionId for KnowledgeCreate.
+- list_mine: your personal entries, with link, drift and publish status.`,
 	parameters: z.object({
-		action: z
-			.enum(["list_collections", "list_mine"])
-			.describe("list_collections (readable collections) or list_mine (my personal entries)"),
-		status: z
-			.enum(["active", "archived"])
-			.optional()
-			.describe("list_mine: filter by personal-entry status (default: all)"),
+		action: z.enum(["list_collections", "list_mine"]),
+		status: z.enum(["active", "archived"]).optional().describe("list_mine only; default all"),
 		limit: looseNumber(`Max rows (default ${LIBRARY_DEFAULT_LIMIT}, max ${LIBRARY_MAX_LIMIT})`),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {

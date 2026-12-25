@@ -169,25 +169,16 @@ const destinationPath = z
 	.min(1)
 	.max(4096)
 	.describe(
-		"Absolute normalized destination inside the current repository root. Its non-symlink parent must exist; destination must not exist.",
+		"Absolute path inside the repository root. Its parent directory must exist; the path itself must not.",
 	);
 const switchToWorktree = z
 	.boolean()
 	.optional()
-	.describe(
-		"Also make the new worktree this narrator's working directory, instead of a separate SwitchWorkingDirectory call. Requires a switch-capable local primary narrator; a successful switch ends the current pass.",
-	);
+	.describe("Also switch this session to it, which ends the current pass");
 export const createWorktreeParameters = z.strictObject({
 	branchName,
 	destinationPath,
-	baseRef: z
-		.string()
-		.min(1)
-		.max(256)
-		.optional()
-		.describe(
-			"Starting commit/ref for the new branch. Defaults to HEAD; resolved once and frozen before creation.",
-		),
+	baseRef: z.string().min(1).max(256).optional().describe("Default HEAD"),
 	switchToWorktree,
 });
 export const attachWorktreeParameters = z.strictObject({
@@ -251,32 +242,31 @@ export function createAgentWorktreeTools<Principal>(
 		{
 			name: "ListWorktrees",
 			parameters: listParameters,
-			description:
-				"List linked Git worktrees for the current local repository. Defaults to 20 entries sorted by last commit time descending. Supports sorting, search and cursor pagination; pass nextCursor to read more. Read-only; does not create or switch directories.",
+			description: "List the repository's linked Git worktrees, newest commit first. Read-only.",
 		},
 		{
 			name: "CreateWorktree",
 			parameters: createWorktreeParameters,
 			description:
-				"Create a worktree with a NEW explicitly named Git branch. Supply branchName and absolute destinationPath; baseRef defaults to HEAD. Parent directory must exist. Does not copy uncommitted changes, and does not switch directories unless switchToWorktree is true. The host binds the current workspace and a durable operation ID. If outcome is unknown, call GetWorktreeOperation with the returned operationId; do not create again or delete residuals.",
+				"Create a Git worktree with a new branch. Uncommitted changes are not copied. If the outcome is unknown, check it with GetWorktreeOperation; do not create it again or clean up.",
 		},
 		{
 			name: "AttachWorktree",
 			parameters: attachWorktreeParameters,
 			description:
-				"Create a worktree by checking out an EXISTING local branch that is not already checked out. Supply branchName and absolute destinationPath. Parent directory must exist. Does not create a new branch or copy uncommitted changes; switches directories only when switchToWorktree is true. If outcome is unknown, call GetWorktreeOperation with the returned operationId; do not create again or delete residuals.",
+				"Create a Git worktree for an existing local branch that is not checked out elsewhere. Uncommitted changes are not copied. If the outcome is unknown, check it with GetWorktreeOperation; do not retry or clean up.",
 		},
 		{
 			name: "GetWorktreeOperation",
 			parameters: getWorktreeOperationParameters,
 			description:
-				"Read and reconcile an existing worktree operation using its returned operationId. Never creates a worktree or dispatches a creation command. Recovery requires the original actor, local device, repository and currently authorized destination scope. A missing receipt or unknown outcome is not permission to recreate or clean up.",
+				"Check the result of a CreateWorktree or AttachWorktree call by its operationId. Read-only. A missing receipt or an unknown outcome is not a reason to create it again or clean up.",
 		},
 		{
 			name: "RemoveWorktree",
 			parameters: removeWorktreeParameters,
 			description:
-				"Inspect (preview:true) or retire one explicitly requested clean, registered local Git worktree. Use the exact absolute path from ListWorktrees. Only eligible clean worktrees may be removed under an explicit full grant or bypass mode. Other allowed removals need approval. Preview is not authorization. Keeps the branch but deletes ignored files and relocates inactive dependents. Switch out of the target first. Never force, batch, or bypass a blocker via shell.",
+				"Remove one clean worktree the user asked to remove. Its branch stays; ignored files in it are deleted. preview: true shows blockers and effects first. Switch out of it before removing it. Never force it or get around a blocker in the shell.",
 		},
 	];
 	return definitions.map(({ name, parameters, description }): ToolDefinition => ({

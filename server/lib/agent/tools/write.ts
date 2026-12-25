@@ -68,23 +68,16 @@ export const writeTool: ToolDefinition = {
 			};
 		},
 	},
-	description:
-		"Writes a file to the local filesystem or the narrator's Dynamic Spec virtual files.\n\n" +
-		"Usage:\n" +
-		"- This tool will overwrite the existing file if there is one at the provided path.\n" +
-		"- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.\n" +
-		"- Prefer the Edit tool for modifying existing files — it only sends the diff. Only use this tool to create new files or for complete rewrites.\n" +
-		"- Dynamic Spec support: file_path may be a spec:// URI such as spec://tasks.json or spec://index.md. Keep spec://tasks.json to only tasks[].text/status/protected; do not add IDs, timestamps, summaries, evidence, or runtime metadata. Every open task must be finite and executable.\n" +
-		"- Set protected:true only when the user explicitly demanded that a task's completion be guaranteed. Otherwise leave it off: requirements change, and a task you protected yourself becomes a commitment you cannot retract.\n" +
-		"- spec://behavior_fence is normally read-only for the assistant; durable behavior constraints belong there, but only write it when the user explicitly asks you to record a behavior, and only as the first tool call of that user turn.\n" +
-		"- NEVER create documentation files (*.md) or README files unless explicitly requested by the User.\n" +
-		"- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.",
+	description: `Create a file or replace all of its contents. Paths may be absolute or spec:// URIs.
+
+- Read an existing file before replacing it. To change part of a file use Edit.
+- In spec://tasks.json, set protected: true only when the user demanded that the task be guaranteed.
+- Do not create documentation files (*.md, README) or add emojis unless the user asks.`,
 	rawJsonSchema: withDeviceParam({
 		type: "object",
 		properties: {
 			file_path: {
-				description:
-					"The absolute local path or spec:// Dynamic Spec URI to write (local paths must be absolute, not relative)",
+				description: "File to write",
 				type: "string",
 			},
 			content: {
@@ -96,12 +89,8 @@ export const writeTool: ToolDefinition = {
 		additionalProperties: false,
 	}),
 	parameters: z.object({
-		file_path: z
-			.string()
-			.describe(
-				"The absolute local path or spec:// Dynamic Spec URI to write (local paths must be absolute, not relative)",
-			),
-		content: z.string().describe("The content to write to the file"),
+		file_path: z.string(),
+		content: z.string(),
 	}),
 	execute: withFileToolNoDispatch("Write", async (args, ctx, flow): Promise<ToolResult> => {
 		const specError = toolSpecPathError("Write", args);
