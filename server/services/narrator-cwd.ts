@@ -28,11 +28,12 @@ export function storedNarratorLocalCwd(
 	narrator: NarratorLocalCwdSource,
 	executionDeviceId: string = narrator.defaultDeviceId ?? "local",
 ): string | null {
-	const committedLocalCwd =
-		narrator.workspaceContext?.revision === narrator.workspaceRevision &&
-		narrator.workspaceContext.deviceId === "local"
-			? (narrator.workspaceContext.cwd ?? null)
+	const workspaceContext =
+		narrator.workspaceContext?.revision === narrator.workspaceRevision
+			? narrator.workspaceContext
 			: null;
+	const committedLocalCwd =
+		workspaceContext?.deviceId === "local" ? (workspaceContext.cwd ?? null) : null;
 	const storedLocalCwd = isFormerChapterSessionWithoutDirectory({
 		cwd: null,
 		traits: narrator.traits,
