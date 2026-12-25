@@ -11,6 +11,7 @@ import * as sqlTrace from "../../sql-trace";
 import { WorkerHandle } from "../../worker-runtime/lifecycle";
 import * as failures from "../failure";
 import {
+	assertDbReadersReady,
 	DbReadTaskOverloadedError,
 	drainDbWorkerPool,
 	getDbWorkerPoolStats,
@@ -24,7 +25,7 @@ import {
 	shutdownDbWorkerPool,
 } from "../pool";
 import {
-	DB_WORKER_READY_TIMEOUT_MS,
+	DB_WORKER_POOL_READY_TIMEOUT_MS,
 	type DbReadTaskParams,
 	type SelectRowsParams,
 } from "../protocol";
@@ -173,20 +174,20 @@ test("no-ready startup uses the bounded startup budget and a failed owner exits"
 	// Entry resolution/creation consumes part of the shared absolute startup budget.
 	const startupDelay = (ms: number | undefined) =>
 		typeof ms === "number" &&
-		ms > DB_WORKER_READY_TIMEOUT_MS - 1_000 &&
-		ms <= DB_WORKER_READY_TIMEOUT_MS;
+		ms > DB_WORKER_POOL_READY_TIMEOUT_MS - 1_000 &&
+		ms <= DB_WORKER_POOL_READY_TIMEOUT_MS;
 	const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
 		fn: TimerHandler,
 		ms?: number,
 		...args: unknown[]
 	) => original(fn, startupDelay(ms) ? 25 : ms, ...args)) as typeof setTimeout);
 	restores.push(() => timer.mockRestore());
-	const error = await failureOf(runReadTask(unusedDb, task, { timeoutMs: 20_000 }));
+	const error = await failureOf(runReadTask(unusedDb, task, { timeoutMs: 60_000 }));
 	expect(error).toMatchObject({ reason: "worker_spawn_failed" });
 	expect(timer.mock.calls.some(([, ms]) => startupDelay(ms))).toBe(true);
 	expect(posted.filter((message) => message.type === "task")).toHaveLength(0);
 	expect(typeof (await handles[0]?.exited)).toBe("number");
-	expect(getDbWorkerPoolStats()).toMatchObject({ starting: 0, claimed: 0, spawnFailures: 1 });
+	expect(getDbWorkerPoolStats()).toMatchObject({ starting: 0, claimed: 0, spawnFailures: 0 });
 	expect((logger.warn as ReturnType<typeof spyOn>).mock.calls).toEqual([
 		[
 			"Database read worker failure",
@@ -199,6 +200,72 @@ test("no-ready startup uses the bounded startup budget and a failed owner exits"
 			},
 		],
 	]);
+});
+
+/** Shrink only the ordinary pool's startup budget; every other timer keeps its real delay. */
+function shortenPoolStartup(ms = 25) {
+	const original = globalThis.setTimeout;
+	const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+		fn: TimerHandler,
+		delay?: number,
+		...args: unknown[]
+	) =>
+		original(
+			fn,
+			typeof delay === "number" &&
+				delay > DB_WORKER_POOL_READY_TIMEOUT_MS - 1_000 &&
+				delay <= DB_WORKER_POOL_READY_TIMEOUT_MS
+				? ms
+				: delay,
+			...args,
+		)) as typeof setTimeout);
+	restores.push(() => timer.mockRestore());
+}
+
+test("slow startups fail only their own read and never turn ordinary reads off", async () => {
+	shortenPoolStartup();
+	fixture(hanging, false);
+	for (let i = 0; i < 4; i++) {
+		expect(await failureOf(runReadTask(unusedDb, task))).toMatchObject({
+			reason: "worker_spawn_failed",
+		});
+	}
+	expect(getDbWorkerPoolStats()).toMatchObject({ disabledReason: null, spawnFailures: 0 });
+	fixture(success);
+	expect(await failureOf(runReadTask(unusedDb, task))).toBe(42);
+});
+
+test("a read uses a ready worker instead of starting one in an emptied slot", async () => {
+	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "4";
+	// One worker dies on request; the other stays healthy.
+	fixture(`parentPort.on("message", data => {
+	if (data.type !== "task") return;
+	if (data.params?.sql?.includes("die")) process.exit(3);
+	setTimeout(() => parentPort.postMessage({type:"result",requestId:data.requestId,result:42}), 50);
+});`);
+	const die: SelectRowsParams = { ...shortTask, sql: "SELECT 'die' AS value" };
+	expect(await Promise.all([runReadTask(unusedDb, task), runReadTask(unusedDb, task)])).toEqual([
+		42, 42,
+	]);
+	expect(handles).toHaveLength(2);
+	expect(await failureOf(runReadTask(unusedDb, die))).toMatchObject({
+		code: "DB_READ_WORKER_EXITED",
+	});
+	while (getDbWorkerPoolStats().workers !== 1) await Bun.sleep(1);
+	expect(await failureOf(runReadTask(unusedDb, task))).toBe(42);
+	expect(handles).toHaveLength(2);
+});
+
+test("readiness turns broken-entry reads back on while healthy workers are still alive", async () => {
+	const dbPath = shortReadDb();
+	// A live short-read worker keeps an owner around for its whole idle time.
+	expect(await runShortReadTask(dbPath, shortTask)).toEqual(shortResult);
+	fixture('throw new Error("startup failed");', false);
+	for (let i = 0; i < 2; i++) await failureOf(runReadTask(dbPath, task));
+	expect(getDbWorkerPoolStats()).toMatchObject({ disabledReason: "worker_unavailable" });
+	setDbWorkerSpecifiersForTest(null);
+	expect(await failureOf(assertDbReadersReady(dbPath))).toBeUndefined();
+	expect(getDbWorkerPoolStats().disabledReason).toBeNull();
 });
 
 test("count overload retains the public error class and legacy admission code", () => {

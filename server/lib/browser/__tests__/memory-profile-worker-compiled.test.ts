@@ -34,7 +34,7 @@ test("production compile command includes the profile worker entry", async () =>
 });
 
 test("minified compiled worker is present outside source cwd, closes port; omission fails safely", async () => {
-	const sourceDir = await mkdtemp(join(root, "server/.profile-compiled-probe-"));
+	const sourceDir = await mkdtemp(join(root, "server/.compiled-worker-probe-profile-"));
 	const artifacts = await mkdtemp(join(tmpdir(), "nf-profile-compiled-"));
 	try {
 		const probe = join(sourceDir, "probe.ts");

@@ -13,6 +13,12 @@
 export const DB_WORKER_READY_TIMEOUT_MS = 10_000;
 
 /**
+ * Startup budget for ordinary reads. They have minutes to finish, so on a machine that is busy or
+ * a main thread that is stalled, waiting longer beats throwing the half-started thread away.
+ */
+export const DB_WORKER_POOL_READY_TIMEOUT_MS = 30_000;
+
+/**
  * Ready budget while PROBING candidate entry paths in a compiled binary (see pool.ts).
  *
  * A wrong path is rejected by the module resolver almost immediately (measured: ~3ms to the `error`
