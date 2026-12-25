@@ -533,6 +533,8 @@ export const editTool: ToolDefinition = {
 					old_string === ""
 						? { content: normalizedNew, startLine: 1, matchedText: "", occurrences: 1 }
 						: replace(content, normalizedOld, normalizedNew, replace_all);
+				const { assertAgentUsesTasksFile } = await import("@server/services/task-source/steps");
+				await assertAgentUsesTasksFile(ctx.narratorId, file_path);
 				const taskReflectionGranted = consumeTaskReflectionGrant(
 					ctx.narratorId,
 					ctx.currentToolUseId,

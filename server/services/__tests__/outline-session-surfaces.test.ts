@@ -140,7 +140,7 @@ describe("system prompt: the task section", () => {
 		expect(zh).toContain("系统可能把任务交给一个新会话");
 		expect(zh).not.toContain("系统会把任务放回待办");
 		expect(taskSectionFor("spec", "primary")).toBe("spec");
-		expect(taskSectionFor("spec", "subagent")).toBe("spec");
+		expect(taskSectionFor("spec", "subagent")).toBe("steps");
 		expect(taskSectionFor("outline", "primary")).toBe("outline");
 		expect(taskSectionFor("outline", "subagent")).toBe("none");
 	});

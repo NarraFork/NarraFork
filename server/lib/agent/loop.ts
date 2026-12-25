@@ -648,6 +648,7 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExtractPipeline",
 	"AskUserQuestion",
 	"Question",
+	"Steps",
 	"EnterPlanMode",
 	"ExitPlanMode",
 ]);

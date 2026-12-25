@@ -36,6 +36,7 @@ import { clearBehaviorFenceEditGrant } from "../../lib/agent/tools/behavior-fenc
 import { KNOWLEDGE_KIND_DENY_CORE, OPTIONAL_TOOLS } from "../../lib/agent/tools/index";
 import { OUTLINE_ASK_TOOL, OUTLINE_EDIT_TOOL } from "../../lib/agent/tools/outline-names";
 import { buildSkillsContext } from "../../lib/agent/tools/skill";
+import { STEPS_TOOL } from "../../lib/agent/tools/steps-name";
 import { buildSubagentModelContext } from "../../lib/agent/tools/task";
 import { TEAM_TOOL_NAME } from "../../lib/agent/tools/team";
 import type { ToolDefinition } from "../../lib/agent/types";
@@ -1208,6 +1209,8 @@ export async function runAgentLoopUnlocked(
 				if (tool.isAvailable && !tool.isAvailable()) return false;
 				// The Team tool is a coordinator's own: offered to team-trait primaries only.
 				if (tool.name === TEAM_TOOL_NAME && !teamCoordinator) return false;
+				// Steps report to whoever assigned the work: a subagent's own.
+				if (tool.name === STEPS_TOOL && (!isSubagent || taskBackend === "outline")) return false;
 				if (!profileToolFilter(tool)) return false;
 				if (oauthRuntime && !oauthRuntime.allowedTools.has(tool.name)) return false;
 				if (active._disabledTools.has(tool.name)) return false;

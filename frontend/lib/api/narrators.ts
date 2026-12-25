@@ -7,6 +7,7 @@ import type { UsageHistoryStats } from "@frontend/types/usage-history";
 import type { AgentCapabilityPatch, AgentCapabilityView } from "@shared/agent-capabilities";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
 import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
+import type { AgentStepsResponse } from "@shared/agent-steps";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
@@ -1652,6 +1653,10 @@ export const narratorsApi = {
 			`/narrators/${encodeURIComponent(narratorId)}/message-tasks${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
 			{ signal, maxResponseBytes: 160 * 1024 },
 		),
+	listAgentSteps: (narratorId: string, signal?: AbortSignal) =>
+		request<AgentStepsResponse>(`/narrators/${encodeURIComponent(narratorId)}/agent-steps`, {
+			signal,
+		}),
 	getPendingAgentMessages: (narratorId: string, signal?: AbortSignal) =>
 		request<PendingAgentMessagesPage>(
 			`/narrators/${encodeURIComponent(narratorId)}/inbox/agent-messages`,

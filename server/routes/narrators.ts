@@ -8350,6 +8350,15 @@ narratorRoutes.get("/:id/message-tasks", async (c) => {
 	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));
 });
 
+/** The step lists of the session's subagents and their helpers (`services/agent-steps.ts`). */
+narratorRoutes.get("/:id/agent-steps", async (c) => {
+	const id = c.req.param("id");
+	if (!getAuthorizedNarratorGate(c, id, "read")) await requireNarratorGateAccess(c, id, "read");
+	const { readAgentStepsTree } = await import("../services/agent-steps");
+	c.header("Cache-Control", "private, no-store");
+	return c.json(await readAgentStepsTree(id, c.req.raw.signal));
+});
+
 // === Background task routes ===
 
 /**

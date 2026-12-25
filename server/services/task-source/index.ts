@@ -7,8 +7,8 @@
  * Each session records where its tasks live (`narrators.task_backend`, plan §3):
  * `resolveTaskBackend` reads it and the matching implementation in `TASK_SOURCE_FACTORIES`
  * serves it. A subagent's backend follows its root narrator's (D31). What the backend means
- * for a subagent differs: under spec every narrator, subagents included, reads its own
- * tasks.json; under the outline a subagent has no tasks of its own and continues on its turn
+ * for a subagent differs: under spec it keeps a step list for whoever assigned its work
+ * (`steps.ts`) while its root reads tasks.json; under the outline a subagent has no tasks of its own and continues on its turn
  * budget only (design D27c).
  *
  * `taskSourceForNarrator` never rejects: if the backend cannot be resolved it logs and
@@ -17,9 +17,10 @@
 
 import { logger } from "../../lib/logger";
 import { isOutlineEnabled } from "../outline/feature";
-import { readTaskBackend } from "./backend";
+import { readTaskBackend, readTaskSession } from "./backend";
 import { createOutlineTaskSource } from "./outline";
 import { createSpecTaskSource } from "./spec";
+import { createStepsTaskSource } from "./steps";
 import type { NarratorTaskSource, TaskBackend } from "./types";
 
 /** For whatever moves a session to the outline (the import, plan PR 12). */
@@ -70,6 +71,8 @@ export async function taskSourceForNarrator(narratorId: string): Promise<Narrato
 	let backend: TaskBackend = "spec";
 	try {
 		backend = await resolveTaskBackend(narratorId);
+		if (backend === "spec" && (await readTaskSession(narratorId))?.subagent)
+			return createStepsTaskSource(narratorId);
 	} catch (err) {
 		logger.warn("Failed to resolve task backend; using spec", {
 			narratorId,

@@ -63,6 +63,7 @@ import { useNarratorDockContext } from "../dock/NarratorDockContext";
 import { CreateBackgroundTaskForm } from "../ManualResourceForms";
 import { useOpenAskInPassingNarrator } from "../question/AskInPassingCard";
 import { ToolCallInspector } from "../tool-call/ToolCallInspector";
+import { AgentStepsSection } from "./AgentStepsSection";
 import { AskInPassingSessionRow } from "./AskInPassingSessionRow";
 import {
 	activeWatchesByTarget,
@@ -83,6 +84,7 @@ import {
 	OtherMessageTasksSection,
 } from "./MessageTasksSection";
 import { useAgentMessageTasks } from "./useAgentMessageTasks";
+import { useAgentSteps } from "./useAgentSteps";
 import { useAskInPassingSessions } from "./useAskInPassingSessions";
 import { useBackgroundTaskList } from "./useBackgroundTaskList";
 import { WatchAttachment, WatchTaskRow, type WatchTaskRowTask } from "./WatchTaskRow";
@@ -454,6 +456,7 @@ export function BackgroundTasksPanel({
 	// Message tasks (`Send({task})`) are not processes. Each one rides on the row
 	// of the subagent it went to or came from; the rest share one folded section.
 	const messageTasks = useAgentMessageTasks(narratorId, backgroundTasksSupported);
+	const agentSteps = useAgentSteps(narratorId, backgroundTasksSupported);
 	const [expandedMessageTaskRows, setExpandedMessageTaskRows] = useState<ReadonlySet<string>>(
 		() => new Set(),
 	);
@@ -677,6 +680,7 @@ export function BackgroundTasksPanel({
 				? (messageTaskGroups.byAgent.get(task.subagentNarratorId) ?? [])
 				: [];
 		const messageTasksExpanded = expandedMessageTaskRows.has(task.id);
+		const steps = task.subagentNarratorId ? agentSteps.get(task.subagentNarratorId) : undefined;
 		const commandLine =
 			task.kind === "bash" && task.command ? bashTaskCommandLine(task.command) : null;
 		const bashDescription = task.kind === "bash" ? bashTaskDescription(task) : null;
@@ -804,6 +808,7 @@ export function BackgroundTasksPanel({
 						</Collapse>
 					</Box>
 				)}
+				{steps && <AgentStepsSection agent={steps} onOpen={handleOpenSubagent} />}
 				<WatchAttachment watches={watches} />
 				{/* Always shown while it exists — a transfer's bar is the row's whole
 					    point, and it must not be hidden behind expanding the row. */}

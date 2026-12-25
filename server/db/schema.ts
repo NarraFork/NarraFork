@@ -1455,6 +1455,19 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 });
 
 /**
+ * The step list a subagent keeps of its current work (`services/agent-steps.ts`). One row per
+ * session, replaced as a whole, gone once it sent its receipts. Progress only: not exported.
+ */
+export const narratorSteps = sqliteTable("narrator_steps", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.references(() => narrators.id, { onDelete: "cascade" }),
+	/** `AgentStep[]` as JSON text; every reader parses it itself. */
+	stepsJson: text("steps_json").notNull(),
+	updatedAt: text("updated_at").notNull(),
+});
+
+/**
  * The narrow per-narrator counters, kept off the wide `narrators` row so the bumps that fire
  * on every streamed block, tool result and appended message rewrite a few bytes instead of
  * the whole session row. A row is created on the first bump and deleted with its narrator; a

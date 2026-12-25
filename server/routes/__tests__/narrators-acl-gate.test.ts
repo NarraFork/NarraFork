@@ -155,6 +155,13 @@ describe("reading a narrator", () => {
 		expect((await get(OWNER, `/${privateNarratorId}/message-tasks?cursor=!`)).status).toBe(400);
 	});
 
+	test("the steps of a session's subagents follow its ACL", async () => {
+		expect((await get(STRANGER, `/${privateNarratorId}/agent-steps`)).status).toBe(404);
+		const page = await get(VIEWER, `/${privateNarratorId}/agent-steps`);
+		expect(page.status).toBe(200);
+		expect(await page.json()).toEqual({ agents: [] });
+	});
+
 	test("an admin can fetch anyone's", async () => {
 		expect((await get("some-admin", `/${privateNarratorId}`, "admin")).status).toBe(200);
 	});

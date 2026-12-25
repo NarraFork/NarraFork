@@ -58,7 +58,10 @@ function useSessionTaskEvents(narratorId: string): void {
 	useEffect(() => {
 		if (!narratorId) return;
 		const handle = narratorWSManager.addListener(
-			{ narratorIds: [narratorId], types: [OUTLINE_TASKS_CHANGED_EVENT, "spec_changed"] },
+			{
+				narratorIds: [narratorId],
+				types: [OUTLINE_TASKS_CHANGED_EVENT, "spec_changed", "agent_steps_changed"],
+			},
 			(data) => {
 				if (data.type === "spec_changed" && data.path !== "tasks.json" && data.source !== "reset")
 					return;

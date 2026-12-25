@@ -3623,14 +3623,19 @@ function adaptSpokenInjection(
 		const tasks = Array.isArray(body.tasks) ? body.tasks : [];
 		// Empty / over-threshold digests have no rows to draw; they carry the same
 		// localized sentence the markdown projection used as its headline.
-		const outline = body.taskBackend === "outline";
+		const prefix =
+			body.taskBackend === "outline"
+				? "outlineTasks"
+				: body.taskBackend === "steps"
+					? "steps"
+					: "tasks";
 		const emptyLabel =
 			variant === "current" && tasks.length > 0
 				? null
 				: variant === "emptyNever"
-					? sysLabel(ctx, outline ? "outlineTasksEmptyNever" : "tasksEmptyNever")
+					? sysLabel(ctx, `${prefix}EmptyNever`)
 					: variant === "emptyDone"
-						? sysLabel(ctx, outline ? "outlineTasksEmptyDone" : "tasksEmptyDone")
+						? sysLabel(ctx, `${prefix}EmptyDone`)
 						: variant === "tooMany"
 							? // `tasksTooMany` carries an `{n}` placeholder; sysLabel has no
 								// interpolation, so substitute here (same as the markdown path).

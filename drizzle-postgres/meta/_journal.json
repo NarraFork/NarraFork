@@ -778,6 +778,13 @@
 			"when": 1798169397011,
 			"tag": "0110_project_knowledge_index",
 			"breakpoints": true
+		},
+		{
+			"idx": 111,
+			"version": "7",
+			"when": 1798174513703,
+			"tag": "0111_narrator_steps",
+			"breakpoints": true
 		}
   ]
 }

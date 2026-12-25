@@ -2479,6 +2479,15 @@
 		"browserFailed": "Couldn't open the browser session",
 		"tryAgain": "Check your input and try again."
 	},
+	"agentSteps": {
+		"todo": "To do",
+		"doing": "In progress",
+		"done": "Done",
+		"running": "running",
+		"stopped": "stopped",
+		"helpers_one": "{{count}} helper",
+		"helpers_other": "{{count}} helpers"
+	},
 	"messageTasks": {
 		"sourceId": "Source message ID",
 		"from": "From {{peer}}",
@@ -2762,6 +2771,9 @@
 			"outlineTasksCurrent": "Outline tasks — {{n}} open",
 			"outlineTasksEmptyNever": "Outline tasks — none written yet",
 			"outlineTasksEmptyDone": "Outline tasks — none open",
+			"stepsCurrent": "Steps — {{n}} not done",
+			"stepsEmptyNever": "Steps — none listed yet",
+			"stepsEmptyDone": "Steps — all done",
 			"outlineTaskHumanCreated": "set by a person",
 			"taskRoleDoing": "doing",
 			"taskRoleNext": "next",

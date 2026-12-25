@@ -1640,6 +1640,7 @@ const ALWAYS_ALLOW_TOOLS = [
 	"WebSearch",
 	"Watch",
 	"Stop",
+	"Steps",
 	"Question",
 	"Skill",
 	"LearningGuide",

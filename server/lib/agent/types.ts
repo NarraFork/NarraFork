@@ -1004,6 +1004,7 @@ export const PLAN_MODE_ALLOWED_TOOLS = new Set([
 	"Agent",
 	"Watch",
 	"Stop",
+	"Steps",
 	"Send",
 	"TeamStatus",
 	"AskUserQuestion",

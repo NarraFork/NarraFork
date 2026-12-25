@@ -28,6 +28,7 @@ mock.module("../../websocket/narrator-ws", () => ({
 }));
 const { sendSubagentMessageDetailed } = await import("../agent-communication");
 const inbox = await import("../agent-runtime/inbox");
+const { readAgentSteps, writeAgentSteps } = await import("../agent-steps");
 const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const settingsModule = await import("../../lib/settings");
 const modelSwitch = await import("../subagent-model-switch");
@@ -494,6 +495,7 @@ test("task and receipt share ordinary deliveries; retries or parallel resolves c
 				sendSubagentMessageDetailed({ ...input("sibling-b", []), resolve: taskId }),
 			),
 		).toThrow("not found");
+		await writeAgentSteps("sibling-a", [{ text: "compare", status: "doing" }]);
 		wake.mockClear();
 		const receipts = await Promise.all(
 			[1, 2].map(() =>
@@ -510,6 +512,9 @@ test("task and receipt share ordinary deliveries; retries or parallel resolves c
 		expect(receipts.map((x) => x.targets[0]?.receiptMessageId)).toEqual([receipt, receipt]);
 		expect(db.select().from(agentMessageTasks).all()[0]?.receiptInboxId).toBe(receipt);
 		expect(wake).toHaveBeenCalledTimes(1);
+		// The receipt takes the sender's step list with it.
+		await drainCommunicationWork();
+		expect((await readAgentSteps(["sibling-a"])).size).toBe(0);
 	} finally {
 		wake.mockRestore();
 	}

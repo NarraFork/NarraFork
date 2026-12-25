@@ -14,23 +14,24 @@ import {
 	getOutlineTaskSystemReminder,
 	getPlanModeSystemReminder,
 	getReplyLanguageInstruction,
+	getStepsSystemReminder,
 	type Locale,
 } from "../lib/prompt-i18n";
 
 /**
- * Which task instructions the system prompt carries: the Dynamic Spec section (`spec`, every
- * spec session, subagents included), the outline's three conventions (`outline`, an outline
+ * Which task instructions the system prompt carries: the Dynamic Spec section (`spec`, the main
+ * session of a spec session), the step list's (`steps`, its subagents), the outline's three conventions (`outline`, an outline
  * root session, design §0 and §4.2), or none (`none`, an outline subagent: it has no tasks of
  * its own and no outline tools by default, D27c, R16).
  */
-export type PromptTaskSection = "spec" | "outline" | "none";
+export type PromptTaskSection = "spec" | "steps" | "outline" | "none";
 
 /** The task section for a narrator of this type in a session with this task backend. */
 export function taskSectionFor(
 	backend: "spec" | "outline",
 	narratorType: string | null | undefined,
 ): PromptTaskSection {
-	if (backend === "spec") return "spec";
+	if (backend === "spec") return narratorType === "subagent" ? "steps" : "spec";
 	return narratorType === "subagent" ? "none" : "outline";
 }
 
@@ -398,6 +399,7 @@ export async function buildEffectiveSystemPrompt(
 	// are fixed text, part of the epoch's contract like the section they replace.
 	const taskSection = options.taskSection ?? "spec";
 	if (taskSection === "spec") appendContract(getDynamicSpecSystemReminder(locale));
+	else if (taskSection === "steps") appendContract(getStepsSystemReminder(locale));
 	else if (taskSection === "outline") appendContract(getOutlineTaskSystemReminder(locale));
 
 	// 3. Inject project instructions. AGENTS.override.md is a local-only override

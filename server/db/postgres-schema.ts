@@ -769,6 +769,15 @@ export const narratorContextBlobs = pgTable("narrator_context_blobs", {
 	contextSummary: text("context_summary"),
 });
 
+export const narratorSteps = pgTable("narrator_steps", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	stepsJson: text("steps_json").notNull(),
+	updatedAt: text("updated_at").notNull(),
+});
+
 export const narratorRuntime = pgTable("narrator_runtime", {
 	narratorId: text("narrator_id")
 		.primaryKey()
@@ -4989,8 +4998,8 @@ export const teamWorkEvents = pgTable(
 );
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 163,
-  "columnCount": 2070,
+  "tableCount": 164,
+  "columnCount": 2073,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -9172,6 +9181,52 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "kind": "text",
           "pgType": "text",
           "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorSteps",
+      "name": "narrator_steps",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_steps_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "stepsJson",
+          "name": "steps_json",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "updatedAt",
+          "name": "updated_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
           "primary": false,
           "unique": false
         }
