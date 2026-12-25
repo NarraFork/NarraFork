@@ -75,6 +75,7 @@ const TEMPLATE_PREFIXES = [
 	"storageRetentionDescription_",
 	"storageRetentionStatus_",
 	"storageRetentionTarget_",
+	"storageSessionCleanup_",
 	"systemLifecyclePhase_",
 	"tableRetentionDefault",
 	"tableRetentionFieldDescription_",
