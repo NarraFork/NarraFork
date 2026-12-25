@@ -134,8 +134,12 @@ export interface ToolFinalStartAuthorizationTicket {
 export interface ToolContext {
 	/** Trusted host callback; called only at a proven pre-write control-flow boundary. */
 	recordFileNoDispatch?: (reason: "validation_rejected" | "preview") => Promise<void>;
-	/** Eval-only audited Read bridge; never exposes the runner configuration. */
-	executeRead?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<ToolResult>;
+	/** Set for a script only: runs one of the session's tools as a call of its own. */
+	callTool?: import("./code-mode/nested-calls").CallNestedTool;
+	/** Set for a script only: the names `callTool` accepts in this session. */
+	nestedTools?: readonly string[];
+	/** A script made this call: the result goes to a program, not to the model. */
+	fromScript?: true;
 	recheckAuthorization?: () => Promise<void>;
 	/** Trusted synchronous policy fence; invoke after awaits, immediately before a deferred side effect. */
 	assertFinalExecutionPermission?: () => void;
@@ -395,6 +399,11 @@ export interface ToolResult {
 	media?: NativeMediaInput[];
 	/** Durable asset references used to reconstruct native media on history replay. */
 	mediaRefs?: MediaContentBlock[];
+	/**
+	 * What a script gets instead of `output` (JSON). Set by tools whose output is laid out for
+	 * a reader, only when `ToolContext.fromScript` is set.
+	 */
+	scriptValue?: unknown;
 }
 
 export interface ToolDefinition {
@@ -1256,21 +1265,23 @@ export interface AgentConfig {
 	requireToolCallBinding?: boolean;
 	/** Object-keyed receipts populated by this loop's persistence barriers, not provider ids. */
 	toolExecutionBindings?: WeakMap<AgentToolUse, ToolCallBinding>;
-	onInternalReadAuthorization?: (
-		parentToolUseId: string,
-		binding: ToolCallBinding,
-	) => Promise<void>;
-	/** Internal Read rows share the parent's message without adding model history blocks. */
-	onInternalReadCreated?: (
-		parentToolUseId: string,
-		parentBinding: ToolCallBinding,
+	/** Records a call a script is about to make; the row is what its approval and claim bind to. */
+	onNestedCallCreated?: (
+		script: { toolUseId: string; binding: ToolCallBinding },
+		toolName: string,
 		input: Record<string, unknown>,
-		sequence: number,
 	) => Promise<{ toolUseId: string; binding: ToolCallBinding }>;
-	onInternalReadCompleted?: (
-		toolUseId: string,
-		binding: ToolCallBinding,
-		result: ToolResult & { durationMs?: number },
+	/** What the call reports while it runs, for the interface. */
+	onNestedCallEvent?: (
+		script: { toolUseId: string; binding: ToolCallBinding },
+		call: { toolUseId: string; binding: ToolCallBinding },
+		event: AgentEvent,
+	) => void;
+	/** Settles that row. */
+	onNestedCallCompleted?: (
+		script: { toolUseId: string; binding: ToolCallBinding },
+		call: { toolUse: AgentToolUse; binding: ToolCallBinding },
+		result: import("./tool-executor").ToolExecResult,
 	) => Promise<void>;
 	/** Fail-open observation after authorization/final admission, before the durable start claim. */
 	onToolExecutionBefore?: (context: ToolExecutionLifecycleContext) => Promise<void> | void;

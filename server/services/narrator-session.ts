@@ -455,6 +455,7 @@ import {
 	narratorSurfaceReadOptions,
 } from "./narrator-surface-reads";
 import { readRecallTurnScope, recoverInterruptedTurns } from "./narrator-turns";
+import { nestedCallHooks } from "./nested-tool-calls";
 import { invalidateRecoveryTarget } from "./recovery-handoff";
 import {
 	assertSnapshotRevertComplete,
@@ -467,6 +468,7 @@ import {
 } from "./snapshot-revert";
 import {
 	decodeRelationalToolOutputs,
+	messageToolCallsQueryOptions,
 	toolCallRowQueryOptions,
 	writeToolOutputSync,
 } from "./tool-call-output";
@@ -884,6 +886,7 @@ export async function executeQueuedNewCommand(
 					compactUsePrimaryModelOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.compactUsePrimaryModelOverride,
 					),
+					codeModeOverride: normalizeOptionalBooleanOverride(sourceNarrator.codeModeOverride),
 					cwd: active.cwd,
 					ownerUserId,
 				},
@@ -2024,7 +2027,7 @@ async function broadcastKeptPartialMessage(narratorId: string, partialId: string
 			await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, partialId),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 		if (!fullMessage) return;
@@ -7413,13 +7416,7 @@ async function reExecuteDeniedToolCallUnlocked(
 						isInGitRepo: active._isInGitRepo === true,
 					}),
 					requireToolCallBinding: true,
-					onInternalReadAuthorization: async (toolUseId, binding) => {
-						await narratorPersistence.validateToolCallBinding(narratorId, toolUseId, binding);
-					},
-					onInternalReadCreated: (toolUseId, binding, input, sequence) =>
-						narratorPersistence.createInternalRead(narratorId, toolUseId, binding, input, sequence),
-					onInternalReadCompleted: (toolUseId, binding, result) =>
-						narratorPersistence.completeInternalRead(narratorId, toolUseId, binding, result),
+					...nestedCallHooks(narratorId),
 					onToolExecutionStarting: (resolvedToolUseId, binding, startedAt) =>
 						narratorPersistence.claimToolCallExecution(
 							narratorId,

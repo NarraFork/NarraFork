@@ -29,7 +29,7 @@ keywords:
   - readCommittedToolDetail
   - 工具调用详情
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 ---
 # 工具调用记录
 
@@ -43,7 +43,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 - 状态：`status` 为 initializing（默认）/ pending / running / success / fail。审批字段：`permissionDecidedBy`、`permissionDecidedAt`、`permissionDenyMessage`、`permissionDecisionReason`、`permissionSuggestions`。
 - 耗时：`streamStartedAt`、`streamCompletedAt`、`permissionStartedAt`、`executionStartedAt`、`completedAt`、`durationMs`；`startedAt` 是虚拟生成列，取 `execution_started_at → permission_started_at → stream_started_at → created_at` 中第一个非空值，供全局执行日志用 `(startedAt, id)` 键集分页（`idx_toolcalls_started_at`）。
 - 成本：各类 token 数与 `inputCost` / `outputCost` / `cacheCreationCost` / `cacheReadCost` / `totalCost`（USD），`costStatus` 为 complete / partial / unknown，缺失字段记在 `costMissingFields`；`provider`、`model` 记来源。
-- 其他列：`isBackground`；`executionIdentityVersion` 为 0 表示旧行/未验证；`executionOriginToolCallId` 标记 COW 历史克隆（不是可执行尝试）；`fileChangeOperationId` 关联文件变更操作；`isFileHistoryCheckpoint` 标记隐藏的文件历史检查点克隆；`treeHashBefore` / `treeHashAfter` 是调用前后工作树哈希（非 git、远程设备或旧行为 null）；`ownedPathsJson` 是本调用被证明自己改动的路径（null 表示旧行，空数组表示确实什么都没改）；`resultMessageId` 绑定子代理结果消息；`blockId` 指向它执行的工具块（新的非内部行必填，旧行 null），`isInternal`（`internal_read_` 一类）从不成块。
+- 其他列：`isBackground`；`executionIdentityVersion` 为 0 表示旧行/未验证；`executionOriginToolCallId` 标记 COW 历史克隆（不是可执行尝试）；`fileChangeOperationId` 关联文件变更操作；`isFileHistoryCheckpoint` 标记隐藏的文件历史检查点克隆；`treeHashBefore` / `treeHashAfter` 是调用前后工作树哈希（非 git、远程设备或旧行为 null）；`ownedPathsJson` 是本调用被证明自己改动的路径（null 表示旧行，空数组表示确实什么都没改）；`resultMessageId` 绑定子代理结果消息；`blockId` 指向它执行的工具块（新的非内部行必填，旧行 null），`isInternal` 标记脚本里的调用（`nested_call_`，旧数据里是 `internal_read_`），从不成块，也不属于这条消息的对话内容：按消息读工具行要排除它（`messageToolCallsQueryOptions`），见[程序化工具调用](../../agent/code-mode.md)。
 - 详情接口：`GET /api/narrators/:id/tool-calls/:toolUseId` 经 worker 读快照；引用必须是 ≤128 字符的 ID，选择有歧义 `TOOL_CALL_DETAIL_SELECTION_REQUIRED`（409），超过载荷上限 `TOOL_CALL_DETAIL_TOO_LARGE`（413）；读后重新鉴权并核对仍是当前版本（`narrator-tool-detail.ts:readCommittedToolDetail`）。
 - 面板类读取共用 `narrator-surface-reads.ts` 的预算：最长 30 秒、必须 worker 执行。
 - 列表/摘要不读 `inputJson` / `outputJson`；上下文分页的索引（`idx_toolcalls_context_id`）刻意带上字符数列，避免为取长度打开大 JSON。

@@ -598,7 +598,7 @@ export function* recallConversationQueries(
 	const toolNameFilter = input.toolNames?.length
 		? ` AND tool_name IN (${input.toolNames.map(() => "?").join(",")})`
 		: "";
-	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")})${toolNameFilter}`;
+	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")}) AND NOT is_internal${toolNameFilter}`;
 	const toolScopeParams: RecallQuery["params"] = [
 		...lineageIds,
 		...ids,
@@ -756,7 +756,7 @@ export function readRecallMessage(
 		const end = Math.min(text.length, input.offset + input.maxChars);
 		const rawTools = database
 			.query(
-				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${lineageIds.map(() => "?").join(",")}) AND message_id = ? ORDER BY created_at, id LIMIT 10001`,
+				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${lineageIds.map(() => "?").join(",")}) AND message_id = ? AND NOT is_internal ORDER BY created_at, id LIMIT 10001`,
 			)
 			.all(...lineageIds, input.messageId) as Record<string, unknown>[];
 		if (rawTools.length > 10000)

@@ -191,6 +191,33 @@ test("PG display port invalid URL/connection errors never expose credential sent
 					});
 					expect(JSON.stringify(rows)).not.toContain("PRIVATE_CREATOR_PASSWORD");
 
+					// A script's calls come apart from the message's own: the newest, cut, with a count.
+					await client.sql.unsafe(
+						`INSERT INTO narrator_messages(id,narrator_id,role,content_json,created_at) VALUES ('scripted','owner','assistant','[]','now')`,
+					);
+					await client.sql.unsafe(
+						"INSERT INTO narrator_message_refs(id,narrator_id,message_id,seq) VALUES ('scripted-ref','owner','scripted',1)",
+					);
+					await client.sql.unsafe(
+						`INSERT INTO narrator_tool_calls(id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at,execution_segment_id,is_internal)
+						SELECT 'script','owner','scripted','script-use','Script','{}','success',1,'0','script-segment',false
+						UNION ALL
+						SELECT 'nested-'||lpad(n::text,3,'0'),'owner','scripted','nested_call_'||n,'Read',json_build_object('file_path',repeat('p',9000))::text,'success',1,lpad(n::text,3,'0'),'segment-'||n,true FROM generate_series(1,260) n`,
+					);
+					await client.sql.unsafe(
+						`INSERT INTO file_change_execution_segments(id,narrator_id,parent_segment_id,source_tool_call_id,created_at)
+						SELECT 'script-segment','owner',null,'script','0' UNION ALL SELECT 'segment-'||n,'owner','script-segment','nested-'||lpad(n::text,3,'0'),'0' FROM generate_series(1,260) n`,
+					);
+					const [scripted] = await readNarratorDisplayMessages(source, ["scripted"], {
+						ioBudget: 8192,
+						boundedHistory: true,
+					});
+					const [script, ...nested] = scripted.toolCalls;
+					expect(script).toMatchObject({ id: "script", scriptCallsOmitted: 60 });
+					expect(nested).toHaveLength(200);
+					expect(nested[0]).toMatchObject({ id: "nested-061", scriptToolCallId: "script" });
+					expect(JSON.stringify(nested[0].inputJson).length).toBeLessThan(1024);
+
 					// Bound both the input and the separate output before driver transfer.
 					const bounded = () =>
 						readNarratorDisplayMessages(source, ["shared"], {

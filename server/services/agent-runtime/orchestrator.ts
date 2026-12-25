@@ -13,6 +13,7 @@ import {
 } from "@shared/media-attachments";
 import { formatOriginLabel } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import { serializeWorkspaceContext } from "@shared/workspace-context";
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
@@ -98,6 +99,7 @@ import {
 	getSettingsRevision,
 	isAnthropicProvider,
 	isAutoSourceAvailable,
+	resolveCodeMode,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,
 	resolveProvider,
@@ -249,6 +251,7 @@ import {
 	restrictCrossRecallForTurn,
 	startTurnForRuntime,
 } from "../narrator-turns";
+import { nestedCallHooks } from "../nested-tool-calls";
 import { assertOAuthNarratorRuntimeActive } from "../oauth-narrator-runtime-policy";
 import {
 	keepOutlineTaskLeases,
@@ -405,6 +408,7 @@ export const PASS_NARRATOR_COLUMNS = {
 	previousPermissionMode: true,
 	relaxedPlan: true,
 	planReflectionAutoApproveOverride: true,
+	codeModeOverride: true,
 	behaviorFenceIntervalOverride: true,
 	behaviorFenceAttachOverride: true,
 	tasksReminderIntervalOverride: true,
@@ -963,6 +967,23 @@ export async function runAgentLoopUnlocked(
 			logger.debug("Git status tracking failed", { narratorId, error: String(error) });
 		},
 	});
+	// gitTrackPathForSession decides per tool call, not per session: a
+	// mid-session cwd switch re-evaluates _isInGitRepo. Without this hook a
+	// standalone narrator's git bar never moved until a foreground refetch.
+	const trackGitTool = async (
+		toolName: string,
+		toolUseId: string,
+		input?: Record<string, unknown>,
+	) => {
+		const worktreePath = gitTrackPathForSession(active);
+		if (!worktreePath) return;
+		const shellCwd =
+			typeof input?.workdir === "string" ? resolve(active.cwd, input.workdir) : active.cwd;
+		const intent = await classifyGitToolRefresh(toolName, input, (command) =>
+			analyzeShellCommand(command, shellCwd, detectShell().type),
+		);
+		gitRefresh.track(intent, worktreePath, toolUseId);
+	};
 	try {
 		outlineLeases = keepOutlineTaskLeases(narratorId);
 		// An outline session moves its old fence text to its behavior page once, before its first
@@ -1065,6 +1086,7 @@ export async function runAgentLoopUnlocked(
 			// the system prompt.
 			const teamCoordinator =
 				freshNarrator.type === "primary" && isTeamNarrator(freshNarrator.traits);
+			const codeMode = resolveCodeMode(freshNarrator.codeModeOverride);
 			if (teamCoordinator && !active.abortController.signal.aborted)
 				await writeTeamStatusAtPass({
 					narratorId,
@@ -1210,6 +1232,7 @@ export async function runAgentLoopUnlocked(
 				// The Team tool is a coordinator's own: offered to team-trait primaries only.
 				if (tool.name === TEAM_TOOL_NAME && !teamCoordinator) return false;
 				if (tool.name === STEPS_TOOL && taskBackend !== "steps") return false;
+				if (tool.name === SCRIPT_TOOL_NAME && !codeMode) return false;
 				if (!profileToolFilter(tool)) return false;
 				if (oauthRuntime && !oauthRuntime.allowedTools.has(tool.name)) return false;
 				if (active._disabledTools.has(tool.name)) return false;
@@ -1941,19 +1964,7 @@ export async function runAgentLoopUnlocked(
 						suggestedCwd: recovery.suggestedCwd,
 					};
 				},
-				// gitTrackPathForSession decides per tool call, not per session: a
-				// mid-session cwd switch re-evaluates _isInGitRepo. Without this hook a
-				// standalone narrator's git bar never moved until a foreground refetch.
-				onGitTrack: async (toolName, toolUseId, input) => {
-					const worktreePath = gitTrackPathForSession(active);
-					if (!worktreePath) return;
-					const shellCwd =
-						typeof input?.workdir === "string" ? resolve(active.cwd, input.workdir) : active.cwd;
-					const intent = await classifyGitToolRefresh(toolName, input, (command) =>
-						analyzeShellCommand(command, shellCwd, detectShell().type),
-					);
-					gitRefresh.track(intent, worktreePath, toolUseId);
-				},
+				onGitTrack: trackGitTool,
 
 				onContextUsage: ctxMgmt.onContextUsage,
 				onErrorCleanup: async (message, diagnostics) => {
@@ -2171,13 +2182,9 @@ export async function runAgentLoopUnlocked(
 					isInGitRepo: active._isInGitRepo === true,
 				}),
 				requireToolCallBinding: true,
-				onInternalReadAuthorization: async (toolUseId, binding) => {
-					await narratorPersistence.validateToolCallBinding(narratorId, toolUseId, binding);
-				},
-				onInternalReadCreated: (toolUseId, binding, input, sequence) =>
-					narratorPersistence.createInternalRead(narratorId, toolUseId, binding, input, sequence),
-				onInternalReadCompleted: (toolUseId, binding, result) =>
-					narratorPersistence.completeInternalRead(narratorId, toolUseId, binding, result),
+				...nestedCallHooks(narratorId, (toolName, toolUseId, input) => {
+					void trackGitTool(toolName, toolUseId, input);
+				}),
 				onToolExecutionStarting: (toolUseId, binding, startedAt) =>
 					narratorPersistence.claimToolCallExecution(narratorId, toolUseId, binding, startedAt),
 				onExecutionTargetResolved: (toolUseId, target, binding) =>

@@ -242,7 +242,7 @@ export async function queryModelHistoryDelta(
 				modelRevision: number;
 			}>(
 				`SELECT id,message_id AS "messageId",model_revision AS "modelRevision"
-				 FROM narrator_tool_calls WHERE message_id IN (${placeholders}) AND (message_id>? OR (message_id=? AND id>?))
+				 FROM narrator_tool_calls WHERE message_id IN (${placeholders}) AND NOT is_internal AND (message_id>? OR (message_id=? AND id>?))
 				 ORDER BY message_id,id LIMIT 200`,
 				[...ids, messageId, messageId, toolId],
 			);

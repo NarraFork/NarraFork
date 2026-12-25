@@ -8,7 +8,6 @@ import { computerUseTool } from "./computer-use";
 import { contextBriefTool } from "./context-ask";
 import { dangerCancelTool, dangerConfirmTool } from "./danger-reflection";
 import { editTool } from "./edit";
-import { evalTool } from "./eval";
 import {
 	exitPlanConfirmAndCompactTool,
 	exitPlanConfirmTool,
@@ -41,6 +40,7 @@ import { recallTool } from "./recall";
 import { requestPermissionRuleTool } from "./request-permission-rule";
 import { scheduledTaskTool } from "./scheduled-task";
 import { scheduledTaskAdminTool } from "./scheduled-task-admin";
+import { scriptTool } from "./script";
 import { sendTool } from "./send";
 import { shareFileTool } from "./share-file";
 import { skillTool } from "./skill";
@@ -68,7 +68,6 @@ import { writeTool } from "./write";
  * can check membership without touching module-level tool definitions in TDZ.
  */
 const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
-	"Eval",
 	"Terminal",
 	"ShareFile",
 	"Canvas",
@@ -115,7 +114,6 @@ let optionalToolsCache: ReadonlyMap<string, ToolDefinition> | null = null;
 function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 	if (optionalToolsCache) return optionalToolsCache;
 	optionalToolsCache = new Map<string, ToolDefinition>([
-		["Eval", evalTool],
 		["Terminal", terminalTool],
 		["ShareFile", shareFileTool],
 		["Canvas", canvasTool],
@@ -220,6 +218,7 @@ const coreProvider: ToolProvider = {
 			grepTool,
 			structViewTool,
 			structSedTool,
+			scriptTool,
 			webSearchTool,
 			enterPlanModeTool,
 			exitPlanModeTool,

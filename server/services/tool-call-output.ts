@@ -11,7 +11,7 @@
  * is a primary-key probe of the side table.
  */
 
-import { type AnyColumn, getTableColumns, type SQL, sql } from "drizzle-orm";
+import { type AnyColumn, eq, getTableColumns, type SQL, sql } from "drizzle-orm";
 import * as pg from "../db/postgres-schema";
 import { narratorToolCalls, narratorToolOutputs } from "../db/schema";
 import { TOOL_OUTPUT_SIDE_ALIAS, toolOutputBytesSql, toolOutputSql } from "../lib/tool-output-sql";
@@ -80,6 +80,14 @@ export function toolCallRowQueryOptions() {
 			[UNDECODED]: sql<number>`1`.as("nto_undecoded"),
 		}),
 	} as const;
+}
+
+/**
+ * {@link toolCallRowQueryOptions} for the calls of a message: the ones the conversation shows,
+ * without those a script made inside it (`is_internal`, shared/nested-tool-call.ts).
+ */
+export function messageToolCallsQueryOptions() {
+	return { ...toolCallRowQueryOptions(), where: eq(narratorToolCalls.isInternal, false) } as const;
 }
 
 /**

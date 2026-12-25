@@ -1,5 +1,6 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { type ContextSegment, safeCharacters } from "@shared/context-composition";
+import { NESTED_CALL_TOOL_USE_PREFIX } from "@shared/nested-tool-call";
 import type { SQL } from "bun";
 import { readNativeRows } from "../db/worker-read";
 import type { ReadBind } from "../lib/db-worker/protocol";
@@ -191,6 +192,11 @@ const LATEST_TOOL = `NOT EXISTS (SELECT 1 FROM narrator_tool_calls newer
  (newer.execution_attempt, newer.created_at, newer.id) >
  (t.execution_attempt, t.created_at, t.id))`;
 const placeholders = (length: number) => Array(length).fill("?").join(",");
+/**
+ * Calls a script made are not in the conversation (shared/nested-tool-call.ts). By id, not by
+ * `is_internal`, so the read stays inside its covering index.
+ */
+const IN_CONVERSATION = `substr(t.tool_use_id, 1, ${NESTED_CALL_TOOL_USE_PREFIX.length}) <> '${NESTED_CALL_TOOL_USE_PREFIX}'`;
 /** SQL form of the own-turn rule: historical mount and current destination. */
 export const topLevelSql = (alias: string) =>
 	`(${alias}.parent_tool_use_id IS NULL OR ? IN ('*', ${alias}.parent_tool_use_id) OR ${alias}.parent_tool_use_id = ?)`;
@@ -254,6 +260,7 @@ async function readBatchTools(
 		const tools = await query.all<NumericTool>(
 			`SELECT ${TOOL_COLUMNS} FROM narrator_tool_calls t
 			 WHERE t.message_id IN (${placeholders(rows.length)}) AND (t.message_id, t.id) > (?, ?)
+			 AND ${IN_CONVERSATION}
 			 ORDER BY t.message_id, t.id LIMIT ?`,
 			[...rows.map((row) => row.id), messageId, id, CONTEXT_COMPOSITION_LIMITS.toolBatch],
 		);
@@ -292,7 +299,7 @@ async function* streamMessageTools(
 		const tools = await query.all<NumericTool & { isLatest: number }>(
 			`SELECT ${TOOL_COLUMNS}, ${LATEST_TOOL} AS "isLatest"
 			 FROM narrator_tool_calls t WHERE t.message_id = ?
-			 AND (t.created_at, t.id) > (?, ?)
+			 AND (t.created_at, t.id) > (?, ?) AND ${IN_CONVERSATION}
 			 ORDER BY t.created_at, t.id LIMIT ?`,
 			[messageId, time, id, CONTEXT_COMPOSITION_LIMITS.toolBatch],
 		);

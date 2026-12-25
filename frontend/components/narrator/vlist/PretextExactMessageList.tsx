@@ -5652,7 +5652,8 @@ export const PretextExactMessageList = memo(
 									}
 								: undefined;
 					const next: RowInteraction = {
-						blockId: target.blockId,
+						// A script's call acts and is selected as the script's block.
+						blockId: entry?.blockId ?? target.blockId,
 						messageId,
 						blockIndex,
 						blockIndices,

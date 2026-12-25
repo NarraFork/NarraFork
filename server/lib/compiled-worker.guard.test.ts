@@ -206,15 +206,6 @@ const evalOwners = [
 		owners: ["services/tool-input-stream-source.ts", "services/tool-input-stream-source-worker.ts"],
 		marker: "connectCompiledWorker([PROGRAM]",
 	},
-	{
-		kind: "programmatic",
-		owners: [
-			"lib/agent/programmatic/bootstrap.ts",
-			"lib/agent/programmatic/service.ts",
-			"lib/agent/programmatic/podman-driver.ts",
-		],
-		marker: "lifecycle.bunThread",
-	},
 ] as const;
 const processOwners = [
 	{ kind: "integrity", owner: "db/integrity-check.ts", marker: "WorkerHandle.subprocess" },
@@ -240,7 +231,7 @@ const admission = /\bnew\s+(?:WorkerPool|TaskQueue)\s*\(/;
 
 test("all registered entry, trusted-eval and process families have explicit common-runtime coverage", () => {
 	expect(Object.keys(entryOwners).sort()).toEqual([...COMPILED_WORKER_ENTRIES].sort());
-	expect(evalOwners).toHaveLength(6);
+	expect(evalOwners).toHaveLength(5);
 	expect(processOwners).toHaveLength(5);
 	const families = [
 		...COMPILED_WORKER_ENTRIES.map((entry) => `entry:${entry}`),
@@ -271,8 +262,6 @@ test("all registered entry, trusted-eval and process families have explicit comm
 	const staging = ownerText(["services/git-staging-diff-process.ts"]);
 	expect(staging).toContain("WorkerHandle.subprocess");
 	expect(staging).not.toContain("Bun.spawn(");
-	const bootstrap = ownerText(["lib/agent/programmatic/bootstrap.ts"]);
-	expect(bootstrap).toContain("WorkerHandle.toString()");
 	for (const { kind, owner, marker } of processOwners) {
 		const text = ownerText([owner]);
 		expect(text.includes(marker), `${kind}: ${marker}`).toBe(true);
@@ -288,10 +277,6 @@ test("special worker process launchers keep native spawn centralized or wrapped,
 		// Plugin's injected spawner returns a process wrapped with its domain tree-exit ACK.
 		expect(native.length, owner).toBe(owner === "services/plugin-runtime.ts" ? 1 : 0);
 	}
-	const driver = ownerText(["lib/agent/programmatic/podman-driver.ts"]);
-	expect([...driver.matchAll(/\bnew\s+WorkerHandle\s*\(/g)]).toHaveLength(2);
-	// Launcher process exit does not replace container absence proof.
-	expect(driver).toContain('"container", "exists"');
 });
 
 test("Windows launcher and target phases remain owned by the existing plugin process family", () => {

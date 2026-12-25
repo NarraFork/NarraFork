@@ -30,7 +30,7 @@ keywords:
   - mimalloc
   - heapStats
 status: draft
-verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
+verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 ---
 # 内存诊断
 
@@ -43,7 +43,7 @@ verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
 - `accountMemory` 把以上拼成 `parts`，最后一项 `unattributed` 是总量减去其余各项，所以各部分之和恒等于总量；它可以是负数，表示计数互相重叠了多少（例如已分配但从未写过的页，WebAssembly 内存的初始 32 MiB 就大多如此）。
 
 ## 线程（`lib/worker-runtime/lifecycle.ts`）
-- 启动线程的地方（`compiled-worker.ts` 的两种连接、gen-ui 编译、本地 glob）用 `trackWorkerThread` 登记每个线程：名字（入口路径最后两段，源码文本为 `inline`）、启动时间、发给它的消息数（大致等于任务量）和最近一次的时间，退出时删掉。不能放进 `WorkerHandle` 里：`programmatic/bootstrap.ts` 用 `toString()` 把这个类的源码送到另一个运行时，它不能引用类外的东西。计数包在线程对象自己的 `postMessage` 上，不加 `message` 监听器。
+- 启动线程的地方（`compiled-worker.ts` 的两种连接、gen-ui 编译、本地 glob）用 `trackWorkerThread` 登记每个线程：名字（入口路径最后两段，源码文本为 `inline`）、启动时间、发给它的消息数（大致等于任务量）和最近一次的时间，退出时删掉。计数包在线程对象自己的 `postMessage` 上，不加 `message` 监听器。
 - 报告对每个线程调用 Bun Worker 自带的 `getHeapStatistics()` 和 `cpuUsage()`，不需要入口文件配合。应答要等那个线程回到事件循环，1 秒没应答就记 `heap: null`，它的堆此时落在“其他在用的原生内存”里。
 
 ## 谁占着（`lib/memory/holders.ts`、`walk.ts`）

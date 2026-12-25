@@ -12,6 +12,7 @@ import {
 	mediaRefToContentBlock,
 	type NativeMediaInput,
 } from "@shared/media-attachments";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { createThrottledProgressReporter, type ProgressSnapshot } from "@shared/progress-phase";
 import {
@@ -631,7 +632,9 @@ function isProviderActivityEvent(parsed: ParsedStreamEvent): boolean {
 export const TODO_REMINDER_TOOL_INTERVAL = 15;
 const DEFAULT_SILENT_TOOL_CALL_THRESHOLD = 50;
 
-const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
+const RELAXED_PLAN_READ_ONLY_TOOLS = new Set<string>([
+	// Its calls are each judged by themselves.
+	SCRIPT_TOOL_NAME,
 	"Read",
 	"Grep",
 	"Glob",
@@ -2816,12 +2819,15 @@ export async function executePersistedToolAfterReflections(
 		rootTurnId,
 		toolExecutionBindings: new WeakMap(),
 		permissionHandler: async (name, input, toolUseId, permissionOptions) => {
-			if (options.recoveryGate && permissionOptions) {
+			if (options.recoveryGate && permissionOptions && toolUseId === tu.toolUseId) {
 				bindPermissionRecovery(permissionOptions, options.recoveryGate);
 			}
 			const result = await originalPermissionHandler(name, input, toolUseId, permissionOptions);
 			if (result.behavior !== "dangerReflection") return result;
-			if (recoveryReflection(options.recoveryGate)?.status === "awaiting_user") {
+			if (
+				toolUseId === tu.toolUseId &&
+				recoveryReflection(options.recoveryGate)?.status === "awaiting_user"
+			) {
 				return result.decision;
 			}
 			return resolveDangerReflectionDecision(recoveredConfig, rows, result, {
@@ -2931,6 +2937,13 @@ async function executeToolAfterReflections(
 				...executeOptions,
 				admissionState,
 				preAdmissionComplete,
+				// A script's calls meet the same reflections as the ones the model makes.
+				runNestedTool: (toolUse, nestedConfig, nestedOptions) =>
+					executeToolAfterReflections(toolUse, nestedConfig, rows, locale, {
+						admissionState: nestedOptions.admissionState,
+						preAdmissionComplete: true,
+						executeOptions: nestedOptions,
+					}),
 				...(preFrozenExecution && { preFrozenTarget: preFrozenExecution.target }),
 			});
 			return config.reflectionLoop && result.isError && !dangerReflectionGate(config)
@@ -4190,7 +4203,10 @@ async function* agentLoopInMetadataSnapshot(
 							return ((name, input, id, options) =>
 								target.permissionHandler(name, input, id, {
 									...options,
-									signal: toolSignal,
+									// A script's call also ends with the script.
+									signal: options?.signal
+										? AbortSignal.any([toolSignal, options.signal])
+										: toolSignal,
 								})) satisfies AgentConfig["permissionHandler"];
 						}
 						return Reflect.get(target, key, receiver);

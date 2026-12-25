@@ -29,6 +29,8 @@ function SettingsAgentPage() {
 				setPermissionMode={is.setPermissionMode}
 				maxTurns={is.maxTurns}
 				setMaxTurns={is.setMaxTurns}
+				codeMode={is.codeMode}
+				setCodeMode={is.setCodeMode}
 				defaultNarratorVisibility={is.defaultNarratorVisibility}
 				setDefaultNarratorVisibility={is.setDefaultNarratorVisibility}
 				defaultNarratorWriteAudience={is.defaultNarratorWriteAudience}

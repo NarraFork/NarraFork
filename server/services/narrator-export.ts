@@ -772,7 +772,12 @@ async function loadToolCallMeta(messageIds: string[]) {
 				)`.as("tool_calls_for_message"),
 		})
 		.from(narratorToolCalls)
-		.where(inArray(narratorToolCalls.messageId, messageIds))
+		.where(
+			and(
+				inArray(narratorToolCalls.messageId, messageIds),
+				eq(narratorToolCalls.isInternal, false),
+			),
+		)
 		.as("ranked_tool_calls");
 
 	return (

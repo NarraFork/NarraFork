@@ -10,7 +10,7 @@
 
 import { isBrokenToolOutput, outputToText, toolOutputImages } from "../agent-protocol/tool-output";
 import { isClearedToolOutput, isHistoryClearedElement } from "../storage-retention";
-import { type DecodableMessage, INTERNAL_READ_TOOL_USE_PREFIX } from "./decode";
+import { type DecodableMessage, isInternalToolUseId } from "./decode";
 import { type BlockDraft, splitEnvelope } from "./storage";
 import type { CanonicalBlock } from "./types";
 
@@ -56,7 +56,7 @@ export function parseStored(value: string | null): unknown {
 export function adoptedLedger<T extends Pick<PlanLedgerRow, "toolUseId">>(rows: readonly T[]): T[] {
 	const latest = new Map<string, T>();
 	for (const row of rows) {
-		if (row.toolUseId.startsWith(INTERNAL_READ_TOOL_USE_PREFIX)) continue;
+		if (isInternalToolUseId(row.toolUseId)) continue;
 		latest.set(row.toolUseId, row);
 	}
 	return [...latest.values()];

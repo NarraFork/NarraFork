@@ -20,6 +20,7 @@ import {
 import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import type { ZodError } from "zod/v4";
 import { COMPUTER_USE_DISABLED_MESSAGE, isComputerUseEnabled } from "../computer-use/access";
 import { logger } from "../logger";
@@ -41,6 +42,8 @@ import {
 	toolSpecPathError,
 } from "../spec-uri";
 import { withSqlTraceSpan } from "../sql-trace";
+import { callableFromScript } from "./code-mode/callable-tools";
+import { nestedToolCaller, type NestedToolExecutor } from "./code-mode/nested-calls";
 import { checkToolDiskSafety, diskToolError } from "./disk-safety";
 import type { ExecutionBackend } from "./execution/backend";
 import { LOCAL_DEVICE_ID } from "./execution/backend";
@@ -151,6 +154,12 @@ interface ExecuteToolOptions {
 	admissionState?: ToolAdmissionState;
 	/** Skip the defensive pre-admission check because the caller already completed it. */
 	preAdmissionComplete?: boolean;
+	/** The call was made by a script, not by the model (code-mode/nested-calls.ts). */
+	nested?: true;
+	/** What the tool returned, before it is cut and framed for the model. */
+	onRawResult?: (result: ToolResult) => void;
+	/** Runs the calls a script makes; the loop's own runner adds the reflections it has. */
+	runNestedTool?: NestedToolExecutor;
 }
 
 type FrozenExecutionEndpoint = {
@@ -1006,6 +1015,16 @@ async function executeToolUntraced(
 			};
 		}
 
+		// The switch may have been turned off after the tool was declared.
+		if (tool.name === SCRIPT_TOOL_NAME && config.toolFilter?.(tool) === false) {
+			return {
+				output:
+					"Programmatic tool calling is turned off for this session. Call the tools directly.",
+				isError: true,
+				durationMs: 0,
+			};
+		}
+
 		if (tool.metadata?.mcpServerId) {
 			const server = settings.mcpServers?.find((item) => item.id === tool.metadata?.mcpServerId);
 			if (
@@ -1224,7 +1243,11 @@ async function executeToolUntraced(
 					// Drop the update start grant once the request is durably pending, so an
 					// unanswered permission cannot block a planned restart. Admission is re-acquired
 					// by acquireFinalToolExecution before the tool actually runs.
-					onAwaitingUserDecision: releaseAdmissionForUserDecisionWait(admissionState),
+					// Not for a script's call: the script holds a lease either way, and its call could
+					// not take a new grant while an update waits for that lease.
+					onAwaitingUserDecision: options.nested
+						? undefined
+						: releaseAdmissionForUserDecisionWait(admissionState),
 					onInputResolved: frozenExecution
 						? async (resolvedInput) => {
 								if (config.requireToolCallBinding && toolCallBinding) {
@@ -1435,9 +1458,11 @@ async function executeToolUntraced(
 			};
 		}
 
-		const pipelineLookup = !isPipelineControlTool(tu.name)
-			? await getPipelineStateForToolCall(config.narratorId)
-			: null;
+		// A script's output is captured, not the results it worked with.
+		const pipelineLookup =
+			!isPipelineControlTool(tu.name) && !options.nested
+				? await getPipelineStateForToolCall(config.narratorId)
+				: null;
 		const pipelineState = pipelineLookup?.state ?? null;
 		const pipelineExitConfirmation = pipelineLookup?.needsExitConfirmation || undefined;
 		const pipelineExitConfirmationStateId = pipelineExitConfirmation
@@ -1484,6 +1509,7 @@ async function executeToolUntraced(
 					toolCallBinding: ctx.toolCallBinding,
 				}),
 			currentToolUseId: tu.toolUseId,
+			fromScript: options.nested,
 			toolCallBinding,
 			executionSegmentId: config.executionSegmentId ?? toolCallBinding?.executionSegmentId,
 			reflectionLoop: config.reflectionLoop?.context,
@@ -1515,8 +1541,6 @@ async function executeToolUntraced(
 				config.signal.throwIfAborted();
 				config.assertWorkspaceCurrent?.();
 				await config.runtimeAuthorizationGuard?.();
-				if (ctx.toolCallBinding && config.onInternalReadAuthorization)
-					await config.onInternalReadAuthorization(tu.toolUseId, ctx.toolCallBinding);
 				config.signal.throwIfAborted();
 				config.assertWorkspaceCurrent?.();
 			},
@@ -1611,98 +1635,17 @@ async function executeToolUntraced(
 			},
 		};
 		ctx.updateExecutionLease = updateExecutionLease;
-		if (
-			tu.name === "Eval" &&
-			ctx.toolCallBinding &&
-			config.onInternalReadCreated &&
-			config.onInternalReadCompleted &&
-			config.onInternalReadAuthorization &&
-			config.onToolExecutionStarting &&
-			config.onExecutionTargetResolved &&
-			config.onExecutionPlanResolved
-		) {
-			const parentBinding = ctx.toolCallBinding;
-			const create = config.onInternalReadCreated;
-			const complete = config.onInternalReadCompleted;
-			const authorize = config.onInternalReadAuthorization;
-			const claim = config.onToolExecutionStarting;
-			let sequence = 0;
-			const defaultDeviceId = config.defaultDeviceId;
-			ctx.recheckAuthorization = async () => {
-				config.signal.throwIfAborted();
-				await authorize(tu.toolUseId, parentBinding);
-				await config.runtimeAuthorizationGuard?.();
-			};
-			ctx.executeRead = async (input, signal) => {
-				// Metadata and identities are generated on the server, never accepted from script.
-				const readInput = Object.fromEntries(
-					Object.entries(input).filter(([key]) => key !== "__internalRead"),
-				);
-				const child = await create(tu.toolUseId, parentBinding, readInput, ++sequence);
-				let result: ToolExecResult;
-				let grant: UpdateToolStartGrant | undefined;
-				try {
-					const combinedSignal = AbortSignal.any([config.signal, signal]);
-					combinedSignal.throwIfAborted();
-					await ctx.recheckAuthorization?.();
-					const readTool = toolRegistry.get("Read");
-					if (!readTool || (config.toolFilter && !config.toolFilter(readTool))) {
-						throw new Error("Read is unavailable under this session's tool filter");
-					}
-					const childTu: AgentToolUse = {
-						name: "Read",
-						toolUseId: child.toolUseId,
-						input: readInput,
-					};
-					// The synchronous admission is irrevocable. Never wait behind the update gate
-					// while Eval holds the outer lease: that would deadlock update draining.
-					const admission = beginToolStartAdmission(
-						classifyToolUpdateExecution(childTu),
-						config.narratorId,
-						child.toolUseId,
-					);
-					if (admission.status !== "granted") {
-						admission.activity.release();
-						throw new Error("Internal Read refused: update admission is closed");
-					}
-					grant = admission.grant;
-					result = await executeTool(
-						childTu,
-						{
-							...config,
-							defaultDeviceId,
-							signal: combinedSignal,
-							permissionHandler: async (...args) => {
-								combinedSignal.throwIfAborted();
-								const permission = await config.permissionHandler(...args);
-								combinedSignal.throwIfAborted();
-								return permission;
-							},
-							onToolExecutionStarting: async (...args) => {
-								combinedSignal.throwIfAborted();
-								await ctx.recheckAuthorization?.();
-								const receipt = await claim(...args);
-								combinedSignal.throwIfAborted();
-								return receipt;
-							},
-						},
-						{
-							toolCallBinding: child.binding,
-							admissionState: { toolCallBinding: child.binding, startGrant: grant },
-						},
-					);
-				} catch (error) {
-					result = {
-						output: error instanceof Error ? error.message : String(error),
-						isError: true,
-						durationMs: 0,
-					};
-				} finally {
-					grant?.release();
-				}
-				await complete(child.toolUseId, child.binding, result);
-				return result;
-			};
+		if (tu.name === SCRIPT_TOOL_NAME) {
+			ctx.callTool = nestedToolCaller(
+				// The attempt is claimed just before the body runs, with this same identity.
+				{ toolUseId: tu.toolUseId, binding: toolCallBinding },
+				config,
+				{
+					execute: options.runNestedTool ?? executeTool,
+					updateKindOf: classifyToolUpdateExecution,
+				},
+			);
+			ctx.nestedTools = callableFromScript(config);
 		}
 
 		let progressTimer: ReturnType<typeof setInterval> | undefined;
@@ -1826,6 +1769,7 @@ async function executeToolUntraced(
 				config.onToolExecutionInvoking?.(tu);
 				bodyInvoked = true;
 				result = await tool.execute(effectiveInput, ctx);
+				options.onRawResult?.(result);
 				result.output += diskCheck.notice;
 			} catch (error) {
 				executionError = error;

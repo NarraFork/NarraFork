@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { cleanDb, getFileTestDb } from "../../../tests/setup";
@@ -18,17 +18,20 @@ const { executeTool } = await import("../../lib/agent/tool-executor");
 const { handlePermission } = await import("../narrator-permission");
 await import("../narrator-service");
 const { narratorPersistence: persistence } = await import("../narrator-persistence");
+const { nestedCallHooks } = await import("../nested-tool-calls");
 const { createFileChangeExecutionSegmentsService } =
 	await import("../file-change-execution-segments");
 const segments = createFileChangeExecutionSegmentsService(db);
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
 const { scheduleUpdate, beginQuiescingTools, resetUpdateCoordinationForTests } =
 	await import("../update-coordinator");
-const originals = [toolRegistry.get("Eval"), toolRegistry.get("Read")];
+const originals = [toolRegistry.get("Script"), toolRegistry.get("Read")];
 let readCount = 0;
+let settled: string[] = [];
 let action: (ctx: ToolContext) => Promise<{ output: string; isError?: boolean }>;
+const longText = `start ${"x".repeat(20_000)}`;
 const binding = { toolCallId: "parent-row", attempt: 1 };
-const content = [{ type: "tool_use", id: "eval", name: "Eval", input: {} }];
+const content = [{ type: "tool_use", id: "script", name: "Script", input: {} }];
 
 function config(): AgentConfig {
 	return {
@@ -51,13 +54,7 @@ function config(): AgentConfig {
 				undefined,
 				options,
 			),
-		onInternalReadAuthorization: async (id, receipt) => {
-			await persistence.validateToolCallBinding("n", id, receipt);
-		},
-		onInternalReadCreated: (id, receipt, input, seq) =>
-			persistence.createInternalRead("n", id, receipt, input, seq),
-		onInternalReadCompleted: (id, receipt, result) =>
-			persistence.completeInternalRead("n", id, receipt, result),
+		...nestedCallHooks("n", (toolName) => settled.push(toolName)),
 		onToolExecutionStarting: (id, receipt, time) =>
 			persistence.claimToolCallExecution("n", id, receipt, time),
 		onExecutionTargetResolved: async () => {},
@@ -65,9 +62,14 @@ function config(): AgentConfig {
 	};
 }
 async function run(cfg = config()) {
-	return executeTool({ name: "Eval", toolUseId: "eval", input: {} }, cfg, {
+	return executeTool({ name: "Script", toolUseId: "script", input: {} }, cfg, {
 		toolCallBinding: binding,
 	});
+}
+async function callRead(ctx: ToolContext, signal = ctx.signal) {
+	if (!ctx.callTool) throw new Error("no way to call tools");
+	const { result } = await ctx.callTool("Read", { file_path: "/test" }, signal);
+	return { output: result.output, isError: result.isError };
 }
 async function childRow() {
 	return decodeRelationalToolOutputs(
@@ -80,6 +82,7 @@ async function childRow() {
 beforeEach(async () => {
 	cleanDb(sqlite);
 	readCount = 0;
+	settled = [];
 	const now = new Date().toISOString();
 	await db
 		.insert(narrators)
@@ -100,8 +103,8 @@ beforeEach(async () => {
 		executionSegmentId: parentSegment.id,
 		narratorId: "n",
 		messageId: "m",
-		toolUseId: "eval",
-		toolName: "Eval",
+		toolUseId: "script",
+		toolName: "Script",
 		inputJson: {},
 		status: "initializing",
 		executionAttempt: 1,
@@ -109,7 +112,7 @@ beforeEach(async () => {
 		createdAt: now,
 	});
 	toolRegistry.register({
-		name: "Eval",
+		name: "Script",
 		description: "test",
 		parameters: z.object({}),
 		execute: async (_, ctx) => action(ctx),
@@ -120,19 +123,17 @@ beforeEach(async () => {
 		parameters: z.object({ file_path: z.string() }),
 		execute: async (input, ctx) => {
 			readCount++;
-			expect(input).not.toHaveProperty("__internalRead");
-			expect(ctx.executeRead).toBeUndefined();
+			expect(input).toEqual({ file_path: "/test" });
+			expect(ctx.callTool).toBeUndefined();
+			expect(ctx.fromScript).toBe(true);
 			expect(ctx.toolCallBinding?.toolCallId).not.toBe(binding.toolCallId);
-			return { output: "complete text", metadata: { complete: true } };
+			return { output: longText, scriptValue: "for the script", metadata: { complete: true } };
 		},
 	});
-	action = async (ctx) => {
-		if (!ctx.executeRead) throw new Error("Missing bridge");
-		return ctx.executeRead({ file_path: "/test" }, ctx.signal);
-	};
+	action = (ctx) => callRead(ctx);
 });
 afterAll(() => {
-	toolRegistry.unregister("Eval");
+	toolRegistry.unregister("Script");
 	toolRegistry.unregister("Read");
 	for (const tool of originals) if (tool) toolRegistry.register(tool);
 	mock.module("../../db", () => realDb);
@@ -140,22 +141,33 @@ afterAll(() => {
 	dispose();
 });
 
-test("内部Read持久行关联真实父attempt，不修改模型消息", async () => {
+test("a script's call has its own row under the script and is not in the message", async () => {
+	let value: unknown;
+	action = async (ctx) => {
+		const outcome = await ctx.callTool?.("Read", { file_path: "/test" }, ctx.signal);
+		value = outcome?.raw?.scriptValue;
+		return { output: "done" };
+	};
 	const result = await run();
-	expect(result.output).toBe("complete text");
+	expect(result.output).toBe("done");
+	expect(value).toBe("for the script");
+	expect(settled).toEqual(["Read"]);
 	expect(result.isError).not.toBe(true);
 	expect(readCount).toBe(1);
 	const child = await childRow();
 	expect(child?.messageId).toBe("m");
 	expect(child?.executionOriginToolCallId).toBeNull();
-	expect(child?.inputJson).toEqual({
-		file_path: "/test",
-		__internalRead: { parentToolCallId: "parent-row", parentAttempt: 1, sequence: 1 },
-	});
+	expect(child?.isInternal).toBe(true);
+	expect(child?.inputJson).toEqual({ file_path: "/test" });
 	expect(child?.status).toBe("success");
-	expect(child?.outputJson).toMatchObject({
-		output: "complete text",
-		metadata: { complete: true },
+	const stored = child?.outputJson as { _text: string; _metadata: unknown };
+	expect(stored._metadata).toMatchObject({ complete: true });
+	expect(stored._text).toStartWith("start xxx");
+	expect(stored._text.length).toBeLessThan(17_000);
+	const listed = await persistence.listNestedCalls("n", binding.toolCallId);
+	expect(listed).toMatchObject({
+		truncated: false,
+		calls: [{ toolName: "Read", status: "success", inputPreview: '{"file_path":"/test"}' }],
 	});
 	const message = await db.query.narratorMessages.findFirst({
 		where: eq(narratorMessages.id, "m"),
@@ -163,14 +175,61 @@ test("内部Read持久行关联真实父attempt，不修改模型消息", async 
 	expect(message?.contentJson).toEqual(content);
 });
 
-test("外层绑定错误拒绝且不创建子行", async () => {
+test("an open page is told of a call when it is made, runs, prints and ends", async () => {
+	const ws = await import("../../websocket/narrator-ws");
+	const broadcast = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
+	try {
+		const read = toolRegistry.get("Read");
+		if (!read) throw new Error("no Read");
+		toolRegistry.register({
+			...read,
+			execute: async (_, ctx) => {
+				ctx.emitOutput?.("half");
+				return { output: longText };
+			},
+		});
+		await run();
+		const frames = broadcast.mock.calls
+			.map(([, frame]) => frame)
+			.filter((frame) => frame.type === "script_call");
+		const child = await childRow();
+		for (const frame of frames)
+			expect(frame).toMatchObject({
+				scriptToolCallId: binding.toolCallId,
+				scriptToolUseId: "script",
+				call: { id: child?.id, toolUseId: child?.toolUseId },
+			});
+		expect(frames.map(({ call }) => call.status ?? call._streamingOutput)).toEqual([
+			"initializing",
+			"running",
+			"half",
+			"success",
+		]);
+		expect(frames[0].call).toMatchObject({
+			toolName: "Read",
+			inputJson: { file_path: "/test" },
+			createdAt: child?.createdAt,
+		});
+		expect(frames[3].call).toMatchObject({ _streamingOutput: null });
+		expect(JSON.stringify(frames[3]).length).toBeLessThan(5000);
+	} finally {
+		broadcast.mockRestore();
+	}
+});
+
+test("another attempt than the running one cannot make calls", async () => {
 	await expect(
-		persistence.createInternalRead("n", "eval", { ...binding, attempt: 2 }, {}, 1),
+		persistence.createNestedCall(
+			"n",
+			{ toolUseId: "script", binding: { ...binding, attempt: 2 } },
+			"Read",
+			{},
+		),
 	).rejects.toThrow();
 	expect(await childRow()).toBeUndefined();
 });
 
-test("子Read独立权限拒绝也落结果", async () => {
+test("a denied call is recorded as failed and does not run", async () => {
 	const cfg = config();
 	const permissions: string[] = [];
 	const authorize = cfg.permissionHandler;
@@ -183,42 +242,40 @@ test("子Read独立权限拒绝也落结果", async () => {
 		return authorize(name, input, id, options);
 	};
 	expect((await run(cfg)).isError).toBe(true);
-	expect(permissions).toEqual(["Eval", "Read"]);
+	expect(permissions).toEqual(["Script", "Read"]);
 	expect(readCount).toBe(0);
 	expect((await childRow())?.status).toBe("fail");
 });
 
-test("取消后的子Read不触发I/O但留下失败行", async () => {
+test("a call made after the script ended does not run", async () => {
 	action = async (ctx) => {
 		const controller = new AbortController();
 		controller.abort(new Error("cancelled"));
-		if (!ctx.executeRead) throw new Error("Missing bridge");
-		return ctx.executeRead({ file_path: "/test" }, controller.signal);
+		return callRead(ctx, controller.signal);
 	};
 	expect((await run()).isError).toBe(true);
 	expect(readCount).toBe(0);
-	expect((await childRow())?.status).toBe("fail");
+	expect(await childRow()).toBeUndefined();
 });
 
-test("工具过滤不可通过内部Read绕过", async () => {
+test("a script cannot call a tool the session's filter hides", async () => {
 	const cfg = config();
 	cfg.toolFilter = (tool) => tool.name !== "Read";
 	expect((await run(cfg)).isError).toBe(true);
 	expect(readCount).toBe(0);
-	expect((await childRow())?.status).toBe("fail");
+	expect(await childRow()).toBeUndefined();
 });
 
-test("持父lease时更新门关闭立即拒绝且结果持久化", async () => {
+test("a call is refused at once, not queued, while an update closes the gate", async () => {
 	action = async (ctx) => {
 		scheduleUpdate("test");
 		beginQuiescingTools();
-		if (!ctx.executeRead) throw new Error("Missing bridge");
-		return ctx.executeRead({ file_path: "/test" }, ctx.signal);
+		return callRead(ctx);
 	};
 	try {
 		const result = await run();
 		expect(result.isError).toBe(true);
-		expect(result.output).toContain("update admission is closed");
+		expect(result.output).toContain("about to restart");
 		expect(readCount).toBe(0);
 		expect((await childRow())?.status).toBe("fail");
 	} finally {
@@ -226,7 +283,7 @@ test("持父lease时更新门关闭立即拒绝且结果持久化", async () => 
 	}
 }, 2000);
 
-test("子权限批准后发现取消仍不得执行Read", async () => {
+test("a call cancelled while it was being approved does not run", async () => {
 	const cfg = config();
 	const controller = new AbortController();
 	cfg.signal = controller.signal;
@@ -241,14 +298,20 @@ test("子权限批准后发现取消仍不得执行Read", async () => {
 	expect((await childRow())?.status).toBe("fail");
 });
 
-test("缺少任何持久回调不暴露桥", async () => {
+test("without a way to record calls there is no way to make them", async () => {
 	const cfg = config();
-	cfg.onInternalReadCompleted = undefined;
+	cfg.onNestedCallCompleted = undefined;
 	action = async (ctx) => {
-		expect(ctx.executeRead).toBeUndefined();
-		expect(ctx.recheckAuthorization).toBeUndefined();
+		expect(ctx.callTool).toBeUndefined();
 		return { output: "ok" };
 	};
 	await run(cfg);
+	expect(await childRow()).toBeUndefined();
+});
+
+test("the tool filter of the session refuses the script itself", async () => {
+	const cfg = config();
+	cfg.toolFilter = (tool) => tool.name !== "Script";
+	expect(await run(cfg)).toMatchObject({ isError: true, output: expect.stringContaining("off") });
 	expect(await childRow()).toBeUndefined();
 });

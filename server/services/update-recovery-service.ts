@@ -297,7 +297,13 @@ export async function checkpointPlannedUpdateContinuations(): Promise<PlannedUpd
 				createdAt: narratorToolCalls.createdAt,
 			})
 			.from(narratorToolCalls)
-			.where(inArray(narratorToolCalls.status, ["initializing", "pending", "running"]))
+			.where(
+				and(
+					inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
+					// A script's calls end with the script; only it is a call to wait for or resume.
+					eq(narratorToolCalls.isInternal, false),
+				),
+			)
 			.limit(CHECKPOINT_ACTIVE_TOOL_LIMIT),
 		{},
 	);

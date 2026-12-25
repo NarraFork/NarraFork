@@ -793,6 +793,8 @@
 	"reasoningHideEarlier": "Hide earlier",
 	"toolCalls": "Tool calls",
 	"toolCallsCount": "{{count}}",
+	"scriptGroupFiles": "{{count}} files",
+	"scriptCallsOmitted": "first {{count}} calls not shown",
 	"traceRowState": {
 		"streaming": "receiving input",
 		"reflecting": "under review",
@@ -2283,6 +2285,8 @@
 	"details.fastModeIndependent": "Independent · {{state}}",
 	"details.relaxedPlan": "Relaxed plan",
 	"details.planReflectionAutoApprove": "Auto-approve plans",
+	"details.codeMode": "Programmatic tool calls",
+	"details.codeModeDesc": "The model can write a script that calls other tools in bulk and brings back only the result. Takes effect from the next reply.",
 	"details.dangerReflection": "Danger reflection",
 	"details.effectiveBoolean": "Effective: {{value}}",
 	"details.planMode": "Plan mode",
@@ -2849,6 +2853,8 @@
 		"copyInput": "Copy input",
 		"copyOutput": "Copy output",
 		"truncatedPreview": "[Preview truncated to keep the UI responsive. Use copy if you need the full JSON.]",
+		"scriptCalls": "Calls made by the script ({{count}})",
+		"scriptCallsTruncated": "Only the first {{count}} are listed.",
 		"loadFailed": "Failed to load tool call details",
 		"duration": "Duration {{duration}}",
 		"executionTarget": {

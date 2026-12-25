@@ -2174,16 +2174,6 @@ async function performGracefulShutdown(
 		}
 		await step("databaseStartup.drain", () => databaseStartup.drain(), budget.businessRemaining());
 
-		// Sandboxed host-tool callers stop before their outline/editor/compute dependencies.
-		await step(
-			"programmaticServices.close",
-			() =>
-				import("./lib/agent/programmatic/service").then((owner) =>
-					owner.closeProgrammaticServices(),
-				),
-			155_000,
-		);
-
 		// Finish startup replay and commit live editor text before closing their dependencies.
 		const outlineLiveClose = trackOutlineLiveDatabaseWork(
 			(async () => {

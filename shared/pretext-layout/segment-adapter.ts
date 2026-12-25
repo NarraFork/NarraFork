@@ -137,6 +137,7 @@ import {
 	reflectionTitleKeySuffix,
 } from "./reflection";
 import { classifyReflectionReasonSummary } from "./reflection-reason";
+import { groupScriptCalls } from "./script-calls";
 import { reconcileSourceText } from "./source-text";
 import {
 	isLiveStreamingBlock,
@@ -362,6 +363,8 @@ export interface AdapterToolItem {
 	dedupeSuffix?: number;
 	blockIndex: number;
 	isSubagent: boolean;
+	/** A call a script made; it follows the script's own item. */
+	inScript?: boolean;
 	/** Owning assistant message (present on real ToolRunItem). */
 	msg?: AdapterMessage;
 	tc: {
@@ -376,6 +379,8 @@ export interface AdapterToolItem {
 		payloadCleared?: boolean;
 		toolUseId?: string;
 		/** Subagent activity summary (drives recent-calls rows on subagent cards). */
+		/** Of a script: how many of its first calls the page left out. */
+		_scriptCallsOmitted?: number;
 		_subagentActivity?: {
 			latestToolCalls?: unknown[];
 			model?: string | null;
@@ -588,7 +593,8 @@ function toolSummary(tc: AdapterToolItem["tc"], ctx: AdapterContext): string {
 		}
 	}
 	const resolved = ctx.resolveToolSummary?.(tc);
-	if (typeof resolved === "string") return resolved;
+	if (typeof resolved === "string")
+		return [resolved, omittedScriptCalls(tc, ctx)].filter(Boolean).join(" · ");
 	const input = (tc.inputJson ?? {}) as Record<string, unknown>;
 	for (const key of ["file_path", "path", "command", "pattern", "query", "url", "description"]) {
 		const v = input[key];
@@ -697,6 +703,8 @@ export type AdapterActivityInput =
 			 * normal single-occurrence case, so ordinary rows keep the hand-off-stable key.
 			 */
 			dedupeSuffix?: number;
+			/** A call a script made; it follows the script's own item. */
+			inScript?: boolean;
 	  };
 
 /**
@@ -889,6 +897,10 @@ interface AdapterTraceItem {
 	 * changes what the renderer binds.
 	 */
 	pinnedOpen?: boolean;
+	/** Steps to the right: 1 for a call a script made, 2 inside a group. Height-neutral. */
+	indent?: number;
+	/** A line for several calls: whether the rows after it are shown. Height-neutral. */
+	groupOpen?: boolean;
 }
 
 export interface AdapterRoundFold {
@@ -2720,6 +2732,8 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	reasoningSteps: "{count} steps",
 	toolCalls: "Tool calls",
 	toolCallsCount: "{count}",
+	scriptGroupFiles: "{count} files",
+	scriptCallsOmitted: "first {count} calls not shown",
 	activityTraceLabel: "Activity",
 	activityTraceCount: "{reasoning} reasoning · {tools} tools",
 	roundFoldLabel: "Process",
@@ -5819,7 +5833,9 @@ function toolTraceItem(
 	const rawTitle =
 		cleared || compactTitle || isCanvasToolName(item.tc.toolName)
 			? fallbackTitle
-			: (ctx.resolveToolTitle?.(item.tc) ?? fallbackTitle);
+			: [ctx.resolveToolTitle?.(item.tc), omittedScriptCalls(item.tc, ctx)]
+					.filter(Boolean)
+					.join(" · ") || fallbackTitle;
 	// Only a real, identifiable tool call can be drilled into: the card's detail
 	// classification and its on-demand payload fetch are both keyed by tool use id.
 	const canDrillDown = !!item.tc.toolUseId;
@@ -5899,6 +5915,95 @@ function toolTraceItem(
 	};
 }
 
+/** A page brings only the newest calls of a script that made many. */
+function omittedScriptCalls(tc: AdapterToolItem["tc"], ctx: AdapterContext): string | undefined {
+	return tc._scriptCallsOmitted
+		? countLabel(ctx, "scriptCallsOmitted", tc._scriptCallsOmitted)
+		: undefined;
+}
+
+/** What the line of a group of script calls says and shows. */
+function scriptGroupFacts(group: readonly AdapterToolItem[], ctx: AdapterContext) {
+	const { toolName } = group[0].tc;
+	const failed = group.filter((item) => item.tc.status === "fail").length;
+	const active = group.filter(isActiveToolItem).length;
+	const onFiles = SCRIPT_FILE_TOOLS.has(toolName);
+	const count = countLabel(ctx, onFiles ? "scriptGroupFiles" : "toolCallsCount", group.length);
+	const diffStats = group.map(
+		(item) => toolDiffStatsFields(toolName, false, resolveToolMetadata(item.tc)).diffStats,
+	);
+	const starts = group.flatMap((item) => cardTiming(item.tc).executionStartedAt ?? []);
+	const ends = group.flatMap((item) => cardTiming(item.tc).completedAt ?? []);
+	return {
+		toolName,
+		summary: failed ? `${count} · ${countLabel(ctx, "roundFoldFailures", failed)}` : count,
+		category: ctx.resolveToolCategory?.(toolName, group[0].tc.inputJson) ?? "generic",
+		status: active ? "running" : failed ? "fail" : "success",
+		...(diffStats.some(Boolean)
+			? {
+					diffStats: {
+						added: diffStats.reduce((sum, stats) => sum + (stats?.added ?? 0), 0),
+						removed: diffStats.reduce((sum, stats) => sum + (stats?.removed ?? 0), 0),
+					},
+				}
+			: {}),
+		// From the first start to the last end: calls of one group often run side by side.
+		...(starts.length ? { startedAt: Math.min(...starts) } : {}),
+		...(starts.length && ends.length && !active
+			? { durationMs: Math.max(0, Math.max(...ends) - Math.min(...starts)) }
+			: {}),
+	};
+}
+
+const SCRIPT_FILE_TOOLS = new Set(["Read", "Edit", "Write", "StructView", "StructSed"]);
+
+/** A closed group stands where its first call would, so the two pair across levels. */
+function scriptGroupUnitId(group: readonly AdapterToolItem[], key: string, open: boolean): string {
+	return open ? key : toolItemKey(group[0], "row");
+}
+
+/** A run with a script in it at L3+: the script, then the calls it made. */
+function adaptScriptRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpec[] {
+	const entries = groupScriptCalls(items, {
+		lod: ctx.lod,
+		isOpen: (key) => ctx.isExpanded?.(key) === true,
+		isPinned: (item) => hasLivePermission(item, ctx),
+	});
+	return entries.map((entry, index) => {
+		const run = { inRun: entries.length > 1, isLast: index === entries.length - 1 };
+		if ("group" in entry) {
+			const { group, key, open } = entry;
+			return {
+				kind: "tool-call",
+				key,
+				unitId: scriptGroupUnitId(group, key, open),
+				data: {
+					...scriptGroupFacts(group, ctx),
+					...run,
+					indent: 1,
+					stoodFor: group.length,
+					detail: null,
+				},
+				opts: { ...run, isRecent: true, opened: open, forceExpanded: open, collapsesByLod: false },
+			};
+		}
+		const { item, depth } = entry;
+		const spec = adaptToolItemFull(item, ctx, {
+			...run,
+			// A row of a script's call exists only once the call starts.
+			queuedBehindUpstream:
+				!item.inScript &&
+				isQueuedBehindUpstreamTools(
+					item,
+					items.slice(0, items.indexOf(item)).filter((other) => !other.inScript),
+					ctx,
+				),
+		});
+		if (depth && spec.kind === "tool-call") (spec.data as { indent?: number }).indent = depth;
+		return spec;
+	});
+}
+
 /**
  * Adapt a tool-run to element specs, LOD-aware (mirrors ToolRunLodGate):
  *   - L≥3: every item renders as a full card (per-card LOD handled by measure).
@@ -5917,6 +6022,7 @@ function toolTraceItem(
 function adaptToolRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpec[] {
 	if (ctx.lod >= 3) {
 		const compact = ctx.compactAuxiliaryContent;
+		if (items.some((item) => item.inScript)) return adaptScriptRun(items, ctx);
 		return items.map((item, index) => {
 			// A bubble breaks the surrounding tool frame as well as the low-LOD fold.
 			const previous = items[index - 1];
@@ -6081,6 +6187,30 @@ function isLiveReasoningItem(item: Extract<AdapterActivityInput, { kind: "reason
 	return isLiveStreamingBlock(isStreamingReasoningItem(item), item.msg, item.blockIndex ?? 0);
 }
 
+type ActivityToolItem = Extract<AdapterActivityInput, { kind: "tool" }> &
+	Pick<AdapterToolItem, "tc">;
+
+interface AdapterScriptGroup {
+	kind: "script-group";
+	group: readonly AdapterToolItem[];
+	key: string;
+	open: boolean;
+}
+
+function asToolItem(item: ActivityToolItem): AdapterToolItem {
+	return { ...item, blockIndex: item.blockIndex ?? 0, isSubagent: item.isSubagent === true };
+}
+
+function activityScriptItem(source: AdapterActivityInput) {
+	if (source.kind !== "tool" || !source.tc) return { source, tc: { toolName: "" } };
+	return {
+		source,
+		inScript: source.inScript,
+		isSubagent: source.isSubagent,
+		tc: source.tc as AdapterToolItem["tc"],
+	};
+}
+
 function adaptActivityItems(
 	items: AdapterActivityInput[],
 	ctx: AdapterContext,
@@ -6130,7 +6260,51 @@ function adaptActivityItems(
 	// for it, and its followers are skipped rather than re-parsed.
 	const consumedReasoningBlocks = new Set<number>();
 	const pinnedRowIndices: number[] = [];
-	for (const [itemIndex, item] of items.entries()) {
+	const inputs: { item: AdapterActivityInput | AdapterScriptGroup; indent: number }[] = [];
+	for (const entry of groupScriptCalls(items.map(activityScriptItem), {
+		lod: ctx.lod,
+		isOpen: (key) => ctx.isRowExpanded?.(traceKey, key) === true,
+		isPinned: ({ source }) =>
+			source.kind !== "tool" ||
+			!source.tc ||
+			hasLivePermission(asToolItem(source as ActivityToolItem), ctx),
+	}))
+		inputs.push(
+			"group" in entry
+				? {
+						item: {
+							kind: "script-group",
+							group: entry.group.map(({ source }) => asToolItem(source as ActivityToolItem)),
+							key: entry.key,
+							open: entry.open,
+						},
+						indent: 1,
+					}
+				: { item: entry.item.source, indent: entry.depth },
+		);
+	for (const [itemIndex, { item, indent }] of inputs.entries()) {
+		if (item.kind === "script-group") {
+			const { group, key, open } = item;
+			toolCount += open ? 0 : group.length;
+			const { toolName, durationMs, startedAt, ...facts } = scriptGroupFacts(group, ctx);
+			traceItems.push({
+				...facts,
+				toolName,
+				title: `${toolDisplayName(toolName)} · ${facts.summary}`,
+				hasIcon: true,
+				iconColor: ctx.resolveToolColor?.(toolName, group[0].tc.inputJson),
+				key,
+				unitId: scriptGroupUnitId(group, key, open),
+				indent,
+				canDrillDown: true,
+				groupOpen: open,
+				timing: {
+					...(startedAt != null ? { startedAt } : {}),
+					...(durationMs != null ? { durationMs } : {}),
+				},
+			});
+			continue;
+		}
 		if (item.kind === "text") {
 			// Text the narrator wrote between tool calls of a finished round. It reads like
 			// a reasoning step: its first line as the title, the whole text as a markdown
@@ -6218,8 +6392,8 @@ function adaptActivityItems(
 			// callers) degrade to a single-block run, which is the previous behaviour.
 			const runItems: Extract<AdapterActivityInput, { kind: "reasoning" }>[] = [item];
 			if (item.stableKeyBase) {
-				for (let next = itemIndex + 1; next < items.length; next++) {
-					const candidate = items[next];
+				for (let next = itemIndex + 1; next < inputs.length; next++) {
+					const candidate = inputs[next].item;
 					if (candidate?.kind !== "reasoning") break;
 					if (candidate.stableKeyBase !== item.stableKeyBase) break;
 					consumedReasoningBlocks.add(next);
@@ -6396,9 +6570,12 @@ function adaptActivityItems(
 		const pinnedOpen = !toolItem.isSubagent && isAwaitingPermissionForm(toolItem, ctx);
 		const expanded = pinnedOpen || (ctx.isRowExpanded?.(traceKey, rowKey) ?? false);
 		if (expanded) expandedIndices.push(traceItems.length);
-		const queuedBehindUpstream = isQueuedBehindUpstreamTools(toolItem, earlierToolItems, ctx);
-		earlierToolItems.push(toolItem);
+		// A row of a script's call exists only once the call starts.
+		const queuedBehindUpstream =
+			!item.inScript && isQueuedBehindUpstreamTools(toolItem, earlierToolItems, ctx);
+		if (!item.inScript) earlierToolItems.push(toolItem);
 		const toolRow = toolTraceItem(toolItem, ctx, expanded, queuedBehindUpstream);
+		if (indent) toolRow.indent = indent;
 		if (pinnedOpen) {
 			toolRow.pinnedOpen = true;
 			// Recorded by ITEM position, so the caller can tell whether it falls inside

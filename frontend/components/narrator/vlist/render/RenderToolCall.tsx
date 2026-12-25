@@ -95,6 +95,7 @@ import { resolveToolRowStatusMark, TraceRowStatusGlyph } from "./trace-row-statu
 import "../vlist-markdown.css";
 import { useShikiTokens } from "@frontend/hooks/useShikiTokens";
 import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
+import { SCRIPT_CALL_INDENT } from "@shared/pretext-layout/script-calls";
 import { resolveToolCallTiming } from "@shared/tool-display-duration";
 import { toolDisplayName } from "@shared/tool-display-name";
 import { CopyButton } from "../../../common/CopyButton";
@@ -285,6 +286,7 @@ export const CATEGORY_COLOR: Record<ToolCategory, string> = {
 	structure: "cyan",
 	// Violet like the other file-mutating tools, not search's cyan: this one writes.
 	structureEdit: "violet",
+	script: "orange",
 	webSearch: "teal",
 	webFetch: "teal",
 	tasks: "teal",
@@ -519,6 +521,8 @@ interface ToolHeaderRowProps {
 	reflectionStatus?: string | null;
 	toolName: string;
 	summary: string;
+	/** Steps to the right (a script's calls). */
+	indent: number;
 	category: ToolCategory;
 	status: ToolCallStatus;
 	/** Write/Edit line counts (`+12 -3`); null → nothing is drawn. */
@@ -554,6 +558,7 @@ function ToolHeaderRow({
 	reflectionStatus,
 	toolName,
 	summary,
+	indent,
 	category,
 	status,
 	diffStats,
@@ -596,6 +601,7 @@ function ToolHeaderRow({
 			style={{
 				...rowFlexStyle(HEADER_CELL_GAP),
 				height: headerRowHeight(),
+				paddingLeft: indent * SCRIPT_CALL_INDENT,
 				cursor: onToggle ? "pointer" : "default",
 				userSelect: "none",
 			}}
@@ -2697,6 +2703,7 @@ export function RenderToolCall({
 			summary={
 				inlineQuestion?.questions[0].header.text === measured.summary ? "" : measured.summary
 			}
+			indent={measured.indent}
 			category={category}
 			status={status}
 			diffStats={measured.diffStats}

@@ -5,12 +5,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { cleanDb, getFileTestDb } from "../../../tests/setup";
-import {
-	fileChangeExecutionSegments,
-	fileChangeOperations,
-	narrators,
-	narratorToolCalls,
-} from "../../db/schema";
+import { fileChangeExecutionSegments, narrators, narratorToolCalls } from "../../db/schema";
 import { localBackend } from "../../lib/agent/execution/registry";
 import { readTool } from "../../lib/agent/tools/read";
 import type { ToolCallBinding, ToolExecutionTarget } from "../../lib/agent/types";
@@ -27,7 +22,7 @@ const { narratorPersistence: persistence } = await import("../narrator-persisten
 const { executionPolicyEngine } = await import("../execution-policy/engine");
 const { permissionRuleService } = await import("../permission-rule-service");
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
-const originals = [toolRegistry.get("Eval"), toolRegistry.get("Read")];
+const originals = [toolRegistry.get("Script"), toolRegistry.get("Read")];
 let cwd: string;
 let input: Record<string, unknown>;
 let parentBinding: ToolCallBinding;
@@ -41,7 +36,7 @@ const now = () => new Date().toISOString();
 beforeEach(async () => {
 	cleanDb(sqlite);
 	executionPolicyEngine.invalidate("n");
-	cwd = await mkdtemp(join(tmpdir(), "nf-internal-read-final-"));
+	cwd = await mkdtemp(join(tmpdir(), "nf-nested-call-final-"));
 	await writeFile(join(cwd, "source.txt"), "first line\nsecond line\nthird line\n");
 	await writeFile(join(cwd, "other.txt"), "other file\n");
 	input = { file_path: join(cwd, "source.txt"), offset: 1, limit: 2 };
@@ -55,19 +50,19 @@ beforeEach(async () => {
 		updatedAt: now(),
 	});
 	toolRegistry.register({
-		name: "Eval",
+		name: "Script",
 		description: "parent fixture; only the permission and durable claim are exercised",
 		parameters: z.object({}),
 		execute: async () => {
-			throw new Error("Fixture must not execute Eval");
+			throw new Error("Fixture must not execute Script");
 		},
 	});
 	toolRegistry.register(readTool);
-	const parent = await persistedCall("Eval", "eval", {});
+	const parent = await persistedCall("Script", "script", {});
 	parentBinding = parent.binding;
 	parentMessageId = parent.messageId;
-	await approve("Eval", "eval", {}, parentBinding);
-	await persistence.claimToolCallExecution("n", "eval", parentBinding, Date.now());
+	await approve("Script", "script", {}, parentBinding);
+	await persistence.claimToolCallExecution("n", "script", parentBinding, Date.now());
 	readSpy = spyOn(localBackend, "readFileBytes");
 	bodySpy = spyOn(readTool, "execute");
 });
@@ -79,7 +74,7 @@ afterEach(async () => {
 	await rm(cwd, { recursive: true, force: true });
 });
 afterAll(() => {
-	toolRegistry.unregister("Eval");
+	toolRegistry.unregister("Script");
 	toolRegistry.unregister("Read");
 	for (const tool of originals) if (tool) toolRegistry.register(tool);
 	mock.module("../../db", () => realDb);
@@ -131,7 +126,12 @@ async function childCheck(
 ): Promise<FinalToolPermissionCheck> {
 	const child = ordinaryId
 		? await persistedCall("Read", ordinaryId, storedInput)
-		: await persistence.createInternalRead("n", "eval", parentBinding, storedInput, 1);
+		: await persistence.createNestedCall(
+				"n",
+				{ toolUseId: "script", binding: parentBinding },
+				"Read",
+				storedInput,
+			);
 	const toolUseId = ordinaryId ?? ("toolUseId" in child ? child.toolUseId : "");
 	const target: ToolExecutionTarget = {
 		deviceId: "local",
@@ -190,24 +190,10 @@ async function patchParent(patch: Partial<typeof narratorToolCalls.$inferInsert>
 		.set(patch)
 		.where(eq(narratorToolCalls.id, parentBinding.toolCallId));
 }
-async function patchMetadata(check: FinalToolPermissionCheck, patch: Record<string, unknown>) {
-	const row = await callRow(check);
-	const stored = row.inputJson as Record<string, unknown>;
-	await db
-		.update(narratorToolCalls)
-		.set({
-			inputJson: { ...stored, __internalRead: { ...(stored.__internalRead as object), ...patch } },
-		})
-		.where(eq(narratorToolCalls.id, row.id));
-}
-
-test("real internal Read passes final fence and actual I/O without losing database audit metadata", async () => {
+test("a script's Read passes the final fence and reads", async () => {
 	const check = await childCheck();
 	const storedBefore = (await callRow(check)).inputJson;
-	expect(storedBefore).toEqual({
-		...input,
-		__internalRead: { parentToolCallId: parentBinding.toolCallId, parentAttempt: 1, sequence: 1 },
-	});
+	expect(storedBefore).toEqual(input);
 	const result = await runIO(check);
 	expect(result.isError).not.toBe(true);
 	expect(result.output).toContain("first line");
@@ -218,14 +204,14 @@ test("real internal Read passes final fence and actual I/O without losing databa
 	expect((await callRow(check)).messageId).toBe(parentMessageId);
 });
 
-test("ordinary model Read without metadata keeps the original exact-input authorization", async () => {
+test("a Read the model makes is authorized as before", async () => {
 	const check = await childCheck("model-read");
 	expect((await runIO(check)).isError).not.toBe(true);
 	expect(readSpy).toHaveBeenCalledTimes(1);
 });
 
 for (const beforeFence of [true, false]) {
-	test(`real internal lineage cannot bypass a new policy deny ${beforeFence ? "before" : "after"} final authorization`, async () => {
+	test(`a new deny rule stops a script's call ${beforeFence ? "before" : "after"} final authorization`, async () => {
 		const check = await childCheck();
 		const fence = beforeFence ? undefined : await recheckFinalToolExecutionPermission(check);
 		await permissionRuleService.createNarratorRule("n", {
@@ -247,7 +233,7 @@ for (const beforeFence of [true, false]) {
 	});
 }
 
-test("internal Read cannot use the audit exception beyond the existing persisted input budget", async () => {
+test("an input changed in the database is refused", async () => {
 	const check = await childCheck();
 	const row = await callRow(check);
 	await db
@@ -265,25 +251,24 @@ for (const [field, value] of [
 	["commands", ["unapproved"]],
 	["pages", "2"],
 ] as const) {
-	test(`internal audit exception never removes or changes execution field ${field}`, async () => {
+	test(`a script's call is bound to its approved ${field}`, async () => {
 		const check = await childCheck();
 		check.input[field] = field === "file_path" ? join(cwd, "other.txt") : value;
 		await expectDenied(check);
 	});
 }
 
-for (const id of ["model-read", `internal_read_${"x".repeat(21)}`]) {
-	test(`model-supplied audit metadata and id ${id} cannot prove internal lineage`, async () => {
-		const check = await childCheck(id, {
-			...input,
-			__internalRead: { parentToolCallId: parentBinding.toolCallId, parentAttempt: 1, sequence: 1 },
-		});
-		await expectDenied(check);
-	});
-}
+test("the id of a script's call, chosen by a provider, is not such a call", async () => {
+	await expectDenied(await childCheck(`nested_call_${"x".repeat(21)}`));
+});
 
-test("internal id alone without persisted audit metadata cannot authorize the exception", async () => {
-	await expectDenied(await childCheck(`internal_read_${"y".repeat(21)}`));
+test("a row marked internal without such an id is refused", async () => {
+	const check = await childCheck("model-read");
+	await db
+		.update(narratorToolCalls)
+		.set({ isInternal: true })
+		.where(eq(narratorToolCalls.id, check.binding.toolCallId));
+	await expectDenied(check);
 });
 
 for (const [label, patch] of [
@@ -292,47 +277,19 @@ for (const [label, patch] of [
 	["parent segment", { executionSegmentId: "wrong-segment" }],
 	["completed parent", { status: "success" }],
 	["pending parent", { status: "pending" }],
-	["non-Eval parent", { toolName: "Read" }],
+	["parent that is no script", { toolName: "Read" }],
 	["unclaimed parent", { executionStartedAt: null }],
 	["missing parent approval", { permissionDecidedAt: null }],
 	["invalid parent approval", { permissionDecidedBy: "forged" }],
 	["legacy parent identity", { executionIdentityVersion: 0 }],
 	["copied parent", { executionOriginToolCallId: "old-call" }],
-	["sealed parent", { fileChangeOperationId: "sealed" }],
 ] as const) {
-	test(`internal Read rejects ${label} before I/O`, async () => {
+	test(`a script's call is refused for ${label} before I/O`, async () => {
 		const check = await childCheck();
 		if ("narratorId" in patch) {
 			await db
 				.insert(narrators)
 				.values({ id: patch.narratorId, createdAt: now(), updatedAt: now() });
-		}
-		if ("fileChangeOperationId" in patch) {
-			await db.insert(fileChangeOperations).values({
-				id: patch.fileChangeOperationId,
-				sourceInstanceId: "internal-read-fixture",
-				sourceKind: "tool",
-				sourceId: parentBinding.toolCallId,
-				toolCallId: parentBinding.toolCallId,
-				attempt: parentBinding.attempt,
-				narratorId: "n",
-				actorSubjectKey: "narrator:n",
-				actorJson: {
-					kind: "primary",
-					subjectKey: "narrator:n",
-					narratorId: "n",
-					userId: null,
-					label: null,
-					deleted: false,
-					parentSubjectKey: null,
-				},
-				executionOutcome: "failed",
-				effectOutcome: "no_change",
-				settlement: "settled",
-				reason: "no_dispatch:invocation_rejected",
-				startedAt: now(),
-				updatedAt: now(),
-			});
 		}
 		await patchParent(patch);
 		await expectDenied(check);
@@ -348,7 +305,7 @@ for (const [label, table, patch] of [
 	["parent segment attempt", "parent", { sourceExecutionAttempt: 2 }],
 	["parent segment narrator", "parent", { narratorId: "other" }],
 ] as const) {
-	test(`internal Read rejects incorrect ${label}`, async () => {
+	test(`a script's call is refused for incorrect ${label}`, async () => {
 		const check = await childCheck();
 		const segmentId =
 			table === "child" ? check.binding.executionSegmentId : parentBinding.executionSegmentId;
@@ -361,30 +318,12 @@ for (const [label, table, patch] of [
 	});
 }
 
-for (const patch of [
-	{ parentToolCallId: "fake-parent" },
-	{ parentAttempt: 2 },
-	{ parentAttempt: 0 },
-	{ sequence: 0 },
-	{ sequence: 1.5 },
-	{ sequence: Number.MAX_SAFE_INTEGER + 1 },
-	{ sequence: "1" },
-	{ unexpected: true },
-]) {
-	test(`internal Read rejects invalid audit metadata ${JSON.stringify(patch)}`, async () => {
-		const check = await childCheck();
-		await patchMetadata(check, patch);
-		await expectDenied(check);
-	});
-}
-
 for (const mutation of [
 	"status",
 	"attempt",
 	"segment",
 	"approval",
 	"claim",
-	"metadata",
 	"input",
 	"lineage",
 	"cancel",
@@ -397,7 +336,6 @@ for (const mutation of [
 		if (mutation === "segment") await patchParent({ executionSegmentId: "wrong-segment" });
 		if (mutation === "approval") await patchParent({ permissionDecidedAt: null });
 		if (mutation === "claim") await patchParent({ executionStartedAt: null });
-		if (mutation === "metadata") await patchMetadata(check, { sequence: 2 });
 		if (mutation === "input") {
 			const row = await callRow(check);
 			await db

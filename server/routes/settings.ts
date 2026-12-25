@@ -691,6 +691,7 @@ export const updateSettingsSchema = z
 				compactMaxRetries: z.number().int().min(-1),
 				queueDuringCompaction: z.boolean().optional(),
 				compactUsePrimaryModel: z.boolean().optional(),
+				codeMode: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
 				computerUse: z
 					.object({ enabled: z.boolean().optional(), binaryPath: z.string().max(4096).optional() })

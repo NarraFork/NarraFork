@@ -463,6 +463,17 @@ export type NarratorServerMessage =
 			subagentTitle?: string;
 			parentToolUseId?: string;
 	  }
+	/**
+	 * A call a running script made: the whole row when it is created, then only the fields that
+	 * changed. Not a `tool_*` frame, since those speak of the calls the model makes.
+	 */
+	| {
+			type: "script_call";
+			narratorId: string;
+			scriptToolCallId: string;
+			scriptToolUseId: string;
+			call: { id: string; toolUseId: string } & Record<string, unknown>;
+	  }
 	/** Navigation receipts only: queued deliveryMessageIds may not yet exist in the DB. */
 	| {
 			type: "send_delivery_resolved";
@@ -584,6 +595,7 @@ export type NarratorServerMessage =
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
 			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
+			codeModeOverride?: "inherit" | "on" | "off";
 	  }
 	| {
 			type: "behavior_fence_settings_changed";

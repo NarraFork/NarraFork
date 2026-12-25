@@ -1,6 +1,6 @@
 {
-  "id": "3199e329-3640-4b1b-8101-df75d9e7e77d",
-  "prevId": "40348bff-0a62-429a-a91e-e165a8821bc2",
+  "id": "0c025dcf-8084-497c-b0ff-ec2029d69391",
+  "prevId": "3199e329-3640-4b1b-8101-df75d9e7e77d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -16640,6 +16640,13 @@
         },
         "compact_use_primary_model_override": {
           "name": "compact_use_primary_model_override",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'inherit'"
+        },
+        "code_mode_override": {
+          "name": "code_mode_override",
           "type": "text",
           "primaryKey": false,
           "notNull": true,

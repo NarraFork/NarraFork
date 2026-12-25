@@ -653,6 +653,8 @@ export interface BaseContentBlock extends ReasoningTranslationFields {
 	permissionDecidedAt?: string | null;
 	permissionDecidedBy?: string | null;
 	tcId?: string;
+	/** Of a script: how many of its first calls the page left out. */
+	_scriptCallsOmitted?: number;
 	tcCreatedAt?: string | number | null;
 	subtype?: string;
 	summary?: string;
@@ -734,8 +736,17 @@ export interface ToolCallRecord {
 	permissionSuggestions?: unknown[] | null;
 	resultMessageId?: string | null;
 	createdAt?: string | number | null;
+	/** The script that made this call; such a call has no block in the message. */
+	scriptToolCallId?: string;
 	/** Lightweight latest activity for Agent/Task/Send subagent cards. */
 	_subagentActivity?: SubagentActivitySummary;
+}
+
+/** What an open page learns about a call of a running script (`script_call`). */
+export interface ScriptCallEvent {
+	scriptToolCallId: string;
+	scriptToolUseId: string;
+	call: Partial<ToolCallRecord> & { id: string; toolUseId: string };
 }
 
 export type PathFlavor = "posix" | "windows";

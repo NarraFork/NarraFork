@@ -204,6 +204,7 @@ export type ToolCategory =
 	| "read"
 	| "file"
 	| "bash"
+	| "script"
 	| "search"
 	| "structure"
 	| "structureEdit"
@@ -695,6 +696,10 @@ export interface ToolCallData {
 	inRun?: boolean;
 	/** In-run only: whether this is the last card (drops the divider). */
 	isLast?: boolean;
+	/** Steps the header is moved to the right (a script's calls). Height-neutral. */
+	indent?: number;
+	/** A line for several calls: its state is theirs, and only a click opens it. */
+	stoodFor?: number;
 }
 
 /**
@@ -870,6 +875,8 @@ export interface MeasuredToolCall extends MeasuredElement {
 	lodExempt: boolean;
 	/** Mirrors data.isStreaming. */
 	isStreaming: boolean;
+	/** Steps the header is moved to the right. */
+	indent: number;
 	/** Mirrors data.queuedBehindUpstream (renderer; height-neutral). */
 	queuedBehindUpstream?: boolean;
 	/** Rendered inside a run (no border + divider). */
@@ -1045,7 +1052,8 @@ export function computeDefaultOpen(data: ToolCallData, pendingPermission: boolea
 		"structureEdit",
 	];
 	if (autoOpen.includes(data.category)) return true;
-	if ((data.category === "await" || data.category === "bash") && data.detail != null) return true;
+	// Not a script's: the calls it made follow its card, its code is there for who asks.
+	if (["await", "bash"].includes(data.category) && data.detail != null) return true;
 	if (data.status === "fail") return true;
 	return false;
 }
@@ -2165,7 +2173,9 @@ export function measureToolCall(
 	const innerWidth = toolCardInnerWidth(contentWidth, inRun);
 
 	// ── Expand decision ──────────────────────────────────────────────────────
-	const lodExempt = isRunningStatus(data.status) || isStreaming || forceExpanded;
+	// A running script or group stays a line: what is running shows in the calls after it.
+	const lineOfCalls = data.category === "script" || data.stoodFor != null;
+	const lodExempt = (isRunningStatus(data.status) && !lineOfCalls) || isStreaming || forceExpanded;
 	const isRecent = opts.isRecent ?? true;
 	// Only a classified GenUI surface is for the reader. Its fallback output is
 	// model-facing usage, diagnostics or a receipt, not another preview. Keep the
@@ -2363,6 +2373,7 @@ export function measureToolCall(
 		toolName: data.toolName,
 		summary: data.summary,
 		diffStats: data.diffStats ?? null,
+		indent: data.indent ?? 0,
 		isRemoteTarget: data.isRemoteTarget === true,
 		// The adapter already projects the small timing fields. Do not let the shared
 		// legacy metadata fallback inspect arbitrary output payloads during measurement.

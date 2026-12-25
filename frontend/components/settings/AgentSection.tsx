@@ -59,6 +59,8 @@ export interface AgentSectionProps {
 	setPermissionMode: (v: string) => void;
 	maxTurns: number;
 	setMaxTurns: (v: number) => void;
+	codeMode: boolean;
+	setCodeMode: (v: boolean) => void;
 	defaultNarratorVisibility: DefaultNarratorVisibility;
 	setDefaultNarratorVisibility: (v: DefaultNarratorVisibility) => void;
 	defaultNarratorWriteAudience: DefaultNarratorWriteAudience;
@@ -227,6 +229,12 @@ export function AgentSection(props: AgentSectionProps) {
 					min={1}
 					max={1000}
 					allowDecimal={false}
+				/>
+				<Switch
+					label={t("codeMode")}
+					description={t("codeModeDesc")}
+					checked={props.codeMode}
+					onChange={(e) => props.setCodeMode(e.currentTarget.checked)}
 				/>
 				<Select
 					label={t("defaultNarratorVisibility")}

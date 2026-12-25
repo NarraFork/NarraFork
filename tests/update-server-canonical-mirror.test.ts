@@ -1603,6 +1603,7 @@ for (const transport of ["direct", "pull-service"] as const) {
 				"go-creack-pty.txt",
 				"go-x-sys.txt",
 				"go-purego.txt",
+				"go-quickjs.txt",
 			].map((name) => {
 				const content = `Canonical upstream licence text for ${name}\n`;
 				return {
