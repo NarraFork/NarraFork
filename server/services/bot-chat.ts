@@ -147,6 +147,8 @@ export async function admitBotPost(post: BotPost): Promise<void> {
 		}),
 	]);
 	if (!narrator) throw new NotFoundError("Bot", post.narratorId);
+	if (post.attachments.length > 0 && !narrator.cwd)
+		throw new ValidationError("This bot has no working directory to receive files");
 
 	const projectId = await resolveNarratorProjectId(narrator);
 	const project = projectId
