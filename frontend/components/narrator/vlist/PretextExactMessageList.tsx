@@ -4479,7 +4479,7 @@ export const PretextExactMessageList = memo(
 			// browser serialize the absolute-positioned boxes. Every visual line and every
 			// blank-strip caret filler is a block-level box, so the native serializer turns
 			// soft wraps into hard newlines and paragraph gaps into a doubled newline holding
-			// an invisible U+200B. See vlist-copy-text.ts.
+			// an invisible U+200B. See content/selection-copy-text.ts.
 			//
 			// Keyed on `viewportNode` (state) for the same reason as the effect above: a ref
 			// read at mount time outlives the node it read.

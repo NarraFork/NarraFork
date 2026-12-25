@@ -42,6 +42,7 @@ import {
 	COMPOSER_IMAGE_MARGIN,
 	COMPOSER_IMAGE_WIDTH,
 } from "../../composer/image-caption";
+import { richLineJoin } from "../line-join";
 import {
 	accumulateFrame,
 	DEFAULT_RENDER_LOD,
@@ -519,12 +520,16 @@ export interface UserInlineFragment {
 	width: number;
 	text?: string;
 	atom?: number;
+	/** Source between this fragment and the next one on the line (see line-join.ts). */
+	join?: string;
 }
 
 export interface UserInlineLine {
 	top: number;
 	height: number;
 	fragments: UserInlineFragment[];
+	/** Source up to the next line where the line wrapped; undefined at a real newline. */
+	join?: string;
 }
 
 /** Preserve composer image positions; legacy attachments keep their original rows. */
@@ -671,14 +676,14 @@ function inlineFlowBlock(
 	while (paragraphs.length > 1 && !paragraphs[paragraphs.length - 1].length) paragraphs.pop();
 	const lines: UserInlineLine[] = [];
 	let height = 0;
-	const addLine = (fragments: UserInlineFragment[]) => {
+	const addLine = (fragments: UserInlineFragment[], join?: string) => {
 		const hasImage = fragments.some(
 			({ atom }) => atom !== undefined && atoms[atom].kind === "image",
 		);
 		const lineHeight = hasImage
 			? Math.max(metrics.line.body, COMPOSER_IMAGE_HEIGHT)
 			: metrics.line.body;
-		lines.push({ top: height, height: lineHeight, fragments });
+		lines.push({ top: height, height: lineHeight, fragments, join });
 		height += lineHeight;
 	};
 	// RichInline needs a nonempty token. Subtract its advance so the fixed frame
@@ -717,6 +722,8 @@ function inlineFlowBlock(
 			let x = 0;
 			const fragments: UserInlineFragment[] = [];
 			for (const fragment of line.fragments) {
+				const previous = fragments[fragments.length - 1];
+				if (previous) previous.join = fragment.gapBefore > 0 ? " " : "";
 				x += fragment.gapBefore;
 				const piece = paragraph[fragment.itemIndex];
 				fragments.push(
@@ -726,7 +733,7 @@ function inlineFlowBlock(
 				);
 				x += fragment.occupiedWidth;
 			}
-			addLine(fragments);
+			addLine(fragments, richLineJoin(flow, range.end));
 			used = Math.max(used, Math.ceil(line.width));
 			cursor = range.end;
 		}

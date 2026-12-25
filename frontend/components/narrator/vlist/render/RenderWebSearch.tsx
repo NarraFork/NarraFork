@@ -32,6 +32,7 @@ import { Divider, Loader, Paper, ThemeIcon } from "@mantine/core";
 import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
 import { IconWorldSearch } from "@tabler/icons-react";
 import { Fragment, useMemo } from "react";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import {
 	type MeasuredWebSearch,
 	WEB_SEARCH_BORDER,
@@ -76,10 +77,12 @@ export function RenderWebSearch({
 		const lineWidth = Math.max(1, contentWidth - chromeLeft);
 		const out: Array<{
 			fragments: Array<{ text: string; font: string; className: string; gapBefore: number }>;
+			join: string | undefined;
 		}> = [];
 		walkRichInlineLineRanges(textBlock.flow, lineWidth, (range) => {
 			const line = materializeRichInlineLineRange(textBlock.flow, range);
 			out.push({
+				join: richLineJoin(textBlock.flow, range.end),
 				fragments: line.fragments.map((f) => ({
 					text: f.text,
 					font: textBlock.fonts[f.itemIndex] ?? "",
@@ -147,6 +150,7 @@ export function RenderWebSearch({
 								// lines are a stable ordered list
 								key={lineIndex}
 								data-vlist-ws-line=""
+								{...lineJoinProps(line.join)}
 								style={{
 									position: "absolute",
 									left: 0,

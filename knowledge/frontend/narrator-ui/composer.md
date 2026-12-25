@@ -86,7 +86,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 持久化附件比服务端草稿先恢复时，先等布局返回，再收编没有对应富文档的旧附件。归属未确认时不因输入清空已恢复的文件，避免把同图多次出现的布局覆盖成单个节点。`handleSendWithMode` 在创建发送快照前检查 `hasPendingAttachmentLayout`：归属未确认且仍有文件未进入文档时，提示正在恢复并阻止发送，包括服务端读取结束到旧附件收编完成之间的间隙。
 - 可发送判定（`composer-send-gate.ts:hasSendableComposerContent`）：有非空白文本，或有任一附件（图片、文本文件、媒体、文件引用）即可；纯附件草稿是完整一轮。
 - 引用选中文本不是独立字段：作为规范 blockquote 存在于输入文本里（`composer-quotes.ts`，预览取前 36 字符），草稿、队列编辑、失败恢复都当普通文本。
-- 划词悬浮条：在会话面板里选中消息或工具文字，`use-quote-candidate.ts:useQuoteCandidate` 等选区停稳（鼠标 120ms，触屏 300ms）后给出候选，`QuoteSelectionButton` 显示「引用」，能定位到来源消息时再加「顺便提问」；Tab 等同「引用」。偏好 `narrafork_selection_buttons`（外观设置，默认开）关闭时不挂任何监听，选区只是浏览器选区，Tab 不被拦截，已打开的提问框一起收起。关闭后「顺便提问」仍在消息菜单里（以整条消息为分叉点，不带选中文字）；会话文字没有别的引用入口。同一偏好也管[文件编辑器的引用按钮](file-panels.md)。
+- 划词悬浮条：在会话面板里选中消息或工具文字，`use-quote-candidate.ts:useQuoteCandidate` 等选区停稳（鼠标 120ms，触屏 300ms）后给出候选，`QuoteSelectionButton` 显示「引用」，能定位到来源消息时再加「顺便提问」；Tab 等同「引用」。文字由 `quote-selection.ts:readPanelQuoteSelection` 取，和在[消息列表](message-list.md)里直接复制的结果一致，再去掉行尾空白、截到 8000 字符。偏好 `narrafork_selection_buttons`（外观设置，默认开）关闭时不挂任何监听，选区只是浏览器选区，Tab 不被拦截，已打开的提问框一起收起。关闭后「顺便提问」仍在消息菜单里（以整条消息为分叉点，不带选中文字）；会话文字没有别的引用入口。同一偏好也管[文件编辑器的引用按钮](file-panels.md)。
 - 发送（`interaction/use-narrator-send.ts:handleSendWithMode`）按叙述者状态分支：
   - 空闲：直接发送。
   - 空闲但正在 compact：服务端决定排队；`turn` = 等待，其余模式 = 立即运行。
