@@ -26,32 +26,34 @@ const WEB_FETCH_BODY =
 
 export const webFetchTool: ToolDefinition = {
 	name: "WebFetch",
-	description: `Fetch and extract content from a web page URL. Use this after an available web search tool to get detailed content from specific URLs.\n\n${WEB_FETCH_BODY}`,
+	description: `Fetch a web page by URL and extract its content, for example a web search result.
+
+- readability (default): the article text. Best for articles, docs and blog posts.
+- dom: cleaned HTML. Best for tables, lists and structured data.
+- smart: an AI summary. Best for long pages when you need only certain facts; say which in purpose.
+- screenshot: an image of the visible part. Needs Chrome.
+
+Without Chrome the other modes read the plain HTTP response, so pages built by JavaScript may come back empty.`,
 	rawJsonSchema: {
 		type: "object",
 		properties: {
 			url: {
-				description: "The URL to fetch content from",
 				type: "string",
 			},
 			mode: {
-				description:
-					"Extraction mode: readability (article text), screenshot (page image), dom (cleaned HTML), smart (AI summary)",
 				type: "string",
 				enum: MODES,
 			},
 			selector: {
-				description: "CSS selector to extract specific elements (only used in dom mode)",
+				description: "dom: only elements matching this CSS selector",
 				type: "string",
 			},
 			max_length: {
-				description:
-					"Maximum output length in characters (default: 20000, not applicable to screenshot mode)",
+				description: "Characters, default 20000",
 				type: "number",
 			},
 			purpose: {
-				description:
-					"What information you are looking for (smart mode only). The AI summarizer will prioritize extracting content relevant to this goal.",
+				description: "smart: what you want to know",
 				type: "string",
 			},
 		},
@@ -59,11 +61,11 @@ export const webFetchTool: ToolDefinition = {
 		additionalProperties: false,
 	},
 	parameters: z.object({
-		url: z.string().describe("The URL to fetch"),
-		mode: z.enum(MODES).optional().default("readability").describe("Extraction mode"),
-		selector: z.string().optional().describe("CSS selector (dom mode)"),
-		max_length: looseNumber("Max output chars"),
-		purpose: z.string().optional().describe("What to look for (smart mode)"),
+		url: z.string(),
+		mode: z.enum(MODES).optional().default("readability"),
+		selector: z.string().optional(),
+		max_length: looseNumber(),
+		purpose: z.string().optional(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const {

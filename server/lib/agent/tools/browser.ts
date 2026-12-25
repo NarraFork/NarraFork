@@ -72,175 +72,91 @@ const DEFAULT_VIEWPORT_DESCRIPTION = `${DEFAULT_VIEWPORT.width}x${DEFAULT_VIEWPO
 
 export const browserTool: ToolDefinition = {
 	name: "Browser",
-	description:
-		"Control a browser for multi-step web interactions. Supports navigation, clicking, " +
-		"form filling, screenshots, DOM inspection, JavaScript execution, network debugging, " +
-		"performance profiling, and page-target memory diagnostics.\n\n" +
-		"Workflow:\n" +
-		'1. Use action "launch" with a URL to start a session (returns session_id)\n' +
-		"2. Use the session_id for subsequent actions (click, fill, type, etc.)\n" +
-		'3. Use action "close" when done, or sessions auto-expire after the configured inactivity TTL (default 10 min)\n\n' +
-		"Actions:\n" +
-		'- "launch": Open a URL and create a browser session\n' +
-		'- "click": Click an element (by CSS selector)\n' +
-		'- "fill": Fill a form field (clears existing value first)\n' +
-		'- "select": Select a dropdown option\n' +
-		'- "type": Type text character by character, or press a special key (Enter, Tab, Escape, etc.)\n' +
-		'- "hover": Hover over an element\n' +
-		'- "screenshot": Capture the current page as an image\n' +
-		'- "get_text": Get text content of an element\n' +
-		'- "get_attribute": Get an attribute value of an element\n' +
-		'- "get_console": Get captured console output and page errors\n' +
-		'- "get_network": Get captured network requests/responses and failures\n' +
-		'- "network_start": Start capturing network requests for this session (optionally clear old captures)\n' +
-		'- "network_stop": Stop capturing network requests for this session\n' +
-		'- "evaluate": Execute JavaScript in the page context and return the evaluated value\n' +
-		'- "evaluate_capture": Execute JavaScript and return both the value and console output emitted during the run\n' +
-		"  Prefer evaluate_capture when using JavaScript to interact with the page and inspect logs. " +
-		"Use an IIFE/async IIFE for multi-statement scripts and return JSON-serializable data when possible.\n" +
-		'- "wait": Wait for an element to appear or become visible\n' +
-		'- "navigate": Go to a new URL, or go back/forward\n' +
-		'- "scroll": Scroll the page up or down\n' +
-		'- "dom": Get cleaned HTML of the page or a specific selector\n' +
-		'- "close": Close a browser session\n' +
-		'- "set_ttl": Update a session inactivity auto-close TTL in milliseconds\n' +
-		'- "set_viewport": Resize the page viewport of an existing session (width/height, optional ' +
-		"device_scale_factor and is_mobile). Omitted fields keep their current value. " +
-		"Size/scale changes re-lay out the page in place; toggling is_mobile reloads the page\n" +
-		'- "list_sessions": List all active browser sessions\n' +
-		'- "perf_start": Start performance tracing (records CPU profile, layout, scripting, etc.). ' +
-		"Note: the user can stop tracing or close the session from the browser management panel — " +
-		"if that happens, a system message will notify you\n" +
-		'- "perf_stop": Stop tracing and save trace data to a JSON file (returns file path). ' +
-		"The trace file is in Chrome DevTools Trace Event format — " +
-		"use grep/bash/python to analyze it, or open it in Chrome DevTools\n\n" +
-		'- "memory_metrics": Sample JSHeapUsedSize/JSHeapTotalSize (bytes), Documents, Frames, Nodes and JSEventListeners. ' +
-		"Missing metrics are unavailable, not zero. Default timeout 10s, maximum 30s.\n" +
-		'- "heap_snapshot": Export a .heapsnapshot file for Chrome DevTools Memory; returns path, size and a 24h download link, never heap contents. ' +
-		"Default timeout 60s, maximum 120s; file_path is not supported.\n" +
-		"Memory workflow: memory_metrics → repeat page interactions → memory_metrics (same GC choice) → heap_snapshot. " +
-		"collect_garbage defaults to false; set it explicitly to force GC before either memory action. " +
-		"GC and snapshots may pause/disturb the page; do not use their duration as normal interaction timing. " +
-		"Metrics cover the current page target, not browser RSS, GPU memory or all workers/frames. " +
-		"One increase alone is not proof of a leak. Export multiple snapshots for comparison in DevTools. " +
-		"Cancellation stops local export but Chrome may keep collecting until it finishes; Chrome is never killed. " +
-		"Heap snapshots can contain tokens and page text. They are NOT redacted; anyone holding the share link can download them for 24h.\n\n" +
-		'- "memory_profile_start": Record allocation hotspots and/or natural GC (mode allocation/gc/both; default both). ' +
-		"Returns profile_id after collectors start. duration_ms defaults to 30000, range 1000–120000; automatically finishes. " +
-		"sampling_interval_bytes defaults to 32768, range 16384–1048576, stack depth 64.\n" +
-		'- "memory_profile_stop": Finish early; requires profile_id. Returns bounded summary and 24h artifact links. Repeated stop of the same finished recording returns its result.\n' +
-		'- "memory_profile_status": Inspect state/progress/results without fetching large data; profile_id optional for the latest recording.\n' +
-		'- "memory_profile_cancel": Cancel and discard incomplete recording; requires profile_id. Does not delete already completed shares.\n' +
-		"Profile workflow: start → reproduce actions with click/evaluate/scroll → stop → compare the GC spans and allocation hotspots. " +
-		"Only one memory profile runs globally. Profiling conflicts with heap snapshots/forced GC; GC recording also conflicts with browser-wide perf tracing. " +
-		"Never force GC during natural-GC observation. Recording is cancelled on close, disconnect or new-document navigation; same-document SPA navigation is allowed. " +
-		"GC statistics describe the target renderer main thread's observed spans, NOT exact collection cycles, CPU percentage or all workers. " +
-		"Allocation sizes are statistical estimates including requested collected objects; samples have no timestamps and do not prove which stack caused a particular GC. " +
-		"Raw browser-wide traces are never shared; only scoped GC events are exported. Profiles/filtered traces may still contain script URLs and paths; links are accessible to their holders for 24h. " +
-		"Unsupported scope, partial data and unverified browser versions produce explicit warnings, not a healthy/zero-GC conclusion. " +
-		"If resource limits are reached, increase sampling_interval_bytes or shorten duration_ms and retry.\n\n" +
-		"Native JavaScript dialogs (alert, confirm, prompt, beforeunload) are automatically dismissed " +
-		"to prevent blocking, including dialogs in newly opened windows. Confirm returns false and prompt returns null; " +
-		"business confirmations are never automatically accepted. Use get_console to inspect dialog messages and failures. " +
-		"A dialog left open while NarraFork was restarting can make that session unrecoverable; it is then closed " +
-		"and you are notified, so launch a new session. " +
-		"New windows do not automatically become the active page. HTML/DOM modals still require DOM inspection and click; " +
-		"OS file pickers and other browser permission dialogs are not handled by this policy.\n\n" +
-		"Network capture is OFF by default. Use network_start/network_stop to capture only when needed. " +
-		"If you need the initial page-load requests, set capture_network=true on launch.\n\n" +
-		"Parameters:\n" +
-		"- action (required): The action to perform\n" +
-		"- url (optional): URL for launch/navigate actions\n" +
-		"- session_id (optional): Session ID (required for all actions except launch and list_sessions)\n" +
-		"- selector (optional): CSS selector for element actions\n" +
-		"- value (optional): Value for fill/select/type/evaluate/get_attribute actions\n" +
-		"- key (optional): Special key name for type action (e.g. Enter, Tab, Escape, ArrowDown)\n" +
-		"- direction (optional): 'back'/'forward' for navigate, 'up'/'down' for scroll\n" +
-		"- amount (optional): Scroll distance in pixels for scroll action (default: 500)\n" +
-		"- timeout (optional): Timeout in ms for wait/element actions, JavaScript execution and memory diagnostics (memory actions use a bounded total deadline)\n" +
-		"- collect_garbage (optional): Explicitly force GC before memory_metrics/heap_snapshot (default: false)\n" +
-		"- ttl_ms (optional): Browser session inactivity auto-close TTL in ms for launch/set_ttl; default 600000, allowed 1000–86400000\n" +
-		"- coordinate (optional): {x, y} for click/scroll at specific position\n" +
-		"- max_length (optional): Max output length for dom/get_text/evaluate/evaluate_capture/get_console/get_network (default: 20000)\n" +
-		"- clear (optional): For get_console/get_network, clear captured output after reading; for evaluate_capture, clear console before running (default: true)\n" +
-		"- wait_after_ms (optional): For evaluate_capture, wait this many ms after script execution before collecting console output\n" +
-		"- include_details (optional): For get_network, include request/response headers and post data (default: false)\n" +
-		"- capture_network (optional): For launch only, start network capture before initial navigation (default: false)\n" +
-		"- file_path (optional): For screenshot only, save the PNG to this path; relative paths resolve against cwd\n" +
-		"- headless (optional): Set to false to launch a visible browser window with GUI (default: true). " +
-		"Useful for debugging, visual inspection, or interacting with pages that require a display. " +
-		"Headed sessions open as a new tab in the user's own Edge/Chrome when its remote debugging is enabled " +
-		"and the user allows the connection; otherwise in one separate browser window.\n" +
-		"- width / height (optional): Viewport size in CSS pixels for launch/set_viewport " +
-		`(${MIN_VIEWPORT_SIZE}–${MAX_VIEWPORT_SIZE}; launch default ${DEFAULT_VIEWPORT_DESCRIPTION})\n` +
-		`- device_scale_factor (optional): Device pixel ratio for launch/set_viewport (${MIN_DEVICE_SCALE_FACTOR}–${MAX_DEVICE_SCALE_FACTOR}, default 1)\n` +
-		"- is_mobile (optional): Emulate a mobile device (meta viewport + touch) for launch/set_viewport (default false)\n" +
-		"- categories (optional): Array of Chrome trace categories for perf_start (uses sensible defaults if omitted)",
+	description: `Control a real browser: open a web page, click buttons, fill in forms, take screenshots, inspect the DOM, run JavaScript, debug the console and network requests, and profile performance and memory.
+
+"launch" opens a URL and returns the session_id every other action needs (except list_sessions). "close" the session when done; an idle one closes by itself after ttl_ms (default 10 minutes; "set_ttl" changes it).
+
+Page
+- "click" (selector or coordinate), "hover", "scroll", "select", "fill" (replaces a field's value), "type" (value character by character, or one special key), "wait" (until the selector is visible; without one, just for timeout).
+- "navigate" goes to url, or back/forward. New windows do not become the active page.
+- "get_text", "get_attribute", "dom" (cleaned HTML of the page or a selector), "screenshot".
+- "evaluate" runs JavaScript and returns its value; "evaluate_capture" also returns what the run logged, so prefer it for scripts that act on the page. Wrap several statements in an (async) IIFE and return JSON-serializable data.
+- "set_viewport" changes only the fields you pass; changing is_mobile reloads the page.
+- alert, confirm, prompt and beforeunload dialogs are dismissed automatically (confirm returns false, prompt null) and logged in get_console. File pickers and browser permission prompts are not handled.
+
+Logs and traces
+- "get_console": console output, page errors, dialogs.
+- Network capture is off by default. Turn it on with "network_start", or with capture_network on launch to include the first page load; read it with "get_network"; "network_stop" ends it.
+- "perf_start" and "perf_stop" record a Chrome trace to a JSON file: analyze it with command-line tools or open it in DevTools. The user can also stop a trace or close the session; you are then notified.
+
+Memory (the current page only, not the whole browser)
+- "memory_metrics": JS heap size, documents, frames, nodes, listeners. A missing metric is unavailable, not zero. To look for a leak: measure, repeat the interaction, measure again with the same collect_garbage, then snapshot. One increase proves nothing.
+- "heap_snapshot": writes a .heapsnapshot file for DevTools and a 24h download link. It is NOT redacted: it can hold tokens and page text, and anyone with the link can download it. If cancelled, Chrome may go on collecting for a while; Chrome is never killed.
+- "memory_profile_start" records allocation hotspots and natural GC for duration_ms and returns a profile_id. Reproduce the actions, then "memory_profile_stop" returns a summary and 24h links, which can reveal script URLs. "memory_profile_status" shows progress; "memory_profile_cancel" discards it. Only one profile runs at a time, not together with heap_snapshot or collect_garbage, nor GC recording with perf_start. Loading a new document ends it. Allocation sizes are estimates and samples have no timestamps, so they do not show which code caused a GC. Raw browser-wide traces are never shared.`,
 	rawJsonSchema: {
 		type: "object",
 		properties: {
 			action: {
-				description: "The browser action to perform",
 				type: "string",
 				enum: ACTIONS,
 			},
 			url: {
-				description: "URL for launch/navigate actions",
+				description: "launch, navigate: http, https or data URL",
 				type: "string",
 			},
 			profile_id: {
 				type: "string",
-				description: "Recording ID required for memory_profile_stop/cancel",
+				description: "memory_profile_stop, _cancel: required; _status: default latest",
 			},
 			mode: {
 				type: "string",
 				enum: ["allocation", "gc", "both"],
-				description: "memory_profile_start mode (default both)",
+				description: "memory_profile_start: default both",
 			},
 			duration_ms: {
 				type: "number",
-				description: "Profile duration, 1000–120000ms, default 30000",
+				description: "memory_profile_start: 1000 to 120000, default 30000",
 			},
 			sampling_interval_bytes: {
 				type: "number",
-				description: "Profile sampling interval, 16384–1048576 bytes, default 32768",
+				description:
+					"memory_profile_start: 16384 to 1048576, default 32768. Raise it, or shorten duration_ms, when a limit is reached",
 			},
 			session_id: {
-				description:
-					"Browser session ID (required for all actions except launch and list_sessions)",
+				description: "From launch",
 				type: "string",
 			},
 			selector: {
-				description: "CSS selector for element actions",
+				description: "CSS selector",
 				type: "string",
 			},
 			value: {
 				description:
-					"Value for fill/select/type/evaluate/evaluate_capture/get_attribute actions, or filter for get_network",
+					"fill, select, type: the value. evaluate, evaluate_capture: the JavaScript. get_attribute: attribute name. get_network: filter",
 				type: "string",
 			},
 			key: {
-				description: "Special key name for type action (e.g. Enter, Tab, Escape, ArrowDown)",
+				description: 'type: a special key, e.g. "Enter", "Escape", "ArrowDown"',
 				type: "string",
 			},
 			direction: {
-				description: "Direction: 'back'/'forward' for navigate, 'up'/'down' for scroll",
+				description: "navigate: back or forward. scroll: up or down",
 				type: "string",
 				enum: ["back", "forward", "up", "down"],
 			},
 			timeout: {
 				description:
-					"Timeout in ms for wait/element actions, JavaScript execution and memory diagnostics (bounded total deadline for memory actions)",
+					"Milliseconds, for wait, element, script and memory actions. memory_metrics: default 10000, max 30000. heap_snapshot: default 60000, max 120000",
 				type: "number",
 			},
 			ttl_ms: {
-				description: "Browser session inactivity auto-close TTL in milliseconds for launch/set_ttl",
+				description: "launch, set_ttl",
 				type: "number",
 				minimum: MIN_SESSION_TTL_MS,
 				maximum: MAX_SESSION_TTL_MS,
 			},
 			coordinate: {
-				description: "Coordinates for positional click/scroll",
+				description: "click, scroll: a position instead of an element",
 				type: "object",
 				properties: {
 					x: { type: "number" },
@@ -249,77 +165,69 @@ export const browserTool: ToolDefinition = {
 				required: ["x", "y"],
 			},
 			amount: {
-				description: "Scroll distance in pixels for scroll action (default: 500)",
+				description: "scroll: pixels, default 500",
 				type: "number",
 			},
 			max_length: {
-				description:
-					"Max output length for dom/get_text/evaluate/evaluate_capture/get_console/get_network (default: 20000)",
+				description: "Longest text output in characters, default 20000",
 				type: "number",
 			},
 			clear: {
 				description:
-					"For get_console/get_network, clear captured output after reading; " +
-					"for evaluate_capture, clear console before running",
+					"get_console, get_network: clear after reading. evaluate_capture: clear the console first (default true)",
 				type: "boolean",
 			},
 			wait_after_ms: {
-				description:
-					"For evaluate_capture, wait this many milliseconds after script execution " +
-					"before collecting console output",
+				description: "evaluate_capture: wait before collecting console output",
 				type: "number",
 			},
 			include_details: {
-				description: "For get_network, include headers and post data in output",
+				description: "get_network: include headers and post data",
 				type: "boolean",
 			},
 			collect_garbage: {
-				description: "Force GC before memory_metrics/heap_snapshot (default: false)",
+				description:
+					"memory_metrics, heap_snapshot: force GC first. Default false. It can pause the page",
 				type: "boolean",
 			},
 			capture_network: {
-				description:
-					"For launch only, start network capture before initial navigation (default: false)",
+				description: "launch",
 				type: "boolean",
 			},
 			file_path: {
-				description:
-					"For screenshot only, save the captured PNG to this path. Relative paths resolve against cwd.",
+				description: "screenshot: also save the PNG here",
 				type: "string",
 				minLength: 1,
 			},
 			headless: {
 				description:
-					"Set to false to launch a visible browser window with GUI (default: true). " +
-					"Only applies to the launch action.",
+					"launch: false opens a visible window, a tab in the user's own Edge/Chrome when they allow it. Default true",
 				type: "boolean",
 			},
 			width: {
-				description: "Viewport width in CSS pixels for launch/set_viewport",
+				description: "launch (default 1280), set_viewport: CSS pixels",
 				type: "number",
 				minimum: MIN_VIEWPORT_SIZE,
 				maximum: MAX_VIEWPORT_SIZE,
 			},
 			height: {
-				description: "Viewport height in CSS pixels for launch/set_viewport",
+				description: "launch (default 900), set_viewport: CSS pixels",
 				type: "number",
 				minimum: MIN_VIEWPORT_SIZE,
 				maximum: MAX_VIEWPORT_SIZE,
 			},
 			device_scale_factor: {
-				description: "Device pixel ratio for launch/set_viewport (default 1)",
+				description: "launch, set_viewport: default 1",
 				type: "number",
 				minimum: MIN_DEVICE_SCALE_FACTOR,
 				maximum: MAX_DEVICE_SCALE_FACTOR,
 			},
 			is_mobile: {
-				description: "Emulate a mobile device for launch/set_viewport (default false)",
+				description: "launch, set_viewport: emulate a mobile device",
 				type: "boolean",
 			},
 			categories: {
-				description:
-					"Array of Chrome trace categories for perf_start " +
-					"(uses sensible defaults if omitted)",
+				description: "perf_start: Chrome trace categories, when the defaults are not enough",
 				type: "array",
 				items: { type: "string" },
 			},
@@ -328,71 +236,34 @@ export const browserTool: ToolDefinition = {
 		additionalProperties: false,
 	},
 	parameters: z.object({
-		action: z.enum(ACTIONS).describe("The browser action to perform"),
-		url: z.string().optional().describe("URL for launch/navigate"),
-		session_id: z.string().optional().describe("Browser session ID"),
-		profile_id: z.string().optional().describe("Memory recording ID (stop/cancel required)"),
-		mode: z
-			.enum(["allocation", "gc", "both"])
-			.optional()
-			.describe("Memory profile mode (default both)"),
-		duration_ms: looseNumber("Memory profile recording duration in ms"),
-		sampling_interval_bytes: looseNumber("Memory profile allocation sampling interval in bytes"),
-		selector: z.string().optional().describe("CSS selector"),
-		value: z
-			.string()
-			.optional()
-			.describe(
-				"Value for fill/select/type/evaluate/evaluate_capture/get_attribute, or filter for get_network",
-			),
-		key: z.string().optional().describe("Special key name for type action"),
-		direction: z
-			.enum(["back", "forward", "up", "down"])
-			.optional()
-			.describe("Direction for navigate/scroll"),
-		timeout: looseNumber("Timeout in ms"),
-		ttl_ms: looseNumber("Browser session inactivity auto-close TTL in milliseconds"),
-		coordinate: z
-			.object({ x: z.coerce.number(), y: z.coerce.number() })
-			.optional()
-			.describe("Coordinates for positional actions"),
-		amount: looseNumber("Scroll distance in pixels for scroll action"),
-		max_length: looseNumber("Max output length"),
-		clear: z
-			.boolean()
-			.optional()
-			.describe(
-				"For get_console/get_network, clear captured output after reading; for evaluate_capture, clear console before running",
-			),
-		wait_after_ms: looseNumber(
-			"For evaluate_capture, wait after script execution before collecting console output",
-		),
-		include_details: z
-			.boolean()
-			.optional()
-			.describe("For get_network, include headers and post data in output"),
-		collect_garbage: z
-			.boolean()
-			.optional()
-			.describe("Force GC before memory_metrics/heap_snapshot (default: false)"),
-		capture_network: z
-			.boolean()
-			.optional()
-			.describe("For launch only, start network capture before initial navigation"),
-		file_path: z
-			.string()
-			.min(1)
-			.optional()
-			.describe("For screenshot only, save the captured PNG to this path"),
-		headless: z
-			.boolean()
-			.optional()
-			.describe("Launch visible browser GUI (default: true = headless)"),
-		width: looseNumber("Viewport width in CSS pixels for launch/set_viewport"),
-		height: looseNumber("Viewport height in CSS pixels for launch/set_viewport"),
-		device_scale_factor: looseNumber("Device pixel ratio for launch/set_viewport"),
-		is_mobile: z.boolean().optional().describe("Emulate a mobile device for launch/set_viewport"),
-		categories: z.array(z.string()).optional().describe("Chrome trace categories for perf_start"),
+		action: z.enum(ACTIONS),
+		url: z.string().optional(),
+		session_id: z.string().optional(),
+		profile_id: z.string().optional(),
+		mode: z.enum(["allocation", "gc", "both"]).optional(),
+		duration_ms: looseNumber(),
+		sampling_interval_bytes: looseNumber(),
+		selector: z.string().optional(),
+		value: z.string().optional(),
+		key: z.string().optional(),
+		direction: z.enum(["back", "forward", "up", "down"]).optional(),
+		timeout: looseNumber(),
+		ttl_ms: looseNumber(),
+		coordinate: z.object({ x: z.coerce.number(), y: z.coerce.number() }).optional(),
+		amount: looseNumber(),
+		max_length: looseNumber(),
+		clear: z.boolean().optional(),
+		wait_after_ms: looseNumber(),
+		include_details: z.boolean().optional(),
+		collect_garbage: z.boolean().optional(),
+		capture_network: z.boolean().optional(),
+		file_path: z.string().min(1).optional(),
+		headless: z.boolean().optional(),
+		width: looseNumber(),
+		height: looseNumber(),
+		device_scale_factor: looseNumber(),
+		is_mobile: z.boolean().optional(),
+		categories: z.array(z.string()).optional(),
 	}),
 
 	async execute(args, ctx): Promise<ToolResult> {

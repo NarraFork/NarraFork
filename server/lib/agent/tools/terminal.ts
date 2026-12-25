@@ -214,74 +214,28 @@ async function resolveTerminalId(
 
 export const terminalTool: ToolDefinition = {
 	name: "Terminal",
-	description:
-		"Interact with interactive terminals (PTY). " +
-		"Use action 'create' to create a new terminal. " +
-		"Use action 'rename' to rename an existing terminal. " +
-		"Use action 'read' to get new terminal output since the last read (incremental). " +
-		"On the first read (or after a buffer reset), the full buffer is returned. " +
-		"Pass 'last_n_lines' to override incremental mode and always get the last N lines. " +
-		"Use action 'write' to send input to the terminal (keystrokes, commands, Ctrl-C, etc.). " +
-		"To observe output, use the Watch tool with type 'terminal'; do not poll with 'read'. " +
-		"For atomic send-and-observe, pass 'notify_on' with 'write'. This uses the same Watch service, " +
-		"starts before sending input, and excludes the command's echo. " +
-		"It starts a background watch and returns at once; end your turn and you will be notified " +
-		"with the matching output when the text appears, or when the watch times out or the " +
-		"terminal exits. Stop({ type: 'bash', id }) cancels a watch. " +
-		"Use action 'list' to list available terminals for the current narrator. " +
-		"The 'terminal_id' parameter accepts either a terminal ID or a terminal name. " +
-		"A terminal is an unfenced shell: what you type is not checked line by line. Using the " +
-		"tool is permitted as a whole by the session's permission mode, so never type into a " +
-		"terminal what you would not be allowed to run with Bash. " +
-		"This tool is for interacting with persistent interactive terminals (e.g. dev servers, REPLs, TUIs), " +
-		"NOT for running one-off commands — use Bash for that: it returns when the command exits, " +
-		"with its exit code, and needs no completion marker.",
+	description: `Use persistent interactive terminals (PTY): dev servers, REPLs, TUIs. For a one-off command use Bash, which returns when the command exits, with its exit code.
+
+- create, rename, list: this session's terminals.
+- write: sends input as keystrokes. With notify_on it also starts a background Watch before sending: end your turn, and you are notified when the text appears, the watch times out or the terminal exits. Stop({ type: "bash", id }) cancels the watch.
+- read: output since the last read; the first read returns the whole buffer. To wait for output use Watch with type "terminal"; do not poll with read.
+
+A terminal is an unfenced shell: what you type is not checked line by line. Never type what you would not be allowed to run with Bash.`,
 	parameters: z.object({
-		action: z
-			.enum(["read", "write", "list", "create", "rename"])
-			.describe(
-				"The action to perform: 'read' buffer, 'write' input, 'list' terminals, " +
-					"'create' a new terminal, or 'rename' an existing terminal. Use Watch to observe output.",
-			),
-		terminal_id: z
-			.string()
-			.optional()
-			.describe("Terminal ID or name to interact with. Required for 'read', 'write' and 'rename'."),
-		input: z
-			.string()
-			.optional()
-			.describe(
-				"Input to send to the terminal (for 'write' action). " +
-					"Send '\\n' for Enter, '\\x03' for Ctrl-C, '\\x04' for Ctrl-D, etc.",
-			),
-		name: z
-			.string()
-			.optional()
-			.describe(
-				"For 'create' action: the name for the new terminal (defaults to 'Terminal'). " +
-					"For 'rename' action: the new name for the terminal.",
-			),
-		last_n_lines: z
-			.number()
-			.optional()
-			.describe(
-				"For 'read' action: only return the last N lines of the buffer (overrides incremental mode). " +
-					"Must be >= 1. When omitted, read returns only new output since the last read/write call.",
-			),
+		action: z.enum(["read", "write", "list", "create", "rename"]),
+		terminal_id: z.string().optional().describe("Id or name. Required for read, write and rename"),
+		input: z.string().optional().describe("write: '\\n' is Enter, '\\x03' Ctrl-C, '\\x04' Ctrl-D"),
+		name: z.string().optional().describe('create: default "Terminal". rename: the new name'),
+		last_n_lines: z.number().optional().describe("read: the last N lines instead of what is new"),
 		notify_on: z
 			.string()
 			.max(MAX_WATCH_PATTERN_CHARS)
 			.optional()
 			.describe(
-				"For 'write' action: text that marks the command as finished. Matching starts after the " +
-					"echo of the command line you send, so a marker inside the command " +
-					"(`cmd; echo __DONE__`) only matches once the command printed it. If it already " +
-					"appears within the few seconds 'write' waits for output, the result says so and no " +
-					"watch is started. Case-sensitive substring of the rendered screen text.",
+				"write: case-sensitive text that marks the result. Your own echoed command line does not count, so `cmd; echo __DONE__` matches when the command prints it. If it appears within a few seconds, the result says so and no watch starts",
 			),
 		timeout: looseNumber(
-			`For 'write' with 'notify_on': seconds before the watch gives up and ` +
-				`notifies you (default ${DEFAULT_WATCH_TIMEOUT_MS / 1000}, max ${MAX_WATCH_TIMEOUT_MS / 1000}).`,
+			`write with notify_on: seconds, default ${DEFAULT_WATCH_TIMEOUT_MS / 1000}, max ${MAX_WATCH_TIMEOUT_MS / 1000}`,
 		),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {

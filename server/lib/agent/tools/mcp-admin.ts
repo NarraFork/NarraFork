@@ -5,6 +5,7 @@ import {
 	resolveMcpLoadingMode,
 } from "@shared/mcp-loading-mode";
 import { z } from "zod/v4";
+import { advertisedJsonSchema } from "../tool-registry";
 import type { ToolDefinition, ToolResult } from "../types";
 import { errorResult, isAdminUser, requestWritePermission } from "./admin-common";
 
@@ -23,31 +24,29 @@ const mcpBehaviorSchema = z.enum(["readOnly", "readWrite", "ask", "deny"]);
 const actionSchema = z.enum(["list", "add", "remove", "connect", "disconnect", "refresh", "test"]);
 
 const serverFieldsSchema = {
-	name: z.string().min(1).max(200).optional().describe("Display name for the server (add)"),
-	transport: mcpTransportSchema
-		.optional()
-		.describe("Transport type (add/test): stdio, streamable-http, or sse"),
-	command: z.string().max(500).optional().describe("stdio: executable command to spawn"),
-	args: z.array(z.string().max(500)).max(50).optional().describe("stdio: command arguments"),
-	cwd: z.string().max(500).optional().describe("stdio: working directory"),
-	url: z.string().url().max(2000).optional().describe("http/sse: server URL"),
-	env: z
-		.record(z.string().min(1).max(200), z.string().max(2000))
-		.optional()
-		.describe("Environment variables (secret values; never echoed back)"),
-	headers: z
-		.record(z.string().min(1).max(200), z.string().max(2000))
-		.optional()
-		.describe("HTTP headers (secret values; never echoed back)"),
+	name: z.string().min(1).max(200).optional().describe("add"),
+	transport: mcpTransportSchema.optional().describe("add, test"),
+	command: z.string().max(500).optional().describe("stdio"),
+	args: z.array(z.string().max(500)).max(50).optional().describe("stdio"),
+	cwd: z.string().max(500).optional().describe("stdio"),
+	url: z.string().url().max(2000).optional().describe("streamable-http, sse"),
+	env: z.record(z.string().min(1).max(200), z.string().max(2000)).optional(),
+	headers: z.record(z.string().min(1).max(200), z.string().max(2000)).optional(),
 	mode: z
 		.enum(["disabled", "auto", "resident"])
 		.optional()
-		.describe("Loading policy for add (default auto), or auto/resident target for connect"),
-	enabled: z.boolean().optional().describe("Legacy loading switch for add; prefer mode"),
+		.describe("add: default auto. connect: auto (loaded when needed) or resident (always loaded)"),
+	enabled: z.boolean().optional(),
 	defaultBehavior: mcpBehaviorSchema
 		.optional()
-		.describe("Default permission behavior for tools from this server"),
+		.describe("Permission default for this server's tools"),
 };
+
+const parameters = z.object({
+	action: actionSchema,
+	id: z.string().min(1).max(100).optional().describe("remove, connect, disconnect, refresh, test"),
+	...serverFieldsSchema,
+});
 
 export interface McpAdminToolDeps {
 	/** Test seam: mcp manager-like object. Defaults to lazy import of the real manager. */
@@ -81,20 +80,15 @@ export interface SettingsLike {
 export function createMcpAdminTool(deps: McpAdminToolDeps = {}): ToolDefinition {
 	return {
 		name: "McpAdmin",
-		description:
-			"Manage external MCP servers (admin only, mutating actions require approval). action=list shows configured servers and connection status; action=add registers a new server (stdio command or streamable-http/sse URL) and connects it unless disabled; action=remove deletes a server; action=connect/disconnect persists loading intent and toggles the runtime connection (connect accepts an explicit auto/resident mode); action=refresh re-fetches the tool list from a connected server (or all enabled servers when id is omitted) so tool changes that did not emit tools/list_changed become visible; action=test validates connectivity without persisting. Secret env/header values are never echoed back.",
-		parameters: z.object({
-			action: actionSchema.describe("The MCP server management action to perform."),
-			id: z
-				.string()
-				.min(1)
-				.max(100)
-				.optional()
-				.describe(
-					"Server id (remove/connect/disconnect/refresh/test). Omit id with action=refresh to refresh every enabled server.",
-				),
-			...serverFieldsSchema,
-		}),
+		description: `Manage external MCP servers. Admin only; changes need approval. Secret env and header values are never shown.
+
+- list: servers and their connection status.
+- add: register a server (stdio command, or streamable-http/sse url) and connect it unless mode is disabled. test checks a configuration without saving it. remove deletes one.
+- connect, disconnect: switch a server on or off, and remember it.
+- refresh: fetch the tool list again, for one server or, without id, all enabled ones.`,
+		parameters,
+		// `mode` replaced `enabled`.
+		rawJsonSchema: advertisedJsonSchema(parameters, ["enabled"]),
 		async execute(args, ctx): Promise<ToolResult> {
 			const input = args as Record<string, unknown>;
 			const action = input.action as string;

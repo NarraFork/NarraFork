@@ -31,10 +31,7 @@ import {
 const BACKGROUND_PARAM_SCHEMA = {
 	type: "boolean",
 	description:
-		"Run the transfer in the background and return immediately with a task handle. " +
-		"A background transfer survives a NarraFork restart, can be paused and resumed, " +
-		"and resumes from where it stopped rather than restarting. Completion notifies automatically; " +
-		"use the background task list for progress. Recommended for large files and directories.",
+		"Return at once and be notified when done. Survives a NarraFork restart; best for large transfers",
 } as const;
 
 export const transferFileTool: ToolDefinition = {
@@ -67,25 +64,21 @@ export const transferFileTool: ToolDefinition = {
 		},
 	},
 	description:
-		"Transfer files or directories between the NarraFork server (local) and a remote executor " +
-		'device. High-performance chunked transfer with resume. Use `direction: "download"` to copy ' +
-		'from the remote device to the server, or `"upload"` to copy from the server to the device. ' +
-		"Set `recursive: true` to transfer a whole directory. Paths on the device are constrained to its " +
-		"allowed roots.",
+		"Upload or download a file or directory between the NarraFork server and a remote device, in chunks that can resume. Paths on the device must be inside its allowed roots.",
 	rawJsonSchema: {
 		type: "object",
 		properties: {
 			direction: {
 				type: "string",
 				enum: ["download", "upload"],
-				description: '"download" = device → server; "upload" = server → device.',
+				description: "download: device to server. upload: server to device",
 			},
-			device: { type: "string", description: "The remote device id to transfer with." },
-			remotePath: { type: "string", description: "Absolute path on the remote device." },
-			localPath: { type: "string", description: "Absolute path on the NarraFork server." },
+			device: { type: "string", description: "Device id" },
+			remotePath: { type: "string", description: "Absolute path on the device" },
+			localPath: { type: "string", description: "Absolute path on the NarraFork server" },
 			recursive: {
 				type: "boolean",
-				description: "Transfer a directory recursively. Default false (single file).",
+				description: "Needed for a directory",
 			},
 			run_in_background: BACKGROUND_PARAM_SCHEMA,
 		},

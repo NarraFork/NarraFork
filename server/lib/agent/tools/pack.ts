@@ -19,12 +19,9 @@ async function principalOf(ctx: ToolContext): Promise<Principal> {
 export const packListTool: ToolDefinition = {
 	name: "PackList",
 	description:
-		"List knowledge-base packs you may access (resource bundles of data/media/scripts/executables used to run a fixed procedure). Returns id, name, description, size and linked entry. Use PackActivate with an id to extract a pack into an isolated working directory and gain access to it.",
+		"List the knowledge-base packs you may use: bundles of data, media, scripts or executables for a fixed procedure. Extract one with PackActivate.",
 	parameters: z.object({
-		entryId: z
-			.string()
-			.optional()
-			.describe("Optional: only list packs linked to this knowledge entry id"),
+		entryId: z.string().optional().describe("Only packs linked to this knowledge entry"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { entryId } = args as { entryId?: string };
@@ -68,9 +65,9 @@ export const packListTool: ToolDefinition = {
 export const packActivateTool: ToolDefinition = {
 	name: "PackActivate",
 	description:
-		"Extract a pack into an isolated working directory and grant yourself read/write access to that directory. Returns the absolute directory path, a file listing, and any usage notes. NOTE: the directory becomes readable/writable, but RUNNING a script or executable from it (e.g. ./run.sh) still requires separate user approval — explain the purpose when you need to execute something. Use PackDeactivate when finished to release the directory.",
+		"Extract a knowledge-base pack into its own directory and get read/write access to it. Returns the path, a file list and usage notes. Running a script from it still needs the user's approval, so say what it is for. Release it with PackDeactivate.",
 	parameters: z.object({
-		packId: z.string().describe("The pack id to activate (from PackList)"),
+		packId: z.string().describe("From PackList"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { packId } = args as { packId: string };
@@ -128,9 +125,9 @@ export const packActivateTool: ToolDefinition = {
 export const packDeactivateTool: ToolDefinition = {
 	name: "PackDeactivate",
 	description:
-		"Release an activated pack: delete its extracted directory and revoke the directory access granted by PackActivate. Safe to call even if the pack is not active.",
+		"Release an activated pack: delete its extracted directory and the access to it. Safe when the pack is not active.",
 	parameters: z.object({
-		packId: z.string().describe("The pack id to deactivate"),
+		packId: z.string(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { packId } = args as { packId: string };

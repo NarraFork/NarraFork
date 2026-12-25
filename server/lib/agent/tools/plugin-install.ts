@@ -457,33 +457,25 @@ async function defaultManager(): Promise<PluginInstallManager> {
 export function createPluginInstallTool(deps: PluginInstallToolDeps = {}): ToolDefinition {
 	return {
 		name: "PluginInstall",
-		description:
-			"Install or update plugin packages (admin only, requires approval). action=list_sources lists .zip/.nfplugin files in the import directory; action=list_installed lists installed plugins with versions (use it to detect outdated plugins); action=install installs a package without enabling it; action=install_and_enable installs then enables it (required to resume an updated plugin after upgrade). The package source is either `path` (a file in the import directory) or `url` (downloads from a public http/https URL with SSRF/size protection). Installing a new version of an already-installed plugin upgrades it, keeping its authorizations; the updated plugin must be enabled again to run. Does not grant plugin permissions.",
+		description: `Install or update plugins (extension packages). Admin only; installing needs approval.
+
+- list_sources: .zip and .nfplugin files in the import directory. list_installed: installed plugins and versions.
+- install: installs from path or url without enabling. install_and_enable also enables it.
+Installing a newer version upgrades a plugin and keeps its authorizations, but it runs again only once enabled. Installing never grants plugin permissions.`,
 		parameters: z.object({
-			action: z
-				.enum(["list_sources", "list_installed", "install", "install_and_enable"])
-				.describe("The plugin installation action to perform."),
+			action: z.enum(["list_sources", "list_installed", "install", "install_and_enable"]),
 			path: z
 				.string()
 				.max(MAX_INSTALL_PATH)
 				.optional()
-				.describe(
-					"Plugin archive path or filename under the plugin import directory. Mutually exclusive with url.",
-				),
+				.describe("Path or file name in the import directory. Not with url"),
 			url: z
 				.string()
 				.url()
 				.max(2000)
 				.optional()
-				.describe(
-					"Public http/https URL of a .zip/.nfplugin plugin package to download and install. Mutually exclusive with path.",
-				),
-			pluginId: z
-				.string()
-				.optional()
-				.describe(
-					"Optional plugin id to enable after install; if omitted, the installed status pluginId is used.",
-				),
+				.describe("Public http/https URL of a .zip or .nfplugin. Not with path"),
+			pluginId: z.string().optional().describe("Plugin to enable; default the one just installed"),
 		}),
 		async execute(args, ctx): Promise<ToolResult> {
 			const input = args as PluginInstallArgs;

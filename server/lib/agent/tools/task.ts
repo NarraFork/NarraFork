@@ -15,7 +15,7 @@ import { LOCAL_DEVICE_ID } from "../execution/backend";
 import { localPathSemantics } from "../execution/path-semantics";
 import { resolveRemoteSubagentDirectory } from "../execution/subagent-directory";
 import { getToolBackend } from "../execution/tool-backend";
-import { zodToJsonSchema } from "../tool-registry";
+import { advertisedJsonSchema } from "../tool-registry";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
 import { looseNumber, normalizeNumber } from "./number-param";
 
@@ -283,18 +283,12 @@ async function resolveArchiveTargetId(
 	return resolveAgentLifecycleTarget(callerNarratorId, selector, action);
 }
 
-/** `subagent_type` still parses for old calls, but models are only told about `template`. */
-function advertisedParameters(): Record<string, unknown> {
-	const schema = zodToJsonSchema(parameters);
-	const { subagent_type: _legacy, ...properties } = schema.properties as Record<string, unknown>;
-	return { required: [], ...schema, properties };
-}
-
 export const agentTool: ToolDefinition = {
 	name: "Agent",
 	description: baseDescription.trim(),
 	parameters,
-	rawJsonSchema: advertisedParameters(),
+	// `template` replaced `subagent_type`.
+	rawJsonSchema: { required: [], ...advertisedJsonSchema(parameters, ["subagent_type"]) },
 	validateBeforePermission: true,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parameters.safeParse(args);
