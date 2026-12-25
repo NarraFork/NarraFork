@@ -1,11 +1,9 @@
-Use `Agent({ title: "Review login diff", task: "…" })` to create an independent session. `title` is required for every new session: name the specific work in a few words, in the language of the conversation, because people see it in place of the task text. No type or explicit permissions are needed: the child inherits your delegable capabilities by default. Agent returns the new session's link and alias, not its eventual answer. Work on something else or end your turn; the session's final reply stays there.
+Start an independent session: Agent({ title: "Review login diff", task: "…" }). You get its link and alias, not its answer; when it finishes it sends you a receipt with Send. Carry on with other work or end your turn, and do not poll it.
 
-Use `task` for a self-contained assignment in plain text. When the recipient finishes, it explicitly sends a receipt using `Send({ resolve: sourceMessageId, message: "result" })`. Use `prompt` for a plain initial message (or extra context with a task); it does not create a task. Neither form reads or assigns an Outline node. The new session keeps a list of its own steps: read how far it is with TeamStatus instead of tracking its work in your own tasks. Follow up using Send; use ContextBrief to inspect existing context asynchronously without waking the session.
+- title is required: a few words naming the work, in the language of the conversation.
+- task is a self-contained assignment: goal, limits, relevant files and what counts as done. prompt is a plain first message that creates no task.
+- It inherits your capabilities. Limit it only when needed with readOnly: true or deny: ["Agent", "Browser"]. template picks a preset role (explore, plan, search, review, general, worker) or a custom one; use plan only in plan mode.
+- Agent({ update: "<id or alias>", capabilities: { write: true, browser: "inherit" } }) changes a direct child's capabilities. It cannot exceed user locks or your own limits.
+- It starts in your directory. Another workdir needs approval.
 
-Set limits only when needed. For example, `Agent({ title: "Review login diff", task: "…", readOnly: true })` or `Agent({ title: "Implement login", task: "…", deny: ["Agent", "Browser"] })`. A `template` is optional: use a named custom template or a preset (explore, plan, search, review, general, worker) for a specific role. Use plan only in plan mode.
-
-Change a direct child's capabilities without starting a new session: `Agent({ update: "frontend", capabilities: { write: true, terminal: false, browser: "inherit", delegate: false } })`. Omitted capabilities stay unchanged. Use Send separately to give it new work. Neither creation nor update can override a user lock, your own limits, approvals or the delegation depth limit.
-
-Do small lookups yourself. For substantial independent work, give each session its goal, limits, relevant files and what counts as done. Start unrelated assignments concurrently. A permission denial still applies: never delegate to bypass it. Send new facts, changed requirements and questions the recipient must act on, not status checks.
-
-Working directory: a new session starts in your cwd unless you specify workdir. A different workdir requires approval unless it is a team work item covered by an existing grant. The session's path permissions are scoped to its own directory. Team coordinators can use isolation: "worktree" for a separate work item and branch.
+Do small lookups yourself, and start unrelated assignments concurrently. Never delegate to get around a denied permission. Follow up with Send, look at its context with ContextBrief, and cancel with Stop({ type: "agent", id }).

@@ -516,7 +516,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 164 tables and 2073 columns", () => {
+	test("covers 164 tables and 2074 columns", () => {
 		expect(target.tables.length).toBe(164);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -594,7 +594,7 @@ describe("real schema parity", () => {
 		// The local worktree retirement journal adds nine columns; no export/import projection.
 		// Canvas adds the display and resource IDs on narrator_questions, plus the three tables below.
 		// The knowledge file index adds project_knowledge_files (7) and project_knowledge_links (4).
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2073);
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2074);
 		const artifacts = target.tables.find((table) => table.name === "artifacts");
 		expect(artifacts?.columns).toHaveLength(17);
 		expect(artifacts?.columns.find((column) => column.property === "ownerUserId")).toMatchObject({

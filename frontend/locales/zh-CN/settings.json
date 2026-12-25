@@ -1358,6 +1358,8 @@
 	"dangerReflectionLevel_strict": "严格",
 	"dangerSkipReadOnlyConfirmations": "跳过只读危险反思确认",
 	"dangerSkipReadOnlyConfirmationsDesc": "启用后，全部允许模式下已确认只读的操作不会再触发额外安全暂停。Edit 视为可恢复操作，通常不会暂停；删除、明确危险执行模式、环境注入、无法分析/未分类 Bash、涉及用户路径的外部写入等仍会按当前危险反思档位判断；仅写入系统临时目录（如 /tmp）的外部写入按 medium 处理，宽松档不再暂停。",
+	"outlineReplacesSpec": "大纲系统（替换原来的 Spec）",
+	"outlineReplacesSpecDesc": "默认关闭。打开后，会话改为列步骤、朝你用 /goal 给的目标推进，并把值得留下的知识写进仓库里的文件，不再用 spec://。已有的会话从下一次请求起也一样，没做完的任务会带过来。关掉就回到原来的 Spec，旧文件一直原样保留。",
 	"autoContinuationMode": "自动续跑模式",
 	"autoContinuationModeDesc": "控制每轮结束后如果还有未完成的 spec 任务，是否自动继续。",
 	"autoContinuationMode_always": "总是续跑",

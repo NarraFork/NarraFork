@@ -1657,6 +1657,11 @@ export const narratorsApi = {
 		request<AgentStepsResponse>(`/narrators/${encodeURIComponent(narratorId)}/agent-steps`, {
 			signal,
 		}),
+	removeAgentGoal: (narratorId: string, goalId: string) =>
+		request<{ removed: boolean }>(
+			`/narrators/${encodeURIComponent(narratorId)}/goals/${encodeURIComponent(goalId)}`,
+			{ method: "DELETE" },
+		),
 	getPendingAgentMessages: (narratorId: string, signal?: AbortSignal) =>
 		request<PendingAgentMessagesPage>(
 			`/narrators/${encodeURIComponent(narratorId)}/inbox/agent-messages`,

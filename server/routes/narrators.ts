@@ -8359,13 +8359,21 @@ narratorRoutes.get("/:id/message-tasks", async (c) => {
 	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));
 });
 
-/** The step lists of the session's subagents and their helpers (`services/agent-steps.ts`). */
+/** The session's goals and steps, its subagents' and their helpers' (`services/agent-steps.ts`). */
 narratorRoutes.get("/:id/agent-steps", async (c) => {
 	const id = c.req.param("id");
 	if (!getAuthorizedNarratorGate(c, id, "read")) await requireNarratorGateAccess(c, id, "read");
 	const { readAgentStepsTree } = await import("../services/agent-steps");
 	c.header("Cache-Control", "private, no-store");
 	return c.json(await readAgentStepsTree(id, c.req.raw.signal));
+});
+
+/** A person takes a goal of the session back. */
+narratorRoutes.delete("/:id/goals/:goalId", async (c) => {
+	const id = c.req.param("id");
+	if (!getAuthorizedNarratorGate(c, id, "write")) await requireNarratorGateAccess(c, id, "write");
+	const { removeAgentGoal } = await import("../services/agent-steps");
+	return c.json({ removed: await removeAgentGoal(id, c.req.param("goalId")) });
 });
 
 // === Background task routes ===

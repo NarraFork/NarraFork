@@ -231,6 +231,7 @@ test("still no receipt: the assigner is told once and woken; later runs repeat n
 });
 
 test("the notice says how far the agent got, by its own step list", async () => {
+	settings.outline.replaceSpec = true;
 	dispatch("t1", "boss", "child");
 	await writeAgentSteps("child", [
 		{ text: "read the code", status: "done" },
@@ -240,6 +241,7 @@ test("the notice says how far the agent got, by its own step list", async () => 
 	expect(queued("boss")[0].text).toContain(
 		'1/2 of its steps are done; it stopped at "write the fix".',
 	);
+	settings.outline.replaceSpec = false;
 });
 
 test("the assigner reads the notice as a labelled system message on its next run", async () => {

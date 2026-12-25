@@ -1358,6 +1358,8 @@
 	"dangerReflectionLevel_strict": "Strict",
 	"dangerSkipReadOnlyConfirmations": "Skip read-only danger reflection confirmations",
 	"dangerSkipReadOnlyConfirmationsDesc": "When enabled, proven read-only operations in Bypass All mode no longer trigger an extra safety pause. Edit is treated as recoverable and usually won't pause; deletions, clearly dangerous execution patterns, environment injection, unanalyzed/unclassified Bash, and external writes touching user paths are still evaluated by the current danger reflection level. External writes confined to system temp directories (such as /tmp) rank as medium, so the Light level no longer pauses them.",
+	"outlineReplacesSpec": "Outline system (replaces Dynamic Spec)",
+	"outlineReplacesSpecDesc": "Off by default. When on, sessions list steps, work toward the goals you give with /goal, and write lasting knowledge into the repository's files instead of spec://. This also applies to existing sessions, from their next request; what was still open is taken along. Turn it off to go back to the old Spec files, which stay as they are.",
 	"autoContinuationMode": "Auto-continuation Mode",
 	"autoContinuationModeDesc": "Controls whether the agent automatically continues when spec tasks remain unfinished after a turn ends.",
 	"autoContinuationMode_always": "Always continue",

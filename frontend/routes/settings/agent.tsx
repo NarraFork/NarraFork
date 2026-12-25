@@ -80,6 +80,8 @@ function SettingsAgentPage() {
 				setDangerReflectionRules={is.setDangerReflectionRules}
 				dangerSkipReadOnlyConfirmations={is.dangerSkipReadOnlyConfirmations}
 				setDangerSkipReadOnlyConfirmations={is.setDangerSkipReadOnlyConfirmations}
+				outlineReplacesSpec={is.outlineReplacesSpec}
+				setOutlineReplacesSpec={is.setOutlineReplacesSpec}
 				autoContinuationMode={is.autoContinuationMode}
 				setAutoContinuationMode={is.setAutoContinuationMode}
 				maxTransientRetries={is.maxTransientRetries}

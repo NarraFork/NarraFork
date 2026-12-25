@@ -649,14 +649,15 @@ Retry with complete, valid JSON containing all required parameters. If a large i
 			"- 请先整理再继续：合并重复项，删除过期的普通任务，拆分过大的任务，只保留当前阶段的 doing/todo/blocked。protected task 的用户意图必须保留。",
 	},
 
-	// A subagent's own step list (`task-source/steps.ts`): the open steps, all of them.
+	// A session's goals and steps (`task-source/steps.ts`): the open ones, all of them.
 	"sidecar.stepsCurrentHeading": {
-		en: "Your steps that are not done:",
-		"zh-CN": "你的步骤里还没做完的：",
+		en: "Your open goals (a person's) and the steps that are not done:",
+		"zh-CN": "还没办结的目标（goal，人给的）和没做完的步骤：",
 	},
 	"sidecar.stepsCurrentUpdateNote": {
-		en: "If this is out of date, send the whole list again with Steps, finished steps included.",
-		"zh-CN": "和实际不符就用 Steps 重新交一份完整清单，做完的也要写上。",
+		en: "If this is out of date, send the whole step list again with Steps, finished steps included. A goal that is reached is finished there too, by its id.",
+		"zh-CN":
+			"和实际不符就用 Steps 重新交一份完整的步骤清单，做完的也要写上。达成的目标也在那里按编号办结。",
 	},
 	"sidecar.stepsEmpty": {
 		en: "You have no open steps. If work of several steps is left, list it with Steps; otherwise ignore this.",

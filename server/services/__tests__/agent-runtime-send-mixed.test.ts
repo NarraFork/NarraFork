@@ -495,6 +495,7 @@ test("task and receipt share ordinary deliveries; retries or parallel resolves c
 				sendSubagentMessageDetailed({ ...input("sibling-b", []), resolve: taskId }),
 			),
 		).toThrow("not found");
+		settingsModule.settings.outline.replaceSpec = true;
 		await writeAgentSteps("sibling-a", [{ text: "compare", status: "doing" }]);
 		wake.mockClear();
 		const receipts = await Promise.all(
@@ -516,6 +517,7 @@ test("task and receipt share ordinary deliveries; retries or parallel resolves c
 		await drainCommunicationWork();
 		expect((await readAgentSteps(["sibling-a"])).size).toBe(0);
 	} finally {
+		settingsModule.settings.outline.replaceSpec = false;
 		wake.mockRestore();
 	}
 });

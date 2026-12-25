@@ -1,5 +1,5 @@
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
-import type { AgentStepsNode } from "@shared/agent-steps";
+import type { AgentGoal, AgentStep, AgentStepsNode } from "@shared/agent-steps";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { api } from "../../../lib/api";
@@ -9,15 +9,21 @@ export interface AgentWithHelpers extends AgentStepsNode {
 	helpers: AgentStepsNode[];
 }
 
-/** The steps of this session's subagents and their helpers, by subagent session. */
-export function useAgentSteps(
-	narratorId: string,
-	enabled: boolean,
-): ReadonlyMap<string, AgentWithHelpers> {
+export interface SessionSteps {
+	goals: readonly AgentGoal[];
+	steps: readonly AgentStep[];
+	/** The session's subagents that have steps or helpers, by session, newest first. */
+	agents: ReadonlyMap<string, AgentWithHelpers>;
+}
+
+export const agentStepsKey = (narratorId: string) => ["agent-steps", narratorId] as const;
+
+/** What this session works on, and its subagents and their helpers. */
+export function useAgentSteps(narratorId: string, enabled: boolean): SessionSteps {
 	const client = useQueryClient();
 	const active = enabled && !REMOTE_BUILD;
 	const { data } = useQuery({
-		queryKey: ["agent-steps", narratorId],
+		queryKey: agentStepsKey(narratorId),
 		queryFn: ({ signal }) => api.listAgentSteps(narratorId, signal),
 		enabled: active,
 		refetchOnMount: "always",
@@ -30,7 +36,7 @@ export function useAgentSteps(
 		const changed = () => {
 			timer ??= setTimeout(() => {
 				timer = undefined;
-				void client.invalidateQueries({ queryKey: ["agent-steps", narratorId] });
+				void client.invalidateQueries({ queryKey: agentStepsKey(narratorId) });
 			}, 250);
 		};
 		const handle = narratorWSManager.addListener(
@@ -50,13 +56,17 @@ export function useAgentSteps(
 	}, [active, client, narratorId]);
 	return useMemo(() => {
 		const agents = data?.agents ?? [];
-		return new Map(
-			agents
-				.filter((agent) => agent.parentId === narratorId)
-				.map((agent) => [
-					agent.narratorId,
-					{ ...agent, helpers: agents.filter((helper) => helper.parentId === agent.narratorId) },
-				]),
-		);
+		return {
+			goals: data?.goals ?? [],
+			steps: data?.steps ?? [],
+			agents: new Map(
+				agents
+					.filter((agent) => agent.parentId === narratorId)
+					.map((agent) => [
+						agent.narratorId,
+						{ ...agent, helpers: agents.filter((helper) => helper.parentId === agent.narratorId) },
+					]),
+			),
+		};
 	}, [data, narratorId]);
 }

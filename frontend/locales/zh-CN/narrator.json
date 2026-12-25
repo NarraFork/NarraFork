@@ -2476,6 +2476,15 @@
 		"tryAgain": "请检查输入后重试。"
 	},
 	"agentSteps": {
+		"title": "任务",
+		"goals": "目标",
+		"noGoals": "没有。用 /goal 给一个，会话会一直推进到达成为止。",
+		"steps": "步骤",
+		"noSteps": "还没有列",
+		"agents": "派给别的代理",
+		"removeGoal": "收回目标",
+		"removeGoalMessage": "会话不会再为这个目标续跑：{{goal}}",
+		"rules": "行为规则",
 		"todo": "没做",
 		"doing": "在做",
 		"done": "做完",

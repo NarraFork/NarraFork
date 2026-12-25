@@ -5,12 +5,21 @@ import { agentMessageTasks, narrators, narratorSteps } from "../../db/schema";
 import { stepsTool } from "../../lib/agent/tools/steps";
 import { teamStatusTool } from "../../lib/agent/tools/team-status";
 import type { ToolContext } from "../../lib/agent/types";
+import { settings } from "../../lib/settings";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
-import { clearStepsAfterReceipt, readAgentSteps, readAgentStepsTree } from "../agent-steps";
-import { writeSpecFile } from "../spec-vfs-service";
+import {
+	addAgentGoal,
+	clearStepsAfterReceipt,
+	forkAgentSteps,
+	readAgentSteps,
+	readAgentStepsTree,
+	readSessionWork,
+	removeAgentGoal,
+} from "../agent-steps";
+import { addTask, readTasks, writeTasks } from "../plugin-steps-compat";
+import { readSpecFile, writeSpecFile } from "../spec-vfs-service";
 import { taskSourceForNarrator } from "../task-source";
 import { invalidateTaskBackend } from "../task-source/backend";
-import { assertAgentUsesTasksFile } from "../task-source/steps";
 
 const { db, sqlite } = await import("../../db");
 const ws = await import("../../websocket/narrator-ws");
@@ -21,6 +30,7 @@ const sent = spyOn(ws, "broadcastToNarrator").mockImplementation(() => {});
 
 beforeEach(() => {
 	cleanDb(sqlite);
+	settings.outline.replaceSpec = true;
 	const now = new Date().toISOString();
 	for (const [id, parent] of Object.entries(PARENT_OF)) {
 		db.insert(narrators)
@@ -42,6 +52,7 @@ beforeEach(() => {
 	sent.mockClear();
 });
 afterAll(async () => {
+	settings.outline.replaceSpec = false;
 	sent.mockRestore();
 	await shutdownDbWorkerPool();
 });
@@ -73,7 +84,6 @@ describe("Steps", () => {
 		expect(await list("child")).toEqual([{ text: "only this", status: "todo" }]);
 		await steps("child", []);
 		expect(await list("child")).toBeNull();
-		expect(db.select().from(narratorSteps).all()).toHaveLength(0);
 	});
 
 	test("long texts are cut; too many steps and empty ones are refused", async () => {
@@ -130,7 +140,7 @@ test("a receipt clears the list once nothing else is owed", async () => {
 });
 
 test("the tree holds a session's subagents with their helpers", async () => {
-	expect(await readAgentStepsTree("helper")).toEqual({ agents: [] });
+	expect(await readAgentStepsTree("helper")).toEqual({ goals: [], steps: [], agents: [] });
 	await steps("helper", [["dig", "doing"]]);
 	const { agents } = await readAgentStepsTree("boss");
 	expect(agents.map(({ narratorId, parentId, steps: own }) => [narratorId, parentId, own])).toEqual(
@@ -153,18 +163,78 @@ test("TeamStatus says how far each agent is", async () => {
 	expect(lines.find((line) => line.includes("id=helper"))).toEndWith("| steps=1/1");
 });
 
-describe("the task source of a subagent", () => {
-	const goal = (narratorId: string) =>
-		writeSpecFile(
-			narratorId,
-			"spec://tasks.json",
-			JSON.stringify({ tasks: [{ text: "the goal", status: "doing", protected: true }] }),
-			{ allowProtectedTaskMutation: true },
-		);
+const tasksJson = (narratorId: string, tasks: object[]) =>
+	writeSpecFile(narratorId, "spec://tasks.json", JSON.stringify({ tasks }), {
+		allowProtectedTaskMutation: true,
+	});
+const finish = (narratorId: string, goal: string) =>
+	stepsTool.execute(
+		{ steps: [], finished: [{ goal, result: "done and tested" }] },
+		context(narratorId),
+	);
 
-	test("shows and repeats its steps, and never owes a pass for them", async () => {
+describe("goals", () => {
+	test("a person adds one, once; the session finishes it by its id, or the person takes it back", async () => {
+		expect(await addAgentGoal("boss", " ship it ")).toEqual({ added: true });
+		expect(await addAgentGoal("boss", "ship it")).toEqual({ added: false });
+		await addAgentGoal("boss", "write it up");
+		await steps("boss", [["build", "doing"]]);
+		const { goals } = await readSessionWork("boss");
+		expect(goals.map((goal) => goal.text)).toEqual(["ship it", "write it up"]);
+
+		expect((await finish("boss", "nope")).isError).toBe(true);
+		expect((await readSessionWork("boss")).steps).toHaveLength(1);
+		const result = await finish("boss", goals[0].id);
+		expect(result.output).toContain(`Goals finished: ${goals[0].id}`);
+		expect(result.output).toContain("write it up");
+		expect(await removeAgentGoal("boss", goals[1].id)).toBe(true);
+		expect(await removeAgentGoal("boss", goals[1].id)).toBe(false);
+		expect(await readSessionWork("boss")).toEqual({ goals: [], steps: [] });
+	});
+
+	test("an open one continues the session; steps alone never do", async () => {
+		const source = await taskSourceForNarrator("boss");
+		await steps("boss", [["build", "doing"]]);
+		expect(await source.prepareContinuation({ promoteTodo: true })).toEqual({
+			openTask: null,
+			protectedOpenCount: 0,
+		});
+		await addAgentGoal("boss", "ship it");
+		const [{ id }] = (await readSessionWork("boss")).goals;
+		const target = await source.prepareContinuation({ promoteTodo: true });
+		expect(target).toEqual({
+			openTask: { text: `[${id}] ship it`, protected: true, status: "doing" },
+			protectedOpenCount: 1,
+		});
+		if (!target.openTask) throw new Error("goal missing");
+		const prompt = source.continuationPrompt({ form: "open", task: target.openTask, locale: "en" });
+		expect(prompt).toContain(id);
+		expect(prompt).toContain("Steps({");
+		expect(prompt).not.toContain("spec://");
+	});
+
+	test("a receipt leaves them open", async () => {
+		await addAgentGoal("child", "ship it");
+		await steps("child", [["build", "doing"]]);
+		await clearStepsAfterReceipt("child");
+		const work = await readSessionWork("child");
+		expect(work.steps).toEqual([]);
+		expect(work.goals).toHaveLength(1);
+	});
+
+	test("a fork goes on with them, or starts empty", async () => {
+		await addAgentGoal("boss", "ship it");
+		await forkAgentSteps("boss", "helper", false);
+		expect((await readSessionWork("helper")).goals).toHaveLength(1);
+		await forkAgentSteps("boss", "helper", true);
+		expect((await readSessionWork("helper")).goals).toEqual([]);
+	});
+});
+
+describe("the task source", () => {
+	test("shows and repeats the steps", async () => {
 		const source = await taskSourceForNarrator("child");
-		expect(source.backend).toBe("spec");
+		expect(source.backend).toBe("steps");
 		expect(await source.taskDigest()).toMatchObject({
 			taskBackend: "steps",
 			variant: "emptyNever",
@@ -177,7 +247,6 @@ describe("the task source of a subagent", () => {
 		expect(await source.currentTask()).toMatchObject({ text: "write", status: "doing" });
 		expect((await source.statusBar("u")).current?.text).toBe("1/3 · write");
 		expect(await source.taskDigest()).toMatchObject({
-			taskBackend: "steps",
 			variant: "current",
 			tasks: [
 				{ role: "doing", text: "write" },
@@ -186,21 +255,67 @@ describe("the task source of a subagent", () => {
 		});
 		expect(await source.compactContext("en")).toContain("- [done] read");
 		expect(await source.openTasks()).toEqual({ tasks: [], revision: null });
+		// A subagent gets another pass only for a spent turn budget.
+		expect(await source.prepareContinuation({ promoteTodo: false })).toMatchObject({
+			openTask: null,
+			turnBudgetOnly: true,
+		});
+	});
+});
+
+describe("the switch", () => {
+	test("what was open in spec://tasks.json comes along once; the file stays", async () => {
+		settings.outline.replaceSpec = false;
+		await tasksJson("boss", [
+			{ text: "the goal", status: "doing", protected: true },
+			{ text: "old step", status: "done" },
+			{ text: "stuck step", status: "blocked" },
+		]);
+		const before = (await readSpecFile("boss", "spec://tasks.json")).content;
+		expect((await taskSourceForNarrator("boss")).backend).toBe("spec");
+
+		settings.outline.replaceSpec = true;
+		const { goals, steps: moved } = await readSessionWork("boss");
+		expect(goals.map((goal) => goal.text)).toEqual(["the goal"]);
+		expect(moved).toEqual([{ text: "stuck step", status: "todo" }]);
+		await finish("boss", goals[0].id);
+		expect(await readSessionWork("boss")).toEqual({ goals: [], steps: [] });
+
+		settings.outline.replaceSpec = false;
+		expect((await taskSourceForNarrator("boss")).backend).toBe("spec");
+		expect((await readSpecFile("boss", "spec://tasks.json")).content).toBe(before);
+		expect((await readAgentSteps(["boss"])).size).toBe(0);
 	});
 
-	test("a person's goal on it is still the spec source's", async () => {
-		await steps("child", [["write", "doing"]]);
-		await goal("child");
-		const source = await taskSourceForNarrator("child");
-		expect(await source.currentTask()).toMatchObject({ text: "the goal", protected: true });
-		await assertAgentUsesTasksFile("child", "spec://tasks.json");
+	test("spec:// is closed to the session; people keep writing the behavior rules", async () => {
+		await expect(tasksJson("boss", [])).rejects.toThrow();
+		await expect(
+			writeSpecFile("boss", "spec://notes.md", "x", { actor: "user" }),
+		).rejects.toThrow();
+		await writeSpecFile("boss", "spec://behavior_fence", "Ask before pushing.", { actor: "user" });
+		const source = await taskSourceForNarrator("boss");
+		expect(JSON.stringify(await source.behaviorFence())).toContain("Ask before pushing.");
 	});
 
-	test("it cannot keep tasks in tasks.json; a main session can", async () => {
-		await expect(assertAgentUsesTasksFile("child", "spec://tasks.json")).rejects.toThrow("Steps");
-		await assertAgentUsesTasksFile("child", "spec://notes.md");
-		await assertAgentUsesTasksFile("boss", "spec://tasks.json");
-		const main = await taskSourceForNarrator("boss");
-		expect(await main.taskDigest()).not.toHaveProperty("taskBackend");
+	test("plugins that dispatch through the Spec commands keep working", async () => {
+		expect(await addTask("boss", "do this", false)).toMatchObject({
+			added: true,
+			protected: false,
+		});
+		expect(await addTask("boss", "reach this", true)).toMatchObject({
+			added: true,
+			protected: true,
+		});
+		expect(await addTask("boss", "reach this", true)).toMatchObject({ added: false });
+		const { document } = await readTasks("boss");
+		expect(document.tasks).toEqual([
+			{ text: "reach this", status: "doing", protected: true },
+			{ text: "do this", status: "todo" },
+		]);
+		await writeTasks("boss", JSON.stringify({ tasks: [{ text: "do this", status: "done" }] }));
+		expect(await readSessionWork("boss")).toMatchObject({
+			goals: [{ text: "reach this" }],
+			steps: [{ text: "do this", status: "done" }],
+		});
 	});
 });

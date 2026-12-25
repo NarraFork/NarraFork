@@ -112,6 +112,8 @@ export interface InstanceSettingsState {
 	dangerReflectionRules: CustomDangerRule[];
 	dangerSkipReadOnlyConfirmations: boolean;
 	autoContinuationMode: AutoContinuationMode;
+	/** The file outline replaces Dynamic Spec (`outline.replaceSpec`). */
+	outlineReplacesSpec: boolean;
 	maxTransientRetries: number;
 	maxToolCallsPerResponse: number;
 	silentToolCallThreshold: number;
@@ -428,6 +430,7 @@ function makeDefaults(): InstanceSettingsState {
 		dangerReflectionRules: [],
 		dangerSkipReadOnlyConfirmations: false,
 		autoContinuationMode: "protectedOnly",
+		outlineReplacesSpec: false,
 		maxTransientRetries: 10,
 		maxToolCallsPerResponse: 32,
 		silentToolCallThreshold: 50,
@@ -508,6 +511,7 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,
 		autoContinuationMode:
 			(settings.agent?.autoContinuationMode as AutoContinuationMode | undefined) ?? "protectedOnly",
+		outlineReplacesSpec: settings.outline?.replaceSpec ?? false,
 		maxTransientRetries: settings.agent?.maxTransientRetries ?? 10,
 		maxToolCallsPerResponse: settings.agent?.maxToolCallsPerResponse ?? 32,
 		silentToolCallThreshold: settings.agent?.silentToolCallThreshold ?? 50,
@@ -616,6 +620,7 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			commandWhitelist: state.globalCommandWhitelist,
 			commandBlacklist: state.globalCommandBlacklist,
 		},
+		outline: { replaceSpec: state.outlineReplacesSpec },
 		requestEvidence: {
 			ringEnabled: state.ringEnabled,
 			ringRequestBytes: state.ringRequestBytes,

@@ -1,6 +1,7 @@
 CREATE TABLE "narrator_steps" (
 	"narrator_id" text PRIMARY KEY NOT NULL,
 	"steps_json" text NOT NULL,
+	"goals_json" text DEFAULT '[]' NOT NULL,
 	"updated_at" text NOT NULL
 );
 --> statement-breakpoint

@@ -19,7 +19,7 @@ function useProgressLine(steps: readonly AgentStep[]): string | null {
 	return progress.current === null ? count : `${count} · ${progress.current}`;
 }
 
-function StepRow({ step }: { step: AgentStep }) {
+export function StepRow({ step }: { step: AgentStep }) {
 	const { t } = useTranslation("narrator");
 	const Icon =
 		step.status === "done" ? IconCheck : step.status === "doing" ? IconCircleDot : IconCircle;

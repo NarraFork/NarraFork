@@ -456,7 +456,7 @@ export function BackgroundTasksPanel({
 	// Message tasks (`Send({task})`) are not processes. Each one rides on the row
 	// of the subagent it went to or came from; the rest share one folded section.
 	const messageTasks = useAgentMessageTasks(narratorId, backgroundTasksSupported);
-	const agentSteps = useAgentSteps(narratorId, backgroundTasksSupported);
+	const agentSteps = useAgentSteps(narratorId, backgroundTasksSupported).agents;
 	const [expandedMessageTaskRows, setExpandedMessageTaskRows] = useState<ReadonlySet<string>>(
 		() => new Set(),
 	);

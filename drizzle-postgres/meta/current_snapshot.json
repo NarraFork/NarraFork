@@ -1,5 +1,5 @@
 {
-  "id": "c5eea0fe-fbc7-43ff-8fee-19ebc1e85b23",
+  "id": "3199e329-3640-4b1b-8101-df75d9e7e77d",
   "prevId": "40348bff-0a62-429a-a91e-e165a8821bc2",
   "version": "7",
   "dialect": "postgresql",
@@ -14502,6 +14502,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "goals_json": {
+          "name": "goals_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'"
         },
         "updated_at": {
           "name": "updated_at",

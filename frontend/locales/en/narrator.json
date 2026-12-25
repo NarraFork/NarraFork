@@ -2480,6 +2480,15 @@
 		"tryAgain": "Check your input and try again."
 	},
 	"agentSteps": {
+		"title": "Tasks",
+		"goals": "Goals",
+		"noGoals": "None. Give one with /goal; the session keeps going until it is reached.",
+		"steps": "Steps",
+		"noSteps": "None listed",
+		"agents": "Handed to other agents",
+		"removeGoal": "Take the goal back",
+		"removeGoalMessage": "The session is no longer continued for this goal: {{goal}}",
+		"rules": "Behavior rules",
 		"todo": "To do",
 		"doing": "In progress",
 		"done": "Done",

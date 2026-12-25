@@ -210,7 +210,7 @@ export type SideCarBody =
 			 * Where the tasks live, when not Dynamic Spec: an outline session's interrupt note (and
 			 * the periodic digest outline sessions had before their built-in views, outline plan
 			 * PR 4) is headed in outline words for the reader. Its model text was written with the
-			 * row; no model template renders it. `steps`: a subagent's own step list. Absent on
+			 * row; no model template renders it. `steps`: a session's goals and step list. Absent on
 			 * every spec digest.
 			 */
 			taskBackend?: "outline" | "steps";
@@ -1213,7 +1213,8 @@ function renderTasksToText(
 	if (body.taskBackend === "steps") {
 		// The whole list, not an excerpt: it is short, and `Steps` replaces it as a whole.
 		lines.push(tpl(templates, body.variant === "current" ? "stepsCurrentHeading" : "stepsEmpty"));
-		for (const step of body.tasks ?? []) lines.push(`- ${step.role}: ${step.text}`);
+		for (const step of body.tasks ?? [])
+			lines.push(`- ${step.protected ? "goal" : step.role}: ${step.text}`);
 		if (body.variant === "current") lines.push(tpl(templates, "stepsCurrentUpdateNote"));
 		return lines.join("\n");
 	}

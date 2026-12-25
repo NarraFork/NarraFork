@@ -775,6 +775,7 @@ export const narratorSteps = pgTable("narrator_steps", {
 		.notNull()
 		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
 	stepsJson: text("steps_json").notNull(),
+	goalsJson: text("goals_json").notNull().default("[]"),
 	updatedAt: text("updated_at").notNull(),
 });
 
@@ -4999,7 +5000,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 164,
-  "columnCount": 2073,
+  "columnCount": 2074,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -9220,6 +9221,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "notNull": true,
           "primary": false,
           "unique": false
+        },
+        {
+          "property": "goalsJson",
+          "name": "goals_json",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"[]\"",
+          "defaultExpression": "\"[]\""
         },
         {
           "property": "updatedAt",

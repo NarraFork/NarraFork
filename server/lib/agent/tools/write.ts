@@ -109,8 +109,6 @@ export const writeTool: ToolDefinition = {
 		const { file_path, content } = args as { file_path: string; content: string };
 		if (specVfsService.isSpecUri(file_path)) {
 			try {
-				const { assertAgentUsesTasksFile } = await import("@server/services/task-source/steps");
-				await assertAgentUsesTasksFile(ctx.narratorId, file_path);
 				const taskReflectionGranted = consumeTaskReflectionGrant(
 					ctx.narratorId,
 					ctx.currentToolUseId,

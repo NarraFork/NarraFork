@@ -15,7 +15,7 @@ export class InvalidArtifactArchiveError extends Error {}
  * 导入会读的表（外加 settings 里的 providers）。快照只带它们。
  * 新表不会自动进来：要跨机迁移就必须加进这里，并在 `applyImport` 里 `copyTable`。
  * project_knowledge_* 只是仓库文件的搜索索引，打开浏览页时会按文件重建，不带。
- * narrator_steps 只是子代理正在做的步骤，搬走后没有人在跑，不带。
+ * narrator_steps 是会话正在做的步骤和目标，只在大纲系统开关打开时使用，暂不带。
  * 工作树登记及 narrator_worktree_retirements 只保护本机检出，不能带到另一台机器或重放。
  */
 export const SNAPSHOT_TABLES = {

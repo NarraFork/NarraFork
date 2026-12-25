@@ -1,114 +1,135 @@
 /**
- * The task source of a subagent in a spec session: its own step list (`services/agent-steps.ts`).
+ * The task source of a session while the file outline replaces Dynamic Spec: its step list and
+ * its people's goals (`services/agent-steps.ts`).
  *
- * Steps are progress for whoever assigned the work, not tasks. They are repeated to the subagent
- * (the periodic digest, compact), but never keep it running: what a subagent owes is the
- * dispatch it received, and `agent-runtime/dispatch-receipts.ts` reminds it of that. It gets
- * another pass only when one spent its turn budget before the final reply.
+ * Only goals continue a session, as protected tasks do under spec. Steps are progress: they are
+ * repeated to the session (the periodic digest, compact) and shown to people, but an open one
+ * never grants a pass. A subagent without a goal gets one only when it spent its turn budget
+ * before the final reply; that it still owes a receipt is `agent-runtime/dispatch-receipts.ts`.
  *
- * A `/goal` a person gives a subagent is still a protected task in its `spec://tasks.json`; while
- * one is open, everything here is the spec source's. The behavior fence always is.
+ * The behavior fence is the spec source's: people write it in the same place under both.
  */
-import { agentStepProgress } from "@shared/agent-steps";
+import { type AgentGoal, agentStepProgress } from "@shared/agent-steps";
 import type { SideCarBody } from "@shared/sidecar-body";
-import { getStepsCompactContext, getStepsContinuationPrompt } from "../../lib/prompt-i18n";
-import { readAgentSteps } from "../agent-steps";
+import {
+	getGoalInterruptNote,
+	getStepsCompactContext,
+	getStepsContinuationPrompt,
+} from "../../lib/prompt-i18n";
+import { readSessionWork } from "../agent-steps";
 import { readTaskSession } from "./backend";
 import { createSpecTaskSource } from "./spec";
 import type { NarratorTaskSource, TaskView } from "./types";
 
-/** Whether a person's goal is open in the subagent's own `spec://tasks.json`. */
-export async function hasOpenSpecGoal(narratorId: string): Promise<boolean> {
-	return (await createSpecTaskSource(narratorId).protectedOpenCount()) > 0;
-}
-
-/**
- * Refuses an agent's write to its `spec://tasks.json` when it is a subagent without a goal there:
- * nothing reads the file then, and whoever assigned the work would not see it.
- */
-export async function assertAgentUsesTasksFile(narratorId: string, uri: string): Promise<void> {
-	if (uri !== "spec://tasks.json") return;
-	if (!(await readTaskSession(narratorId))?.subagent) return;
-	if (await hasOpenSpecGoal(narratorId)) return;
-	throw new Error(
-		"This session does not use spec://tasks.json. List your steps with Steps instead.",
-	);
-}
+/** A goal as the session reads it: the id is how it finishes one (`Steps`). */
+const goalText = (goal: AgentGoal) => `[${goal.id}] ${goal.text}`;
 
 export function createStepsTaskSource(narratorId: string): NarratorTaskSource {
-	const spec = createSpecTaskSource(narratorId);
-	const onGoal = () => hasOpenSpecGoal(narratorId).catch(() => false);
-	const readSteps = async () => (await readAgentSteps([narratorId])).get(narratorId) ?? [];
+	const read = () => readSessionWork(narratorId);
 	const stepWith = async (status: "todo" | "doing"): Promise<TaskView | null> => {
-		const step = (await readSteps()).find((item) => item.status === status);
+		const step = (await read()).steps.find((item) => item.status === status);
 		return step ? { ...step, protected: false } : null;
 	};
-	const currentTask = async () => ((await onGoal()) ? spec.currentTask() : stepWith("doing"));
 	return {
-		...spec,
-		currentTask,
-		async nextTask() {
-			return (await onGoal()) ? spec.nextTask() : stepWith("todo");
+		backend: "steps",
+		narratorId,
+		async currentTask() {
+			const [goal] = (await read()).goals;
+			return (
+				(await stepWith("doing")) ??
+				(goal ? { text: goal.text, status: "doing", protected: true } : null)
+			);
 		},
-		async statusBar(viewerUserId) {
-			if (await onGoal()) return spec.statusBar(viewerUserId);
-			const progress = agentStepProgress(await readSteps());
+		nextTask: () => stepWith("todo"),
+		async statusBar() {
+			const { goals, steps } = await read();
+			const progress = agentStepProgress(steps);
+			const text = progress?.current
+				? `${progress.done}/${progress.total} · ${progress.current}`
+				: goals[0]?.text;
 			return {
-				current: progress?.current
-					? {
-							text: `${progress.done}/${progress.total} · ${progress.current}`,
-							status: "doing",
-							protected: false,
-							address: null,
-						}
+				current: text
+					? { text, status: "doing", protected: !progress?.current, address: null }
 					: null,
 				awaitingConfirmation: { total: 0, mine: 0, from: [] },
 			};
 		},
-		// An interrupted subagent has nothing to reconcile: its steps start nothing.
+		// What an interrupted session has to square with the person's next message: their goals.
 		async openTasks() {
-			return (await onGoal()) ? spec.openTasks() : { tasks: [], revision: null };
+			const { goals } = await read();
+			return {
+				tasks: goals.map((goal) => ({ text: goalText(goal), status: "doing", protected: true })),
+				revision: goals.map((goal) => goal.id).join(",") || null,
+			};
 		},
-		async prepareContinuation(options) {
-			return (await onGoal())
-				? spec.prepareContinuation(options)
-				: { openTask: null, protectedOpenCount: 0, turnBudgetOnly: true };
+		async protectedOpenCount() {
+			return (await read()).goals.length;
 		},
-		continuationPrompt: (input) =>
-			input.form === "bounded" && input.turnBudgetOnly
-				? getStepsContinuationPrompt(input)
-				: spec.continuationPrompt(input),
-		async taskDigest(): Promise<SideCarBody | null> {
-			if (await onGoal()) return spec.taskDigest();
-			try {
-				const steps = await readSteps();
-				const open = steps.filter((step) => step.status !== "done");
-				if (open.length === 0)
-					return {
-						kind: "tasks",
-						taskBackend: "steps",
-						variant: steps.length === 0 ? "emptyNever" : "emptyDone",
-					};
+		async prepareContinuation() {
+			const { goals } = await read();
+			const [goal] = goals;
+			if (goal)
 				return {
-					kind: "tasks",
-					taskBackend: "steps",
-					variant: "current",
-					tasks: open.map((step) => ({
-						role: step.status === "doing" ? "doing" : "todo",
-						text: step.text,
-					})),
+					openTask: { text: goalText(goal), protected: true, status: "doing" },
+					protectedOpenCount: goals.length,
 				};
-			} catch {
-				return null;
-			}
+			const subagent = (await readTaskSession(narratorId))?.subagent === true;
+			return {
+				openTask: null,
+				protectedOpenCount: 0,
+				...(subagent ? { turnBudgetOnly: true } : {}),
+			};
 		},
-		async compactContext(locale) {
-			if (await onGoal()) return spec.compactContext(locale);
+		continuationPrompt: getStepsContinuationPrompt,
+		async taskDigest(): Promise<SideCarBody | null> {
 			try {
-				return getStepsCompactContext(await readSteps(), locale);
+				const { goals, steps } = await read();
+				const tasks = [
+					...goals.map((goal) => ({
+						role: "doing" as const,
+						text: goalText(goal),
+						protected: true as const,
+					})),
+					...steps
+						.filter((step) => step.status !== "done")
+						.map((step) => ({
+							role: step.status === "doing" ? ("doing" as const) : ("todo" as const),
+							text: step.text,
+						})),
+				];
+				// Never null while readable: the behavior fence is attached to it.
+				return tasks.length > 0
+					? { kind: "tasks", taskBackend: "steps", variant: "current", tasks }
+					: {
+							kind: "tasks",
+							taskBackend: "steps",
+							variant: steps.length === 0 ? "emptyNever" : "emptyDone",
+						};
 			} catch {
 				return null;
 			}
 		},
+		behaviorFence: createSpecTaskSource(narratorId).behaviorFence,
+		contextParts: async () => [],
+		async compactContext(locale) {
+			try {
+				const { goals, steps } = await read();
+				return getStepsCompactContext(goals.map(goalText), steps, locale);
+			} catch {
+				return null;
+			}
+		},
+		interruptGuardNote: (openTasks, locale) => ({
+			content: getGoalInterruptNote(
+				openTasks.map((task) => task.text),
+				locale,
+			),
+			body: {
+				kind: "tasks",
+				taskBackend: "steps",
+				variant: "current",
+				tasks: openTasks.map((task) => ({ role: "doing", text: task.text, protected: true })),
+			},
+		}),
 	};
 }

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "92ffa049-a334-4faa-99e6-f87201f1ae92",
+  "id": "77512883-7187-4171-aeed-168c265aa306",
   "prevId": "2158498d-87f7-46fe-80e1-f3817b2fdb20",
   "tables": {
     "acl_events": {
@@ -11840,6 +11840,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "goals_json": {
+          "name": "goals_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
         },
         "updated_at": {
           "name": "updated_at",

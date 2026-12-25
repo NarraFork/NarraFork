@@ -1209,8 +1209,7 @@ export async function runAgentLoopUnlocked(
 				if (tool.isAvailable && !tool.isAvailable()) return false;
 				// The Team tool is a coordinator's own: offered to team-trait primaries only.
 				if (tool.name === TEAM_TOOL_NAME && !teamCoordinator) return false;
-				// Steps report to whoever assigned the work: a subagent's own.
-				if (tool.name === STEPS_TOOL && (!isSubagent || taskBackend === "outline")) return false;
+				if (tool.name === STEPS_TOOL && taskBackend !== "steps") return false;
 				if (!profileToolFilter(tool)) return false;
 				if (oauthRuntime && !oauthRuntime.allowedTools.has(tool.name)) return false;
 				if (active._disabledTools.has(tool.name)) return false;

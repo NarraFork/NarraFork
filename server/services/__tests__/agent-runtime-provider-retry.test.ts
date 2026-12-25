@@ -193,10 +193,8 @@ async function openReasoningIdleTask(id: string) {
 	await writeSpecFile(
 		id,
 		"spec://tasks.json",
-		JSON.stringify({
-			tasks: [{ text: "Finish the pending implementation", status: "doing", protected: true }],
-		}),
-		{ actor: "agent", createdBy: "assistant", allowProtectedTaskMutation: true },
+		JSON.stringify({ tasks: [{ text: "Finish the pending implementation", status: "doing" }] }),
+		{ actor: "agent", createdBy: "assistant" },
 	);
 	expect((await readSpecContinuationState(id)).openTask?.status).toBe("doing");
 }

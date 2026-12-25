@@ -101,8 +101,10 @@ export {
 	getReplyLanguageInstruction,
 } from "./prompts/system-reminders";
 export {
+	getGoalInterruptNote,
 	getStepsCompactContext,
 	getStepsContinuationPrompt,
+	getStepsSpecUnavailableHint,
 	getStepsSystemReminder,
 } from "./prompts/steps";
 export {

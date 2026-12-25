@@ -1,27 +1,35 @@
 /**
- * The step list of a subagent (`shared/agent-steps.ts`): written by the subagent with the `Steps`
- * tool, read by whoever assigned its work (TeamStatus, the background-task panel, the "not
- * delivered" notice) and by the subagent's own reminders.
+ * What a session works on while the file outline replaces Dynamic Spec (`shared/agent-steps.ts`):
+ * the steps it lists with the `Steps` tool and the goals people gave it. Read by whoever assigned
+ * its work (TeamStatus, the background-task panel, the "not delivered" notice), by its task panel
+ * and by its own task source (`task-source/steps.ts`).
  *
- * The tree itself is stored nowhere: it is the subagents and the dispatches between them. This
- * table only holds one row of progress per session.
+ * The task tree itself is stored nowhere: it is the subagents and the dispatches between them.
+ * This table holds one row per session.
  */
 import {
+	AGENT_GOAL_TEXT_MAX,
+	AGENT_GOALS_MAX,
 	AGENT_STEP_STATUSES,
 	AGENT_STEP_TEXT_MAX,
 	AGENT_STEPS_MAX,
+	type AgentGoal,
 	type AgentStep,
 	type AgentStepsNode,
 	type AgentStepsResponse,
 	type AgentStepStatus,
 } from "@shared/agent-steps";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { activeDatabaseBackend, db, postgresRuntime } from "../db";
 import { narratorSteps as pgNarratorSteps } from "../db/postgres-schema";
 import { narratorSteps } from "../db/schema";
 import { withDbRetry } from "../lib/db-resilience";
+import { ValidationError } from "../lib/errors";
+import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
+import { runAtomicWrite } from "./agent-runtime/runtime-write";
 import { communicationRead } from "./narrator-communication/reader";
+import { isSpecReplaced } from "./outline/feature";
 
 /** Ids of one read; longer lists are read in pages. */
 const READ_PAGE = 200;
@@ -46,12 +54,27 @@ function parseSteps(json: unknown): AgentStep[] {
 	}
 }
 
-/** Steps by session; one without a list is absent. */
+function parseGoals(json: unknown): AgentGoal[] {
+	try {
+		const value: unknown = JSON.parse(String(json));
+		if (!Array.isArray(value)) return [];
+		return value
+			.filter(
+				(goal): goal is AgentGoal => typeof goal?.id === "string" && typeof goal?.text === "string",
+			)
+			.map(({ id, text }) => ({ id, text }));
+	} catch {
+		return [];
+	}
+}
+
+/** Steps by session; one without a list is absent, and so is every one while spec:// is in use. */
 export async function readAgentSteps(
 	narratorIds: readonly string[],
 	signal?: AbortSignal,
 ): Promise<Map<string, AgentStep[]>> {
 	const out = new Map<string, AgentStep[]>();
+	if (!isSpecReplaced()) return out;
 	const ids = [...new Set(narratorIds)];
 	for (let start = 0; start < ids.length; start += READ_PAGE) {
 		const page = ids.slice(start, start + READ_PAGE);
@@ -85,41 +108,172 @@ export function normalizeSteps(steps: readonly AgentStep[]): AgentStep[] {
 	});
 }
 
-/** Replaces the whole list; an empty one removes it. */
+export interface SessionWork {
+	goals: AgentGoal[];
+	steps: AgentStep[];
+}
+
+async function readRow(narratorId: string, signal?: AbortSignal): Promise<SessionWork | null> {
+	const [row] = await communicationRead(
+		"SELECT steps_json, goals_json FROM narrator_steps WHERE narrator_id = ? LIMIT 1",
+		[narratorId],
+		{ signal },
+	);
+	return row ? { goals: parseGoals(row.goals_json), steps: parseSteps(row.steps_json) } : null;
+}
+
+/**
+ * A session that worked with Dynamic Spec before keeps what was open there: its protected tasks
+ * become goals, the others steps. Once per session, on its first read here: a row means it
+ * happened. `spec://tasks.json` itself is left alone, for when the setting is turned off.
+ */
+async function takeOverSpecTasks(narratorId: string): Promise<void> {
+	const { readTasksFileForNarrator } = await import("./spec-vfs-service");
+	const { parseSpecTasksDocument } = await import("./spec-task-service");
+	const open = parseSpecTasksDocument(
+		(await readTasksFileForNarrator(narratorId)).content,
+	).tasks.filter((task) => task.status !== "done");
+	if (open.length === 0) return;
+	const goals = open
+		.filter((task) => task.protected)
+		.slice(0, AGENT_GOALS_MAX)
+		.map((task) => ({ id: goalId(), text: task.text }));
+	const steps = normalizeSteps(
+		open
+			.filter((task) => !task.protected)
+			.slice(0, AGENT_STEPS_MAX)
+			.map((task) => ({ text: task.text, status: task.status === "doing" ? "doing" : "todo" })),
+	);
+	await update(narratorId, (row) => (row ? null : { goals, steps }));
+}
+
+/** What the session works on. Rejects when it cannot be read. */
+export async function readSessionWork(
+	narratorId: string,
+	signal?: AbortSignal,
+): Promise<SessionWork> {
+	let row = await readRow(narratorId, signal);
+	if (!row) {
+		await takeOverSpecTasks(narratorId);
+		row = await readRow(narratorId, signal);
+	}
+	return row ?? { goals: [], steps: [] };
+}
+
+/** One read-check-write of the session's row; `change` returns null to leave it as it is. */
+async function update(
+	narratorId: string,
+	change: (row: SessionWork | null) => SessionWork | null,
+): Promise<SessionWork | null> {
+	const valuesOf = (work: SessionWork) => ({
+		goalsJson: JSON.stringify(work.goals),
+		stepsJson: JSON.stringify(work.steps),
+		updatedAt: new Date().toISOString(),
+	});
+	const parse = (row: { goalsJson: string; stepsJson: string } | undefined) =>
+		row ? { goals: parseGoals(row.goalsJson), steps: parseSteps(row.stepsJson) } : null;
+	if (activeDatabaseBackend === "sqlite")
+		return await withDbRetry(async () =>
+			runAtomicWrite(db, "agentSteps.update", (tx) => {
+				const current = tx
+					.select()
+					.from(narratorSteps)
+					.where(eq(narratorSteps.narratorId, narratorId))
+					.get();
+				const next = change(parse(current));
+				if (!next) return null;
+				const set = valuesOf(next);
+				tx.insert(narratorSteps)
+					.values({ narratorId, ...set })
+					.onConflictDoUpdate({ target: narratorSteps.narratorId, set })
+					.run();
+				return next;
+			}),
+		);
+	const pg = postgresRuntime?.client.db;
+	if (!pg) throw new Error("PostgreSQL is unavailable");
+	return await pg.transaction(async (tx) => {
+		// The session's own row serializes its writers, also before it has a row here.
+		await tx.execute(sql`SELECT 1 FROM narrators WHERE id = ${narratorId} FOR NO KEY UPDATE`);
+		const [current] = await tx
+			.select()
+			.from(pgNarratorSteps)
+			.where(eq(pgNarratorSteps.narratorId, narratorId))
+			.limit(1);
+		const next = change(parse(current));
+		if (!next) return null;
+		const set = valuesOf(next);
+		await tx
+			.insert(pgNarratorSteps)
+			.values({ narratorId, ...set })
+			.onConflictDoUpdate({ target: pgNarratorSteps.narratorId, set });
+		return next;
+	});
+}
+
+const goalId = () => generateId().slice(0, 6);
+
+/**
+ * Replaces the step list, and finishes the goals named. Throws on a goal that is not open, and
+ * then changes nothing.
+ */
 export async function writeAgentSteps(
 	narratorId: string,
 	steps: readonly AgentStep[],
-): Promise<AgentStep[]> {
+	finishedGoals: readonly string[] = [],
+): Promise<SessionWork> {
 	const next = normalizeSteps(steps);
-	const row = {
-		narratorId,
-		stepsJson: JSON.stringify(next),
-		updatedAt: new Date().toISOString(),
-	};
-	const set = { stepsJson: row.stepsJson, updatedAt: row.updatedAt };
-	if (activeDatabaseBackend === "sqlite")
-		await withDbRetry(async () => {
-			if (next.length === 0)
-				db.delete(narratorSteps).where(eq(narratorSteps.narratorId, narratorId)).run();
-			else
-				db.insert(narratorSteps)
-					.values(row)
-					.onConflictDoUpdate({ target: narratorSteps.narratorId, set })
-					.run();
-		});
-	else {
-		const pg = postgresRuntime?.client.db;
-		if (!pg) throw new Error("PostgreSQL is unavailable");
-		if (next.length === 0)
-			await pg.delete(pgNarratorSteps).where(eq(pgNarratorSteps.narratorId, narratorId));
-		else
-			await pg
-				.insert(pgNarratorSteps)
-				.values(row)
-				.onConflictDoUpdate({ target: pgNarratorSteps.narratorId, set });
-	}
+	await readSessionWork(narratorId);
+	const work = await update(narratorId, (row) => {
+		const goals = row?.goals ?? [];
+		for (const id of finishedGoals)
+			if (!goals.some((goal) => goal.id === id))
+				throw new ValidationError(
+					`No open goal "${id}". Open goals: ${goals.map((goal) => goal.id).join(", ") || "none"}.`,
+				);
+		return { goals: goals.filter((goal) => !finishedGoals.includes(goal.id)), steps: next };
+	});
 	await announce(narratorId);
-	return next;
+	return work ?? { goals: [], steps: next };
+}
+
+/** A person's goal; one with the same text is not added twice. */
+export async function addAgentGoal(narratorId: string, text: string): Promise<{ added: boolean }> {
+	const goal = text.trim();
+	if (!goal) throw new ValidationError("A goal needs a text.");
+	if ([...goal].length > AGENT_GOAL_TEXT_MAX)
+		throw new ValidationError(`A goal may have at most ${AGENT_GOAL_TEXT_MAX} characters.`);
+	await readSessionWork(narratorId);
+	const added = await update(narratorId, (row) => {
+		const goals = row?.goals ?? [];
+		if (goals.some((item) => item.text === goal)) return null;
+		if (goals.length >= AGENT_GOALS_MAX)
+			throw new ValidationError(`A session may have at most ${AGENT_GOALS_MAX} open goals.`);
+		return { steps: row?.steps ?? [], goals: [...goals, { id: goalId(), text: goal }] };
+	});
+	if (added) await announce(narratorId);
+	return { added: added !== null };
+}
+
+/** A person takes a goal back. False when it is not open any more. */
+export async function removeAgentGoal(narratorId: string, id: string): Promise<boolean> {
+	const removed = await update(narratorId, (row) =>
+		row?.goals.some((goal) => goal.id === id)
+			? { ...row, goals: row.goals.filter((goal) => goal.id !== id) }
+			: null,
+	);
+	if (removed) await announce(narratorId);
+	return removed !== null;
+}
+
+/** A fork goes on with its parent's goals and steps, or with none (`clear`). */
+export async function forkAgentSteps(
+	parentId: string,
+	childId: string,
+	clear: boolean,
+): Promise<void> {
+	const work = clear ? { goals: [], steps: [] } : await readSessionWork(parentId);
+	await update(childId, () => work);
 }
 
 /**
@@ -134,7 +288,9 @@ export async function clearStepsAfterReceipt(narratorId: string): Promise<void> 
 			) LIMIT 1`,
 			[narratorId],
 		);
-		if (left) await writeAgentSteps(narratorId, []);
+		if (!left) return;
+		await update(narratorId, (row) => row && { ...row, steps: [] });
+		await announce(narratorId);
 	} catch (error) {
 		logger.warn("Steps not cleared after a receipt", { narratorId, error: String(error) });
 	}
@@ -158,7 +314,7 @@ async function announce(narratorId: string): Promise<void> {
 }
 
 /**
- * The subagents of a session that have steps or helpers, with their helpers, for its panel. The
+ * A session's own goals and steps, and its subagents that have steps or helpers, with their helpers, for its panel. The
  * caller has checked read access to the session, which covers its subagents. SQLite only, like
  * the panel's own list.
  */
@@ -166,6 +322,9 @@ export async function readAgentStepsTree(
 	narratorId: string,
 	signal?: AbortSignal,
 ): Promise<AgentStepsResponse> {
+	const own = isSpecReplaced()
+		? await readSessionWork(narratorId, signal)
+		: { goals: [], steps: [] };
 	const rows = await communicationRead(
 		`SELECT id, title, status FROM narrators WHERE parent_narrator_id = ? AND type = 'subagent'
 		ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -174,7 +333,7 @@ export async function readAgentStepsTree(
 	);
 	const children = rows.map(({ id, title, status }) => ({ id, title, status }));
 	const ids = children.map((row) => String(row.id));
-	if (ids.length === 0) return { agents: [] };
+	if (ids.length === 0) return { ...own, agents: [] };
 	const { listNestedSubagents } = await import("./subagent-nested");
 	const nested = await listNestedSubagents(ids, TREE_HELPERS);
 	const helpers = [...nested.values()].flatMap((entry) => entry.subagents.map((row) => row.id));
@@ -190,6 +349,7 @@ export async function readAgentStepsTree(
 		steps: steps.get(String(row.id)) ?? [],
 	});
 	return {
+		...own,
 		agents: children.flatMap((child) => {
 			const id = String(child.id);
 			const below = nested.get(id)?.subagents ?? [];

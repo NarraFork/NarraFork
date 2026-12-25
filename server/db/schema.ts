@@ -1455,8 +1455,8 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 });
 
 /**
- * The step list a subagent keeps of its current work (`services/agent-steps.ts`). One row per
- * session, replaced as a whole, gone once it sent its receipts. Progress only: not exported.
+ * What a session works on while `outline.replaceSpec` is on (`services/agent-steps.ts`): the step
+ * list it keeps and the goals people gave it. One row per session. Not exported.
  */
 export const narratorSteps = sqliteTable("narrator_steps", {
 	narratorId: text("narrator_id")
@@ -1464,6 +1464,8 @@ export const narratorSteps = sqliteTable("narrator_steps", {
 		.references(() => narrators.id, { onDelete: "cascade" }),
 	/** `AgentStep[]` as JSON text; every reader parses it itself. */
 	stepsJson: text("steps_json").notNull(),
+	/** Open goals a person gave the session (`/goal`): `AgentGoal[]`. Only a finished one leaves. */
+	goalsJson: text("goals_json").notNull().default("[]"),
 	updatedAt: text("updated_at").notNull(),
 });
 

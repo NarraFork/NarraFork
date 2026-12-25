@@ -1127,7 +1127,7 @@ export interface AgentConfig {
 	 * `outline` every tool route to `spec://` answers with a hint to use the outline tools
 	 * instead, and taskReflection never runs. Absent means spec.
 	 */
-	taskBackend?: "spec" | "outline";
+	taskBackend?: "spec" | "outline" | "steps";
 	/**
 	 * With `taskBackend` `outline`: the session is one the Dynamic Spec import moved into the
 	 * outline (outline P2 PR 12b2), so a `spec://` call is answered with where its old tasks,
