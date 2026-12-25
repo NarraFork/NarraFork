@@ -43,11 +43,33 @@ describe("batch replay", () => {
 		).toBe("b\nc\ne\n");
 	});
 
-	// The recorded input admits only SCALAR fields, so an `operations` array was refused at
-	// write time — every batched write failed with "must contain only JSON scalar fields" and
-	// the batch feature only ever worked in dry run. Operations now travel as one JSON string
-	// each (`op1`, `op2`…) with `operations` holding the count.
-	test("replays the scalar recorded shape a real batched write produces", () => {
+	test("replays the recorded shape a real batched write produces", () => {
+		// L1 grows, so a top-down replay would misplace the L4 delete.
+		expect(
+			applyToolCall(
+				FIVE,
+				call({
+					operations: JSON.stringify([
+						{ command: "replace", resolvedStartLine: 1, resolvedEndLine: 1, content: "x\ny" },
+						{ command: "delete", resolvedStartLine: 4, resolvedEndLine: 4 },
+					]),
+				}),
+			),
+		).toBe("x\ny\nb\nc\ne\n");
+	});
+
+	test.each([
+		["broken JSON", "[{"],
+		["not a list", '{"command":"delete"}'],
+		["a non-object entry", '[{"command":"delete","resolvedStartLine":1,"resolvedEndLine":1},null]'],
+		["an empty list", "[]"],
+	])("an unreadable recorded batch diverges: %s", (_name, operations) => {
+		expect(() => applyToolCall(FIVE, call({ operations }))).toThrow(ReplayDivergedError);
+	});
+
+	// Written until the batch limit was raised: `operations` holds the count and each operation
+	// is its own JSON string (`op1`, `op2`…).
+	test("replays the older one-field-per-operation shape", () => {
 		expect(
 			applyToolCall(
 				FIVE,

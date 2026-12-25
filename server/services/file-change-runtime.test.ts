@@ -353,7 +353,18 @@ describe("bounded immutable request digest", () => {
 			]),
 		);
 		await expect(hashLocalFileChangeRequest(["Write"], fields)).rejects.toThrow("fields exceed");
-		expect(MAX_BATCH_OPERATIONS + 1).toBeLessThanOrEqual(FILE_CHANGE_LIMITS.fileToolRequestFields);
+	});
+
+	test("a recorded StructSed batch is still bounded by bytes, escaping included", async () => {
+		// Below the budget as a string; over it once the record's own quotes are escaped again.
+		const content = '"'.repeat(Math.ceil(FILE_CHANGE_LIMITS.fileToolRequestBytes / 4) + 1);
+		const operations = JSON.stringify([
+			{ command: "replace", resolvedStartLine: 1, resolvedEndLine: 1, content },
+		]);
+		expect(operations.length).toBeLessThan(FILE_CHANGE_LIMITS.fileToolRequestBytes);
+		await expect(hashLocalFileChangeRequest(["StructSed"], { operations })).rejects.toThrow(
+			"bounded input budget",
+		);
 	});
 
 	test("large hashing yields so cancellation can stop it before any completed digest", async () => {
@@ -1532,6 +1543,31 @@ describe("single-file writes with independent history", () => {
 		} finally {
 			settings.agent.legacyEncoding = previous;
 		}
+	});
+
+	test("a full StructSed batch reaches the disk", async () => {
+		const path = join(workspace, "batch-full.txt");
+		const lines = Array.from({ length: MAX_BATCH_OPERATIONS }, (_, i) => `line ${i + 1}`);
+		await writeFile(path, `${lines.join("\n")}\n`);
+		const ctx = await callContext("StructSed", path);
+		const result = await withLocalFileChangeRuntime(runtime, () =>
+			structSedTool.execute(
+				{
+					file_path: path,
+					dry_run: false,
+					operations: lines.map((line, i) => ({
+						command: "replace",
+						address: String(i + 1),
+						content: line.toUpperCase(),
+					})),
+				},
+				ctx,
+			),
+		);
+		expect(result.isError).not.toBe(true);
+		expect(result.metadata).toMatchObject({ diskOutcome: "applied" });
+		expect(await readFile(path, "utf8")).toBe(`${lines.join("\n").toUpperCase()}\n`);
+		expect(effects()).toHaveLength(1);
 	});
 
 	test("bound StructSed refuses source drift between range resolution and the write lock", async () => {

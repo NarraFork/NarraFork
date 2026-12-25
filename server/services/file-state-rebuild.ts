@@ -568,13 +568,12 @@ export function applyToolCall(
  * Write/Edit calls would still replay, so the result looks plausible and is wrong.
  */
 /**
- * The batched operations of a StructSed call, in either recorded shape.
+ * The batched operations of a StructSed call, in any recorded shape.
  *
- * Current writes record `operations: <count>` plus one JSON string per operation (`op1`,
- * `op2`…), because the recorded input admits only scalar fields. Older rows — written while
- * an array was still being attempted — carry `operations` as the array itself. Both are read
- * here so history from before the change stays replayable; dropping the array branch would
- * make those reverts fail rather than merely be unavailable.
+ * Current writes record `operations` as one JSON string holding the whole list, because the
+ * recorded input admits only a few scalar fields. Two older shapes stay readable, or reverts
+ * of that history would fail: `operations: <count>` plus one JSON string per operation
+ * (`op1`, `op2`…), and before that `operations` as the array itself.
  *
  * Returns null when this is not a batch at all (the ordinary single-operation shape).
  */
@@ -586,6 +585,25 @@ function readStructSedBatch(
 	// Legacy shape: the operations travelled inline as objects.
 	if (Array.isArray(recorded)) {
 		return recorded.map((entry) => (entry ?? {}) as Record<string, unknown>);
+	}
+	if (typeof recorded === "string") {
+		// Same rule as below: an unreadable entry is divergence, never a skipped operation.
+		try {
+			const parsed: unknown = JSON.parse(recorded);
+			if (!Array.isArray(parsed)) throw new Error("not a list");
+			for (const [index, entry] of parsed.entries()) {
+				if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+					throw new Error(`operation ${index + 1} is not an object`);
+				}
+			}
+			return parsed as Record<string, unknown>[];
+		} catch (error) {
+			throw new ReplayDivergedError(
+				`StructSed call ${toolCall.toolUseId} has unreadable batched operations: ` +
+					`${error instanceof Error ? error.message : String(error)}`,
+				toolCall.toolUseId,
+			);
+		}
 	}
 	if (typeof recorded !== "number") return null;
 	const out: Record<string, unknown>[] = [];

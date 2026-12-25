@@ -71,14 +71,21 @@ describe("batch gates", () => {
 		expect(r.output).toMatch(/not both/i);
 	});
 
-	test("more than 50 operations is refused with the count", async () => {
-		const many = Array.from({ length: 51 }, (_, i) => ({
-			command: "delete",
-			address: String(i + 1),
-		}));
-		const r = await run({ file_path: "notes.txt", operations: many });
-		expect(r.isError).toBe(true);
-		expect(r.output).toMatch(/51/);
+	test("the limit is 200 operations, stated in the schema and in the refusal", async () => {
+		const path = join(workDir, "many.txt");
+		writeFileSync(path, Array.from({ length: 300 }, (_, i) => `line ${i + 1}\n`).join(""));
+		const deletes = (count: number) =>
+			Array.from({ length: count }, (_, i) => ({ command: "delete", address: String(i + 1) }));
+
+		const full = await run({ file_path: "many.txt", operations: deletes(200) });
+		expect(full.isError).toBeFalsy();
+		expect(full.output).toContain("  200. delete → L200-200\n");
+
+		const over = await run({ file_path: "many.txt", operations: deletes(201) });
+		expect(over.isError).toBe(true);
+		expect(over.output).toContain("limited to 200 operations; this call has 201");
+
+		expect(JSON.stringify(structSedTool.rawJsonSchema)).toContain("Up to 200 operations");
 	});
 
 	test("a per-operation validation error names which operation failed", async () => {
