@@ -37,7 +37,7 @@ keywords:
   - 执行设备
   - 定时
 status: draft
-verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
+verified_at: 83ba6f7513a3b316d8b796b769c5a8d7bc913221
 ---
 # 定时任务
 
@@ -55,7 +55,7 @@ verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 - “成功”仅表示已派发，不代表 loop 结束；目标叙述者已在运行则记 `skipped`；project 模式缺 projectId 或项目不存在也是 `skipped`（`launchNarrator`）。
 - 断路器：同一任务连续失败 5 次自动置 `enabled=false`；计数在内存中，重启清零（`CIRCUIT_BREAKER_THRESHOLD`）。
 - 运行身份是创建者，按其当前角色实时判定权限；无创建者则按最小权限（`principalForTask`）。reuse 模式只在叙述者对该身份可写且未归档时复用，否则新建。派发通过[持久收件箱](../narrator/runtime/mailbox.md)携带宿主任务 ID，由新运行登记为受信绑定，随 Agent 委派与恢复传递，不把提示词或会话标签当作数据授权。异步提问的空闲唤醒从原提问工具调用复核任务和主体（见[提问与计划模式](../narrator/questions-plan.md)），不借答复者或最新运行的身份。
-- 无人值守回顾：在项目或全局的可选工具设置把 Recall 配为 `auto`（首轮经 `ToolSearch` 加载）或 `resident`（直接调用），不改变默认 `manual` 或覆盖禁用、能力上限及审批。任务配置确保目标是创建者持有且未分享的私有会话；能写共享会话不等于能在其中保存跨会话证据。用 `Recall.list_conversations` 按标题和创建时间查找并逐页续读，再按返回的 `narrator_id` 读取；内置子代理权限不变，未配置 Recall 的子代理由私有父会话提供必要证据。
+- 无人值守回顾：Recall 缺省 `auto`（首轮经 `ToolSearch` 加载），项目或全局的可选工具设置可改为 `resident`（直接调用）或 `manual`（不提示）；都不覆盖禁用、能力上限及审批。任务配置确保目标是创建者持有且未分享的私有会话；能写共享会话不等于能在其中保存跨会话证据。用 `Recall.list_conversations` 按标题和创建时间查找并逐页续读，再按返回的 `narrator_id` 读取；内置子代理权限不变，未配置 Recall 的子代理由私有父会话提供必要证据。
 - PostgreSQL 的队列回执、精确回合来源和 Recall 权限/发现查询有独立支持；这不代表 PostgreSQL 上已支持完整调度运行，调度服务与编排器仍有 SQLite 同步写入路径。
 - 运行设备：`device_id` 为空表示本服务器（与 `narrators.default_device_id` 同约定，写入时 `"local"` 归一为 null）。保存时按“生效目标是否变化”校验，而不是按提交字段：编辑器每次提交整份表单，若按字段存在就校验，设备离线后连改 prompt 都存不下来。变化时先按保存者身份校验项目写权限（`assertTaskProjectWritable`），再由 `resolveTaskRunTarget` 校验设备对**保存者与创建者都**可见且在线（运行时以创建者身份解析设备，只对保存者可见的机器会让每次运行都被跳过），远端还要求 `cwd` 是该设备上的绝对目录并通过设备侧 stat（目录只 stat 一次）；校验逻辑与新建会话共用 `execution-device-target.ts`（`resolveCreationDevice`、`resolveRemoteCreationCwd`）。请求里的设备 slug 会归一成规范 id 再存储：连接注册表按 id 打开设备，存 slug 会让之后的每次运行都像“设备离线”。`update` 用实际操作者（`actorUserId`，来自路由或工具调用者）而不是创建者做这些校验，避免非 owner 编辑时借用创建者的设备/项目权限。
 - 运行时重新解析设备：不存在或离线一律记 `skipped`（不是 `failed`，否则连续失败会被断路器自动禁用任务）；远端缺目录、路径语法不符或目录已消失同样 `skipped`。远端不会回落到本服务器 home 或项目目录。reuse 记住的叙述者在“设备不同”或“同一设备上会话目录与任务目录不同”时都不复用（比较的是运行时解析后的目录，远端 stat 可能把符号链接换成真实目标；用配置原串比较会让每次运行都新建会话），新建并把 `reuseNarratorId` 换成新会话（工具路由按会话工作区解析相对路径，复用旧目录会跑错地方）；`update` 改设备也会直接清空 `reuseNarratorId`。

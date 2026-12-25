@@ -73,6 +73,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "image_gen",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "ImageGen",
 			descriptionEn:
@@ -86,6 +87,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "terminal",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "Terminal",
 			descriptionEn: "Interactive terminal — read buffer, send input, list terminals",
@@ -111,6 +113,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "share_file",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "ShareFile",
 			descriptionEn: "Share files/directories — generate temporary download links",
@@ -123,6 +126,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "gen_ui",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "Canvas",
 			descriptionEn:
@@ -161,6 +165,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "recall",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "Recall",
 			descriptionEn:
@@ -174,6 +179,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "browser",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "Browser",
 			descriptionEn: "Interactive browser — navigate, click, fill forms, take screenshots",
@@ -213,6 +219,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "scheduled_task",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "ScheduledTask",
 			descriptionEn:

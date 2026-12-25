@@ -35,7 +35,7 @@ keywords:
   - 自动
   - 例程
 status: draft
-verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
+verified_at: 83ba6f7513a3b316d8b796b769c5a8d7bc913221
 ---
 # 例程与可选工具
 
@@ -43,7 +43,7 @@ verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
 
 ## 关键规则
 - 三种模式：`manual`（不进会话工具表，会话内 `/load` 才临时加载）、`auto`（不预加载，可经 ToolSearch 按组发现并按需加载；`manual` 的工具 ToolSearch 只会提示用户用 `/load`）、`resident`（新会话默认预加载）；只有 `resident` 算预加载（`shared/routine-modes.ts:isPreloadedMode`）。`auto` 已有实现：`tool-loading-service.ts:buildCandidates` 把 `auto` 的内置工具组和 MCP 服务器工具列为可加载候选。
-- 模式解析：先看项目层，项目层未表态才看全局层；全局层未配置时 `defaultEnabled` 为 `resident`，否则 `manual`（`resolveEffectiveToolRoutineMode`，返回 `mode` 与 `source`）。
+- 模式解析：先看项目层，项目层未表态才看全局层；全局层也没配置时用例程的 `defaultMode`，没写则 `defaultEnabled` 为 `resident`、其余 `manual`（`resolveEffectiveToolRoutineMode`，返回 `mode` 与 `source`）。新安装会把所有工具写成 `auto`（`settings/index.ts:loadSettingsFromDisk`），所以 `defaultMode` 只影响没表态的旧安装。
 - 存储在 `settings.routines`（全局）和项目 `chapterSettings.routines`（项目），字段 `toolModes`；旧的 `enabledRoutines/disabledRoutines` 仍被读取并折算（enabled→`resident`，disabled→`manual`）。
 - 可选工具只从当前注册表加载。旧全局、项目或会话配置里已不存在的工具不会复活，也不影响其余有效工具的装载。
 - 写入同步旧列表：`resident` 进 enabled 列表，`manual` 进 disabled 列表，`auto` 两个都不进（旧读者视为“未启用”）（`applyToolRoutineMode`）。项目层 `global` 表示清除项目意见（`clearToolRoutineMode`）。
@@ -55,11 +55,12 @@ verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
 - 只读路径走读 Worker（`worker-required`）：`GET /api/routines/project/:projectId`、`command-service.ts` 读用户/项目命令与斜杠菜单的叙述者行。
 - 路由 `/api/routines`：`GET /`、`POST /:id/toggle`、`POST /:id/mode`（值只能是 manual/auto/resident）、`/project/:projectId...`（项目 mode 额外允许 `global`，需项目 manage 权限）、`/global-prompt`（读取上限 200000 字节，写入需管理员）。
 - 会话级临时装载（`narrators.enabledTools`）与此正交，由 `command-service.ts` 的 `/load <例程名>` 触发。
-- Artifact（产物）的例程键是 `artifact`，用 `/load artifact` 加载，默认按需加载。
+- Artifact（产物）的例程键是 `artifact`，用 `/load artifact` 加载，缺省 `manual`（新安装是 `auto`）。
 - Canvas（画布）用 `/load canvas`、`/unload canvas`；旧参数 `gen_ui` 仍有效。例程设置键仍是 `gen_ui`，工具名是 `Canvas`（旧名 `GenUI`，旧会话的加载清单里仍可能是它，读取时对照成新名）。`shared/tool-display-name.ts` 分开展示名和命令参数；两者都不替代权限判定用的工具名。ToolSearch 只在已有授权候选里按 Canvas 查找。
 - 内置 `computer_use`（工具 `ComputerUse`）缺省 `auto`，只有管理员能发现和加载；总开关关闭时也能加载，因为 agent 要靠它在会话里显示开关，见[桌面控制](../agent/tools/computer-use.md)。
 - `model_routing` 例程注册[管理工具 ModelRouting](../agent/tools/admin.md)，缺省 `auto`。只有管理员可经 ToolSearch 发现或 `/load` 加载；撤销管理员角色后不再可发现（`tool-search-service.test.ts`）。
-- 内置 Recall 缺省为 `manual`。定时运行使用同一项目优先的模式解析：有效模式为 `auto` 或 `resident` 且工具准入满足时才提示如何发现历史会话（`tool-loading-service.ts:getScheduledRecallHint`）；提示既不加载工具，也不批准跨会话读取。
+- 缺省 `auto` 的有常用工具（Browser、Terminal、Recall、Canvas、ShareFile、ScheduledTask、ImageGen）和原来的 core 工具；管理类、知识库编辑、Notification、ForkNarrator、Pipeline、Artifact 缺省 `manual`。`auto` 只让模型能自己加载，调用仍按各工具的权限判定；免审批模式下 ImageGen 不会询问，会产生费用。
+- 内置 Recall 缺省为 `auto`。定时运行使用同一项目优先的模式解析：有效模式为 `auto` 或 `resident` 且工具准入满足时才提示如何发现历史会话（`tool-loading-service.ts:getScheduledRecallHint`）；提示既不加载工具，也不批准跨会话读取。
 - Recall 的中英发现文案优先介绍最近交流、话题上下文及原始证据；常用调用不要求先选择 action。对话入口和原始动作见[流程与协作工具](../agent/tools/workflow.md)。
 
 - 前端：`frontend/hooks/useRoutines.ts` 以查询键 `routines`、`project-routines` 缓存并乐观更新；页面 `frontend/routes/routines/index.tsx`（同目录另有 `tool-permissions.tsx`）。
@@ -77,4 +78,3 @@ verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
 
 ## 相关
 - [技能](skills.md)
-- 注意：仓库根 CLAUDE.md 说 `auto` “预留、当前等同 manual”，与现行实现不符，以代码为准。
