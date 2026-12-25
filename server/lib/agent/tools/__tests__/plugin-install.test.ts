@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PermissionResult, ToolContext } from "../../types";
-import { createPluginInstallTool } from "../plugin-install";
+import { createPluginInstallTool, isPrivateIp } from "../plugin-install";
 
 const TEST_RUN_ID = Date.now().toString(36);
 let root: string;
@@ -239,12 +239,29 @@ describe("PluginInstall tool", () => {
 			"http://169.254.1.1/plugin.zip",
 			"http://[::1]/plugin.zip",
 			"http://0.0.0.0/plugin.zip",
+			"http://[::ffff:127.0.0.1]/plugin.zip",
+			"http://[::ffff:a00:5]/plugin.zip",
+			"http://[::127.0.0.1]/plugin.zip",
+			"http://[fd12::1]/plugin.zip",
+			"http://[fe90::1]/plugin.zip",
+			"http://100.64.0.1/plugin.zip",
 		]) {
 			const result = await tool.execute({ action: "install", url }, makeCtx());
 			expect(result.isError).toBe(true);
 			expect(result.output).toContain("not public");
 			expect(calls).toHaveLength(0);
 		}
+	});
+
+	test("tells public addresses from the rest", () => {
+		const isPublic = (ip: string) => !isPrivateIp(ip);
+		expect(
+			["8.8.8.8", "100.63.0.1", "100.128.0.1", "172.32.0.1", "198.18.0.9"].every(isPublic),
+		).toBe(true);
+		expect(["2606:4700::1111", "::ffff:8.8.8.8", "::ffff:808:808"].every(isPublic)).toBe(true);
+		expect(["fe80::1%eth0", "ff02::1", "::ffff:10.0.0.1", "::", "nonsense"].some(isPublic)).toBe(
+			false,
+		);
 	});
 
 	test("rejects a hostname that resolves to a private address", async () => {
@@ -309,6 +326,52 @@ describe("PluginInstall tool", () => {
 		expect(result.isError).toBe(true);
 		expect(result.output).toContain("not public");
 		expect(calls).toHaveLength(0);
+	});
+
+	test("handles each download address itself", async () => {
+		// A real server and the real fetch: a stub that ignores `init` cannot show who follows.
+		const requested: string[] = [];
+		await using server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request): Response {
+				const { pathname } = new URL(request.url);
+				requested.push(pathname);
+				if (pathname === "/moved") {
+					return Response.redirect("https://93.184.216.34/package");
+				}
+				if (pathname === "/inner") {
+					return Response.redirect(new URL("/package", request.url).href);
+				}
+				return okResponse(PACKAGE_BYTES);
+			},
+		});
+		const { manager, calls } = makeManager();
+		const tool = createPluginInstallTool({
+			manager,
+			installRoots: [root],
+			isAdminUser: () => true,
+			fetchImpl: (input, init) =>
+				fetch(new URL(new URL(String(input)).pathname, server.url).href, init),
+		});
+
+		const moved = await tool.execute(
+			{ action: "install", url: "https://93.184.216.34/moved" },
+			makeCtx(),
+		);
+		expect(moved.isError).toBeFalsy();
+		expect(requested).toEqual(["/moved", "/package"]);
+		expect(calls).toHaveLength(1);
+
+		requested.length = 0;
+		const inner = await tool.execute(
+			{ action: "install", url: "https://93.184.216.34/inner" },
+			makeCtx(),
+		);
+		expect(inner.isError).toBe(true);
+		expect(inner.output).toContain("not public");
+		expect(requested).toEqual(["/inner"]);
+		expect(calls).toHaveLength(1);
 	});
 
 	test("rejects downloads that exceed the size limit", async () => {

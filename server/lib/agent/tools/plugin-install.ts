@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { readdir, stat } from "node:fs/promises";
+import { BlockList, isIP } from "node:net";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readQuery } from "@server/db/worker-read";
 import { eq } from "drizzle-orm";
@@ -261,36 +262,37 @@ function isIpLiteral(hostname: string): boolean {
 	return /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(":");
 }
 
-/** Whether an IP literal is loopback, link-local, or a private/reserved range. */
-export function isPrivateIp(ip: string): boolean {
-	const value = ip.toLowerCase();
-	// IPv4-mapped IPv6 (::ffff:1.2.3.4) — unwrap to the embedded IPv4.
-	if (value.startsWith("::ffff:")) return isPrivateIpv4(value.slice("::ffff:".length));
-	if (value === "::" || value === "::1" || value === "0.0.0.0") return true;
-	if (value.includes(":")) {
-		// IPv6: loopback ::1/128, link-local fe80::/10, unique-local fc00::/7.
-		return (
-			value === "::1" ||
-			value.startsWith("fe80:") ||
-			value.startsWith("fc") ||
-			value.startsWith("fd")
-		);
-	}
-	return isPrivateIpv4(value);
+/** Address ranges a package is never downloaded from. IPv4 rules also cover IPv4-mapped IPv6. */
+const NON_PUBLIC_ADDRESSES = new BlockList();
+for (const [network, prefix] of [
+	["0.0.0.0", 8],
+	["10.0.0.0", 8],
+	["100.64.0.0", 10], // carrier-grade NAT, also used by overlay networks
+	["127.0.0.0", 8],
+	["169.254.0.0", 16],
+	["172.16.0.0", 12],
+	["192.168.0.0", 16],
+	["224.0.0.0", 3], // multicast and reserved
+] as const) {
+	NON_PUBLIC_ADDRESSES.addSubnet(network, prefix, "ipv4");
+}
+for (const [network, prefix] of [
+	["::", 96], // unspecified, loopback and IPv4-compatible
+	["fc00::", 7],
+	["fe80::", 10],
+	["ff00::", 8],
+] as const) {
+	NON_PUBLIC_ADDRESSES.addSubnet(network, prefix, "ipv6");
 }
 
-function isPrivateIpv4(ip: string): boolean {
-	if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return false; // Not an IP literal — caller falls back to DNS.
-	const parts = ip.split(".").map((part) => Number.parseInt(part, 10));
-	const [a, b] = parts;
-	if (!Number.isInteger(a) || !Number.isInteger(b) || parts.some((p) => p > 255)) return true; // Malformed — unsafe.
-	if (a === 10) return true; // 10.0.0.0/8
-	if (a === 127) return true; // 127.0.0.0/8 loopback
-	if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local
-	if (a === 192 && b === 168) return true; // 192.168.0.0/16
-	if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-	if (a === 0 || a >= 224) return true; // 0.0.0.0/8, multicast/reserved
-	return false;
+/** Whether an IP literal is loopback, link-local, or a private/reserved range. */
+export function isPrivateIp(ip: string): boolean {
+	// A resolver may append the interface of a link-local address.
+	const address = ip.split("%", 1)[0];
+	const family = isIP(address);
+	// Not an address at all: nothing to connect to safely.
+	if (family === 0) return true;
+	return NON_PUBLIC_ADDRESSES.check(address, family === 4 ? "ipv4" : "ipv6");
 }
 
 const PRIVATE_HOST_PATTERNS = [
@@ -413,8 +415,12 @@ export async function downloadPluginPackage(
 		assertPublicUrl(parsed);
 		await assertPublicHost(parsed.hostname, { lookupImpl: options.lookupImpl });
 
-		const response = await fetchImpl(current, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+		const response = await fetchImpl(current, {
+			redirect: "manual",
+			signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+		});
 		if (response.status >= 300 && response.status < 400) {
+			await response.body?.cancel().catch(() => {});
 			const location = response.headers.get("location");
 			if (!location) {
 				throw new Error(`Download redirect (${response.status}) has no Location header`);
