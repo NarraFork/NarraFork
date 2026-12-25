@@ -209,6 +209,7 @@ import { gitService } from "./git-service";
 import { cancelModelTrace } from "./modeltrace-service";
 import {
 	isFormerChapterSessionWithoutDirectory,
+	resolveNarratorLocalCwd,
 	resolveNarratorSessionCwd,
 	storedNarratorLocalCwd,
 } from "./narrator-cwd";
@@ -687,6 +688,24 @@ async function resolveNarratorProjectId(narratorId: string): Promise<string | nu
 	);
 	if (!narrator) throw new NotFoundError("Narrator", narratorId);
 	return await resolveSharedNarratorProjectId(narrator);
+}
+
+/** Server-local directory for a session row whose device may be remote. */
+async function resolveNarratorRowLocalCwd(
+	narrator: Awaited<ReturnType<typeof narratorService.getById>>,
+): Promise<string> {
+	const projectId = await resolveSharedNarratorProjectId(narrator);
+	const project = projectId
+		? await readQueryFirst(
+				db.query.projects.findMany({
+					where: eq(projects.id, projectId),
+					columns: { gitPath: true },
+					limit: 1,
+				}),
+				sessionReadOptions(),
+			)
+		: undefined;
+	return resolveNarratorLocalCwd(narrator, project?.gitPath, getHome());
 }
 
 export async function getNarratorExecutionDeviceState(narratorId: string): Promise<{
@@ -8254,7 +8273,7 @@ async function editAndRegenerateUnlocked(
 	const active = opts?.deferContinuation
 		? undefined
 		: await ensureNarrator(narratorId, locale, replyInUserLanguage);
-	const executionCwd = active?.cwd ?? narrator.cwd ?? ".";
+	const executionCwd = active?.cwd ?? (await resolveNarratorRowLocalCwd(narrator));
 	const keepImageSet = new Set(keepImageIds);
 	const keepTextFileSet = new Set(keepTextFilePaths);
 	const countedImageIds = new Set<string>();
