@@ -2625,7 +2625,7 @@ export const PretextExactMessageList = memo(
 			const messageWsCallbacks: NarratorWSCallbacks = {
 				onHistoryRecovery: nativeHistory
 					? (phase) => {
-							if (phase === "ready") {
+							if (phase !== "begin") {
 								initialRevisionSyncRef.current = false;
 								translationVisibility?.resume();
 							}

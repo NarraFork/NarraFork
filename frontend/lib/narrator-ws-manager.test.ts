@@ -1511,7 +1511,7 @@ describe("REST window recovery", () => {
 					socket.deliver("streaming_snapshot", helper.requestId);
 					socket.deliver("streaming_snapshot", left.requestId);
 					manager.checkSync("n1");
-					expect(events).toEqual(["left:begin", "right:begin", "left:ready", "left:ready"]);
+					expect(events).toEqual(["left:begin", "right:begin", "left:ready", "left:recheck"]);
 					events.length = 0;
 					socket.deliver("streaming_snapshot", right.requestId);
 					socket.deliver("full_reload", left.requestId);
@@ -1520,7 +1520,7 @@ describe("REST window recovery", () => {
 					events.length = 0;
 					(manager as unknown as { _recoverForeground(): void })._recoverForeground();
 					fire(123);
-					expect(events).toEqual(["left:ready", "right:ready"]);
+					expect(events).toEqual(["left:recheck", "right:recheck"]);
 					expect(manager.connected).toBeTrue();
 					expect(MockWebSocket.instances).toHaveLength(1);
 					for (const window of windows) manager.unsubscribe(window);

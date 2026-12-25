@@ -53,6 +53,7 @@ import {
 import { onPretextSessionChange, pretextSessionEpoch } from "./pretext-session-scope";
 import { resetWindowChoices } from "./pretext-window-choices";
 import { HistoryRecovery, joinAtSeam, mergeRecoveryPatches } from "./pretext-window-recovery";
+import { RecentHistoryReads } from "./recent-history-reads";
 import { createScopedMeasureElement } from "./registry";
 import { StreamingBlockCache } from "./streaming-block-cache";
 import { projectPendingReasoning, projectStreamingDocument } from "./streaming-handoff";
@@ -219,6 +220,7 @@ export class PretextLayoutCoordinator {
 	/** Seq projection version, separate from the layout cache's messageVersion. */
 	private structureVersion: number | undefined;
 	private recovery?: HistoryRecovery;
+	private readonly recentReads = new RecentHistoryReads();
 	private pendingBarrierCheck?: ReturnType<typeof setTimeout>;
 	private recoveryView?: () => PrependView;
 	private awaitingHistoryBarrier = false;
@@ -977,6 +979,12 @@ export class PretextLayoutCoordinator {
 		if (!this.input || !this.lastBuildOptions) return false;
 		const result = patch(this.input.messages);
 		if (!result.changed) return false;
+		// A read already on its way may answer without this change, and then replaces the
+		// patched row, so the row object alone does not show that it is out of date.
+		const before = this.input.messages;
+		this.recentReads.changed(
+			result.messages.filter((row, index) => row !== before[index]).map((row) => row.id),
+		);
 		// The patch result is readonly by contract (its no-change branch hands back
 		// this very array). This coordinator is the owner that adopts it as the new
 		// loaded document, so the cast is confined to exactly one place.
@@ -1020,6 +1028,7 @@ export class PretextLayoutCoordinator {
 	 */
 	appendMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
+		this.recentReads.changed([message.id]);
 		if (this.deferDuringRecovery()) return true;
 		// Detached historical slice: newly arriving tail messages live beyond
 		// `hasNext`, so ignore them without appending a gap or forcing a reload.
@@ -1074,6 +1083,7 @@ export class PretextLayoutCoordinator {
 			this.input.messages.findLast((row) => !isNestedRow(row))?.id === ask.sourceMessageId;
 		if (endpointAsk && this.detachedAsks.size < MAX_ENDPOINT_ASKS)
 			this.detachedAsks.add(message.id);
+		this.recentReads.changed([message.id]);
 		if (this.deferDuringRecovery(message)) return true;
 		if (ask) this.askMutationEpoch++;
 		const existed = this.input.messages.some((row) => row.id === message.id);
@@ -1143,6 +1153,7 @@ export class PretextLayoutCoordinator {
 	applyCatchUp(messages: readonly TreeMessage[], getView: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions || this.suspended || this.input.hasNext) return false;
 		if (!messages.length) return true;
+		this.recentReads.changed(messages.map((message) => message.id));
 		if (this.deferDuringRecovery(...messages)) return true;
 		const batch = mergeCatchUpWindow(this.input.messages, messages);
 		if (!batch) return false;
@@ -1225,6 +1236,7 @@ export class PretextLayoutCoordinator {
 		clearTimeout(this.pendingBarrierCheck);
 		this.recovery?.stop();
 		this.recovery = undefined;
+		this.recentReads.forget();
 		this.recoveryView = undefined;
 		this.recoveryNeedsRounds = false;
 		this.awaitingHistoryBarrier = false;
@@ -1260,7 +1272,7 @@ export class PretextLayoutCoordinator {
 	}
 
 	historyRecovery(
-		phase: "begin" | "ready" | "denied" | "check",
+		phase: "begin" | "ready" | "recheck" | "denied" | "check",
 		getView: () => PrependView,
 	): Promise<boolean> {
 		const id = this.narratorId;
@@ -1308,14 +1320,18 @@ export class PretextLayoutCoordinator {
 			this.pendingWindowRefresh?.controller.abort();
 			this.pendingWindowRefresh = undefined;
 		}
-		if (phase === "ready" && this.awaitingHistoryBarrier) {
+		// Only a recheck says the subscription held and nothing in particular is suspected.
+		// Every other reason to come here is a change that could not be placed on a row.
+		if (phase !== "recheck" || this.awaitingHistoryBarrier) this.recentReads.forget();
+		const subscribed = phase === "ready" || phase === "recheck";
+		if (subscribed && this.awaitingHistoryBarrier) {
 			clearTimeout(this.pendingBarrierCheck);
 			this.awaitingHistoryBarrier = false;
 			// Never join a read that may have started before subscription.
 			this.pendingWindowRefresh?.controller.abort();
 			this.pendingWindowRefresh = undefined;
 		}
-		if (phase === "ready") this.recoveryNeedsRounds = true;
+		if (subscribed) this.recoveryNeedsRounds = true;
 		this.recoveryView = getView;
 		if (phase === "check" && this.awaitingHistoryBarrier) {
 			// Manual retry may refresh the visible rows while the socket is down.
@@ -1465,6 +1481,8 @@ export class PretextLayoutCoordinator {
 								return anchor.kind === "item" ? anchor.sourceMessageIds?.[0] : undefined;
 							},
 							onRecoveryDrift: () => this.recovery?.invalidate(),
+							// Before the subscription is confirmed a later change may go unannounced.
+							recentReads: this.awaitingHistoryBarrier ? undefined : this.recentReads,
 							onFreshTail: commitFreshTail,
 						});
 				if (!current()) throw superseded();
@@ -1581,6 +1599,7 @@ export class PretextLayoutCoordinator {
 		if (seq != null && this.input.oldestLoadedSeq != null && seq < this.input.oldestLoadedSeq) {
 			return false;
 		}
+		this.recentReads.changed([message.id]);
 		const result = insertLoadedMessage(this.input.messages, message);
 		if (!result.inserted) return false;
 		this.structureVersion = undefined;
@@ -1622,6 +1641,7 @@ export class PretextLayoutCoordinator {
 	 * Returns false when nothing was removed, so the caller can decide to reload.
 	 */
 	removeMessages(deletedIds: readonly string[], getView?: () => PrependView): boolean {
+		if (deletedIds.length) this.recentReads.forget();
 		// A deletion for an as-yet unloaded B must fence a stale page too.
 		if (this.recovery && deletedIds.length) {
 			this.recovery.invalidate();
@@ -1772,6 +1792,7 @@ export class PretextLayoutCoordinator {
 		maybeView?: () => PrependView,
 	): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
+		this.recentReads.forget();
 		if (this.recovery) {
 			this.recovery.invalidate();
 			this.pendingWindowRefresh?.controller.abort();

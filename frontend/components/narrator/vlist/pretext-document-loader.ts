@@ -12,6 +12,7 @@ import {
 	rememberHistoryPage,
 	resolveRecoveryBounds,
 } from "./pretext-window-recovery";
+import type { RecentHistoryReads } from "./recent-history-reads";
 
 export type PretextDocumentFetchPage = (
 	narratorId: string,
@@ -49,6 +50,8 @@ export interface PretextDocumentLoadOptions {
 	/** Re-resolved at the end of the first manifest scan, not captured at mount. */
 	recoveryPinned?: () => boolean;
 	onRecoveryDrift?: () => void;
+	/** Lets a repeated check skip rows it read moments ago; absent before the subscription. */
+	recentReads?: RecentHistoryReads;
 	/**
 	 * A pinned reader's newest page, read after the subscription and joined to the
 	 * loaded rows above it, before those rows are verified. `seamId` is its first
@@ -566,7 +569,9 @@ async function readForwardWindow(
 				remainingBytes -= bytes;
 				return result;
 			};
+			const recent = options.recentReads;
 			const tail = async (limit = pageSize) => {
+				const startedAt = recent?.start();
 				const page = await read(
 					(budget) => fetchPage(narratorId, { ...budget, limit }),
 					(value) => unreportedPageBytes(value, remainingBytes),
@@ -575,6 +580,7 @@ async function readForwardWindow(
 				if (page.hasNext || (page.messages.length ? !pageRange(page, limit) : page.hasPrev))
 					throw new IncompleteWindow("Invalid narrator tail");
 				rememberHistoryPage(page);
+				if (startedAt) recent?.remember(page, startedAt);
 				return { ...page, oldestLoadedSeq: page.minSeq, newestLoadedSeq: page.maxSeq };
 			};
 			const locateSeq = async (id: string) => {
@@ -695,6 +701,7 @@ async function readForwardWindow(
 				changed: () => options.onRecoveryDrift?.(),
 				maxRows: maxMessages,
 				tail,
+				recent,
 				bounds,
 				manifest: (afterSeq, throughSeq, limit) =>
 					read(
@@ -702,6 +709,7 @@ async function readForwardWindow(
 						(value) => new TextEncoder().encode(JSON.stringify(value)).byteLength,
 					),
 				page: async (afterSeq, limit) => {
+					const startedAt = recent?.start();
 					const page = await read(
 						(budget) => fetchPage(narratorId, { ...budget, afterSeq, limit }),
 						(value) => unreportedPageBytes(value, remainingBytes),
@@ -711,6 +719,7 @@ async function readForwardWindow(
 					if (!range || range.minSeq <= afterSeq)
 						throw new IncompleteWindow("Invalid narrator recovery page");
 					rememberHistoryPage(page);
+					if (startedAt) recent?.remember(page, startedAt);
 					return page;
 				},
 			});
