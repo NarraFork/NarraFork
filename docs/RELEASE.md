@@ -154,6 +154,10 @@ bundle artifact 命名为 `release-bundle-<runId>-<runAttempt>`，保留 30 天�
 
 失败恢复请**新建一次 dispatch，传原始构建的 `source_run_id`**，不要依赖 Re-run failed jobs 混合不同 attempt 的 artifact。恢复会验证原 run 的仓库、默认分支 workflow、逐项 job 结果、精确 artifact ID/digest 和完整文件内容；源 run 的发布步骤失败不妨碍恢复已验收的 bundle。恢复不重新编译、签名、选基线或生成 checksum。artifact 过期、证据不完整或内容不一致即失败，不自动重编替代。失败 draft 保留；公开版本不可覆盖、补传或删除。
 
+**仅官方 v0.11.0 的 macOS ARM64 容量例外**：保留原标签。在 `release.yml` 传 `build_run_id=51799935674`、`build_run_attempt=1`，控制包摘要、源码及控制器身份完全命中才按除 `darwin-arm64` 外的七平台重验；恢复同次原始远程前端和完整六平台 Peer。新构建、其他版本和其他恢复仍要求八平台。七平台分别验收，审批后发布；补齐前 Apple Silicon 的旧客户端可能提示平台暂不可用。
+
+七平台正式发布成功并完成首轮镜像后，从 `main` 手动 dispatch `release-darwin-arm64.yml`，`main_run_id` 指上一步**成功发布**的运行号，默认只读，显式 `publish=true` 另经 `release` 审批。该工作流使用独立并发组，自运行创建起 24 小时（包括排队、审批、重跑）后拒绝发布；短作业另有超时，GitHub 审批页面可能仍显示等待。它只读恢复 `51788994457/1` 已签名且原生验收、补丁还原通过的完整封存包，校验固定 SHA-256；不需要再次申请 Mac 运行器。仅补齐四个缺失的 Mac 文件，更新下载表，并原子追加索引平台；不替换原七平台、两个七平台校验报告、远程前端或标签，Mac 摘要见其 `.metadata.json` 和权威索引。中断后用相同主发布运行号恢复，已上传文件必须完全一致。完成后另行 dispatch `update-server-mirror.yml`，`kind=main`、`tag=v0.11.0`（非晋升），核验完整目标的新一代镜像。不要重放七平台旧回执。
+
 独立更新服务器的纯镜像由下节独立 workflow 启用，不再属于 GitHub 主发布或辅助发布链；executor/helper 保持独立版本。自动版本准备、自动推送与签名证书管理不在此 workflow 范围。上线报告必须区分本地测试、在线 `publish=false` 验收和真实发布，不能把模拟测试称为在线发布成功。
 
 ### 独立更新服务器：Release 完成后的纯镜像

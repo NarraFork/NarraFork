@@ -32,7 +32,7 @@ import {
 	validateCiReleasePlan,
 } from "./lib/ci-release-plan";
 import { restoreCiReleaseBundle } from "./lib/ci-release-restore";
-import { CI_RELEASE_TARGETS, type CiReleasePlan } from "./lib/ci-release-types";
+import { CI_RELEASE_TARGETS, type CiReleasePlan, ciReleaseTargets } from "./lib/ci-release-types";
 import { readTargetComponentDependencies } from "./lib/component-release-inputs";
 import { type GhRunner, publishGitHubRelease, runGh } from "./lib/github-release";
 import { selectGitHubBaselines } from "./lib/github-release-baseline";
@@ -130,11 +130,12 @@ function positiveId(value: string): number {
 	return Number(value);
 }
 export function releaseMatrix(plan: CiReleasePlan) {
-	const selected = plan.buildSource?.platforms.map(({ target }) => target);
+	const platforms = plan.buildSource?.platforms;
+	const diagnostic = platforms?.length === 1 ? platforms[0]?.target : undefined;
 	return {
-		include: CI_RELEASE_TARGETS.filter((entry) => !selected || selected.includes(entry.target)).map(
-			(entry) => ({ ...entry, binary: `narrafork-${plan.version}-${entry.suffix}` }),
-		),
+		include: ciReleaseTargets(plan)
+			.filter((entry) => !diagnostic || entry.target === diagnostic)
+			.map((entry) => ({ ...entry, binary: `narrafork-${plan.version}-${entry.suffix}` })),
 	};
 }
 
@@ -244,7 +245,7 @@ async function summary(message: string) {
 		await appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
 }
 
-/** Only the exact eight artifacts of this run/attempt may feed an assembled bundle. */
+/** Only the complete target set of this plan and run/attempt may feed an assembled bundle. */
 export async function normalizeMatrixArtifacts(
 	directory: string,
 	kind: "platform" | "smoke",
@@ -253,7 +254,7 @@ export async function normalizeMatrixArtifacts(
 ) {
 	const entries = await readdir(directory, { withFileTypes: true });
 	const expected = new Map(
-		CI_RELEASE_TARGETS.map(({ target }) => [
+		ciReleaseTargets(plan).map(({ target }) => [
 			`release-${kind}-${target}-${plan.runId}-${plan.runAttempt}`,
 			target,
 		]),
@@ -296,7 +297,9 @@ function githubOptions(plan: CiReleasePlan, distDir: string) {
 		requireBuildRepository: true,
 		componentEvidence: plan.componentEvidence,
 		remoteFrontend: plan.remoteFrontend,
-		platformSuffixes: new Map(CI_RELEASE_TARGETS.map((entry) => [entry.platform, entry.suffix])),
+		platformSuffixes: new Map(
+			ciReleaseTargets(plan).map((entry) => [entry.platform, entry.suffix]),
+		),
 	};
 }
 
@@ -519,13 +522,14 @@ export async function runCiRelease(argv: string[]) {
 				}
 				if (command === "assemble") {
 					const plan = await readPlan(required(values, "plan"));
-					if (plan.buildSource && plan.buildSource.platforms.length !== CI_RELEASE_TARGETS.length)
+					const targetCount = ciReleaseTargets(plan).length;
+					if (plan.buildSource && plan.buildSource.platforms.length !== targetCount)
 						throw new Error("Single-platform diagnostics cannot assemble a release bundle");
 					const platformsDir = resolve(required(values, "platforms-dir"));
 					const smokeDir = resolve(required(values, "smoke-dir"));
 					const bundleDir = resolve(required(values, "bundle-dir"));
 					console.info(
-						`Assembling ${CI_RELEASE_TARGETS.length} platforms, ${plan.baselines.length} patch baselines; up to ${RELEASE_CONCURRENCY} parallel tasks per phase.`,
+						`Assembling ${targetCount} platforms, ${plan.baselines.length} patch baselines; up to ${RELEASE_CONCURRENCY} parallel tasks per phase.`,
 					);
 					await normalizeMatrixArtifacts(platformsDir, "platform", plan, signal);
 					await normalizeMatrixArtifacts(smokeDir, "smoke", plan, signal);
@@ -562,7 +566,7 @@ export async function runCiRelease(argv: string[]) {
 						plan.repository,
 					);
 					await summary(
-						`Sealed ${manifest.files.length} assets for ${plan.tag}; eight native smoke results and bounded update-index preview verified. No remote writes.`,
+						`Sealed ${manifest.files.length} assets for ${plan.tag}; ${manifest.smoke.length} native smoke results and bounded update-index preview verified. No remote writes.`,
 					);
 					return;
 				}

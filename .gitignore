@@ -82,6 +82,7 @@ scripts/lib/*
 !scripts/lib/github-release.ts
 # Release CI control, immutable bundles, strict native inputs and native smoke.
 !scripts/ci-release.ts
+!scripts/release-darwin-arm64.ts
 !scripts/mirror-update-server.ts
 !scripts/lib/ci-publication-runtime.ts
 !scripts/lib/publication-receipt.ts
