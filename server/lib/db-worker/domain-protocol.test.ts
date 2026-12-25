@@ -130,7 +130,7 @@ describe("registered database read domains", () => {
 		for (const task of [
 			"narratorBodyTexts",
 			"benchmarkSuiteListSnapshot",
-			"databaseCleanupContext",
+			"databaseCleanupPlan",
 			"unregistered",
 		]) {
 			expect(Object.hasOwn(DOMAIN_READ_DEFINITIONS, task)).toBe(false);

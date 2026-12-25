@@ -25,6 +25,10 @@ import type { PublicationRun } from "../../services/agent-runtime/publication-ou
 import type { AgentTerminalResultReadOptions } from "../../services/agent-runtime/publication-result";
 import type { BenchmarkReadParams } from "../../services/benchmark-read";
 import type {
+	CleanupPlanSummary,
+	SessionCleanupTarget,
+} from "../../services/database-cleanup-utils";
+import type {
 	BlockBackfillSliceParams,
 	BlockIndexQueueSliceParams,
 	BlockProjectionSliceParams,
@@ -52,7 +56,7 @@ export type DbReadTaskName =
 	| "storageScanCleanupSummaries"
 	| "storageScanSessionPreview"
 	| "revertSelectionBody"
-	| "databaseCleanupContext"
+	| "databaseCleanupPlan"
 	| "selectRows"
 	| "executionPolicyFacts"
 	| "toolEditPreview"
@@ -192,21 +196,28 @@ export interface StorageScanCleanupRelation {
 	countAs?: "toolCalls" | "apiRequests";
 }
 
-/**
- * Cleanup-candidate byte totals. The narrator id lists are already decided on the main
- * thread; this task only runs the aggregates.
- */
+/** Which sessions one cleanup target would delete, planned from a single snapshot. */
+export interface DatabaseCleanupPlanParams {
+	kind: "databaseCleanupPlan";
+	target: SessionCleanupTarget;
+	staleCutoffIso?: string;
+	/** Caps the sample and blocked rows, not the counts or ids. */
+	sampleLimit: number;
+}
+
+export type DatabaseCleanupPlanResult = CleanupPlanSummary;
+
+/** Cleanup candidates for the storage breakdown: planned and measured in the same task. */
 export interface StorageScanCleanupSummariesParams {
 	kind: "storageScanCleanupSummaries";
-	archivedNarratorIds: string[];
-	staleNarratorIds: string[];
+	staleCutoffIso: string;
 	relations: StorageScanCleanupRelation[];
 	toolCallCutoffIso: string;
 }
 
 /** Hard task budgets, including duplicated ids across the total and sample groups. */
 export const SESSION_PREVIEW_MAX_SAMPLES = 10;
-export const SESSION_PREVIEW_MAX_ID_ENTRIES = 10_000;
+export const SESSION_PREVIEW_MAX_ID_ENTRIES = 200_000;
 export const SESSION_PREVIEW_MAX_ID_LENGTH = 64;
 export const SESSION_PREVIEW_MAX_RELATIONS = 32;
 export const SESSION_PREVIEW_MAX_RELATION_FIELD_LENGTH = 64;
@@ -293,9 +304,13 @@ export interface StorageScanByteSummary {
 	oldestAt: string | null;
 }
 
+export interface StorageScanCleanupSummary extends StorageScanByteSummary {
+	blockedCount: number;
+}
+
 export interface StorageScanCleanupSummariesResult {
-	archivedApproxBytes: number;
-	staleApproxBytes: number;
+	archivedSessions: StorageScanCleanupSummary;
+	staleSessions: StorageScanCleanupSummary;
 	toolCalls: StorageScanByteSummary;
 }
 
@@ -357,7 +372,7 @@ export type DbReadTaskParams =
 	| StorageScanCleanupSummariesParams
 	| StorageScanSessionPreviewParams
 	| RevertSelectionBodyParams
-	| { kind: "databaseCleanupContext" }
+	| DatabaseCleanupPlanParams
 	| SelectRowsParams
 	| { kind: "executionPolicyFacts"; narratorId: string }
 	| { kind: "toolEditPreview"; toolCallId: string }

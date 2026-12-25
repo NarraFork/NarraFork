@@ -29,7 +29,7 @@ const taskKinds = {
 	recallConversation: true,
 	revertSelectionBody: true,
 	subagentActivity: true,
-	databaseCleanupContext: true,
+	databaseCleanupPlan: true,
 	storageScanContext: true,
 	storageScanTables: true,
 	storageScanSerial: true,

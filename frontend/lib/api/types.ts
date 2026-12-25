@@ -425,23 +425,28 @@ export interface DatabaseCleanupPreviewResult extends FallbackDiagnostics {
 	blocked: DatabaseCleanupBlockedItem[];
 }
 
-export interface DatabaseCleanupExecutionResult extends DatabaseCleanupPreviewResult {
-	ok: true;
-	beforeBytes: number;
-	afterBytes: number;
-	freedBytes: number;
-	vacuumRan: boolean;
-	changed: boolean;
-	/** Planned sessions left in place because they changed mid-cleanup. */
-	skippedSessions?: number;
-}
-
 export interface LegacyRequestDumpClearResult {
 	ok: true;
 	cleared: number;
 	beforeBytes: number;
 	afterBytes: number;
 	restartRequired: boolean;
+}
+
+/** The running or last session cleanup (`server/services/session-cleanup-job.ts`). */
+export interface SessionCleanupJob {
+	id: number;
+	target: "archivedSessions" | "staleSessions";
+	olderThanDays?: number;
+	status: "running" | "complete" | "cancelled" | "error";
+	cancelling: boolean;
+	done: number;
+	total: number | null;
+	removed: number;
+	kept: number;
+	error: string | null;
+	startedAt: number;
+	finishedAt: number | null;
 }
 
 /** One background block job (`server/services/narrator-block-backfill.ts`). */
