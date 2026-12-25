@@ -926,6 +926,7 @@ describe("VListContentViewHost — touch scroll-to-top", () => {
 		const { controls } = makeControls();
 		await renderHost({ target: CODE_TARGET, controls });
 		stubScrollGeometry({ above: 120 });
+		await settleFloat();
 		await hover();
 		expect(barEl()).toBeNull();
 		expect(touchButton()).toBeTruthy();
