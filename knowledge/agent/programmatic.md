@@ -47,5 +47,6 @@ verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 - `vm-runtime.ts` 随工具定义一起序列化，不得引入外部依赖或闭包外引用。
 
 ## 相关
+- [脚本进程（代码模式）](code-mode.md)：另一套不用 Podman 的实现，目前没有工具使用
 - [工具体系](tools/index.md)
 - [执行后端](execution.md)

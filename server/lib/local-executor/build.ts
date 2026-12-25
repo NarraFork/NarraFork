@@ -37,9 +37,10 @@ export function executorFileName(platform: GoPlatform): string {
 const MAX_SOURCE_FILES = 4_000;
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
-/** Inputs that change the built program: module files and non-test Go sources. */
+/** Inputs that change the built program: module files, non-test Go sources, embedded files. */
 function isBuildInput(path: string): boolean {
 	if (path === "go.mod" || path === "go.sum") return true;
+	if (path.endsWith(".js")) return true;
 	return path.endsWith(".go") && !path.endsWith("_test.go");
 }
 
