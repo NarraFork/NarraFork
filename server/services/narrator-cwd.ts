@@ -1,3 +1,4 @@
+import { parseWorkspaceDirectoryMap, readDeviceDirectory } from "@shared/workspace-directories";
 import { parseTraits } from "../lib/narrator-utils";
 
 export function resolveNarratorSessionCwd(
@@ -6,6 +7,53 @@ export function resolveNarratorSessionCwd(
 	fallbackCwd: string,
 ): string {
 	return narratorCwd || projectGitPath || fallbackCwd;
+}
+
+export interface NarratorLocalCwdSource {
+	cwd: string | null | undefined;
+	defaultDeviceId?: string | null;
+	workspaceRevision?: number | null;
+	workspaceContext?: { revision?: number; deviceId?: string; cwd?: string } | null;
+	workspaceDirectories?: unknown;
+	traits?: unknown;
+}
+
+/**
+ * Raw local directory stored for a session, before project/home fallback.
+ *
+ * On a remote device `narrator.cwd` is the device's path, never this server's:
+ * the session's local directory is the `local` entry of its per-device map.
+ */
+export function storedNarratorLocalCwd(
+	narrator: NarratorLocalCwdSource,
+	executionDeviceId: string = narrator.defaultDeviceId ?? "local",
+): string | null {
+	const workspaceContext =
+		narrator.workspaceContext?.revision === narrator.workspaceRevision
+			? narrator.workspaceContext
+			: null;
+	const committedLocalCwd =
+		workspaceContext?.deviceId === "local" ? (workspaceContext.cwd ?? null) : null;
+	const storedLocalCwd = isFormerChapterSessionWithoutDirectory({
+		cwd: null,
+		traits: narrator.traits,
+	})
+		? committedLocalCwd || narrator.cwd
+		: narrator.cwd || committedLocalCwd;
+	if (executionDeviceId === "local") return storedLocalCwd ?? null;
+	return (
+		readDeviceDirectory(parseWorkspaceDirectoryMap(narrator.workspaceDirectories), "local")?.cwd ??
+		null
+	);
+}
+
+/** Server-local directory for local file work of a session that may run on a device. */
+export function resolveNarratorLocalCwd(
+	narrator: NarratorLocalCwdSource,
+	projectGitPath: string | null | undefined,
+	fallbackCwd: string,
+): string {
+	return resolveNarratorSessionCwd(storedNarratorLocalCwd(narrator), projectGitPath, fallbackCwd);
 }
 
 /**

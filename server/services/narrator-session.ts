@@ -39,7 +39,6 @@ import {
 	MAX_STAGED_ATTACHMENTS_TOTAL_BYTES,
 } from "@shared/text-file-types";
 import { watchNoticeFromTask } from "@shared/watch-command";
-import { parseWorkspaceDirectoryMap, readDeviceDirectory } from "@shared/workspace-directories";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db, sqlite } from "../db";
 import {
@@ -55,6 +54,7 @@ import { readNativeRows, readQuery, readQueryFirst } from "../db/worker-read";
 import type { ReasoningEffort } from "../lib/agent";
 import { diagnosticsFromError } from "../lib/agent/error-diagnostics";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
+import { ExecutionTargetAuthorizationError } from "../lib/agent/execution/registry";
 import { forgetModelTraceRequest } from "../lib/agent/modeltrace-request";
 import { projectMessageSenderText } from "../lib/agent/sender-projection";
 import { toolRegistry } from "../lib/agent/tool-registry";
@@ -210,7 +210,11 @@ import {
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
 import { gitService } from "./git-service";
 import { cancelModelTrace } from "./modeltrace-service";
-import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
+import {
+	isFormerChapterSessionWithoutDirectory,
+	resolveNarratorSessionCwd,
+	storedNarratorLocalCwd,
+} from "./narrator-cwd";
 import {
 	clearStreamingSnapshot,
 	type EventHooks,
@@ -686,6 +690,71 @@ async function resolveNarratorProjectId(narratorId: string): Promise<string | nu
 	);
 	if (!narrator) throw new NotFoundError("Narrator", narratorId);
 	return await resolveSharedNarratorProjectId(narrator);
+}
+
+/**
+ * Server-local directory for a session row whose device may be remote.
+ * Mirrors `createNarrator`: a legacy chapter session with no stored directory
+ * must not silently fall back to the server home directory.
+ */
+async function resolveNarratorRowLocalCwd(
+	narrator: Awaited<ReturnType<typeof narratorService.getById>>,
+): Promise<string> {
+	const executionDeviceId = narrator.defaultDeviceId ?? LOCAL_DEVICE_ID;
+	const storedCwd = storedNarratorLocalCwd(narrator, executionDeviceId);
+	if (
+		executionDeviceId === LOCAL_DEVICE_ID &&
+		isFormerChapterSessionWithoutDirectory({ cwd: storedCwd, traits: narrator.traits })
+	) {
+		throw new AppError(
+			"This legacy workspace has no directory. Choose a working directory to continue.",
+			409,
+			"WORKSPACE_DIRECTORY_REQUIRED",
+		);
+	}
+	const projectId = await resolveSharedNarratorProjectId(narrator);
+	const project = projectId
+		? await readQueryFirst(
+				db.query.projects.findMany({
+					where: eq(projects.id, projectId),
+					columns: { gitPath: true },
+					limit: 1,
+				}),
+				sessionReadOptions(),
+			)
+		: undefined;
+	return resolveNarratorSessionCwd(storedCwd, project?.gitPath, getHome());
+}
+
+/**
+ * Verify that `deviceId` (or the local server when omitted / `"local"`) is still
+ * authorized for this session and acting user. Direct commands (`/bash`, `runBashFirst`)
+ * bypass the agent executor, so they pass through this gate before resolving a backend.
+ */
+export async function assertSessionExecutionDevice(
+	narratorId: string,
+	deviceId: string | null | undefined,
+	actingUserId?: string | null,
+): Promise<void> {
+	const targetDeviceId = deviceId && deviceId !== LOCAL_DEVICE_ID ? deviceId : LOCAL_DEVICE_ID;
+	const runtime = await assertOAuthNarratorRuntimeActive(narratorId, actingUserId);
+	if (targetDeviceId === LOCAL_DEVICE_ID) {
+		if (runtime && !runtime.allowLocalExecution) {
+			throw new ExecutionTargetAuthorizationError(LOCAL_DEVICE_ID, "session_default");
+		}
+		return;
+	}
+	if (runtime && !runtime.deviceIds.includes(targetDeviceId)) {
+		throw new ExecutionTargetAuthorizationError(targetDeviceId, "session_default");
+	}
+	const projectId = await resolveNarratorProjectId(narratorId);
+	const sessionDevices = (await resolveSessionDevices(projectId, actingUserId)) ?? [];
+	const authorizedDevices = runtime
+		? filterOAuthSessionDevices(sessionDevices, runtime)
+		: sessionDevices;
+	if (!authorizedDevices.some((device) => device.id === targetDeviceId)) {
+		throw new ExecutionTargetAuthorizationError(targetDeviceId, "session_default");
+	}
 }
 
 export async function getNarratorExecutionDeviceState(narratorId: string): Promise<{
@@ -1680,29 +1749,9 @@ async function createNarrator(
 	let projectRoutineConfig: RoutineModeConfig | undefined;
 	const executionDeviceId =
 		initialOAuthRuntime?.defaultDeviceId ?? narrator.defaultDeviceId ?? "local";
-	const committedLocalCwd =
-		narrator.workspaceContext?.revision === narrator.workspaceRevision &&
-		narrator.workspaceContext.deviceId === "local"
-			? narrator.workspaceContext.cwd
-			: null;
-	/**
-	 * `narrator.cwd` is the *currently effective* directory, which on a remote device is
-	 * a path that does not exist on this server. The session's own local directory — the
-	 * base for local tool calls and skills, and what a switch back to `local` restores —
-	 * is the `local` entry of the per-device map.
-	 */
-	const localDeviceCwd =
-		executionDeviceId === "local"
-			? null
-			: readDeviceDirectory(parseWorkspaceDirectoryMap(narrator.workspaceDirectories), "local")
-					?.cwd;
-	// A former chapter session's directory came from its committed workspace first (its
-	// own cwd column was often never written); every other session keeps its own cwd first.
-	const storedCwd =
-		localDeviceCwd ??
-		(isFormerChapterSessionWithoutDirectory({ cwd: null, traits: narrator.traits })
-			? committedLocalCwd || narrator.cwd
-			: narrator.cwd || committedLocalCwd);
+	// The session's own local directory: the base for local tool calls, skills and
+	// attachment copies, and what a switch back to `local` restores.
+	const storedCwd = storedNarratorLocalCwd(narrator, executionDeviceId);
 	if (
 		executionDeviceId === "local" &&
 		isFormerChapterSessionWithoutDirectory({ cwd: storedCwd, traits: narrator.traits })
@@ -8321,11 +8370,14 @@ async function editAndRegenerateUnlocked(
 		throw new ValidationError("content is required");
 	}
 
-	// Resolve the live cwd only after DB/input validation.
+	// Resolve the live cwd only after DB/input validation, and only when text-file
+	// materialization or worktree checks actually need a local directory.
 	const active = opts?.deferContinuation
 		? undefined
 		: await ensureNarrator(narratorId, locale, replyInUserLanguage);
-	const executionCwd = active?.cwd ?? narrator.cwd ?? ".";
+	let resolvedExecutionCwd: string | undefined = active?.cwd;
+	const getExecutionCwd = async (): Promise<string> =>
+		(resolvedExecutionCwd ??= await resolveNarratorRowLocalCwd(narrator));
 	const keepImageSet = new Set(keepImageIds);
 	const keepTextFileSet = new Set(keepTextFilePaths);
 	const countedImageIds = new Set<string>();
@@ -8376,8 +8428,8 @@ async function editAndRegenerateUnlocked(
 			if (
 				typeof block.fileId !== "string" &&
 				sourceFile &&
-				!isFileWithinWorktree(executionCwd, block.filePath) &&
-				!textFilesToCopy.has(block.filePath)
+				!textFilesToCopy.has(block.filePath) &&
+				!isFileWithinWorktree(await getExecutionCwd(), block.filePath)
 			) {
 				textFilesToCopy.set(block.filePath, {
 					filename: String(block.filename ?? "attachment"),
@@ -8386,6 +8438,9 @@ async function editAndRegenerateUnlocked(
 				});
 			}
 		}
+	}
+	if (opts?.newTextFiles?.length) {
+		await getExecutionCwd();
 	}
 	if (bufferedUploadBytes + retainedInlineBytes > MAX_NARRATOR_ATTACHMENT_BYTES) {
 		throw new ValidationError("Combined attachments exceed the 128 MiB limit");
@@ -8487,14 +8542,14 @@ async function editAndRegenerateUnlocked(
 
 		const savedNewTextFiles: TextFileRef[] = [];
 		for (const file of opts?.newTextFiles ?? []) {
-			const ref = await saveTextFileToWorktree(executionCwd, file);
+			const ref = await saveTextFileToWorktree(await getExecutionCwd(), file);
 			createdFilePaths.push(ref.filePath);
 			savedNewTextFiles.push(ref);
 		}
 
 		const copiedTextFiles = new Map<string, TextFileRef>();
 		for (const [sourcePath, source] of textFilesToCopy) {
-			const ref = await copyTextFileToWorktree(executionCwd, source);
+			const ref = await copyTextFileToWorktree(await getExecutionCwd(), source);
 			createdFilePaths.push(ref.filePath);
 			copiedTextFiles.set(sourcePath, ref);
 		}

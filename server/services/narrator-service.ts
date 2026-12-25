@@ -57,8 +57,10 @@ import {
 	workspaces,
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import type { ExecutionBackend } from "../lib/agent/execution/backend";
+import { bindSessionWorkspaceCwd } from "../lib/agent/execution/path-resolve";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
-import { resolveBackend } from "../lib/agent/execution/registry";
+import { LOCAL_DEVICE_ID, resolveBackend } from "../lib/agent/execution/registry";
 import {
 	KNOWLEDGE_KIND_PRELOAD_TOOLS,
 	KNOWLEDGE_KIND_PRELOAD_TOOLS_ADMIN,
@@ -1026,6 +1028,29 @@ export function interruptManualBash(narratorId: string): boolean {
 	return true;
 }
 
+/**
+ * Backend for a direct command (`/bash`, `runBashFirst`) on a session's execution target.
+ *
+ * Direct commands bypass the agent executor, so they repeat its two steps here: the
+ * target (local or remote) must still be authorized for this session and the acting
+ * user, and a remote backend is bound to the session's directory on that device from
+ * the session's workspace context.
+ */
+async function resolveDirectCommandBackend(
+	narratorId: string,
+	deviceId: string | null,
+	userId: string | null | undefined,
+): Promise<ExecutionBackend | undefined> {
+	const { assertSessionExecutionDevice } = await import("./narrator-session");
+	await assertSessionExecutionDevice(narratorId, deviceId, userId);
+	if (!deviceId || deviceId === LOCAL_DEVICE_ID) return undefined;
+	const { workspaceContextService } = await import("./workspace-context-service");
+	return bindSessionWorkspaceCwd(
+		resolveBackend({ sessionDefault: deviceId }),
+		await workspaceContextService.get(narratorId),
+	);
+}
+
 export async function handleBashCommand(
 	narratorId: string,
 	command: string,
@@ -1034,6 +1059,13 @@ export async function handleBashCommand(
 	options?: { skipUserMessage?: boolean; signal?: AbortSignal },
 ): Promise<{ type: "bash"; id: string; output: string; isError: boolean }> {
 	const narrator = await narratorService.getById(narratorId);
+	const active = activeNarrators.get(narratorId);
+	const defaultDeviceId = narrator.workspaceContext
+		? (narrator.defaultDeviceId ?? null)
+		: (active?._defaultDeviceId ?? narrator.defaultDeviceId ?? null);
+	const remoteDeviceId =
+		defaultDeviceId && defaultDeviceId !== LOCAL_DEVICE_ID ? defaultDeviceId : null;
+	const actingUserId = userId ?? active?._currentUserId ?? null;
 	const cwd = narrator.cwd ?? process.cwd();
 
 	// 1. Persist and broadcast the user-visible /bash command immediately.
@@ -1180,6 +1212,11 @@ export async function handleBashCommand(
 			toolUseId,
 			executionStartedAt,
 		});
+		const sessionBackend = await resolveDirectCommandBackend(
+			narratorId,
+			remoteDeviceId,
+			actingUserId,
+		);
 		result = await bashTool.execute(toolInput, {
 			narratorId,
 			cwd,
@@ -1187,6 +1224,20 @@ export async function handleBashCommand(
 			locale: "en",
 			requestPermission: async () => ({ behavior: "allow" as const }),
 			currentToolUseId: toolUseId,
+			defaultDeviceId: remoteDeviceId,
+			// A direct command runs on exactly the authorized session device; any other
+			// target would skip the gate above.
+			...(sessionBackend
+				? {
+						resolveBackend: (device?: string) => {
+							if (device !== undefined && device !== remoteDeviceId)
+								throw new ValidationError(
+									`Direct commands run on the session device "${remoteDeviceId}", not "${device}".`,
+								);
+							return sessionBackend;
+						},
+					}
+				: {}),
 			emitOutput: (output) => {
 				broadcastToNarrator(narratorId, {
 					type: "tool_output",
