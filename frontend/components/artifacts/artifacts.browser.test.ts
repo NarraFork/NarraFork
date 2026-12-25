@@ -221,6 +221,19 @@ browserTest(
 					await releaseDownload.promise;
 					return new Response("docx");
 				}
+				if (path === "/artifacts/film/content")
+					return Response.json({
+						kind: "file",
+						title: "Film",
+						description: "",
+						name: "film.mp4",
+						mime: "video/mp4",
+						bytes: 300 * 1024 * 1024,
+					});
+				if (path === "/artifacts/film/stream" && request.method === "POST")
+					return Response.json({ ticket: "t".repeat(43), expiresAt: now });
+				if (path === `/public/artifact-files/${"t".repeat(43)}`)
+					return new Response("", { headers: { "Content-Type": "video/mp4" } });
 				if (path === "/artifacts/handbook/content")
 					return Response.json({
 						kind: "file",
@@ -312,6 +325,7 @@ browserTest(
 			items.unshift(
 				{ ...prototype, id: "photo", title: "Photo", format: "image", canvas: null },
 				{ ...prototype, id: "handbook", title: "Handbook", format: "document", canvas: null },
+				{ ...prototype, id: "film", title: "Film", format: "video", canvas: null },
 			);
 			await page.goto(`${base}/artifacts`);
 			const thumbnail = 'button[aria-label="Open Photo"] img';
@@ -348,6 +362,25 @@ browserTest(
 				})),
 			).toEqual({ src: "blob:", sandbox: false, fills: true });
 			expect(await page.$eval('[role="dialog"]', (el) => el.textContent)).toContain("Download");
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			// A large file is never held in the page: the browser plays and saves it by itself.
+			await page.evaluate(() => {
+				new MutationObserver(() => {
+					const video = document.querySelector("video");
+					if (video) document.body.dataset.video = video.getAttribute("src") ?? "";
+				}).observe(document.body, { childList: true, subtree: true });
+			});
+			await page.click('button[aria-label="Open Film"]');
+			const address = `/nf/api/public/artifact-files/${"t".repeat(43)}`;
+			const saving = await page.waitForSelector('[role="dialog"] a[target="_blank"]');
+			expect(await saving!.evaluate((link) => link.getAttribute("href"))).toBe(
+				`${address}?download=1`,
+			);
+			expect(await page.evaluate(() => document.body.dataset.video)).toBe(address);
+			// This fixture sends no playable video, so the preview says what to do instead.
+			await page.waitForFunction(() => document.body.innerText.includes("No preview available"));
+			expect(requests.some((r) => r.path === "/artifacts/film/download")).toBe(false);
 			await page.keyboard.press("Escape");
 			await page.waitForSelector('[role="dialog"]', { hidden: true });
 			requests.length = 0;
@@ -404,7 +437,7 @@ browserTest(
 				auth: "Bearer second-account",
 			});
 			expect(await page.$('[role="dialog"]')).toBeNull();
-			items.splice(0, 2);
+			items.splice(0, 3);
 			requests.length = 0;
 			for (const width of [1440, 390]) {
 				await page.setViewport({ width, height: width === 390 ? 844 : 900 });

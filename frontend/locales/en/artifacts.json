@@ -58,6 +58,7 @@
 	"actions": "Actions for {{title}}",
 	"download": "Download",
 	"noPreview": "No preview available. Download the file to view it.",
+	"remoteFile": "This file is too large for remote access. Open it at the NarraFork address directly.",
 	"downloadFailed": "Download failed. Please try again.",
 	"path": "Relative file path",
 	"pathExample": "e.g. reports/summary.pdf",

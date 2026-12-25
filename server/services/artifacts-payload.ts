@@ -1,4 +1,4 @@
-import { ARTIFACT_MAX_BYTES as limits } from "@shared/artifacts";
+import { ARTIFACT_LARGE_FILE_BYTES } from "@shared/artifacts";
 import { GEN_UI_FILE_LIMITS } from "@shared/gen-ui-files";
 import { GEN_UI_KIT_LIMITS } from "@shared/gen-ui-kit";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
@@ -47,7 +47,7 @@ export const payload = z.discriminatedUnion("kind", [
 			.min(1)
 			.max(255)
 			.regex(/^[^\\/\p{C}]+$/u),
-		bytes: z.number().int().min(0).max(limits.download),
+		bytes: z.number().int().min(0).max(ARTIFACT_LARGE_FILE_BYTES),
 	}),
 ]);
 export const manifest = z

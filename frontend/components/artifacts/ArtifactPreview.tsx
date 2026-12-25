@@ -3,6 +3,7 @@ import {
 	createIsolatedAppShell,
 	readPreviewTheme,
 } from "@frontend/components/gen-ui/preview-shell";
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { saveBlobAsFile } from "@frontend/lib/file-download";
 import { PublicShareError } from "@frontend/lib/public-share-api";
 import {
@@ -17,7 +18,7 @@ import {
 	Text,
 	Title,
 } from "@mantine/core";
-import { type ArtifactContent, isArtifactThumbnailMime } from "@shared/artifacts";
+import { ARTIFACT_FILE_BYTES, type ArtifactContent, isInlineArtifactMime } from "@shared/artifacts";
 import { parseUiMarkup } from "@shared/gen-ui-markup";
 import { SHARE_TEXT_MAX_BYTES } from "@shared/share-preview";
 import { IconDownload } from "@tabler/icons-react";
@@ -28,16 +29,8 @@ import classes from "./ArtifactPreview.module.css";
 interface Reader {
 	content(signal: AbortSignal): Promise<ArtifactContent>;
 	download(signal: AbortSignal, budget?: number): Promise<Blob>;
-}
-
-/** Files never become an HTML or SVG document on the app's origin. */
-function previewMediaType(mime: string) {
-	// PDFs open in the browser's own viewer process, as in the file viewer and shared files.
-	return mime === "application/pdf" ||
-		isArtifactThumbnailMime(mime) ||
-		/^(?:video\/(?:mp4|webm|ogg)|audio\/(?:mpeg|wav|ogg|mp4|webm))$/.test(mime)
-		? mime
-		: null;
+	/** An address the browser can play or download by itself, for a file too big to hold here. */
+	stream(signal: AbortSignal): Promise<string>;
 }
 
 class PrivateKitError extends Error {}
@@ -51,18 +44,22 @@ async function loadPreview(
 	const content = await reader.content(signal);
 	signal.throwIfAborted();
 	if (content.kind === "file") {
-		const mime = previewMediaType(content.mime);
+		const mime = isInlineArtifactMime(content.mime) ? content.mime : null;
+		const large = content.bytes > ARTIFACT_FILE_BYTES;
 		const smallText =
 			/^text\/(plain|markdown|csv)$/.test(content.mime) &&
 			Number.isSafeInteger(content.bytes) &&
 			content.bytes >= 0 &&
 			content.bytes <= SHARE_TEXT_MAX_BYTES;
 		const file =
-			mime || smallText
+			!large && (mime || smallText)
 				? await reader.download(signal, smallText ? SHARE_TEXT_MAX_BYTES : undefined)
 				: null;
 		signal.throwIfAborted();
 		const text = smallText && file ? await file.text() : null;
+		// A remote-access page has no direct connection a media element could use.
+		const stream = large && !REMOTE_BUILD ? await reader.stream(signal) : null;
+		signal.throwIfAborted();
 		return {
 			kind: "file" as const,
 			title: content.title,
@@ -70,6 +67,8 @@ async function loadPreview(
 			file,
 			text,
 			mime,
+			stream,
+			unreachable: large && REMOTE_BUILD,
 			reader,
 		};
 	}
@@ -93,8 +92,12 @@ type Preview = Awaited<ReturnType<typeof loadPreview>>;
 
 function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) {
 	const { t } = useTranslation("artifacts");
-	const { mime, file, text, name } = preview;
-	const [url, setUrl] = useState<string | null>(null);
+	const { mime, file, text, name, stream } = preview;
+	const [blobUrl, setBlobUrl] = useState<string | null>(null);
+	// The browser may not know this codec, or the address may have been withdrawn.
+	const [broken, setBroken] = useState(false);
+	const fail = () => setBroken(true);
+	const url = broken ? null : (stream ?? blobUrl);
 	const [download, setDownload] = useState<"idle" | "pending" | "failed" | "unavailable">("idle");
 	const request = useRef<AbortController | null>(null);
 	useEffect(() => () => request.current?.abort(), []);
@@ -122,10 +125,21 @@ function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) 
 	useEffect(() => {
 		if (!mime || !file) return;
 		const value = URL.createObjectURL(file.slice(0, file.size, mime));
-		setUrl(value);
+		setBlobUrl(value);
 		return () => URL.revokeObjectURL(value);
 	}, [file, mime]);
-	const downloadControls = (
+	const downloadControls = stream ? (
+		// No `download` attribute: an expired address must show its error, not save it as the file.
+		<Button
+			component="a"
+			href={`${stream}?download=1`}
+			target="_blank"
+			rel="noopener noreferrer"
+			leftSection={<IconDownload size={18} />}
+		>
+			{t("download")}
+		</Button>
+	) : preview.unreachable ? null : (
 		<>
 			{(download === "failed" || download === "unavailable") && (
 				<Text role="alert" c="red" size="sm">
@@ -155,16 +169,18 @@ function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) 
 		<ScrollArea type="auto" className={classes.frame}>
 			<Stack align="center" p="md" className={classes.file}>
 				{url && mime?.startsWith("image/") && (
-					<img src={url} alt={name} className={classes.media} />
+					<img src={url} alt={name} className={classes.media} onError={fail} />
 				)}
 				{url && mime?.startsWith("audio/") && (
-					<audio controls src={url} className={classes.media} />
+					<audio controls src={url} className={classes.media} onError={fail} />
 				)}
 				{url && mime?.startsWith("video/") && (
-					<video controls src={url} className={classes.media} />
+					<video controls src={url} className={classes.media} onError={fail} />
 				)}
 				{name !== preview.title && <Text size="sm">{name}</Text>}
-				{!file && <Text size="sm">{t("noPreview")}</Text>}
+				{(broken || (!file && !(stream && mime))) && (
+					<Text size="sm">{t(preview.unreachable ? "remoteFile" : "noPreview")}</Text>
+				)}
 				{downloadControls}
 				{text !== null && (
 					<Text size="sm" className={classes.text}>

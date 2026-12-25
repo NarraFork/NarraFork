@@ -615,10 +615,19 @@ function build(): SnapshotBuildResult {
 							.query<{ name: string }, []>("PRAGMA src.table_info(artifacts)")
 							.all()
 							.some((column) => column.name === "kit_hash");
+						// Files on disk (artifacts-files.ts) have no download chunk. The archive is one
+						// database file, so leave them out rather than carry a delivery without content.
+						out.run(`CREATE TEMP TABLE disk_files AS SELECT a.id FROM src.artifacts a
+							WHERE a.format <> 'canvas' AND NOT EXISTS (SELECT 1 FROM src.artifact_chunks c
+								WHERE c.artifact_id = a.id AND c.revision = a.revision AND c.kind = 'download')`);
 						out.run(`INSERT INTO main.artifact_chunks SELECT c.* FROM src.artifact_chunks c
 							JOIN src.artifacts a ON a.id = c.artifact_id AND a.revision = c.revision
-							${withKits ? "WHERE a.kit_hash IS NULL OR c.kind <> 'content'" : ""}`);
+							WHERE a.id NOT IN (SELECT id FROM temp.disk_files)
+							${withKits ? "AND (a.kit_hash IS NULL OR c.kind <> 'content')" : ""}`);
 						if (withKits) inlineArtifactKits(out);
+						if (copied.includes("artifacts"))
+							out.run("DELETE FROM main.artifacts WHERE id IN (SELECT id FROM temp.disk_files)");
+						out.run("DROP TABLE temp.disk_files");
 						continue;
 					}
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);

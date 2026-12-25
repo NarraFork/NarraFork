@@ -7,6 +7,7 @@ import {
 	accessArtifact,
 	principalFor,
 	readDelivery,
+	readFileRange,
 	readSnapshot,
 	type Snapshot,
 	sourceFor,
@@ -195,7 +196,7 @@ export async function readArtifactHandoff(
 	const length = Math.min(total - offset, PAGE + 1);
 	const bytes =
 		file.data === undefined
-			? await readSnapshot(entry, "download", signal, { offset, length })
+			? await readFileRange(entry, total, signal, { offset, length })
 			: Buffer.from(file.data, "base64").subarray(offset, offset + length);
 	if (bytes.length !== length) throw invalid();
 	let end = Math.min(bytes.length, PAGE);
