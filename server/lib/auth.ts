@@ -149,7 +149,7 @@ function livePayload(session: AuthSessionRecord): SessionPayload {
  */
 export async function verifyToken(
 	token: string,
-	options: { signal?: AbortSignal } = {},
+	options: { signal?: AbortSignal; deadlineAt?: number } = {},
 ): Promise<SessionPayload> {
 	if (!isOpaqueSessionToken(token)) {
 		throw new AppError("Invalid token", 401, "UNAUTHORIZED");

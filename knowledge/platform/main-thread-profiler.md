@@ -56,7 +56,7 @@ verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
 - 构成：所有窗口按函数累计自身与包含时间（各最多 5000 个键），加上入口与会话的同步耗时、最长一次、SQLite 耗时。
 
 ## 接口与界面
-- `GET /api/diagnostics/main-thread`：快照（类型 `shared/main-thread-diagnostics.ts`）；`GET /api/diagnostics/main-thread/stalls/:id/profile`：某次卡顿的 `.cpuprofile`，过期或不存在 404；`DELETE /api/diagnostics/main-thread`：清空记录。都要管理员，`Cache-Control: private, no-store`。
+- `GET /api/diagnostics/main-thread`：快照（类型 `shared/main-thread-diagnostics.ts`）；`GET /api/diagnostics/main-thread/stalls/:id/profile`：某次卡顿的 `.cpuprofile`，过期或不存在 404；`DELETE /api/diagnostics/main-thread`：清空记录。都要管理员，两个 `GET` 在数据库锁住时也能打开（`requireDiagnosticsAdmin`），`Cache-Control: private, no-store`。
 - 设置 > 服务器的 `MainThreadProfilerCard`：开关和阈值（直接 PATCH 设置），状态，最近 10 次卡顿（入口、最热帧、SQL）与下载按钮，函数自身耗时、入口和会话表，复制诊断 JSON、刷新、清空；开启时每 15 秒刷新。
 - 发布版构建保留函数名（`--keep-names`，见[构建与打包](../engineering/build.md)），采样栈里才是源码函数名；服务端 JS 包约大 0.9 MB（24.4 → 25.3 MB）。
 

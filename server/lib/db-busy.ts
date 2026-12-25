@@ -298,6 +298,8 @@ export function noticeDbLockContention(operation: string): void {
 export type DbLockErrorSource =
 	/** A main-database transaction (`db/immediate-transactions.ts`). */
 	| "transaction"
+	/** A read on a reader worker (`db-worker/pool.ts`): the whole file was locked, not one write. */
+	| "read"
 	/** Reached the global HTTP error handler. */
 	| "http"
 	/** Ended an agent run (`agent-runtime/orchestrator.ts`). */

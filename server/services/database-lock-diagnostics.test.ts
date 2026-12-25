@@ -2,13 +2,17 @@
  * The lock diagnostics an admin copies from Settings > Storage: what the probe and the retry
  * loops recorded, with nothing read from the database.
  */
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	recordDbBusyGiveUp,
 	resetDbBusyGiveUpsForTests,
 	setDbLockHolderSnapshotProvider,
 } from "../lib/db-busy";
-import { databaseLockDiagnostics } from "./database-lock-diagnostics";
+import { databaseFileFacts, databaseLockDiagnostics } from "./database-lock-diagnostics";
 
 afterEach(() => {
 	resetDbBusyGiveUpsForTests();
@@ -44,4 +48,36 @@ test("with no probe the view is null, not missing; PostgreSQL has no SQLite wait
 	const diagnostics = databaseLockDiagnostics("postgres");
 	expect(diagnostics.probe).toBeNull();
 	expect(diagnostics.busyTimeoutMs).toBeNull();
+});
+
+test("the file facts answer while another connection holds the write lock", async () => {
+	const root = mkdtempSync(join(tmpdir(), "nf-lock-facts-"));
+	const path = join(root, "test.db");
+	const main = new Database(path);
+	const other = new Database(path);
+	try {
+		main.run("PRAGMA journal_mode = WAL");
+		main.run("CREATE TABLE t (v INTEGER)");
+		other.run("BEGIN IMMEDIATE");
+		const facts = await databaseFileFacts(main, path);
+		expect(facts.journalMode).toBe("wal");
+		expect(facts.walBytes).toBeGreaterThan(0);
+		expect(facts.otherProcesses).not.toBeNull();
+	} finally {
+		other.close();
+		main.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("a journal mode that cannot be read is reported as its SQLite code", async () => {
+	const locked = {
+		query: () => {
+			throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+		},
+	} as unknown as Database;
+	expect(await databaseFileFacts(locked, "/nowhere/test.db")).toMatchObject({
+		journalMode: "SQLITE_BUSY",
+		walBytes: null,
+	});
 });
