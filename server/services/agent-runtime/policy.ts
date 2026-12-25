@@ -4,6 +4,7 @@ import {
 	OUTLINE_EDIT_TOOL,
 	OUTLINE_READ_TOOLS,
 } from "@server/lib/agent/tools/outline-names";
+import { STEPS_TOOL } from "@server/lib/agent/tools/steps-name";
 import type { RuntimePolicyTrait } from "@server/lib/runtime-policy-trait";
 import {
 	AGENT_CAPABILITY_KEYS,
@@ -520,6 +521,8 @@ export function isRuntimeToolAllowed(
 	// Frozen provider declarations and stored allowlists never revive the retired tool.
 	if (toolName === "Await") return false;
 	if (toolName === "Question") return true;
+	// Writes nothing but the subagent's own step list; only subagents are offered it.
+	if (toolName === STEPS_TOOL) return true;
 	if (toolName === "AskUserQuestion" && caps.askUserQuestion === "disabled") return false;
 	if (
 		SPAWN_TOOLS.includes(toolName) &&

@@ -45,6 +45,7 @@ export const DEFAULTS: NarraForkSettings = {
 	},
 	outline: {
 		enabled: false,
+		replaceSpec: false,
 		// Owner decision 2026-11-12: "auto" once the import state, the model's notice, the admin
 		// tools and the read-only line on the old files exist (outline P2 PR 12b2).
 		specImport: "auto",
@@ -439,6 +440,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	// ── outline ─────────────────────────────────────────────────────────
 	"outline.enabled": {
 		desc: "大纲系统（块大纲、时间轴、导图）的总开关，开发中，默认关闭。关闭时大纲的 agent 工具不出现、接口返回 404、导航不显示，所有会话都按 Dynamic Spec（spec://）会话运行。打开后新建的根会话把任务记在大纲里；还在用 spec:// 的旧会话按 outline.specImport 导入大纲（导入后改用大纲记任务，spec:// 的数据保留不删）。知识库不受影响。",
+		type: "boolean",
+		valid: "true / false，默认 false",
+	},
+	"outline.replaceSpec": {
+		desc: "大纲系统（文件版）替换 Dynamic Spec 的开关，默认关闭，设置页「Agent」里可以打开。打开后所有还在用 spec:// 的会话（包括已有的）从下一次请求起改用步骤清单和目标：会话用 Steps 工具列步骤，/goal 变成会话必须办结的目标，知识写进仓库文件；会话不能再读写 spec://，行为边界仍由人在面板里写。会话里没做完的 spec 任务会在第一次使用时带过来，spec:// 的数据保留不改，关掉开关就恢复原样。和 outline.enabled（旧的块大纲）无关。",
 		type: "boolean",
 		valid: "true / false，默认 false",
 	},

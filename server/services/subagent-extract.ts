@@ -461,6 +461,11 @@ export async function extractSubagentToPrimary(
 	const { specVfsService } = await import("./spec-vfs-service");
 	try {
 		await specVfsService.forkSpecNamespace(sourceId, id);
+		const { readTaskBackend } = await import("./task-source/backend");
+		if ((await readTaskBackend(id)) === "steps") {
+			const { forkAgentSteps } = await import("./agent-steps");
+			await forkAgentSteps(sourceId, id, false);
+		}
 	} catch (err) {
 		logger.warn("extract: forkSpecNamespace failed (non-fatal)", {
 			sourceId,

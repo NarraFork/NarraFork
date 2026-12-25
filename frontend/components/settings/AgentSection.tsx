@@ -108,6 +108,8 @@ export interface AgentSectionProps {
 	setDangerReflectionRules: (v: CustomDangerRule[]) => void;
 	dangerSkipReadOnlyConfirmations: boolean;
 	setDangerSkipReadOnlyConfirmations: (v: boolean) => void;
+	outlineReplacesSpec: boolean;
+	setOutlineReplacesSpec: (v: boolean) => void;
 	autoContinuationMode: AutoContinuationMode;
 	setAutoContinuationMode: (v: AutoContinuationMode) => void;
 	maxTransientRetries: number;
@@ -488,6 +490,12 @@ export function AgentSection(props: AgentSectionProps) {
 				onClose={dangerRulesHandlers.close}
 				rules={props.dangerReflectionRules}
 				onChange={props.setDangerReflectionRules}
+			/>
+			<Switch
+				label={t("outlineReplacesSpec")}
+				description={t("outlineReplacesSpecDesc")}
+				checked={props.outlineReplacesSpec}
+				onChange={(e) => props.setOutlineReplacesSpec(e.currentTarget.checked)}
 			/>
 			<Select
 				label={t("autoContinuationMode")}

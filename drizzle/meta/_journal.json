@@ -2059,6 +2059,13 @@
       "when": 1798169395431,
       "tag": "0293_project_knowledge_index",
       "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "6",
+      "when": 1798176123075,
+      "tag": "0294_narrator_steps",
+      "breakpoints": true
     }
   ]
 }

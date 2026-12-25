@@ -16,9 +16,11 @@
  * dispatch was handled, so there is nothing to scan at startup.
  */
 import type { AgentDispatchNoticeSource } from "@shared/agent-message-tasks";
+import { type AgentStepProgress, agentStepProgress } from "@shared/agent-steps";
 import { logger } from "../../lib/logger";
 import { isPlanModeTrait } from "../../lib/narrator-utils";
 import type { Locale } from "../../lib/prompt-i18n";
+import { readAgentSteps } from "../agent-steps";
 import { communicationRead } from "../narrator-communication/reader";
 import { flushInboxPublicationBarrier, runtimeInbox, wakeInboxIfEligible } from "./inbox";
 import type { MailboxInput } from "./mailbox-types";
@@ -158,15 +160,26 @@ function undeliveredText(
 	dispatch: OpenDispatch,
 	recipientId: string,
 	end: DispatchRunEnd,
+	progress: AgentStepProgress | null,
 	locale: Locale,
 ): string {
+	const isZh = locale === "zh-CN";
+	const at = !progress
+		? ""
+		: progress.current === null
+			? isZh
+				? `它列的 ${progress.total} 个步骤都标了做完。`
+				: ` All ${progress.total} of its steps are marked done.`
+			: isZh
+				? `它的步骤做完了 ${progress.done}/${progress.total}，停在：${JSON.stringify(progress.current)}。`
+				: ` ${progress.done}/${progress.total} of its steps are done; it stopped at ${JSON.stringify(progress.current)}.`;
 	const title = JSON.stringify(dispatch.recipientTitle);
 	const id = JSON.stringify(recipientId);
 	const task = JSON.stringify(dispatch.preview);
 	return locale === "zh-CN"
-		? `没有交付：你派给会话 ${title}（${recipientId}）的任务没有回单，${END_TEXT[end].zh}。任务 ID：${dispatch.id}。任务内容：${task}\n` +
+		? `没有交付：你派给会话 ${title}（${recipientId}）的任务没有回单，${END_TEXT[end].zh}。${at}任务 ID：${dispatch.id}。任务内容：${task}\n` +
 				`任务没有关闭，它以后仍可能补发回单，但现在没有在做。不要空等：可以用 Send({ id: ${id}, message: "…" }) 问它或让它继续，也可以换个做法。`
-		: `Not delivered: the task you gave to session ${title} (${recipientId}) has no receipt; ${END_TEXT[end].en}. Task ID: ${dispatch.id}. Task: ${task}\n` +
+		: `Not delivered: the task you gave to session ${title} (${recipientId}) has no receipt; ${END_TEXT[end].en}.${at} Task ID: ${dispatch.id}. Task: ${task}\n` +
 				`The task stays open and a receipt may still come later, but nobody is working on it now. Do not wait for it: ask or continue it with Send({ id: ${id}, message: "…" }), or take another way.`;
 }
 
@@ -225,11 +238,14 @@ export async function reportUndeliveredDispatches(
 		);
 		if (!open.length) return;
 		if (end === "ended" && (await isWaiting(narratorId))) return;
+		// How far it got, by its own list. The notice matters more than this line.
+		const steps = await readAgentSteps([narratorId]).catch(() => null);
+		const progress = agentStepProgress(steps?.get(narratorId) ?? []);
 		for (const dispatch of open) {
 			const accepted = await enqueueNotice(
 				dispatch.senderId,
 				`${key}${dispatch.id}`,
-				undeliveredText(dispatch, narratorId, end, locale),
+				undeliveredText(dispatch, narratorId, end, progress, locale),
 				{
 					eventKind: "dispatch_notice",
 					dispatchSource: "dispatch_undelivered",

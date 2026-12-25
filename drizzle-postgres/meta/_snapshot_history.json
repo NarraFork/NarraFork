@@ -888,6 +888,14 @@
 			"prevId": "4fb283c0-1977-473a-9871-bbe0e7f631e1",
 			"version": "7",
 			"snapshotDigest": "dd9e52ecb646b319a745b15bb96b06b73af4f0af54b5c1dca7a79fac568b3289"
+		},
+		{
+			"idx": 111,
+			"tag": "0111_narrator_steps",
+			"id": "3199e329-3640-4b1b-8101-df75d9e7e77d",
+			"prevId": "40348bff-0a62-429a-a91e-e165a8821bc2",
+			"version": "7",
+			"snapshotDigest": "081df6b8654b798c6b4e2755811d2466795fcd42d857b544de96292e2883bb13"
 		}
 	]
 }

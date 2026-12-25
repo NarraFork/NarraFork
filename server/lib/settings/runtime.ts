@@ -42,7 +42,10 @@ export function buildRuntimeSettings(source: NarraForkSettings, admin = false): 
 			defaultRelaxedPlan: agent.defaultRelaxedPlan,
 			planModeAllowInlinePlan: agent.planModeAllowInlinePlan,
 		},
-		outline: { enabled: source.outline?.enabled ?? false },
+		outline: {
+			enabled: source.outline?.enabled ?? false,
+			replaceSpec: source.outline?.replaceSpec ?? false,
+		},
 		requestEvidence: { autoPin: source.requestEvidence?.autoPin ?? "off" },
 		// Unknown auto readiness is not a confirmed failure; do not route.
 		summaryModelAvailable: runtimeModelReadiness(source, agent.summaryModel),

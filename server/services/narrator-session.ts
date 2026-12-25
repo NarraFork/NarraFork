@@ -1041,12 +1041,21 @@ async function persistGoalAddedNoticeUnlocked(
 		]);
 		return;
 	}
-	const text = added
-		? `Dynamic Spec: protected task added — ${objective}`
-		: `Dynamic Spec: protected task already exists — ${objective}`;
+	const steps = (await resolveTaskBackend(narratorId)) === "steps";
+	const text = steps
+		? `${added ? "Goal added" : "Goal already open"} — ${objective}`
+		: added
+			? `Dynamic Spec: protected task added — ${objective}`
+			: `Dynamic Spec: protected task already exists — ${objective}`;
 	// persistDisplayMessage broadcasts a `message` event itself.
 	await narratorService.persistDisplayMessage(narratorId, text, [
-		{ type: "spec_goal_added", task: objective, added, protected: true },
+		{
+			type: "spec_goal_added",
+			task: objective,
+			added,
+			protected: true,
+			...(steps ? { taskBackend: "steps" } : {}),
+		},
 	]);
 }
 
@@ -1060,6 +1069,7 @@ export interface GoalApplied {
 /**
  * Add a `/goal`'s task where the session keeps its tasks, after its message was saved:
  *
+ *   - steps (the file outline in place of Dynamic Spec): an open goal (`agent-steps.ts`);
  *   - Dynamic Spec: a protected todo appended to tasks.json (deduped by text), as before;
  *   - the outline (P2 PR 5): a person-created, locked task on the session space's task page,
  *     deduped by title (`addPersonTask`). Its commit does not also leave the "a person changed
@@ -1087,6 +1097,10 @@ export async function applyGoalCommand(
 		});
 		if (task.commitId) skipOutlineTaskEditNotice(task.commitId);
 		return { added: task.added, outline: { address: task.address, locked: task.locked } };
+	}
+	if ((await resolveTaskBackend(narratorId)) === "steps") {
+		const { addAgentGoal } = await import("./agent-steps");
+		return await addAgentGoal(narratorId, objective);
 	}
 	const { added, written } = await specVfsService.appendProtectedSpecTask(narratorId, objective);
 	if (added) {
@@ -4774,18 +4788,22 @@ export async function deleteNarratorForPlugin(narratorId: string): Promise<void>
  * its tasks in Dynamic Spec, `outline` for an outline root session (the command is converted,
  * `plugin-spec-compat.ts`). A subagent of an outline session has no tasks of its own (D27c): its
  * task commands are refused as before (`SPEC_IN_OUTLINE_SESSION`); its fence command (`fence`)
- * still writes its own old fence (a plugin's temporary worker keeps its SOP there).
+ * still writes its own old fence (a plugin's temporary worker keeps its SOP there). `steps` while
+ * the file outline replaces Dynamic Spec (`plugin-steps-compat.ts`).
  */
 async function pluginSpecRoute(
 	narratorId: string,
 	command: "tasks" | "fence",
-): Promise<"spec" | "outline"> {
+): Promise<"spec" | "outline" | "steps"> {
 	const { assertSpecTasksUsed, readTaskBackend, readTaskSession, waitForSpecImport } =
 		await import("./task-source/backend");
 	// An import under way decides where the session's tasks are: the command waits for it (a
 	// moment), then goes there (outline P2 PR 12b).
 	await waitForSpecImport(narratorId);
-	if ((await readTaskBackend(narratorId)) !== "outline") return "spec";
+	const backend = await readTaskBackend(narratorId);
+	// People's behavior rules stay where they are under both.
+	if (backend === "steps") return command === "fence" ? "spec" : "steps";
+	if (backend !== "outline") return "spec";
 	if ((await readTaskSession(narratorId))?.subagent === true) {
 		if (command === "fence") return "spec";
 		await assertSpecTasksUsed(narratorId);
@@ -4814,7 +4832,12 @@ export async function readSpecTasksForPlugin(
 	narratorId: string,
 	options: PluginSpecCallOptions = {},
 ) {
-	if ((await pluginSpecRoute(narratorId, "tasks")) === "outline") {
+	const route = await pluginSpecRoute(narratorId, "tasks");
+	if (route === "steps") {
+		options.onCompat?.();
+		return await (await import("./plugin-steps-compat")).readTasks(narratorId);
+	}
+	if (route === "outline") {
 		options.onCompat?.();
 		const { readSpecTasksCompat } = await import("./plugin-spec-compat");
 		return await readSpecTasksCompat(narratorId);
@@ -4851,7 +4874,13 @@ export async function addSpecTaskForPlugin(
 ): Promise<{ added: boolean; taskText: string; protected: boolean; revisionId: string | null }> {
 	const objective = text.trim();
 	if (!objective) throw new ValidationError("task text is required");
-	if ((await pluginSpecRoute(narratorId, "tasks")) === "outline") {
+	const route = await pluginSpecRoute(narratorId, "tasks");
+	if (route === "steps") {
+		options.onCompat?.();
+		const { addTask } = await import("./plugin-steps-compat");
+		return await addTask(narratorId, objective, options.protected === true);
+	}
+	if (route === "outline") {
 		options.onCompat?.();
 		const { addSpecTaskCompat } = await import("./plugin-spec-compat");
 		const added = await addSpecTaskCompat({
@@ -4994,7 +5023,17 @@ export async function writeSpecForPlugin(
 	content: string,
 	options: PluginSpecCallOptions = {},
 ): Promise<{ path: string; uri: string; revisionId: string | null }> {
-	if ((await pluginSpecRoute(narratorId, "tasks")) === "outline") {
+	const route = await pluginSpecRoute(narratorId, "tasks");
+	if (route !== "spec") {
+		const { normalizeSpecPath } = await import("./spec-vfs-service");
+		const path = normalizeSpecPath(uri);
+		// Notes have no place there: any file but the tasks is refused by the write below.
+		if (route === "steps" && path === "tasks.json") {
+			options.onCompat?.();
+			return await (await import("./plugin-steps-compat")).writeTasks(narratorId, content);
+		}
+	}
+	if (route === "outline") {
 		const { normalizeSpecPath } = await import("./spec-vfs-service");
 		const path = normalizeSpecPath(uri);
 		const compat = await import("./plugin-spec-compat");

@@ -105,6 +105,8 @@ const TASK_OUTPUT_TOOLS = new Set(["TaskOutput"]);
  * streaming card's body consistent with the persisted one as well.
  */
 export function isSpecTasksToolUse(name: string, input: unknown): boolean {
+	// A subagent's step list is drawn as the same board.
+	if (name === "Steps") return true;
 	if (name !== "Read" && name !== "Write" && name !== "Edit") return false;
 	const fp = getFilePath(input) || getStreamingFilePath(input);
 	return fp === SPEC_TASKS_URI;

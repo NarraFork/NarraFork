@@ -9,18 +9,20 @@
  * serves it. A subagent's backend follows its root narrator's (D31). What the backend means
  * for a subagent differs: under spec every narrator, subagents included, reads its own
  * tasks.json; under the outline a subagent has no tasks of its own and continues on its turn
- * budget only (design D27c).
+ * budget only (design D27c). While the file outline replaces Dynamic Spec, every narrator that
+ * would read tasks.json has its own steps and goals instead (`steps.ts`).
  *
  * `taskSourceForNarrator` never rejects: if the backend cannot be resolved it logs and
  * falls back to spec, so readers need no fallback for the factory itself.
  */
 
 import { logger } from "../../lib/logger";
-import { isOutlineEnabled } from "../outline/feature";
+import { isOutlineEnabled, isSpecReplaced } from "../outline/feature";
 import { readTaskBackend } from "./backend";
 import { createOutlineTaskSource } from "./outline";
 import { createSpecTaskSource } from "./spec";
-import type { NarratorTaskSource, TaskBackend } from "./types";
+import { createStepsTaskSource } from "./steps";
+import type { NarratorTaskSource, StoredTaskBackend, TaskBackend } from "./types";
 
 /** For whatever moves a session to the outline (the import, plan PR 12). */
 export { invalidateTaskBackend } from "./backend";
@@ -43,14 +45,15 @@ export type {
 const TASK_SOURCE_FACTORIES: Record<TaskBackend, (narratorId: string) => NarratorTaskSource> = {
 	spec: createSpecTaskSource,
 	outline: createOutlineTaskSource,
+	steps: createStepsTaskSource,
 };
 
 /**
- * The backend a root session created now gets: `outline` while the outline is switched on,
- * `spec` otherwise. Sessions that exist keep theirs; subagents copy their root's.
+ * The backend a root session created now gets: `outline` while the block outline is switched on
+ * and the file outline does not replace it, `spec` otherwise. Sessions that exist keep theirs; subagents copy their root's.
  */
-export function defaultTaskBackendForNewSession(): TaskBackend {
-	return isOutlineEnabled() ? "outline" : "spec";
+export function defaultTaskBackendForNewSession(): StoredTaskBackend {
+	return isOutlineEnabled() && !isSpecReplaced() ? "outline" : "spec";
 }
 
 /**

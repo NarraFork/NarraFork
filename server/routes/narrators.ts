@@ -593,7 +593,11 @@ import {
 	resolveSubagentModelForRun,
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
-import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
+import {
+	resolveTaskBackend,
+	type TaskBackend,
+	taskSourceForNarrator,
+} from "../services/task-source";
 import {
 	assertCanDriveTeamCoordinator,
 	canDriveTeamCoordinator,
@@ -3126,7 +3130,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// Set when a busy `/goal` falls through to the buffer path, so the buffered
 		// response can prompt the UI to show a "queued protected task" toast.
 		let specGoalQueued = false;
-		let specGoalOutline = false;
+		let specGoalBackend: TaskBackend = "spec";
 		let specGoalObjective = "";
 		const cmdResult =
 			canvasAdmission || queuedNewCommand || mixedDocument
@@ -3374,7 +3378,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 										address: outcome.outline.address,
 										locked: outcome.outline.locked,
 									}
-								: {}),
+								: goalBackend === "steps"
+									? { taskBackend: "steps" as const }
+									: {}),
 						},
 						200,
 					);
@@ -3431,7 +3437,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 							bufferedAt: result.accepted.bufferedAt,
 							specGoalQueued: true,
 							objective,
-							...(goalBackend === "outline" ? { taskBackend: "outline" as const } : {}),
+							...(goalBackend === "spec" ? {} : { taskBackend: goalBackend }),
 						},
 						202,
 					);
@@ -3444,7 +3450,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			commandText = rawCommand;
 			specGoalQueued = true;
 			specGoalObjective = objective;
-			specGoalOutline = goalBackend === "outline";
+			specGoalBackend = goalBackend;
 		}
 		let prePromptBashCommand: string | undefined;
 		if (cmdResult.resolved && "expandedPrompt" in cmdResult) {
@@ -3601,7 +3607,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 						? {
 								specGoalQueued: true,
 								objective: specGoalObjective,
-								...(specGoalOutline ? { taskBackend: "outline" as const } : {}),
+								...(specGoalBackend === "spec" ? {} : { taskBackend: specGoalBackend }),
 							}
 						: {}),
 				},
@@ -8357,6 +8363,23 @@ narratorRoutes.get("/:id/message-tasks", async (c) => {
 	const { listAgentMessageTasks } = await import("../services/agent-message-task-view");
 	c.header("Cache-Control", "private, no-store");
 	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));
+});
+
+/** The session's goals and steps, its subagents' and their helpers' (`services/agent-steps.ts`). */
+narratorRoutes.get("/:id/agent-steps", async (c) => {
+	const id = c.req.param("id");
+	if (!getAuthorizedNarratorGate(c, id, "read")) await requireNarratorGateAccess(c, id, "read");
+	const { readAgentStepsTree } = await import("../services/agent-steps");
+	c.header("Cache-Control", "private, no-store");
+	return c.json(await readAgentStepsTree(id, c.req.raw.signal));
+});
+
+/** A person takes a goal of the session back. */
+narratorRoutes.delete("/:id/goals/:goalId", async (c) => {
+	const id = c.req.param("id");
+	if (!getAuthorizedNarratorGate(c, id, "write")) await requireNarratorGateAccess(c, id, "write");
+	const { removeAgentGoal } = await import("../services/agent-steps");
+	return c.json({ removed: await removeAgentGoal(id, c.req.param("goalId")) });
 });
 
 // === Background task routes ===

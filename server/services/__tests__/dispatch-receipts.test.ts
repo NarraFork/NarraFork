@@ -22,6 +22,7 @@ const { db, sqlite } = await import("../../db");
 const provider = await import("../../lib/agent/provider");
 const executor = await import("../narrator-executor");
 const inbox = await import("../agent-runtime/inbox");
+const { writeAgentSteps } = await import("../agent-steps");
 const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
@@ -227,6 +228,20 @@ test("still no receipt: the assigner is told once and woken; later runs repeat n
 	expect(wakes).not.toContain("boss");
 	// The dispatch itself stays open for a late receipt.
 	expect(db.select().from(agentMessageTasks).get()?.receiptInboxId).toBeNull();
+});
+
+test("the notice says how far the agent got, by its own step list", async () => {
+	settings.outline.replaceSpec = true;
+	dispatch("t1", "boss", "child");
+	await writeAgentSteps("child", [
+		{ text: "read the code", status: "done" },
+		{ text: "write the fix", status: "doing" },
+	]);
+	await run("child", [done, done]);
+	expect(queued("boss")[0].text).toContain(
+		'1/2 of its steps are done; it stopped at "write the fix".',
+	);
+	settings.outline.replaceSpec = false;
 });
 
 test("the assigner reads the notice as a labelled system message on its next run", async () => {

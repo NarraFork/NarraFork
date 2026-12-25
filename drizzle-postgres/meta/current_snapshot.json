@@ -1,6 +1,6 @@
 {
-  "id": "40348bff-0a62-429a-a91e-e165a8821bc2",
-  "prevId": "4fb283c0-1977-473a-9871-bbe0e7f631e1",
+  "id": "3199e329-3640-4b1b-8101-df75d9e7e77d",
+  "prevId": "40348bff-0a62-429a-a91e-e165a8821bc2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -14470,6 +14470,58 @@
         "narrator_runtime_narrator_id_narrators_id_fk": {
           "name": "narrator_runtime_narrator_id_narrators_id_fk",
           "tableFrom": "narrator_runtime",
+          "tableTo": "narrators",
+          "columnsFrom": [
+            "narrator_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.narrator_steps": {
+      "name": "narrator_steps",
+      "schema": "",
+      "columns": {
+        "narrator_id": {
+          "name": "narrator_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "steps_json": {
+          "name": "steps_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "goals_json": {
+          "name": "goals_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "narrator_steps_narrator_id_narrators_id_fk": {
+          "name": "narrator_steps_narrator_id_narrators_id_fk",
+          "tableFrom": "narrator_steps",
           "tableTo": "narrators",
           "columnsFrom": [
             "narrator_id"

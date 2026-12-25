@@ -648,6 +648,7 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExtractPipeline",
 	"AskUserQuestion",
 	"Question",
+	"Steps",
 	"EnterPlanMode",
 	"ExitPlanMode",
 ]);
@@ -2459,13 +2460,13 @@ export async function shouldRunExitPlanModeReflectionLive(
 
 /**
  * taskReflection guards protected tasks in `spec://tasks.json`. It never runs in a reflection
- * loop, nor in a session whose tasks live in the outline (plan §8 trade-off 3: outline sessions
+ * loop, nor in a session that does not use Dynamic Spec (plan §8 trade-off 3: outline sessions
  * get no task reflection; their `spec://` is closed anyway).
  */
 export function shouldRunTaskReflection(
 	config: Pick<AgentConfig, "reflectionLoop" | "taskBackend">,
 ): boolean {
-	return !config.reflectionLoop && config.taskBackend !== "outline";
+	return !config.reflectionLoop && (config.taskBackend ?? "spec") === "spec";
 }
 
 function normalizeEditText(text: string): string {

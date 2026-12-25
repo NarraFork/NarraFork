@@ -1307,13 +1307,20 @@ export type SpecForkCarryover = "card" | "clear";
  * parent. Failures are swallowed: spec carryover must never break a fork.
  */
 async function applySpecForkCarryover(
+	parentNarratorId: string,
 	childNarratorId: string,
 	carryover: SpecForkCarryover,
 ): Promise<void> {
 	try {
 		// A fork of an outline session keeps its tasks in the outline: there are no spec tasks to
 		// clear or offer a card for (and clearing them would be refused).
-		if ((await readTaskBackend(childNarratorId)) === "outline") return;
+		const backend = await readTaskBackend(childNarratorId);
+		if (backend === "outline") return;
+		if (backend === "steps") {
+			const { forkAgentSteps } = await import("./agent-steps");
+			await forkAgentSteps(parentNarratorId, childNarratorId, carryover === "clear");
+			return;
+		}
 		if (carryover === "clear") {
 			await specVfsService.clearSpecTasks(childNarratorId);
 			return;
@@ -1350,7 +1357,7 @@ async function insertSpecClearedCarryoverCard(narratorId: string): Promise<void>
 	try {
 		// An outline session's tasks are not in Dynamic Spec (outline P2 PR 12a): a card would
 		// point at spec tasks it does not use (and reading them would create a spec namespace).
-		if ((await readTaskBackend(narratorId)) === "outline") return;
+		if ((await readTaskBackend(narratorId)) !== "spec") return;
 		const summary = await specVfsService.summarizeSpecTasks(narratorId);
 		if (summary.total <= 0) return;
 		await narratorPersistence.persistDisplayMessage(narratorId, "", [
@@ -3235,7 +3242,7 @@ export const narratorService = {
 			});
 
 			await specVfsService.forkSpecNamespace(parentNarratorId, newNarrator.id);
-			await applySpecForkCarryover(newNarrator.id, "card");
+			await applySpecForkCarryover(parentNarratorId, newNarrator.id, "card");
 			// An outline fork gets its parent's behavior page (outline plan PR 4); never rejects.
 			const { copyOutlineBehaviorPage } = await import("./task-source/outline-behavior");
 			await copyOutlineBehaviorPage(parentNarratorId, newNarrator.id);
@@ -3729,7 +3736,7 @@ export const narratorService = {
 				}
 				for (let attempt = 1; attempt <= maxRetries; attempt++) {
 					try {
-						await applySpecForkCarryover(id, opts?.specCarryover ?? "card");
+						await applySpecForkCarryover(parentNarratorId, id, opts?.specCarryover ?? "card");
 						break;
 					} catch (err) {
 						const isLast = attempt === maxRetries;

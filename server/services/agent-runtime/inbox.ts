@@ -206,6 +206,10 @@ export async function enqueueInboxAgent(
 	if (result.status === "accepted") {
 		notifyAgentInboxChanged(delivery.recipientNarratorId);
 		if (options.messageTask) notifyAgentInboxChanged(delivery.sender.id);
+		if (options.messageTask?.kind === "resolve")
+			void trackCommunicationWork(
+				import("../agent-steps").then((steps) => steps.clearStepsAfterReceipt(delivery.sender.id)),
+			);
 	}
 	return result;
 }

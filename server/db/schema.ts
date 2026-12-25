@@ -1455,6 +1455,21 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 });
 
 /**
+ * What a session works on while `outline.replaceSpec` is on (`services/agent-steps.ts`): the step
+ * list it keeps and the goals people gave it. One row per session. Not exported.
+ */
+export const narratorSteps = sqliteTable("narrator_steps", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.references(() => narrators.id, { onDelete: "cascade" }),
+	/** `AgentStep[]` as JSON text; every reader parses it itself. */
+	stepsJson: text("steps_json").notNull(),
+	/** Open goals a person gave the session (`/goal`): `AgentGoal[]`. Only a finished one leaves. */
+	goalsJson: text("goals_json").notNull().default("[]"),
+	updatedAt: text("updated_at").notNull(),
+});
+
+/**
  * The narrow per-narrator counters, kept off the wide `narrators` row so the bumps that fire
  * on every streamed block, tool result and appended message rewrite a few bytes instead of
  * the whole session row. A row is created on the first bump and deleted with its narrator; a

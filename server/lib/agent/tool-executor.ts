@@ -27,6 +27,7 @@ import { runMainThreadEntry } from "../main-thread/entries";
 import {
 	getOutlineSpecMovedHint,
 	getOutlineSpecUnavailableHint,
+	getStepsSpecUnavailableHint,
 	getToolMessage,
 	getToolMessageWithParams,
 	type Locale,
@@ -793,8 +794,11 @@ export function getOutlineSpecRejection(
 	tu: AgentToolUse,
 	config: Pick<AgentConfig, "taskBackend" | "locale" | "specImported">,
 ): ToolExecResult | undefined {
-	if (config.taskBackend !== "outline" || !toolNamesSpecPath(tu.name, tu.input)) return undefined;
+	const backend = config.taskBackend ?? "spec";
+	if (backend === "spec" || !toolNamesSpecPath(tu.name, tu.input)) return undefined;
 	const locale = (config.locale as Locale) ?? "en";
+	if (backend === "steps")
+		return { output: getStepsSpecUnavailableHint(locale), isError: true, durationMs: 0 };
 	return {
 		// A session the import moved: where its old files went (outline P2 PR 12b2).
 		output: config.specImported

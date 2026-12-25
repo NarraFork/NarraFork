@@ -3624,14 +3624,19 @@ function adaptSpokenInjection(
 		const tasks = Array.isArray(body.tasks) ? body.tasks : [];
 		// Empty / over-threshold digests have no rows to draw; they carry the same
 		// localized sentence the markdown projection used as its headline.
-		const outline = body.taskBackend === "outline";
+		const prefix =
+			body.taskBackend === "outline"
+				? "outlineTasks"
+				: body.taskBackend === "steps"
+					? "steps"
+					: "tasks";
 		const emptyLabel =
 			variant === "current" && tasks.length > 0
 				? null
 				: variant === "emptyNever"
-					? sysLabel(ctx, outline ? "outlineTasksEmptyNever" : "tasksEmptyNever")
+					? sysLabel(ctx, `${prefix}EmptyNever`)
 					: variant === "emptyDone"
-						? sysLabel(ctx, outline ? "outlineTasksEmptyDone" : "tasksEmptyDone")
+						? sysLabel(ctx, `${prefix}EmptyDone`)
 						: variant === "tooMany"
 							? // `tasksTooMany` carries an `{n}` placeholder; sysLabel has no
 								// interpolation, so substitute here (same as the markdown path).
@@ -4137,6 +4142,8 @@ function adaptSystemTextData(
 			// A goal added to the outline (outline P2 PR 5): a person's task, locked; the same
 			// layout (two badges, one button) with its own words, and the button opens the board.
 			const outline = block.taskBackend === "outline";
+			const steps = block.taskBackend === "steps";
+			const words = outline ? "outlineGoal" : steps ? "stepsGoal" : "specGoal";
 			return {
 				kind: "spec_goal_added",
 				// chunk: goalBlock.task ?? message.contentText
@@ -4150,18 +4157,11 @@ function adaptSystemTextData(
 							? block.locked === false
 								? "outlineGoalBadge"
 								: "outlineGoalLockedBadge"
-							: "specProtectedBadge",
+							: steps
+								? "stepsGoalBadge"
+								: "specProtectedBadge",
 					),
-					sysLabel(
-						ctx,
-						added
-							? outline
-								? "outlineGoalAddedBadge"
-								: "specGoalAddedBadge"
-							: outline
-								? "outlineGoalExistsBadge"
-								: "specGoalExistsBadge",
-					),
+					sysLabel(ctx, added ? `${words}AddedBadge` : `${words}ExistsBadge`),
 				],
 				buttons: [sysLabel(ctx, outline ? "outlineGoalViewBoard" : "specGoalViewTasks")],
 			};

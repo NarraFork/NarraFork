@@ -675,7 +675,12 @@ export function SpecDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParam
 	const visible = useDockviewPanelVisible(props.api);
 	// A session whose tasks live in the outline shows its task board here (outline P2 PR 5).
 	const backend = useNarratorCurrentTask(narratorId).data?.backend;
-	const panelTitle = backend === "outline" ? tOutline("board.title") : t("spec.title");
+	const panelTitle =
+		backend === "outline"
+			? tOutline("board.title")
+			: backend === "steps"
+				? t("agentSteps.title")
+				: t("spec.title");
 
 	// Sync Dockview tab title with localization
 	useLayoutEffect(() => {

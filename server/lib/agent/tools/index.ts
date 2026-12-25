@@ -44,6 +44,7 @@ import { scheduledTaskAdminTool } from "./scheduled-task-admin";
 import { sendTool } from "./send";
 import { shareFileTool } from "./share-file";
 import { skillTool } from "./skill";
+import { stepsTool } from "./steps";
 import { stopTool } from "./stop";
 import { structSedTool } from "./struct-sed";
 import { structViewTool } from "./struct-view";
@@ -225,6 +226,7 @@ const coreProvider: ToolProvider = {
 			agentTool,
 			watchTool,
 			sendTool,
+			stepsTool,
 			teamTool,
 			askUserQuestionTool,
 			skillTool,

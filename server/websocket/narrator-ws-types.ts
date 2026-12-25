@@ -532,6 +532,8 @@ export type NarratorServerMessage =
 	| { type: "buffer_set"; narratorId: string; messages: BufferMessageSummary[] }
 	/** Queued agent messages changed; clients refetch the bounded projection. */
 	| { type: "agent_inbox_changed"; narratorId: string }
+	/** The step list of this session, or of a subagent below it, changed (`agent-steps.ts`). */
+	| { type: "agent_steps_changed"; narratorId: string }
 	| {
 			type: "buffer_consumed";
 			narratorId: string;

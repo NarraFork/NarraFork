@@ -55,6 +55,7 @@ import { SpecFileTabStrip, type SpecTabChip } from "./SpecFileTabStrip";
 import { SpecImportBanner } from "./SpecImportBanner";
 import { SpecLossNotice } from "./SpecLossFindings";
 import { SpecTaskBoard } from "./SpecTaskBoard";
+import { StepsPanel } from "./StepsPanel";
 import { useSpecTabLayout } from "./useSpecTabLayout";
 
 const SpecDocumentEditor = lazy(() =>
@@ -77,28 +78,72 @@ interface SpecPanelProps {
 }
 
 const TASKS_URI = "spec://tasks.json";
+const FENCE_URI = "spec://behavior_fence";
 
 /**
  * The session's task panel. A session whose tasks live in the outline shows the task board (outline
  * P2 PR 5: it replaces the Spec task list), with its old Spec files (the plugins' SOP fence, old
- * notes) one click away, read-only; a Dynamic Spec session shows the Spec files as before.
+ * notes) one click away, read-only; while the file outline replaces Dynamic Spec it shows the
+ * session's goals and steps, with the behavior rules a person writes and the old files one click
+ * away; a Dynamic Spec session shows the Spec files as before.
  */
 export function SpecPanel(props: SpecPanelProps) {
+	const { t } = useTranslation("narrator");
 	const current = useNarratorCurrentTask(props.narratorId);
 	const [legacy, setLegacy] = useState(false);
+	const [rules, setRules] = useState(false);
 	if (current.isLoading)
 		return (
 			<Center h="100%">
 				<Loader size="sm" />
 			</Center>
 		);
+	if (current.data?.backend === "steps" && !legacy)
+		return rules ? (
+			<SpecFilesPanel {...props} rulesOnly onBackToBoard={() => setRules(false)} />
+		) : (
+			<Box h="100%" style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
+				{!props.chromeless && <PanelHeader title={t("agentSteps.title")} onClose={props.onClose} />}
+				<ScrollArea style={{ flex: 1 }}>
+					<AutoContinuationControl narratorId={props.narratorId} />
+					<StepsPanel
+						narratorId={props.narratorId}
+						onShowRules={() => setRules(true)}
+						onShowLegacy={() => setLegacy(true)}
+					/>
+				</ScrollArea>
+			</Box>
+		);
 	if (current.data?.backend === "outline" && !legacy)
 		return <OutlineTasksPanel {...props} onShowLegacy={() => setLegacy(true)} />;
 	return (
 		<SpecFilesPanel
 			{...props}
-			onBackToBoard={current.data?.backend === "outline" ? () => setLegacy(false) : undefined}
+			onBackToBoard={
+				current.data && current.data.backend !== "spec" ? () => setLegacy(false) : undefined
+			}
 		/>
+	);
+}
+
+function PanelHeader({ title, onClose }: { title: string; onClose: () => void }) {
+	return (
+		<Group
+			gap={6}
+			px="xs"
+			py={4}
+			wrap="nowrap"
+			style={{ flexShrink: 0, borderBottom: "1px solid var(--mantine-color-default-border)" }}
+		>
+			<IconChecklist size={15} color="var(--mantine-color-indigo-4)" />
+			<Text size="xs" fw={600}>
+				{title}
+			</Text>
+			<Box style={{ flex: 1 }} />
+			<ActionIcon size="sm" variant="subtle" color="gray" onClick={onClose}>
+				<IconX size={14} />
+			</ActionIcon>
+		</Group>
 	);
 }
 
@@ -133,24 +178,7 @@ function OutlineTasksPanel({
 			style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}
 			data-testid="outline-tasks-panel"
 		>
-			{!chromeless && (
-				<Group
-					gap={6}
-					px="xs"
-					py={4}
-					wrap="nowrap"
-					style={{ flexShrink: 0, borderBottom: "1px solid var(--mantine-color-default-border)" }}
-				>
-					<IconChecklist size={15} color="var(--mantine-color-indigo-4)" />
-					<Text size="xs" fw={600}>
-						{t("board.title")}
-					</Text>
-					<Box style={{ flex: 1 }} />
-					<ActionIcon size="sm" variant="subtle" color="gray" onClick={onClose}>
-						<IconX size={14} />
-					</ActionIcon>
-				</Group>
-			)}
+			{!chromeless && <PanelHeader title={t("board.title")} onClose={onClose} />}
 			<SpecLossNotice narratorId={narratorId} />
 			<ScrollArea style={{ flex: 1 }}>
 				<AutoContinuationControl narratorId={narratorId} />
@@ -185,13 +213,18 @@ function SpecFilesPanel({
 	onClose,
 	chromeless = false,
 	onBackToBoard,
-}: SpecPanelProps & { onBackToBoard?: () => void }) {
+	rulesOnly = false,
+}: SpecPanelProps & {
+	onBackToBoard?: () => void;
+	/** Only the behavior rules, editable: the one file people still write there (`steps`). */
+	rulesOnly?: boolean;
+}) {
 	const { t } = useTranslation("narrator");
 	const confirm = useConfirmDialog();
 	const { data: files } = useSpecFiles(narratorId);
 	const { data: outlineBehavior } = useSpecOutlineBehavior(narratorId);
 	const { data: outlineSwitchedOff } = useSpecOutlineSwitchedOff(narratorId);
-	const [selectedUri, setSelectedUri] = useState<string>(TASKS_URI);
+	const [selectedUri, setSelectedUri] = useState<string>(rulesOnly ? FENCE_URI : TASKS_URI);
 	const isTasksFile = selectedUri === TASKS_URI;
 
 	const {
@@ -244,7 +277,7 @@ function SpecFilesPanel({
 	// Agent-readonly: the assistant's tools can't write it (e.g. behavior_fence).
 	const isAgentReadonly = fileData?.readonly ?? selectedMeta?.readonly ?? false;
 	// An outline session's old Spec files: read only, every one of them.
-	const readOnly = onBackToBoard !== undefined;
+	const readOnly = onBackToBoard !== undefined && !rulesOnly;
 	// Preview-only in the UI: read only, or not a task file and not UI-editable.
 	const isPreviewOnly = readOnly || (!isTasksFile && !uiEditable);
 	// Show the behavior-fence hint: agent-readonly but the user may still edit it.
@@ -477,15 +510,17 @@ function SpecFilesPanel({
 			{/* What a save from the old editor may have lost here (12c): shown, never repaired. */}
 			<SpecLossNotice narratorId={narratorId} />
 			{/* File tabs */}
-			<Box px="xs" py={6} style={{ flexShrink: 0 }}>
-				<SpecFileTabStrip
-					chips={tabChips}
-					activeUri={selectedUri}
-					onSelect={handleSelectFile}
-					onReorder={handleReorderTabs}
-					onTogglePin={handleTogglePin}
-				/>
-			</Box>
+			{!rulesOnly && (
+				<Box px="xs" py={6} style={{ flexShrink: 0 }}>
+					<SpecFileTabStrip
+						chips={tabChips}
+						activeUri={selectedUri}
+						onSelect={handleSelectFile}
+						onReorder={handleReorderTabs}
+						onTogglePin={handleTogglePin}
+					/>
+				</Box>
+			)}
 
 			{/* Content */}
 			<Box style={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex" }}>

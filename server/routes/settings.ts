@@ -761,7 +761,7 @@ export const updateSettingsSchema = z
 			})
 			.partial()
 			.optional(),
-		outline: z.object({ enabled: z.boolean() }).partial().optional(),
+		outline: z.object({ enabled: z.boolean(), replaceSpec: z.boolean() }).partial().optional(),
 		narratorBlocks: z
 			.object({
 				write: z.boolean(),
