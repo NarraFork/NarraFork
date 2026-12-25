@@ -627,7 +627,30 @@ describe("the spec read is the SUBAGENT's own namespace", () => {
 		).toBe("none");
 	});
 
-	test("a doing task outranks a blocked one, and a blocked-only spec reports blocked", async () => {
+	test("without a goal, its own spec tasks do not continue a subagent", async () => {
+		const id = generateId();
+		const now = new Date().toISOString();
+		await db.insert(narrators).values({
+			id,
+			type: "subagent",
+			variant: "subagent:general",
+			traits: ["standalone"],
+			model: "default",
+			permissionMode: "default",
+			status: "idle",
+			createdAt: now,
+			updatedAt: now,
+		});
+		await writeSpecFile(
+			id,
+			"spec://tasks.json",
+			JSON.stringify({ tasks: [{ text: "left over", status: "doing" }] }),
+			{ actor: "agent", createdBy: "assistant" },
+		);
+		expect((await readSubagentSpecContinuationState(id)).openTask).toBeNull();
+	});
+
+	test("with a goal open, a doing task outranks a blocked one, and a blocked-only spec reports blocked", async () => {
 		const { db } = await import("../../db");
 		const { narrators } = await import("../../db/schema");
 		const { generateId } = await import("../../lib/id");
@@ -655,20 +678,20 @@ describe("the spec read is the SUBAGENT's own namespace", () => {
 			`${JSON.stringify(
 				{
 					tasks: [
-						{ text: "stuck", status: "blocked" },
+						{ text: "stuck", status: "blocked", protected: true },
 						{ text: "in flight", status: "doing" },
 					],
 				},
 				null,
 				"\t",
 			)}\n`,
-			{ actor: "agent", createdBy: "assistant" },
+			{ actor: "agent", createdBy: "assistant", allowProtectedTaskMutation: true },
 		);
 		await writeSpecFile(
 			blockedOnlyId,
 			"spec://tasks.json",
-			`${JSON.stringify({ tasks: [{ text: "only stuck", status: "blocked" }] }, null, "\t")}\n`,
-			{ actor: "agent", createdBy: "assistant" },
+			`${JSON.stringify({ tasks: [{ text: "only stuck", status: "blocked", protected: true }] }, null, "\t")}\n`,
+			{ actor: "agent", createdBy: "assistant", allowProtectedTaskMutation: true },
 		);
 
 		expect((await readSubagentSpecContinuationState(bothId)).openTask?.status).toBe("doing");
@@ -782,10 +805,13 @@ describe("persisted continuation reaches the next executor request", () => {
 				updatedAt: now,
 			});
 		}
-		const task = options.blocked ? BLOCKED : DOING;
+		// A subagent reads its spec tasks only while a person's goal is open there; otherwise it
+		// keeps steps, which grant no pass (`task-source/steps.ts`).
+		const task = { ...(options.blocked ? BLOCKED : DOING), protected: true };
 		await writeSpecFile(narratorId, "spec://tasks.json", JSON.stringify({ tasks: [task] }), {
 			actor: "agent",
 			createdBy: "assistant",
+			allowProtectedTaskMutation: true,
 		});
 		const prompt = "DISPATCH_MARKER finish the delegated work";
 		await narratorService.persistSubagentUserMessage(narratorId, prompt, toolUseId);
@@ -850,7 +876,7 @@ describe("persisted continuation reaches the next executor request", () => {
 					narratorId,
 					"spec://tasks.json",
 					JSON.stringify({ tasks: [{ ...task, status: "done" }] }),
-					{ actor: "agent", createdBy: "assistant" },
+					{ actor: "agent", createdBy: "assistant", allowProtectedTaskMutation: true },
 				);
 				return success;
 			},

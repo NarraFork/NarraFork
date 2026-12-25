@@ -2568,7 +2568,7 @@ describe("real shared orchestrator profile contract", () => {
 		expect(JSON.stringify(stream[0][1])).not.toContain("subagentToolUseId");
 	});
 
-	test("child doing Spec work exhausts the real per-run continuation budget without changing task status", async () => {
+	test("child with an open goal exhausts the real per-run continuation budget without changing task status", async () => {
 		const { writeSpecFile, readSpecFile } = await import("../spec-vfs-service");
 		const { resolveNarratorRuntimePolicy } = await import("../trait-layer-service");
 		const MAX_SUBAGENT_CONTINUATION_PASSES = (await resolveNarratorRuntimePolicy("contract-child"))
@@ -2582,7 +2582,10 @@ describe("real shared orchestrator profile contract", () => {
 		await writeSpecFile(
 			"contract-child",
 			"spec://tasks.json",
-			JSON.stringify({ tasks: [{ text: "finite fixture work", status: "doing" }] }),
+			JSON.stringify({
+				tasks: [{ text: "finite fixture work", status: "doing", protected: true }],
+			}),
+			{ allowProtectedTaskMutation: true },
 		);
 		const h = fixture(
 			profiles[1],

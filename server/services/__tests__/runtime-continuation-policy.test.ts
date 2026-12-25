@@ -63,6 +63,7 @@ async function tasks(id: string, task = todo) {
 	await writeSpecFile(id, "spec://tasks.json", JSON.stringify({ tasks: [task] }), {
 		actor: "agent",
 		createdBy: "assistant",
+		allowProtectedTaskMutation: true,
 	});
 }
 async function storedStatus(id: string) {
@@ -126,7 +127,10 @@ describe("A1 policy owns continuation, not deliverTo", () => {
 		await tasks(h.id);
 		expect(await maybeStartContinuation(h.active, false)).toBeNull();
 		expect(await storedStatus(h.id)).toBe("todo");
+		// Its own tasks grant no pass (a subagent keeps steps); a person's goal does.
 		await tasks(h.id, doing);
+		expect(await maybeStartContinuation(h.active, false)).toBeNull();
+		await tasks(h.id, { ...doing, protected: true });
 		const state = createSpecContinuationState();
 		for (let pass = 0; pass < 6; pass++)
 			expect(await maybeStartContinuation(h.active, false, { state })).not.toBeNull();

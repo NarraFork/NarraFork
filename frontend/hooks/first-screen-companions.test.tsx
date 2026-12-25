@@ -98,7 +98,7 @@ test("optional enabled defers companion GETs but never unbinds the real Spec WS 
 	// The status bar's current task (the task source, outline P2 PR 5) subscribes at once too.
 	expect([...subscriptions]).toContainEqual({
 		narratorIds: ["real-narrator"],
-		types: ["outline_tasks_changed", "spec_changed"],
+		types: ["outline_tasks_changed", "spec_changed", "agent_steps_changed"],
 	});
 	const before = [...subscriptions];
 	render(true);
