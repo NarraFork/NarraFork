@@ -24,7 +24,7 @@ import {
 	type FileReferenceEditorSelection,
 	type FileSelection,
 } from "@shared/file-reference";
-import { knowledgePageKind } from "@shared/gen-ui-files";
+import { insideKnowledge, knowledgePageKind } from "@shared/gen-ui-files";
 import {
 	IconAlertTriangle,
 	IconArrowBackUp,
@@ -61,7 +61,11 @@ import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import type { DiffLine } from "../diff/DiffView";
 import { restoreWhenScrollable, useFileReadingPosition } from "../file-panel/file-reading-position";
 import { LargeFileLocationActions } from "../file-panel/LargeFileGate";
-import { availableModes, type FileViewerMode } from "../file-viewer/file-viewer-modes";
+import {
+	availableModes,
+	type FileViewerMode,
+	isMarkdownPath,
+} from "../file-viewer/file-viewer-modes";
 import { useEditorPanelVisible, useRetainedEditorView } from "../narrator-panel-visibility";
 import { filePanelBaseName } from "../panels/panel-kind";
 import { editorDiskStateRegistry } from "./editor-disk-state";
@@ -541,12 +545,13 @@ function FileEditorDocument({
 	const [resume] = useState(() => (selection ? undefined : reading.current));
 	const [lineWrapping, setLineWrapping] = useState(() => reading.wrap);
 	const [savedModePref, setSavedModePref] = useState<EditorMode>(() => readEditorModePref());
-	const [mode, setMode] = useState<EditorMode>(() =>
-		resolveInitialMode(
-			resume?.mode ?? (page ? (selection ? "raw" : "preview") : savedModePref),
-			modes,
-		),
-	);
+	const [mode, setMode] = useState<EditorMode>(() => {
+		if (resume) return resolveInitialMode(resume.mode, modes);
+		if (page) return selection ? "raw" : "preview";
+		// Knowledge text is opened to read and to follow its links, which only work rendered.
+		const read = !selection && isMarkdownPath(filePath) && insideKnowledge(filePath);
+		return resolveInitialMode(read && savedModePref === "raw" ? "preview" : savedModePref, modes);
+	});
 	// applyContent runs inside the session (created before callbacks below exist), so
 	// both the current mode and the preview regenerator reach it through refs.
 	const modeRef = useRef(mode);

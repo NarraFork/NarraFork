@@ -36,7 +36,6 @@ import type {
 	CodexUsageSchedulerSnapshot,
 	CodexUsageSummary,
 	CustomSubagentData,
-	DatabaseCleanupExecutionResult,
 	DatabaseCleanupPreviewResult,
 	DatabaseCleanupTarget,
 	DatabaseVacuumResult,
@@ -53,6 +52,7 @@ import type {
 	SearchRequest,
 	SearchSectionName,
 	SearchSectionsResponse,
+	SessionCleanupJob,
 	SessionHitsResponse,
 	StorageCategoryKey,
 	StorageHistoryJob,
@@ -1754,19 +1754,32 @@ export const miscApi = {
 			code?: string;
 			reason?: string;
 		}>("/storage/cleanup", { method: "POST", body: JSON.stringify({ target }) }),
-	previewDatabaseCleanup: (data: {
-		target: DatabaseCleanupTarget;
-		olderThanDays?: number;
-		sampleLimit?: number;
-	}) =>
+	previewDatabaseCleanup: (
+		data: {
+			target: DatabaseCleanupTarget;
+			olderThanDays?: number;
+			sampleLimit?: number;
+			/** False answers at once with the plan; sizes then read 0. */
+			statistics?: boolean;
+		},
+		signal?: AbortSignal,
+	) =>
 		request<DatabaseCleanupPreviewResult>("/storage/database/preview", {
 			method: "POST",
 			body: JSON.stringify(data),
+			signal,
 		}),
-	cleanupDatabase: (data: { target: DatabaseCleanupTarget; olderThanDays?: number }) =>
-		request<DatabaseCleanupExecutionResult>("/storage/database/cleanup", {
+	/** Starts the server job and returns at once; `started` is false when one already runs. */
+	startSessionCleanup: (data: { target: SessionCleanupJob["target"]; olderThanDays?: number }) =>
+		request<{ started: boolean; job: SessionCleanupJob }>("/storage/database/cleanup", {
 			method: "POST",
 			body: JSON.stringify(data),
+		}),
+	getSessionCleanup: (signal?: AbortSignal) =>
+		request<{ job: SessionCleanupJob | null }>("/storage/database/session-cleanup", { signal }),
+	cancelSessionCleanup: () =>
+		request<{ job: SessionCleanupJob | null }>("/storage/database/session-cleanup/cancel", {
+			method: "POST",
 		}),
 	clearLegacyRequestDumps: () =>
 		request<LegacyRequestDumpClearResult>("/storage/database/legacy-request-dumps/clear", {

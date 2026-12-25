@@ -26,7 +26,6 @@ import {
 	measureTable,
 	scanDatabaseObjectStorage,
 	type ScanTableRef,
-	summarizeToolCallPayloads,
 } from "../../services/storage-scan-queries";
 import { RUNTIME_BUILD_ID } from "../runtime-target";
 import { instrumentSqliteConnection, runInSqlTraceSpan, startSqlTraceSpan } from "../sql-trace";
@@ -51,8 +50,6 @@ import { runPostgresDisplayPageQuery } from "./postgres-display-page-query";
 import type {
 	DbWorkerInbound,
 	DbWorkerOutbound,
-	StorageScanCleanupSummariesParams,
-	StorageScanCleanupSummariesResult,
 	StorageScanContextResult,
 	StorageScanSessionPreviewParams,
 	StorageScanSessionPreviewResult,
@@ -67,7 +64,7 @@ import { runSelectDigestBatch } from "./select-digest-batch";
 import { runSelectChunks, runSelectValues } from "./select-extended";
 import { runSelectRows } from "./select-rows";
 import { createWorkerSqlDiagnostics } from "./sql-diagnostics";
-import { readDatabaseCleanupContext } from "./storage-cleanup-context-query";
+import { readCleanupSummaries, readDatabaseCleanupPlan } from "./storage-cleanup-plan-query";
 import { runStorageHistoryBody, runStorageHistoryRead } from "./storage-history-query";
 import { readSubagentActivity } from "./subagent-activity-query";
 import { readToolEditPreviewSnapshot } from "./tool-edit-preview-query";
@@ -169,26 +166,6 @@ function runStorageScanSerial(
 			post({ type: "progress", requestId, tableName, done: index, total });
 		},
 	});
-}
-
-function runStorageScanCleanupSummaries(
-	dbPath: string,
-	params: StorageScanCleanupSummariesParams,
-): StorageScanCleanupSummariesResult {
-	const sqlite = getConnection(dbPath);
-	return {
-		archivedApproxBytes: collectSessionAggregateStats(
-			sqlite,
-			params.archivedNarratorIds,
-			params.relations,
-		).approxBytes,
-		staleApproxBytes: collectSessionAggregateStats(
-			sqlite,
-			params.staleNarratorIds,
-			params.relations,
-		).approxBytes,
-		toolCalls: summarizeToolCallPayloads(sqlite, params.toolCallCutoffIso),
-	};
 }
 
 function runStorageScanSessionPreview(
@@ -431,13 +408,13 @@ port.on("message", async (message: DbWorkerInbound) => {
 						);
 						break;
 					case "storageScanCleanupSummaries":
-						result = runStorageScanCleanupSummaries(message.dbPath, params);
+						result = readCleanupSummaries(connection(), params);
 						break;
 					case "storageScanSessionPreview":
 						result = runStorageScanSessionPreview(message.dbPath, params, controller.signal);
 						break;
-					case "databaseCleanupContext":
-						result = readDatabaseCleanupContext(connection(), controller.signal);
+					case "databaseCleanupPlan":
+						result = readDatabaseCleanupPlan(connection(), params);
 						break;
 					default:
 						throw new DbReadError("DB_READ_UNSUPPORTED", "Unregistered database read task");

@@ -518,4 +518,59 @@ describe("ShareFile preview output", () => {
 			}
 		}
 	});
+
+	/** 1x1 PNG, so the header read that reserves the preview box has real dimensions. */
+	const PNG = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+		"base64",
+	);
+	async function share(args: Record<string, unknown>) {
+		const result = await shareFileTool.execute(args, {
+			cwd: home,
+			narratorId: "test",
+		} as Parameters<typeof shareFileTool.execute>[1]);
+		expect(result.isError).not.toBe(true);
+		ids.push(result.metadata?.shareId as string);
+		return result;
+	}
+
+	test("a single image previews when the agent does not say either way", async () => {
+		await writeFile(join(home, "default-shot.png"), PNG);
+		const result = await share({ path: "default-shot.png" });
+		expect(result.metadata).toMatchObject({
+			preview: true,
+			previewRequested: true,
+			previewType: "image",
+			width: 1,
+			height: 1,
+		});
+		expect(result.output).toContain("Preview: enabled (image)");
+		expect((await app.request(result.metadata?.previewUrl as string)).status).toBe(200);
+	});
+
+	test("shares without a default preview carry neither a preview nor an unavailable notice", async () => {
+		await writeFile(join(home, "opt-out.png"), PNG);
+		await writeFile(join(home, "archived.png"), PNG);
+		await writeFile(join(home, "notes.md"), "# hello");
+		await writeFile(join(home, "bundle.zip"), "archive");
+		await mkdir(join(home, "shots.png"), { recursive: true });
+		await writeFile(join(home, "shots.png", "inner.png"), PNG);
+		for (const args of [
+			{ path: "opt-out.png", preview: false },
+			{ path: "archived.png", compress: true },
+			{ path: "notes.md" },
+			{ path: "bundle.zip" },
+			// A directory whose name looks like an image is still an archive.
+			{ path: "shots.png" },
+			{ path: ["opt-out.png", "archived.png"] },
+		]) {
+			const { metadata, output } = await share(args);
+			const label = JSON.stringify(args);
+			expect(metadata?.previewRequested, label).toBe(false);
+			expect(metadata?.preview, label).toBeUndefined();
+			expect(metadata?.previewUrl, label).toBeUndefined();
+			expect(metadata?.previewReason, label).toBeUndefined();
+			expect(output, label).not.toContain("Preview");
+		}
+	});
 });

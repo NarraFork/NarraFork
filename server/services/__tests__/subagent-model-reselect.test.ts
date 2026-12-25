@@ -280,6 +280,18 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(writes[0]?.input.model).toBe("provA:m1");
 		});
 
+		test("a model the delegator chose is kept while the pool allows it", async () => {
+			setPool(["provA:m1", "provB:m9"]);
+			setParent("provA:m1");
+			setChild("provB:m9", "general", { traits: ["model-assigned"] });
+			for (let run = 0; run < 2; run++)
+				expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(false);
+			expect(writes).toEqual([]);
+			setPool(["provA:m1"]);
+			expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(true);
+			expect(writes[0]?.input.model).toBe("provA:m1");
+		});
+
 		test("unresolved auto on either side never triggers a cross-model rewrite", async () => {
 			const unresolved = "auto:no-such-model";
 			setPool(["provA:m1", "provB:m2"]);
@@ -308,7 +320,7 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(writes).toEqual([]);
 		});
 
-		test("an explicit Send model is kept for the next run, once", async () => {
+		test("a one-run override is kept for the next run, once", async () => {
 			setPool(["provA:m1", "provB:m2"]);
 			setParent("provA:m1");
 			setChild("provB:m2");

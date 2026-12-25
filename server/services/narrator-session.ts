@@ -4936,6 +4936,7 @@ export async function updateNarratorProfileForPlugin(
 		reasoningEffort?: ReasoningEffort | null;
 		planReflectionAutoApproveOverride?: BooleanOverride;
 	},
+	options: { modelPickedBy?: "delegator" } = {},
 ): Promise<{ updated: string[] }> {
 	if (input.model !== undefined) requireModelSelection(input.model);
 	const { persistTitle } = await import("./narrator-title");
@@ -4949,7 +4950,7 @@ export async function updateNarratorProfileForPlugin(
 	}
 	if (input.model !== undefined) {
 		const model = input.model;
-		await narratorService.updateModel(narratorId, model);
+		await narratorService.updateModel(narratorId, model, { pickedBy: options.modelPickedBy });
 		updateNarratorModel(narratorId, model);
 		updated.push("model");
 	}

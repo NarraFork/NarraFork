@@ -8,6 +8,15 @@ export function isParentSelector(selector: string): boolean {
 	return PARENT_SELECTORS.has(selector.trim().toLowerCase());
 }
 
+/**
+ * A Send text field that was really given. Models often fill every optional string with "",
+ * so a blank `task`, `resolve` or `user` means the same as leaving it out. Dispatch and the
+ * permission check both read the fields through here and cannot disagree about it.
+ */
+export function givenSendText(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim() ? value : undefined;
+}
+
 /** Communication fact used by delivery receipts and hand-off de-duplication. */
 export function isCommunicationTool(tool: { toolName: string; inputJson?: unknown }): boolean {
 	if (tool.toolName === "Send") return true;

@@ -84,7 +84,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
+verified_at: a1908763b00ebd7ef08692da29ca9abb1512254f
 ---
 # 子代理
 
@@ -120,7 +120,7 @@ verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 - `server/services/subagent-launch-admission.ts`：全进程同时最多 8 个子代理处在启动阶段（`SUBAGENT_LAUNCH_CONCURRENCY`），其余排队等到调用方取消为止；已启动的子代理运行不受限。
 - `server/services/agent-runtime/policy.ts`：模板与能力上限。
 - 测试：`server/services/__tests__/subagent-*.test.ts`、`tools/__tests__/agent-team-worktree.test.ts`
-- 模型来源与池：`subagent-model.ts` 与 `server/lib/runtime-source.ts` 决定子代理的模型和能力来自谁（显式存储的 `policy_source_narrator_id` 列与运行时登记，不靠父子关系推断），「跟随父级模型」用 `__parent__` 标记（`shared/model-inheritance.ts`），模型池与固定推理档位的形状在 `shared/subagent-model-policy.ts`、校验在 `lib/validators/subagent-models.ts`，运行中改模型走 `subagent-model-switch.ts`。新一轮运行开始时，子代理的模型和父级当前不是同一个提供商就按新建规则重选（`reselectSubagentModelForNewRun`）；两种情况不重选：点「继续」接着被中断的那一轮（`StartNarratorRunRequest.resumesTurn`），以及用户在模型选择器里手动选过模型。手动选择记为子代理的 `model-picked` trait，由 `narratorService.updateModel(…, { pickedByUser: true })` 和模型在同一事务里写入，重启后仍有效；改回「跟随父级模型」或被代理用 `Send` 的 `model` 换成别的模型时清除。`Send` 的 `model` 和斜杠命令的模型覆盖只保到下一次运行。登记的读写在 `narrator-runtime-registration.ts`（内部服务，没有路由，模型输入碰不到），旧委派在启动后补登记（`legacy-delegation-materializer.ts`）。
+- 模型来源与池：`subagent-model.ts` 与 `server/lib/runtime-source.ts` 决定子代理的模型和能力来自谁（显式存储的 `policy_source_narrator_id` 列与运行时登记，不靠父子关系推断），「跟随父级模型」用 `__parent__` 标记（`shared/model-inheritance.ts`），模型池与固定推理档位的形状在 `shared/subagent-model-policy.ts`、校验在 `lib/validators/subagent-models.ts`，运行中改模型走 `subagent-model-switch.ts`。新一轮运行开始时，子代理的模型和父级当前不是同一个提供商就按新建规则重选（`reselectSubagentModelForNewRun`）；三种情况不重选：点「继续」接着被中断的那一轮（`StartNarratorRunRequest.resumesTurn`）；用户在模型选择器里手动选过模型；主代理用 `Send` 的 `model` 明确换过模型，且当前模型池仍允许它（用户收窄模型池后会重选）。手动选择记为子代理的 `model-picked` trait，主代理的选择记为 `model-assigned`，两者最多有一个，由 `narratorService.updateModel(…, { pickedBy: "user" | "delegator" })` 和模型在同一事务里写入，重启后仍有效；主代理重复指定用户选的同一个模型不改记号，换成别的模型时改记为 `model-assigned`；改回「跟随父级模型」或自动重选时清除。创建时用 Agent 工具的 `model` 指定的模型不带记号，之后的运行仍可能重选。斜杠命令的模型覆盖只保到下一次运行。登记的读写在 `narrator-runtime-registration.ts`（内部服务，没有路由，模型输入碰不到），旧委派在启动后补登记（`legacy-delegation-materializer.ts`）。
 - 资源上限（`agent-resource-caps.ts`）：每个子代理最多 3 个运行中终端、2 个浏览器会话，一棵团队树最多 6 个，进程内由代理启动的浏览器会话最多 20 个。
 - 池引用经 `parseModelSelection` 校验；[旧聚合授权迁移](../data/migrations.md)保留原固定成员边界，不能仅因同款就扩大到未来来源。
 - `resolveSubagentModelForRun` 对 `__parent__` 先走继承与模型池授权，再交 `resolveSessionModel` 返回已获准引用、具体模型及可选的选路决策。[请求边界重选来源](../narrator/runtime/orchestrator.md)不会把跟随改为固定，也不改变池固定强度的优先级。
