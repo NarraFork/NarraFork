@@ -11,6 +11,7 @@ import {
 	type AgentCapabilityPatch,
 	type AgentCapabilityView,
 } from "@shared/agent-capabilities";
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
 import { CANVAS_TOOL_NAME } from "@shared/gen-ui-tool-policy";
 
 /**
@@ -69,6 +70,8 @@ const READ_TOOLS = Object.freeze([
 	"Send",
 	// Only show passes a read-only execution policy; create remains gated.
 	CANVAS_TOOL_NAME,
+	// Only list and read pass; saving and changing stay gated.
+	ARTIFACT_TOOL_NAME,
 	...OUTLINE_READ_TOOLS,
 ]);
 const GENERAL_TOOLS = Object.freeze([...READ_TOOLS, "Write", "Edit", "Skill", OUTLINE_EDIT_TOOL]);

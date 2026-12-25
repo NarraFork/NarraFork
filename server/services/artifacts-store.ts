@@ -99,8 +99,16 @@ const currentTitle = sql<string>`coalesce(${shares.title},${artifacts.title})`;
 const currentDescription = sql<string>`coalesce(${shares.description},${artifacts.description})`;
 const currentUpdated = sql<string>`case when ${shares.revision} is not null then ${shares.createdAt} else ${artifacts.updatedAt} end`;
 
+/** What an agent may find on its own: its session family, and its project's sessions. */
+type SessionScope = { rootId: string; ownerUserId: string | null; projectId: string | null };
+
 /** Grants only select content, never source metadata. Apply even the hidden-field filters before LIMIT. */
-function visible(actor: NarratorPrincipal, query: ArtifactQuery = {}, id?: string) {
+function visible(
+	actor: NarratorPrincipal,
+	query: ArtifactQuery = {},
+	id?: string,
+	scope?: SessionScope,
+) {
 	const live = and(
 		isNotNull(narrators.id),
 		isNotNull(root.id),
@@ -174,6 +182,23 @@ function visible(actor: NarratorPrincipal, query: ArtifactQuery = {}, id?: strin
 			and(
 				or(writable, canManage, received),
 				id ? eq(artifacts.id, id) : undefined,
+				// The searching session may be readable by more people than the acting user, so
+				// another session's titles only reach a session of the same owner.
+				scope &&
+					and(
+						writable,
+						or(
+							eq(artifacts.rootId, scope.rootId),
+							scope.projectId
+								? and(
+										eq(narratorProjectIdColumn, scope.projectId),
+										scope.ownerUserId === null
+											? isNull(root.ownerUserId)
+											: eq(root.ownerUserId, scope.ownerUserId),
+									)
+								: undefined,
+						),
+					),
 				query.q
 					? sql`lower(${currentTitle}) like lower(${`%${query.q.replace(/[!%_]/g, "!$&")}%`}) escape '!'`
 					: undefined,
@@ -310,10 +335,19 @@ export async function listArtifacts(
 	query: ArtifactQuery,
 	signal?: AbortSignal,
 ): Promise<ArtifactPage> {
+	const page = await readPage(principalFor(actor.userId), query, signal);
+	await assertArtifactSession(actor, signal);
+	return page;
+}
+async function readPage(
+	principal: NarratorPrincipal,
+	query: ArtifactQuery,
+	signal?: AbortSignal,
+	scope?: SessionScope,
+): Promise<ArtifactPage> {
 	const limit = Math.min(100, Math.max(1, query.limit ?? 30));
-	const principal = principalFor(actor.userId);
 	const rows = await readQuery(
-		visible(principal, query)
+		visible(principal, query, undefined, scope)
 			.orderBy(desc(currentUpdated), desc(artifacts.id))
 			.limit(limit + 1),
 		{
@@ -324,7 +358,6 @@ export async function listArtifacts(
 			diagnosticSource: "artifacts.list",
 		},
 	);
-	await assertArtifactSession(actor, signal);
 	if (principalFor(principal.userId).isAdmin !== principal.isAdmin) throw unavailable();
 	scheduleSweep();
 	const last = rows[limit - 1];
@@ -332,6 +365,31 @@ export async function listArtifacts(
 		items: rows.slice(0, limit).map(projectArtifact),
 		nextCursor: rows.length > limit && last ? `${last.updatedAt}:${last.id}` : null,
 	};
+}
+/** Details only. Contents still need a handoff from the user. */
+export async function searchSessionArtifacts({
+	userId,
+	narratorId,
+	signal,
+	...query
+}: Pick<ArtifactQuery, "q" | "format" | "limit"> & {
+	userId: string;
+	narratorId: string;
+	signal?: AbortSignal;
+}): Promise<ArtifactPage> {
+	const actor = principalFor(userId);
+	const { rootId, ownerUserId } = sourceFor(narratorId, actor);
+	const session = db
+		.select({ projectId: narratorProjectIdColumn })
+		.from(narrators)
+		.where(eq(narrators.id, narratorId))
+		.limit(1)
+		.get();
+	return readPage(actor, query, signal, {
+		rootId,
+		ownerUserId,
+		projectId: session?.projectId ?? null,
+	});
 }
 
 export async function readDelivery(

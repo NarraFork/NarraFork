@@ -27,8 +27,8 @@
  * yielded between them, and the whole import is bounded by the caller's input limit.
  */
 
+import { isPrivateCardToolName } from "@shared/artifact-tool";
 import { GEN_UI_PUBLIC_SUMMARY } from "@shared/gen-ui-public";
-import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import {
 	type InterchangeAssistantMessage,
@@ -262,7 +262,8 @@ async function buildRows(messages: InterchangeMessage[], ctx: BuildContext): Pro
 			for (const block of message.blocks) {
 				if (
 					block.type === "tool_use" &&
-					(isCanvasToolName(block.name) || isCanvasToolName(block.input[ORIGINAL_TOOL_NAME_KEY]))
+					(isPrivateCardToolName(block.name) ||
+						isPrivateCardToolName(block.input[ORIGINAL_TOOL_NAME_KEY]))
 				) {
 					results.set(block.id, "private-ui");
 				}

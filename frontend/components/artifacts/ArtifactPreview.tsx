@@ -32,7 +32,9 @@ interface Reader {
 
 /** Files never become an HTML or SVG document on the app's origin. */
 function previewMediaType(mime: string) {
-	return isArtifactThumbnailMime(mime) ||
+	// PDFs open in the browser's own viewer process, as in the file viewer and shared files.
+	return mime === "application/pdf" ||
+		isArtifactThumbnailMime(mime) ||
 		/^(?:video\/(?:mp4|webm|ogg)|audio\/(?:mpeg|wav|ogg|mp4|webm))$/.test(mime)
 		? mime
 		: null;
@@ -123,6 +125,32 @@ function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) 
 		setUrl(value);
 		return () => URL.revokeObjectURL(value);
 	}, [file, mime]);
+	const downloadControls = (
+		<>
+			{(download === "failed" || download === "unavailable") && (
+				<Text role="alert" c="red" size="sm">
+					{t(download === "failed" ? "downloadFailed" : "unavailable")}
+				</Text>
+			)}
+			<Button
+				leftSection={<IconDownload size={18} />}
+				loading={download === "pending"}
+				onClick={() => void save()}
+			>
+				{t("download")}
+			</Button>
+		</>
+	);
+	if (url && mime === "application/pdf")
+		return (
+			<>
+				{/* Never add `sandbox`: Chrome's PDF viewer refuses to run in a sandboxed frame. */}
+				<iframe className={classes.frame} title={name} src={url} />
+				<Group justify="center" p="xs">
+					{downloadControls}
+				</Group>
+			</>
+		);
 	return (
 		<ScrollArea type="auto" className={classes.frame}>
 			<Stack align="center" p="md" className={classes.file}>
@@ -137,18 +165,7 @@ function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) 
 				)}
 				{name !== preview.title && <Text size="sm">{name}</Text>}
 				{!file && <Text size="sm">{t("noPreview")}</Text>}
-				{(download === "failed" || download === "unavailable") && (
-					<Text role="alert" c="red" size="sm">
-						{t(download === "failed" ? "downloadFailed" : "unavailable")}
-					</Text>
-				)}
-				<Button
-					leftSection={<IconDownload size={18} />}
-					loading={download === "pending"}
-					onClick={() => void save()}
-				>
-					{t("download")}
-				</Button>
+				{downloadControls}
 				{text !== null && (
 					<Text size="sm" className={classes.text}>
 						{text}
@@ -164,10 +181,12 @@ export function ArtifactPreview({
 	reader,
 	standalone = false,
 	allowProjectKit = false,
+	onLoad,
 }: {
 	reader: Reader;
 	standalone?: boolean;
 	allowProjectKit?: boolean;
+	onLoad?: (title: string) => void;
 }) {
 	const { t } = useTranslation("artifacts");
 	const [attempt, setAttempt] = useState(0);
@@ -180,7 +199,9 @@ export function ArtifactPreview({
 		setPreview(undefined);
 		void loadPreview(reader, signal, t("renderFailed"), !standalone && allowProjectKit).then(
 			(result) => {
-				if (!controller.signal.aborted) setPreview(result);
+				if (controller.signal.aborted) return;
+				setPreview(result);
+				onLoad?.(result.title);
 			},
 			(reason) => {
 				if (controller.signal.aborted) return;
@@ -192,7 +213,7 @@ export function ArtifactPreview({
 			},
 		);
 		return () => controller.abort();
-	}, [reader, attempt, t, standalone, allowProjectKit]);
+	}, [reader, attempt, t, standalone, allowProjectKit, onLoad]);
 	return (
 		<div className={standalone ? classes.page : classes.preview}>
 			{error ? (

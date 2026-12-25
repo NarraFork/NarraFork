@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
+import { ARTIFACT_TOOL_NAME, isArtifactReadAction } from "@shared/artifact-tool";
 import { givenSendText, isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import {
@@ -378,6 +379,9 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 		case CANVAS_TOOL_NAME:
 		case LEGACY_CANVAS_TOOL_NAME:
 			return typeof input.path === "string" ? [input.path] : [];
+		// A read's path names a file inside the artifact, not one on disk.
+		case ARTIFACT_TOOL_NAME:
+			return input.action === "save" && typeof input.path === "string" ? [input.path] : [];
 		case "Glob":
 		case "Grep":
 			return typeof input.path === "string" ? [input.path] : [];
@@ -1308,6 +1312,15 @@ export function resolvePermissionDecision(
 		}
 		if (meta) meta.genUiPreviewOnly = true;
 	}
+	if (
+		toolName === ARTIFACT_TOOL_NAME &&
+		!isArtifactReadAction(input) &&
+		(effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)
+	) {
+		if (meta)
+			meta.blacklistReason = "Saving or changing an artifact requires an implementation session.";
+		return "deny";
+	}
 
 	// A tool allowlist must not turn a read-only/strict-plan session into an
 	// external notification sender. Unknown actions are conservatively mutating.
@@ -1681,6 +1694,7 @@ const ACCEPT_EDITS_AUTO_ALLOW = [
 	"Grep",
 	"StructView",
 	...CANVAS_TOOL_NAMES,
+	ARTIFACT_TOOL_NAME,
 ];
 
 /** Tools that don't modify the project worktree — safe to auto-allow in readOnly mode. */
@@ -1726,6 +1740,7 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (toolName === "Notification") return input.action === "list_channels";
 	if (toolName === "ModelRouting") return isModelRoutingReadAction(input.action);
 	if (isCanvasToolName(toolName)) return isGenUiReadAction(input);
+	if (toolName === ARTIFACT_TOOL_NAME) return isArtifactReadAction(input);
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
@@ -6240,6 +6255,7 @@ export async function recheckFinalToolExecutionPermission(
 					analysis.hasEnvInjection)) ||
 			([
 				...CANVAS_TOOL_NAMES,
+				ARTIFACT_TOOL_NAME,
 				"ModelRouting",
 				"Notification",
 				"ScheduledTask",
@@ -9417,6 +9433,7 @@ export function reprocessPendingAgentPermissions(
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
 				(toolName === COMPUTER_USE_TOOL && !isReadOnlyCall(toolName, input)) ||
+				(toolName === ARTIFACT_TOOL_NAME && !isArtifactReadAction(input)) ||
 				(isCanvasToolName(toolName) && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}

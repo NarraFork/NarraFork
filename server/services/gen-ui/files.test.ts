@@ -171,25 +171,20 @@ describe("persistent GenUI requests", () => {
 		expect(result.metadata?.genUiRequest).toEqual({ version: 1, requestId: "new-question" });
 	});
 
-	test("artifact registration, metadata changes, and user handoffs are separate actions", () => {
+	test("the retired artifact action names the tool that replaced it", async () => {
+		const { ctx } = await fixture();
 		for (const args of [
 			{ path: "report.pdf" },
-			{ artifactId: "one", usage: "long_term" },
-			{ artifactId: "one", handoffId: "grant", path: "App.tsx", offset: 0 },
 			{ artifactId: "one", handoffId: "grant", path: "report.pdf", writeBack: true },
-		])
-			expect(genUiParameters.safeParse({ action: "artifact", ...args }).success).toBe(true);
-		for (const args of [
-			{ artifactId: "one" },
-			{ artifactId: "one", path: "x" },
-			{ handoffId: "grant" },
-			{ handoffId: "grant", artifactId: "one", writeBack: true },
-			{ handoffId: "grant", artifactId: "one", writeBack: true, path: "x", offset: 30 },
-			{ writeBack: true, path: "x" },
-			{ artifactId: "one", handoffId: "grant", usage: "temporary" },
-			{ path: "x", offset: 3 },
-		])
-			expect(genUiParameters.safeParse({ action: "artifact", ...args }).success).toBe(false);
+		]) {
+			const input = { action: "artifact", ...args };
+			const parsed = genUiParameters.safeParse(input);
+			expect(parsed.success).toBe(false);
+			if (parsed.success) continue;
+			const message = canvasTool.formatValidationError?.(parsed.error, input);
+			expect(message).toContain("Artifact tool: save(");
+			expect(await canvasTool.execute(input, ctx)).toEqual({ output: message!, isError: true });
+		}
 	});
 
 	test("a handoff is all-or-nothing and legacy waiting calls cannot publish", () => {

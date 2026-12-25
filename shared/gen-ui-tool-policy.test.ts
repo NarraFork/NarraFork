@@ -13,7 +13,6 @@ describe("GenUI file tool permission classification", () => {
 			"show",
 			"render",
 			"request",
-			"artifact",
 			"inspect",
 			"kit_status",
 			"kit_build",
@@ -43,22 +42,14 @@ describe("GenUI file tool permission classification", () => {
 			expect(isGenUiReadAction(action)).toBe(false);
 	});
 
-	test("only a complete read-only artifact handoff is a read", () => {
+	test("replacing a handed-over canvas is a write", () => {
 		const grant = { artifactId: "one", handoffId: "grant" };
-		expect(isGenUiReadAction({ action: "artifact", ...grant, path: "report.txt", offset: 0 })).toBe(
-			true,
-		);
 		for (const action of ["show", "render"]) {
 			expect(isGenUiReadAction({ action })).toBe(true);
 			expect(isGenUiReadAction({ action, ...grant })).toBe(false);
 		}
-		for (const args of [
-			{ artifactId: "one" },
-			{ handoffId: "grant" },
-			{ ...grant, writeBack: true },
-			{ ...grant, title: "update" },
-		])
-			expect(isGenUiReadAction({ action: "artifact", ...args })).toBe(false);
+		// Files moved to the Artifact tool; an old declaration of the action never passes.
+		expect(isGenUiReadAction({ action: "artifact", ...grant })).toBe(false);
 	});
 
 	test("inline size falls back to the default instead of an unmeasured height", () => {
