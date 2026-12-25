@@ -532,6 +532,43 @@ test("builtin modes, availability and runtime ceilings are applied before rankin
 	).toBe(false);
 });
 
+test("a tool set to manual is pointed out to the user instead of loaded", async () => {
+	const id = await fixture();
+	const search = async (query: string, limit?: number) =>
+		JSON.parse((await toolSearchTool.execute({ query, limit }, context(id))).output);
+	const found = await search("Recall");
+	expect(found.results).toMatchObject([{ group: "recall", status: "manual" }]);
+	expect(found.results[0].note).toContain("/load recall");
+	expect(await notices(id)).toHaveLength(0);
+
+	// Once the user loads it, the answer says so.
+	await handleLoadToolCommand(
+		id,
+		{ resolved: true, loadTool: "Recall", rawCommand: "/load Recall" },
+		"en",
+	);
+	expect((await search("Recall")).results).toEqual([{ group: "recall", status: "already_loaded" }]);
+
+	// Tools this session may not use are not mentioned at all.
+	expect(JSON.stringify(await search("NarraForkAdmin"))).not.toContain("NarraForkAdmin");
+});
+
+test("close matches are listed, not loaded, until one is named", async () => {
+	const id = await fixture();
+	const search = async (query: string) =>
+		JSON.parse((await toolSearchTool.execute({ query }, context(id))).output);
+	const close = await search("meetings");
+	expect(close.results).toEqual([]);
+	expect(close.message).toContain("Nothing was loaded");
+	// External descriptions stay out until the tool is loaded.
+	expect(close.others).toEqual(expect.arrayContaining(NAMES.map((name) => ({ name }))));
+	expect(await notices(id)).toHaveLength(0);
+
+	const named = await search(NAMES.join(", "));
+	expect(named.results.map((item: { group: string }) => item.group).sort()).toEqual(NAMES);
+	expect((await search("zzzz")).message).toBe("No matching tools found.");
+});
+
 test("a stale search hit is reauthorized against one fresh commit catalog", async () => {
 	const id = await fixture();
 	const stale = (await getToolSearchCandidates(id)).find((group) => group.id === NAMES[0]);

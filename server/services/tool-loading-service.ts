@@ -63,8 +63,8 @@ export interface LoadableToolGroup {
 	description: string;
 	toolNames: string[];
 	marker?: string;
-	/** Member documents, aligned with toolNames. The group description is indexed separately. */
-	searchTexts?: string[];
+	/** What ToolSearch matches a query against. */
+	searchText?: string;
 }
 
 const queues = new Map<string, Promise<unknown>>();
@@ -107,10 +107,16 @@ interface CatalogView {
 	signal?: AbortSignal;
 }
 
-/** Build only from the resolved catalog's single raw tool view; never re-query the registry. */
-async function buildCandidates(view: CatalogView): Promise<LoadableToolGroup[]> {
+/**
+ * Build only from the resolved catalog's single raw tool view; never re-query the registry.
+ * `manual` groups are allowed here but only the user can load them.
+ */
+async function buildCandidates(
+	view: CatalogView,
+): Promise<{ groups: LoadableToolGroup[]; manual: LoadableToolGroup[] }> {
 	const { tools, byName, allowed, globalConfig, projectConfig, mcpServers, signal } = view;
 	const groups: LoadableToolGroup[] = [];
+	const manual: LoadableToolGroup[] = [];
 	const descriptions = new Map<string, string>();
 	const describe = (name: string) => {
 		const cached = descriptions.get(name);
@@ -120,11 +126,9 @@ async function buildCandidates(view: CatalogView): Promise<LoadableToolGroup[]> 
 		return value;
 	};
 	for (const routine of getBuiltinToolRoutines()) {
-		if (
-			!routine.tool ||
-			resolveEffectiveToolRoutineMode(routine, globalConfig, projectConfig).mode !== "auto"
-		)
-			continue;
+		if (!routine.tool) continue;
+		const { mode } = resolveEffectiveToolRoutineMode(routine, globalConfig, projectConfig);
+		if (mode === "resident") continue;
 		const toolNames = getBuiltinToolNames(routine.tool);
 		if (
 			!toolNames.every((name) => {
@@ -133,14 +137,17 @@ async function buildCandidates(view: CatalogView): Promise<LoadableToolGroup[]> 
 			})
 		)
 			continue;
-		groups.push({
+		const description = [routine.tool.descriptionEn, routine.tool.descriptionZh]
+			.filter(Boolean)
+			.join(" ")
+			.slice(0, 8192);
+		// The full tool descriptions stay out: words they mention in passing outrank the tool
+		// that is really about them.
+		(mode === "auto" ? groups : manual).push({
 			id: routine.id,
 			toolNames,
-			description: [routine.tool.descriptionEn, routine.tool.descriptionZh]
-				.filter(Boolean)
-				.join(" ")
-				.slice(0, 8192),
-			searchTexts: toolNames.map((name) => `${name} ${describe(name)}`),
+			description,
+			searchText: `${toolNames.join(" ")} ${description} ${routine.tool.searchKeywords}`,
 		});
 	}
 	const autoServers = new Map(
@@ -163,7 +170,7 @@ async function buildCandidates(view: CatalogView): Promise<LoadableToolGroup[]> 
 			description: `${tool.name} ${server.name.slice(0, 512)} ${describe(tool.name)}`,
 		});
 	}
-	return groups;
+	return { groups, manual };
 }
 
 function residentToolNames(view: CatalogView): Set<string> {
@@ -262,10 +269,12 @@ async function resolveLoadCatalog(
 		mcpServers: settings.mcpServers ?? [],
 		...(context ? { signal: context.signal } : {}),
 	};
-	const candidates = includeCandidates ? await buildCandidates(view) : [];
+	const { groups: candidates, manual } = includeCandidates
+		? await buildCandidates(view)
+		: { groups: [], manual: [] };
 	const resident = residentToolNames(view);
 	context?.signal.throwIfAborted();
-	return { narrator, candidates, resident, ...view };
+	return { narrator, candidates, manual, resident, ...view };
 }
 
 export async function getToolSearchCandidates(
@@ -274,6 +283,37 @@ export async function getToolSearchCandidates(
 	context?: ToolContext,
 ): Promise<LoadableToolGroup[]> {
 	return (await resolveLoadCatalog(narratorId, userId, context)).candidates;
+}
+
+/**
+ * What ToolSearch looks through: the groups it can load, and the allowed ones set to manual,
+ * which it can only point the user to. `loadedManual` holds those the user already loaded.
+ */
+export async function getToolSearchCatalog(
+	narratorId: string,
+	userId?: string | null,
+	context?: ToolContext,
+): Promise<{
+	candidates: LoadableToolGroup[];
+	manual: LoadableToolGroup[];
+	loadedManual: Set<string>;
+}> {
+	const { candidates, manual, narrator } = await resolveLoadCatalog(narratorId, userId, context);
+	const { getEnabledOptionalTools } = await import("./narrator-session");
+	const loaded = new Set([
+		...getEnabledOptionalTools(narratorId),
+		...canonicalizeToolNames(
+			Array.isArray(narrator.enabledTools)
+				? narrator.enabledTools.filter((name): name is string => typeof name === "string")
+				: [],
+		),
+	]);
+	const loadedManual = new Set(
+		manual
+			.filter((group) => group.toolNames.every((name) => loaded.has(name)))
+			.map((group) => group.id),
+	);
+	return { candidates, manual, loadedManual };
 }
 
 /** Guidance only: it neither loads tools nor grants data access to an unattended run. */
@@ -320,7 +360,7 @@ export async function getScheduledRecallHint(options: {
 		: `If this scheduled task needs conversation history, use Recall. ${discover}Use list_conversations (all_narrators: true) to page through conversations by title or creation time, then pass the returned narrator_id for follow-up reads.`;
 }
 
-function localizedGroupDescription(group: LoadableToolGroup, locale: Locale): string {
+export function localizedGroupDescription(group: LoadableToolGroup, locale: Locale): string {
 	const routine = getBuiltinToolRoutines().find(
 		(candidate) =>
 			candidate.id === group.id ||

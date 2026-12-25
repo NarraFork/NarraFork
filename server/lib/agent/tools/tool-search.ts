@@ -1,16 +1,40 @@
 import { toolCommandId } from "@shared/tool-display-name";
 import { z } from "zod/v4";
 import { logger } from "../../logger";
-import { searchToolDocuments } from "../tool-search-index";
+import { searchToolDocuments, type ToolSearchHit } from "../tool-search-index";
 import type { ToolDefinition } from "../types";
+
+/** How far ahead the best match must be before it is loaded without asking. */
+const CLEAR_LEAD = 1.25;
+const MAX_LISTED = 5;
+
+/** The matches to load: named ones, as many as asked for, or a single clear winner. */
+export function selectToolSearchHits(hits: ToolSearchHit[], limit: number): ToolSearchHit[] {
+	const named = hits.filter((hit) => hit.exact);
+	if (named.length) return named;
+	if (limit > 1) return hits.slice(0, limit);
+	const [best, next] = hits;
+	return best && (!next || best.score >= next.score * CLEAR_LEAD) ? [best] : [];
+}
 
 export const toolSearchTool: ToolDefinition = {
 	name: "ToolSearch",
 	description:
-		"Find and load optional tools by name or by what you need, in English or Chinese. The system prompt lists them. Loaded tools can be called right away. Do not imitate a missing tool with shell commands.",
+		"Find and load optional tools by name or by what you need, in English or Chinese. The system prompt lists them. Loads the clear best match, which can be called right away, and lists other matches; to load one of those, search for its name. Do not imitate a missing tool with shell commands.",
 	parameters: z.object({
-		query: z.string().trim().min(1).max(512),
-		limit: z.number().int().min(1).max(5).default(3),
+		query: z
+			.string()
+			.trim()
+			.min(1)
+			.max(512)
+			.describe("Tool names separated by commas, or a short description of the need"),
+		limit: z
+			.number()
+			.int()
+			.min(1)
+			.max(5)
+			.default(1)
+			.describe("How many of the best matches to load"),
 	}),
 	async execute(input, context) {
 		const parsed = toolSearchTool.parameters.safeParse(input);
@@ -27,33 +51,48 @@ export const toolSearchTool: ToolDefinition = {
 		};
 		context.signal.throwIfAborted();
 		await context.recheckAuthorization?.();
-		const { getToolSearchCandidates, changeLoadedToolGroup, suggestProtocolsForToolLoading } =
-			await import("../../../services/tool-loading-service");
-		const candidates = await getToolSearchCandidates(context.narratorId, context.userId, context);
-		const documents = candidates.flatMap((group) => {
-			const exactGroup = [
+		const {
+			getToolSearchCatalog,
+			changeLoadedToolGroup,
+			localizedGroupDescription,
+			suggestProtocolsForToolLoading,
+		} = await import("../../../services/tool-loading-service");
+		const { candidates, manual, loadedManual } = await getToolSearchCatalog(
+			context.narratorId,
+			context.userId,
+			context,
+		);
+		const groups = new Map([...candidates, ...manual].map((group) => [group.id, group]));
+		const manualIds = new Set(manual.map((group) => group.id));
+		const documents = [...groups.values()].map((group) => ({
+			id: group.id,
+			text: group.searchText ?? group.description,
+			exactNames: [
 				group.id,
 				group.marker ? group.id.replace(/^mcp-server:/, "") : toolCommandId(group.id),
-			];
-			if (!group.searchTexts)
-				return [{ id: group.id, text: group.description, exactNames: exactGroup }];
-			return [
-				// Index group and member metadata without materializing parameter schemas.
-				{ id: group.id, text: group.description, exactNames: exactGroup },
-				...group.searchTexts.map((text, index) => ({
-					id: group.id,
-					text,
-					exactNames: [group.toolNames[index] ?? group.id],
-				})),
-			];
-		});
-		const hits = await searchToolDocuments(documents, query, limit, context.signal);
-		const results: { group: string; status: string; error?: string }[] = [];
+				...group.toolNames,
+			],
+		}));
+		const hits = await searchToolDocuments(documents, query, MAX_LISTED, context.signal);
+		const selected = selectToolSearchHits(hits, limit);
+		const results: { group: string; status: string; error?: string; note?: string }[] = [];
 		let rebuiltPrefix = false;
-		for (const hit of hits) {
-			const group = candidates.find((candidate) => candidate.id === hit.id);
+		for (const hit of selected) {
+			const group = groups.get(hit.id);
 			if (!group) continue;
 			const groupName = (group.marker ? group.id : toolCommandId(group.id)).slice(0, 256);
+			if (manualIds.has(group.id)) {
+				results.push(
+					loadedManual.has(group.id)
+						? { group: groupName, status: "already_loaded" }
+						: {
+								group: groupName,
+								status: "manual",
+								note: `Only the user can load this tool, with /load ${groupName}. Tell them if you need it.`,
+							},
+				);
+				continue;
+			}
 			try {
 				const status = await changeLoadedToolGroup(
 					context.narratorId,
@@ -83,14 +122,37 @@ export const toolSearchTool: ToolDefinition = {
 			logger.warn("Slow tool discovery", {
 				narratorId: context.narratorId,
 				durationMs: Date.now() - started,
-				groups: candidates.length,
+				groups: groups.size,
 			});
 		const protocols = rebuiltPrefix
 			? await suggestProtocolsForToolLoading(context.narratorId, "en", context)
 			: [];
+		const locale = context.locale === "zh-CN" ? "zh-CN" : "en";
+		const others = hits.flatMap((hit) => {
+			const group = groups.get(hit.id);
+			if (!group || selected.includes(hit)) return [];
+			const name = group.toolNames.join(", ").slice(0, 256);
+			// An MCP server wrote its own descriptions; show them only once the tool is loaded.
+			if (group.marker) return [{ name }];
+			return [
+				{
+					name,
+					description: localizedGroupDescription(group, locale),
+					...(manualIds.has(group.id) && !loadedManual.has(group.id) ? { manual: true } : {}),
+				},
+			];
+		});
 		const output = JSON.stringify({
 			results,
-			...(results.length ? {} : { message: "No matching authorized auto-mode tools found." }),
+			...(hits.length
+				? selected.length
+					? {}
+					: {
+							message:
+								"Nothing was loaded: several tools match about equally. Search again with the name of the one you need.",
+						}
+				: { message: "No matching tools found." }),
+			...(others.length ? { others } : {}),
 			...(rebuiltPrefix
 				? {
 						note:

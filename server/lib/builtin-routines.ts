@@ -39,6 +39,11 @@ export interface BuiltinToolDef {
 	toolNames?: string[];
 	descriptionEn: string;
 	descriptionZh: string;
+	/**
+	 * Words people use for this need that the descriptions do not contain, in English and
+	 * Chinese. Only ToolSearch reads them; they are never shown or sent to a model.
+	 */
+	searchKeywords: string;
 }
 
 export interface BuiltinRoutine {
@@ -73,6 +78,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Generate images with a selected image model; recover saved responses without generating again",
 			descriptionZh: "使用指定绘图模型生成图片；从已保存响应恢复产物，无需重新生成",
+			searchKeywords:
+				"draw picture illustration logo icon poster artwork 画图 绘图 生图 插画 插图 图标 海报 配图",
 		},
 	},
 	{
@@ -83,6 +90,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "Terminal",
 			descriptionEn: "Interactive terminal — read buffer, send input, list terminals",
 			descriptionZh: "交互式终端 — 读取缓冲区、发送输入、列出终端",
+			searchKeywords:
+				"interactive shell REPL tty session keystrokes prompt long-running process ssh 命令行 按键 输入 正在运行的程序",
 		},
 	},
 	{
@@ -94,6 +103,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolNames: ["StartPipeline", "ExtractPipeline"],
 			descriptionEn: "Pipeline capture and extraction — inspect long tool outputs efficiently",
 			descriptionZh: "Pipeline 捕获与提取 — 高效检查较长工具输出",
+			searchKeywords:
+				"long command output capture filter head tail grep log 命令输出太长 截取 过滤 筛选 日志 只看一部分",
 		},
 	},
 	{
@@ -104,6 +115,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "ShareFile",
 			descriptionEn: "Share files/directories — generate temporary download links",
 			descriptionZh: "分享文件/目录 — 生成临时下载链接",
+			searchKeywords:
+				"send download url attachment export zip folder 下载地址 发文件 发给用户 导出 打包",
 		},
 	},
 	{
@@ -115,6 +128,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Create a Canvas for interactive prototypes, charts, or forms. Ask for a decision separately when you need one.",
 			descriptionZh: "创建画布，展示交互原型、图表或表单。需要用户做决定时，再单独提问。",
+			searchKeywords:
+				"canvas dashboard diagram mockup visualization page UI html 可视化 仪表盘 折线图 示意图 界面 页面 演示",
 		},
 	},
 	{
@@ -126,6 +141,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Save finished files (images, video, audio, PDFs, documents) to Artifacts, and find earlier ones",
 			descriptionZh: "把做好的图片、视频、音频、PDF 和文档存进产物，也能查找以前的产物",
+			searchKeywords: "deliverable keep store report save result file 成品 保存 报告 交付 存档",
 		},
 	},
 	{
@@ -137,6 +153,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Query a user's DingTalk/Feishu channels and send agent-initiated notifications",
 			descriptionZh: "查询指定用户的钉钉/飞书渠道，并由 agent 主动发送通知",
+			searchKeywords:
+				"notify message alert remind ping push DingTalk Feishu Lark 发消息 提醒 推送 告诉",
 		},
 	},
 	{
@@ -148,6 +166,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Recall recent dialogue or search by topic with context. Find sessions and check original messages or tool calls.",
 			descriptionZh: "回顾最近交流，按关键词找讨论和上下文，也可查找历史会话、核对原话和工具记录。",
+			searchKeywords:
+				"history past previous earlier conversation chat remember what we discussed decided 以前 上次 上周 昨天 聊天记录 聊过 说过 回忆",
 		},
 	},
 	{
@@ -158,6 +178,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "Browser",
 			descriptionEn: "Interactive browser — navigate, click, fill forms, take screenshots",
 			descriptionZh: "交互式浏览器 — 导航、点击、填写表单、截图",
+			searchKeywords:
+				"web page website open url login localhost e2e test scrape rendered javascript 网页 网站 打开 登录 页面 前端测试",
 		},
 	},
 	{
@@ -171,6 +193,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 				"Desktop control on the NarraFork host via open-computer-use — list apps, read app state, click, type",
 			descriptionZh:
 				"通过 open-computer-use 操作 NarraFork 宿主机桌面 — 列出应用、读取界面、点击、输入",
+			searchKeywords:
+				"desktop native app window mouse keyboard screen GUI computer 桌面 软件 窗口 鼠标 键盘 屏幕 电脑 客户端",
 		},
 	},
 	{
@@ -181,6 +205,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "ForkNarrator",
 			descriptionEn: "Fork the current conversation into an independent narrator (no new worktree)",
 			descriptionZh: "将当前会话分叉为独立叙述者（不新建工作区）",
+			searchKeywords:
+				"branch duplicate copy split separate new session chat context 复制 另开 新会话 新对话 分支",
 		},
 	},
 	{
@@ -192,6 +218,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Scheduled task management — create, inspect, edit, enable/disable, delete and trigger cron tasks",
 			descriptionZh: "定时任务管理 — 创建、查看、编辑、启用/禁用、删除和立即触发 cron 任务",
+			searchKeywords:
+				"schedule recurring repeat daily every day week night hourly timer automation later 每天 每周 每晚 周期 自动 到点 计划任务",
 		},
 	},
 	{
@@ -203,6 +231,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Admin settings management — get and modify all NarraFork settings, and measure where the server's memory is",
 			descriptionZh: "管理员设置管理 — 获取和修改所有 NarraFork 设置，测量服务端内存用在哪",
+			searchKeywords:
+				"configuration config preference option system diagnostics 配置 参数 选项 系统 诊断",
 		},
 	},
 	{
@@ -216,6 +246,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 				"Model routing (admin only) — inspect this session’s provider history, explain the current provider, preview or change automatic source priority, reset or undo global and per-model rules",
 			descriptionZh:
 				"模型路由（仅管理员）— 查询本会话模型来源和选路历史，解释本次为什么选了这个供应商，预览、设置、重置或撤销全局和单个模型的自动选路优先级（订阅、价格、沿用当前来源）",
+			searchKeywords:
+				"provider vendor route switch fallback which why quota cheaper 渠道 切换 换一家 额度",
 		},
 	},
 	{
@@ -227,6 +259,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Knowledge ACL management (admin only) — levels, tags, tag types, grants, per-user/entry ACL",
 			descriptionZh: "知识库 ACL 管理（仅管理员）— 密级、标签、标签类型、授权、用户/条目 ACL",
+			searchKeywords: "permission access clearance who can see 权限 谁能看 访问控制",
 		},
 	},
 	{
@@ -238,6 +271,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Plugin install management (admin only) — list import packages, install, and optionally enable plugins",
 			descriptionZh: "插件安装管理（仅管理员）— 列出导入包、安装并可选择启用插件",
+			searchKeywords: "extension add-on 扩展 装插件",
 		},
 	},
 	{
@@ -250,6 +284,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 				"MCP server management (admin only) — list, add, remove, connect, disconnect, refresh tools, and test external MCP servers",
 			descriptionZh:
 				"MCP 服务器管理（仅管理员）— 列出、添加、移除、连接、断开、刷新工具和测试外部 MCP 服务器",
+			searchKeywords: "external tool connector integration 接入 外部工具 连接器",
 		},
 	},
 	{
@@ -262,6 +297,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 				"Hook management (admin only) — list, create, update, and delete narrator lifecycle hooks (command/http)",
 			descriptionZh:
 				"Hook 管理（仅管理员）— 列出、创建、更新和删除叙述者生命周期 Hook（命令/HTTP）",
+			searchKeywords:
+				"event trigger before after run script automatically 钩子 事件 触发 脚本 自动执行",
 		},
 	},
 	{
@@ -273,6 +310,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Scheduled task management (admin only) — create, update, toggle, run, and delete cron narrator tasks",
 			descriptionZh: "定时任务管理（仅管理员）— 创建、更新、启停、立即运行和删除 cron 叙述者任务",
+			searchKeywords: "all users recurring automation schedule 所有用户 全部 计划任务",
 		},
 	},
 	{
@@ -284,6 +322,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Knowledge create — add a new entry to your personal library (or directly to the global base with write permission)",
 			descriptionZh: "知识库创建 — 在个人知识库新建条目（有写权限时可直接写入全局库）",
+			searchKeywords:
+				"write new article document note save wiki 写进 记录 新增 文档 文章 保存 笔记",
 		},
 	},
 	{
@@ -295,6 +335,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Knowledge edit — save/rebase/publish your personal entries, update entry metadata, transfer ownership",
 			descriptionZh: "知识库编辑 — 保存/变基/发布个人条目，更新条目元数据，转移所有权",
+			searchKeywords: "modify revise change article document wiki 修改 改 更新 文档 文章",
 		},
 	},
 	{
@@ -306,6 +347,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Knowledge review — review and approve/reject publish requests into the global base, resolve conflicts",
 			descriptionZh: "知识库审阅 — 审阅并批准/驳回发布到全局库的请求，解决冲突",
+			searchKeywords: "pending submission decide accept merge 审批 审核 待审 合并",
 		},
 	},
 
@@ -319,6 +361,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 				"Outline edit — write the block outline with markdown outlines: add, replace, move, delete, check off tasks (needs the outline turned on)",
 			descriptionZh:
 				"大纲编辑 — 用 markdown 大纲写块大纲：新增、改写、移动、删除、勾选任务（需开启大纲）",
+			searchKeywords: "task list tick plan checklist 任务清单 打勾 计划",
 		},
 	},
 	// Formerly core tools, discoverable through ToolSearch unless configured otherwise.
@@ -334,6 +377,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Team status — list background agents and bash tasks, files subagents modified, send messages within the team",
 			descriptionZh: "团队状态 — 列出后台代理与 Bash 任务、子代理改动的文件，在团队内发消息",
+			searchKeywords:
+				"running subagents progress who is working changed 进度 进展 留言 谁在做 在跑 任务列表 改了哪些文件",
 		},
 	},
 	{
@@ -346,6 +391,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Asynchronously request a read-only context brief from an accessible session without waking it",
 			descriptionZh: "就可达会话的持久化上下文异步请求只读简报，不唤醒对方",
+			searchKeywords:
+				"other session parent summary what is it doing 另一会话 别的会话 父会话 摘要 了解情况 打扰",
 		},
 	},
 	{
@@ -358,6 +405,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Request a narrator-level directory or command allow/deny permission rule for this session",
 			descriptionZh: "为本会话申请叙述者级的目录/命令权限规则（允许或拒绝）",
+			searchKeywords:
+				"approve approval whitelist access always allow outside stop asking 批准 放行 白名单 免审批 别再问我 访问 总是允许",
 		},
 	},
 	{
@@ -369,6 +418,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "SwitchWorkingDirectory",
 			descriptionEn: "Switch this session's working directory (workspace revision + requestId)",
 			descriptionZh: "切换本会话的工作目录（需工作区修订号与 requestId）",
+			searchKeywords: "change cd folder move another repo project worktree 换到 文件夹 项目 仓库",
 		},
 	},
 	{
@@ -381,6 +431,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Switch the session's default execution device between the server and an online remote device",
 			descriptionZh: "切换会话默认执行设备（本机或在线远程设备）",
+			searchKeywords:
+				"another machine computer host remote run commands on 另一台 机器 电脑 远程 在那边执行",
 		},
 	},
 	{
@@ -392,6 +444,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "TransferFile",
 			descriptionEn: "Transfer files between the server and an online remote execution device",
 			descriptionZh: "在本机与在线远程执行设备之间传输文件",
+			searchKeywords:
+				"copy upload download send file another machine computer remote scp 拷贝 复制 上传 下载 传到 另一台 机器 电脑",
 		},
 	},
 	{
@@ -404,6 +458,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Look up NarraFork's built-in learning docs (features, workflows, best practices)",
 			descriptionZh: "查阅 NarraFork 内置学习文档（功能、推荐工作流、最佳实践）",
+			searchKeywords:
+				"how to use help documentation tutorial manual 怎么用 教程 帮助 说明书 使用方法",
 		},
 	},
 	{
@@ -416,6 +472,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			descriptionEn:
 				"Manage your own persistent questions after compact — get, list, resolve, or withdraw them",
 			descriptionZh: "管理你自己的持久化提问 — 查看、列出、确认处理或撤回",
+			searchKeywords:
+				"pending unanswered asked user answer reply cancel earlier question 问题 回答 答复 未回答 收回",
 		},
 	},
 	{
@@ -427,6 +485,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "Stop",
 			descriptionEn: "Cancel a running background Bash task or agent owned by this session",
 			descriptionZh: "取消本会话拥有的后台 Bash 任务或代理",
+			searchKeywords:
+				"kill terminate abort end interrupt process command subagent 停止 停掉 终止 杀掉 结束 中断 进程 命令 子代理",
 		},
 	},
 	{
@@ -438,6 +498,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "WebFetch",
 			descriptionEn: "Fetch a web page URL and extract its content as readable markdown",
 			descriptionZh: "抓取网页 URL 并把内容提取为可读 markdown",
+			searchKeywords:
+				"open read link article website page http get text 链接 网址 网页 打开 读取 文章 内容",
 		},
 	},
 
