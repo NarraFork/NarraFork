@@ -19,6 +19,7 @@ import {
 	type UpdateIndexRelease,
 	type UpdateIndexV1,
 } from "../../shared/update-index";
+import { CI_RELEASE_REPOSITORY, DEFERRED_MAC } from "./ci-release-types";
 import { type GhRunner, matchesGitHubReleaseBody } from "./github-release";
 import { type GitHubReleaseSummary, listGitHubReleaseSummaries } from "./github-release-summary";
 import { type PreparedUpdateNotes, prepareUpdateNotes, textIdentity } from "./update-index";
@@ -436,12 +437,24 @@ export async function publishUpdateIndex(options: {
 	repository: string;
 	release: UpdateIndexRelease;
 	notes?: PreparedUpdateNotes;
+	deferredDarwinArm64?: true;
 	run?: GhRunner;
 	signal?: AbortSignal;
 }): Promise<{ commit: string; generation: number; unchanged: boolean }> {
 	if (!isValidGitHubRepository(options.repository)) throw new Error("Invalid GitHub repository");
 	const repository = options.repository.toLowerCase();
 	const release = parseUpdateIndexRelease(options.release);
+	const deferred = options.deferredDarwinArm64 === true;
+	if (
+		deferred &&
+		(repository !== CI_RELEASE_REPOSITORY.toLowerCase() ||
+			release.tag !== DEFERRED_MAC.tag ||
+			release.version !== DEFERRED_MAC.version ||
+			release.commit !== DEFERRED_MAC.commit ||
+			release.prerelease ||
+			release.files.length !== 8)
+	)
+		throw new Error("Deferred darwin-arm64 requires the complete official stable source Release");
 	const notes = options.notes;
 	if (Boolean(notes) !== Boolean(release.notes)) throw new Error("Update notes identity mismatch");
 	if (notes) {
@@ -458,7 +471,12 @@ export async function publishUpdateIndex(options: {
 			throw new Error("Update notes identity mismatch");
 		parseUpdateNotes(JSON.parse(notes.content), repository, release.version);
 	}
-	return publishIndex(indexClient(options), release, notes);
+	return publishIndex(
+		indexClient(options),
+		release,
+		notes,
+		deferred ? "deferredDarwinArm64" : undefined,
+	);
 }
 
 interface IndexClientOptions {
@@ -607,15 +625,40 @@ function indexClient(options: IndexClientOptions) {
 	return { repository, run, api, write, ref, readFile, snapshot };
 }
 
+/** Both records are canonical. Removing just the deferred file must reproduce the entire old entry. */
+function completeDeferredIndex(before: UpdateIndexV1 | undefined, incoming: UpdateIndexRelease) {
+	const existing = before?.releases.find((entry) => entry.tag === incoming.tag);
+	if (!before || !existing)
+		throw new Error("Deferred darwin-arm64 requires an existing indexed Release");
+	if (JSON.stringify(existing) === JSON.stringify(incoming)) return before;
+	const files = incoming.files.filter((file) => file.platform !== "darwin-arm64");
+	if (files.length !== 7 || JSON.stringify(existing) !== JSON.stringify({ ...incoming, files }))
+		throw new Error("Deferred darwin-arm64 indexed Release identity mismatch");
+	// No bootstrap, channel recomputation or history eviction, even at the byte limit.
+	return parseUpdateIndex(
+		{
+			...before,
+			generation: before.generation + 1,
+			generatedAt: new Date().toISOString(),
+			releases: before.releases.map((entry) => (entry === existing ? incoming : entry)),
+		},
+		before.repository,
+	);
+}
+
 async function publishIndex(
 	client: ReturnType<typeof indexClient>,
 	release: UpdateIndexRelease,
 	notes?: PreparedUpdateNotes,
-	promotion?: PreparedGitHubPromotion,
+	mode?: PreparedGitHubPromotion | "deferredDarwinArm64",
 ) {
 	const { repository, run, api, write, ref, readFile, snapshot } = client;
 	const { verify, historical } = publicReleaseReader(repository, run);
-	const current = promotion ? promotion.release : await verify(release);
+	const deferred = mode === "deferredDarwinArm64";
+	const promotion = deferred ? undefined : mode;
+	// Deferred publication re-reads the full public inventory on every CAS attempt below.
+	const current = promotion?.release ?? (deferred ? release : await verify(release));
+	let pinnedDeferred: UpdateIndexRelease | undefined;
 	let bootstrap: UpdateIndexRelease[] | undefined;
 	async function initial(): Promise<UpdateIndexV1> {
 		if (!bootstrap) {
@@ -655,14 +698,45 @@ async function publishIndex(
 			throw new Error("Promotion index changed; retry promotion");
 		const priorNotes = before?.releases.find((entry) => entry.version === current.version)?.notes;
 		const incoming = !current.notes && priorNotes ? { ...current, notes: priorNotes } : current;
-		const index =
-			promotion?.index ??
-			(before ? mergeUpdateIndex(before, incoming, repository) : await initial());
+		let index: UpdateIndexV1;
+		if (deferred) {
+			// Pin inherited notes as well: a competing writer may only add this same platform.
+			pinnedDeferred ??= parseUpdateIndexRelease(incoming);
+			index = completeDeferredIndex(before, pinnedDeferred);
+		} else {
+			index =
+				promotion?.index ??
+				(before ? mergeUpdateIndex(before, incoming, repository) : await initial());
+		}
+		const notesRef = deferred ? priorNotes : notes;
 		const oldNotes =
-			head && notes ? await readFile(notes.path, head, MAX_UPDATE_NOTES_BYTES) : null;
+			head && notesRef ? await readFile(notesRef.path, head, MAX_UPDATE_NOTES_BYTES) : null;
 		if (notes && oldNotes !== null && oldNotes !== notes.content)
 			throw new Error("Content-addressed notes path already contains different bytes");
+		if (deferred) {
+			if (
+				priorNotes &&
+				(!oldNotes ||
+					Buffer.byteLength(oldNotes) !== priorNotes.size ||
+					textIdentity(oldNotes).sha256 !== priorNotes.sha256)
+			)
+				throw new Error("Deferred darwin-arm64 indexed notes missing or changed");
+			const changelog = oldNotes
+				? parseUpdateNotes(JSON.parse(oldNotes), repository, release.version).notes
+				: undefined;
+			// Rebuild the complete public record, not just the subset of patches the caller listed.
+			const published = await preparePublishedUpdateIndexRelease({
+				repository,
+				run,
+				version: release.version,
+				commit: release.commit,
+				changelog: notes ? changelog : undefined,
+			});
+			if (JSON.stringify(published.release) !== JSON.stringify(release))
+				throw new Error("Deferred darwin-arm64 public Release identity mismatch");
+		}
 		if (head && before && index.generation === before.generation) {
+			if (deferred && (await ref()) !== head) continue;
 			if (
 				notes &&
 				oldNotes === null &&
@@ -725,8 +799,9 @@ async function publishIndex(
 		)
 			throw new Error("Published update index readback mismatch");
 		if (
-			notes &&
-			(await readFile(notes.path, createdCommit.sha, MAX_UPDATE_NOTES_BYTES)) !== notes.content
+			notesRef &&
+			(await readFile(notesRef.path, createdCommit.sha, MAX_UPDATE_NOTES_BYTES)) !==
+				(notes?.content ?? oldNotes)
 		)
 			throw new Error("Published notes readback mismatch");
 		if ((await ref()) !== createdCommit.sha)

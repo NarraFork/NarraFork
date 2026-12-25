@@ -18,7 +18,14 @@ import {
 	validateCiReleasePlan,
 	validateCiReleaseTag,
 } from "./ci-release-plan";
-import { CI_RELEASE_TARGETS, CI_RELEASE_WORKFLOW } from "./ci-release-types";
+import {
+	CI_RELEASE_REPOSITORY,
+	CI_RELEASE_TARGETS,
+	CI_RELEASE_WORKFLOW,
+	ciReleaseTargets,
+	DEFERRED_MAC,
+	DEFERRED_MAC_TARGETS,
+} from "./ci-release-types";
 import type { GhRunner } from "./github-release";
 
 export const MAX_RELEASE_BUNDLE_BYTES = CI_BUNDLE_LIMIT;
@@ -66,11 +73,19 @@ export const REQUIRED_RELEASE_SOURCE_JOBS = [
 	...CI_RELEASE_TARGETS.map(({ target }) => `Smoke (${target})`),
 	"Assemble release bundle",
 ];
-export const REQUIRED_RELEASE_REVERIFY_JOBS = [
-	"Release preflight",
-	...CI_RELEASE_TARGETS.map(({ target }) => `Restore original platform (${target})`),
-	...CI_RELEASE_TARGETS.map(({ target }) => `Smoke (${target})`),
-	"Assemble release bundle",
+function requiredReverifyJobs(targets: readonly (typeof CI_RELEASE_TARGETS)[number][]) {
+	return [
+		"Release preflight",
+		...targets.map(({ target }) => `Restore original platform (${target})`),
+		...targets.map(({ target }) => `Smoke (${target})`),
+		"Assemble release bundle",
+	];
+}
+export const REQUIRED_RELEASE_REVERIFY_JOBS = requiredReverifyJobs(CI_RELEASE_TARGETS);
+const DEFERRED_REVERIFY_JOBS = [
+	...requiredReverifyJobs(DEFERRED_MAC_TARGETS),
+	"Restore original remote frontend",
+	"Restore original peer bundle",
 ];
 
 type SourceJob = {
@@ -140,6 +155,37 @@ with zipfile.ZipFile(archive) as bundle:
                 target.write(chunk)
         if count != entry.file_size: raise ValueError('bundle size mismatch')
 `;
+
+export async function extractReleaseBundle(
+	archive: string,
+	extracted: string,
+	env: NodeJS.ProcessEnv,
+	signal?: AbortSignal,
+): Promise<void> {
+	await mkdir(extracted);
+	// execFile's abort callback can precede close. Keep extraction files owned until
+	// our child is reaped and both bounded output readers have closed, even on abort.
+	await runBridgeProcess(
+		"python3",
+		[
+			"-I",
+			"-c",
+			EXTRACT_BUNDLE,
+			archive,
+			extracted,
+			String(MAX_RELEASE_BUNDLE_BYTES),
+			String(MAX_RELEASE_BINARY_BYTES),
+			String(MAX_RELEASE_PATCH_BYTES),
+			String(FREE_SPACE_RESERVE),
+		],
+		{
+			timeoutMs: RESTORE_TIMEOUT_MS,
+			maximumOutputBytes: 1024 * 1024,
+			signal,
+			environment: env,
+		},
+	);
+}
 
 export async function downloadArchive(
 	artifact: z.infer<typeof artifactSchema>,
@@ -303,7 +349,18 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 	}
 	const originalBuildJobs = successfulSourceJobs(jobs, REQUIRED_RELEASE_SOURCE_JOBS);
 	const reverifyJobs = successfulSourceJobs(jobs, REQUIRED_RELEASE_REVERIFY_JOBS);
-	if (!originalBuildJobs && !reverifyJobs)
+	// Before downloading, admit only a complete proof for a known matrix. The manifest
+	// and the original control archive below must then independently authorize that matrix.
+	const deferredJobs =
+		repository === CI_RELEASE_REPOSITORY &&
+		options.tag === DEFERRED_MAC.tag &&
+		!jobs.some(
+			({ name }) =>
+				(name.startsWith("Restore original platform (") || name.startsWith("Smoke (")) &&
+				!DEFERRED_REVERIFY_JOBS.includes(name),
+		) &&
+		successfulSourceJobs(jobs, DEFERRED_REVERIFY_JOBS);
+	if (!originalBuildJobs && !reverifyJobs && !deferredJobs)
 		throw new Error("Source job missing, duplicate or unsuccessful; no complete release proof");
 	const name = `release-bundle-${sourceRunId}-${source.run_attempt}`;
 	const artifacts = await ciApiList(
@@ -361,29 +418,7 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 			options.fetch ?? fetch,
 			options.signal,
 		);
-		await mkdir(extracted);
-		// execFile's abort callback can precede close. Keep extraction files owned until
-		// our child is reaped and both bounded output readers have closed, even on abort.
-		await runBridgeProcess(
-			"python3",
-			[
-				"-I",
-				"-c",
-				EXTRACT_BUNDLE,
-				archive,
-				extracted,
-				String(MAX_RELEASE_BUNDLE_BYTES),
-				String(MAX_RELEASE_BINARY_BYTES),
-				String(MAX_RELEASE_PATCH_BYTES),
-				String(FREE_SPACE_RESERVE),
-			],
-			{
-				timeoutMs: RESTORE_TIMEOUT_MS,
-				maximumOutputBytes: 1024 * 1024,
-				signal: options.signal,
-				environment: env,
-			},
-		);
+		await extractReleaseBundle(archive, extracted, env, options.signal);
 		const manifestValue = JSON.parse(await readReleaseText(join(extracted, "manifest.json")));
 		const plan = validateCiReleasePlan(manifestValue.plan);
 		if (
@@ -403,7 +438,9 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 		)
 			throw new Error("Remote frontend restore proof missing from source attempt");
 		if (plan.buildSource) {
-			if (!reverifyJobs || plan.buildSource.platforms.length !== CI_RELEASE_TARGETS.length)
+			const targets = ciReleaseTargets(plan);
+			const hasProof = targets.length === DEFERRED_MAC_TARGETS.length ? deferredJobs : reverifyJobs;
+			if (!hasProof || plan.buildSource.platforms.length !== targets.length)
 				throw new Error("Re-verification bundle lacks this attempt's complete native proof");
 			await validateCiReleaseBuildSource(plan, {
 				root: options.root,

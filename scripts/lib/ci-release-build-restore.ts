@@ -33,6 +33,9 @@ import {
 	type CiReleaseBuildSource,
 	type CiReleasePlan,
 	type CiReleaseTarget,
+	DEFERRED_MAC,
+	DEFERRED_MAC_TARGETS,
+	isDeferredMacRun,
 } from "./ci-release-types";
 import type { GhRunner } from "./github-release";
 import { restoreRemotePeerReleasePlan } from "./remote-peer-release-prepare";
@@ -307,7 +310,7 @@ async function checkSpace(parent: string, size: number) {
 async function readSource(
 	sourceRunId: number,
 	sourceRunAttempt: number,
-	targets: CiReleaseTarget[],
+	requested: CiReleaseTarget[],
 	options: ReturnType<typeof boundedOptions>,
 ) {
 	const { run, env } = options;
@@ -355,6 +358,11 @@ async function readSource(
 		}
 		jobIds.add(job.id);
 	}
+	// Only this exact source run can use the reduced matrix. Missing jobs never select it.
+	const deferred =
+		requested.length !== 1 &&
+		isDeferredMacRun(repository, sourceRunId, sourceRunAttempt, source.head_sha);
+	const targets = deferred ? DEFERRED_MAC_TARGETS.map(({ target }) => target) : requested;
 	for (const name of [
 		"Release preflight",
 		...REQUIRED_RELEASE_BUILD_SOURCE_CHECKS,
@@ -429,6 +437,8 @@ async function readSource(
 		`release-control-${sourceRunId}-${sourceRunAttempt}`,
 		CONTROL_LIMIT,
 	);
+	if (deferred && control.digest !== DEFERRED_MAC.controlDigest)
+		throw new Error("Deferred macOS original control digest mismatch");
 	const platforms = [];
 	for (const target of targets) {
 		platforms.push({
@@ -465,6 +475,15 @@ async function readSource(
 	} finally {
 		await rm(temporary, { recursive: true, force: true });
 	}
+	// Both preparation and frozen-source rechecks compare the same projected baselines.
+	if (deferred) {
+		if (!original.remoteFrontend || original.remotePeer?.action !== "build")
+			throw new Error("Deferred macOS build lacks original peer or remote frontend proof");
+		original = {
+			...original,
+			baselines: original.baselines.filter(({ platform }) => platform !== "darwin-arm64"),
+		};
+	}
 	let remoteFrontend: z.infer<typeof artifactSchema> | undefined;
 	if (original.remoteFrontend) {
 		const build = jobs.filter((job) => job.name === "Verify release source / Build and typecheck");
@@ -481,7 +500,7 @@ async function readSource(
 			130 * 1024 ** 2,
 		);
 	}
-	return { dispatch, source, original, control, platforms, remoteFrontend };
+	return { dispatch, source, original, control, platforms, remoteFrontend, deferred };
 }
 
 export async function prepareCiReleaseBuild(
@@ -548,15 +567,9 @@ async function verifiedSource(
 	if (!source || source.runId === plan.runId)
 		throw new Error("Missing original build source or recursive run");
 	const targets = source.platforms.map((item) => item.target);
-	if (
-		![1, CI_RELEASE_TARGETS.length].includes(targets.length) ||
-		new Set(targets).size !== targets.length ||
-		targets.some((target) => !CI_RELEASE_TARGETS.some((item) => item.target === target))
-	) {
-		throw new Error("Invalid original build platform set");
-	}
 	const result = await readSource(source.runId, source.runAttempt, targets, options);
 	if (
+		source.platforms.length !== result.platforms.length ||
 		source.workflowCommit !== result.source.head_sha ||
 		!sameIdentity(source.controlArtifact, identity(result.control))
 	) {
@@ -574,6 +587,12 @@ async function verifiedSource(
 		if (!frozen || !sameIdentity(frozen.artifact, identity(platform.artifact)))
 			throw new Error("Frozen original platform identity mismatch");
 	}
+	if (
+		result.deferred &&
+		JSON.stringify(plan.remotePeer) !==
+			JSON.stringify(restoreRemotePeerReleasePlan(result.original.remotePeer, result.original))
+	)
+		throw new Error("Frozen original peer build identity mismatch");
 	if (JSON.stringify(productIdentity(plan)) !== JSON.stringify(productIdentity(result.original))) {
 		throw new Error("Original product identity/changelog/baselines changed");
 	}

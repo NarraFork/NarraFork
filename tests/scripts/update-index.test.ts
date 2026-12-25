@@ -19,7 +19,12 @@ import {
 	preparePublishedUpdateIndexRelease,
 	publishUpdateIndex,
 } from "../../scripts/lib/update-index-github";
-import { mergeUpdateIndex, UPDATE_INDEX_FILE, type UpdateIndexV1 } from "../../shared/update-index";
+import {
+	mergeUpdateIndex,
+	UPDATE_INDEX_FILE,
+	UPDATE_INDEX_PLATFORMS,
+	type UpdateIndexV1,
+} from "../../shared/update-index";
 
 const repository = "fork-owner/fork-repo";
 const commit = "a".repeat(40);
@@ -32,6 +37,7 @@ async function fixture(
 	version = "1.2.0",
 	patch = false,
 	changelog: string | Record<string, string> = "更新日志",
+	source = { repository, commit, fromVersion: "1.0.0" },
 ) {
 	const root = mkdtempSync(join(tmpdir(), "narrafork-update-index-test-"));
 	roots.push(root);
@@ -41,7 +47,7 @@ async function fixture(
 		version,
 		platformId: "linux-x64",
 		target: "bun-linux-x64",
-		commit: commit.slice(0, 12),
+		commit: source.commit.slice(0, 12),
 		buildDate: publishedAt,
 	});
 	const raw = formatMetadataJson(metadata);
@@ -49,10 +55,10 @@ async function fixture(
 	writeFileSync(join(root, `${name}.metadata.json`), raw);
 	const sidecars = new Map([[`${name}.metadata.json`, raw]]);
 	if (patch) {
-		const patchName = `${name}.from-1.0.0.zstd-patch`;
+		const patchName = `${name}.from-${source.fromVersion}.zstd-patch`;
 		const patchBytes = Buffer.from("real fixture patch bytes");
 		const raw = JSON.stringify({
-			fromVersion: "1.0.0",
+			fromVersion: source.fromVersion,
 			toVersion: version,
 			oldFileSize: 10,
 			oldFileSha512: Buffer.alloc(64, 2).toString("base64"),
@@ -69,9 +75,9 @@ async function fixture(
 	}
 	const options = {
 		distDir: root,
-		repository,
+		repository: source.repository,
 		version,
-		commit,
+		commit: source.commit,
 		publishedAt,
 		changelog,
 		platformSuffixes: new Map([["linux-x64", "linux-x64"]]),
@@ -93,6 +99,7 @@ type StoredRelease = {
 	sidecars: Map<number, string>;
 };
 function fakeGitHub(fixtures: Fixture[]) {
+	const repository = fixtures[0].options.repository.toLowerCase();
 	let sequence = 0;
 	const nextSha = () => (++sequence).toString(16).padStart(40, "0");
 	const releases = new Map<string, StoredRelease>();
@@ -626,6 +633,192 @@ describe("published Release index-only repair", () => {
 			}),
 		).rejects.toThrow("commit mismatch");
 		expect(gh.writes()).toHaveLength(0);
+	});
+});
+
+describe("deferred darwin-arm64 publication (fake gh only)", () => {
+	const source = {
+		repository: "NarraFork/NarraFork",
+		commit: "bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb",
+		fromVersion: "0.10.0",
+	};
+	async function setup(version = "0.11.0") {
+		const changelog = { en: "Release notes", "zh-CN": "更新说明" };
+		const f = await fixture(version, true, changelog, source);
+		for (const [platformId, suffix] of Object.entries(UPDATE_INDEX_PLATFORMS)) {
+			if (f.options.platformSuffixes.has(platformId)) continue;
+			const name = `narrafork-${version}-${suffix}`;
+			const bytes = Buffer.from(platformId);
+			const raw = formatMetadataJson(
+				computeBinaryMetadataFromBuffer(name, bytes, {
+					version,
+					platformId,
+					target: `bun-${platformId.replace(/^win-/, "windows-")}`,
+					commit: source.commit,
+					buildDate: publishedAt,
+				}),
+			);
+			writeFileSync(join(f.root, name), bytes);
+			writeFileSync(join(f.root, `${name}.metadata.json`), raw);
+			f.sidecars.set(`${name}.metadata.json`, raw);
+			f.options.platformSuffixes.set(platformId, suffix);
+		}
+		const full = await prepareUpdateIndexRelease(f.options);
+		const gh = fakeGitHub([{ ...f, ...full }]);
+		const remote = gh.releases.get(full.release.tag);
+		if (!remote) throw new Error("missing fixture");
+		remote.body = githubReleaseBody(changelog, {
+			repository: source.repository,
+			version,
+			filenames: full.release.files.map((file) => file.name),
+		});
+		const identity = { repository: source.repository, version, commit: source.commit, run: gh.run };
+		const prepared = await preparePublishedUpdateIndexRelease({ ...identity, changelog });
+		const options = { ...identity, ...prepared, deferredDarwinArm64: true as const };
+		const seven = {
+			...full.release,
+			files: full.release.files.filter((f) => f.platform !== "darwin-arm64"),
+		};
+		const index = mergeUpdateIndex(null, seven, source.repository, publishedAt);
+		gh.calls.length = 0;
+		return { gh, remote, full, index, options, identity };
+	}
+
+	test("only adds the verified Mac, rebases on newer channels and repeats without writes", async () => {
+		const { gh, full, index, options, identity } = await setup();
+		gh.seed(index, full.notes);
+		const stable = (await fixture("0.12.0")).release;
+		const beta = (await fixture("0.12.1")).release;
+		const winner = mergeUpdateIndex(
+			mergeUpdateIndex(index, stable, source.repository),
+			beta,
+			source.repository,
+		);
+		gh.conflicts = 1;
+		gh.onConflict = () => gh.seed(winner, full.notes);
+		const receipt = await publishUpdateIndex(options);
+		expect(gh.head).toBe(receipt.commit);
+		expect(receipt.generation).toBe(winner.generation + 1);
+		expect(receipt.unchanged).toBe(false);
+		expect(gh.index()?.channels).toEqual({ stable: "0.12.0", beta: "0.12.1" });
+		expect(gh.index()?.releases).toEqual([beta, stable, full.release]);
+		expect(gh.writes().filter((c) => c.args.includes("PATCH"))).toHaveLength(2);
+		expect(gh.writes().filter((c) => c.args[1].endsWith("git/blobs"))).toHaveLength(2);
+		expect(gh.writes().every((c) => c.args[1].includes("/git/"))).toBe(true);
+		const withoutNotes = await preparePublishedUpdateIndexRelease(identity);
+		gh.calls.length = 0;
+		expect(await publishUpdateIndex({ ...options, ...withoutNotes, notes: undefined })).toEqual({
+			...receipt,
+			unchanged: true,
+		});
+		expect(gh.calls.some((c) => c.args.includes("Accept: application/octet-stream"))).toBe(true);
+		expect(gh.writes()).toHaveLength(0);
+	});
+
+	test("requires the exact official stable source and all eight incoming platforms", async () => {
+		const { gh, options, index } = await setup();
+		for (const override of [
+			{ repository },
+			{ release: { ...options.release, commit } },
+			{ release: { ...options.release, prerelease: true } },
+			{ release: index.releases[0] },
+			{ release: (await setup("0.12.0")).full.release },
+		]) {
+			await expect(publishUpdateIndex({ ...options, ...override })).rejects.toThrow(
+				"official stable",
+			);
+		}
+		expect(gh.calls).toHaveLength(0);
+	});
+
+	test("cannot bootstrap, insert an unindexed tag, write missing notes, or expand via normal repair", async () => {
+		const { gh, options, index, full } = await setup();
+		await expect(publishUpdateIndex(options)).rejects.toThrow("existing indexed Release");
+		gh.seed(mergeUpdateIndex(null, (await fixture()).release, source.repository));
+		await expect(publishUpdateIndex(options)).rejects.toThrow("existing indexed Release");
+		gh.seed(index);
+		await expect(publishUpdateIndex(options)).rejects.toThrow("notes missing");
+		gh.seed(index, { ...full.notes, content: "{}" });
+		await expect(publishUpdateIndex(options)).rejects.toThrow("different bytes");
+		gh.seed(index, full.notes);
+		await expect(
+			publishUpdateIndex({ ...options, deferredDarwinArm64: undefined }),
+		).rejects.toThrow("immutable release asset identity");
+		expect(gh.calls.some((c) => c.args[1] === "graphql")).toBe(false);
+		expect(gh.writes()).toHaveLength(0);
+	});
+
+	test("requires exact previous coverage, publication time, notes, binaries, sidecars and patch set", async () => {
+		const { gh, options, index, full } = await setup();
+		const previous = index.releases[0];
+		const patch = previous.files.find((file) => file.patches.length)?.patches[0];
+		if (!patch) throw new Error("missing fixture patch");
+		for (const changed of [
+			{ ...previous, files: previous.files.slice(1) },
+			{ ...previous, files: full.release.files.filter((file) => file.platform !== "darwin-x64") },
+			{ ...previous, publishedAt: "2026-07-02T00:00:00.000Z" },
+			{ ...previous, commit },
+			{ ...previous, prerelease: true },
+			{ ...previous, notes: undefined },
+			{ ...previous, files: previous.files.map((file) => ({ ...file, patches: [] })) },
+			{
+				...previous,
+				files: previous.files.map((file) => ({ ...file, metadata: { ...file.metadata, size: 1 } })),
+			},
+			{
+				...previous,
+				files: previous.files.map((file) => ({
+					...file,
+					patches: file.patches.map(() => ({ ...patch, sha256: "c".repeat(64) })),
+				})),
+			},
+			{
+				...full.release,
+				files: full.release.files.map((file) =>
+					file.platform === "darwin-arm64" ? { ...file, size: 1 } : file,
+				),
+			},
+		]) {
+			gh.seed(mergeUpdateIndex(null, changed, source.repository), full.notes);
+			await expect(publishUpdateIndex(options)).rejects.toThrow("indexed Release identity");
+		}
+		expect(gh.writes()).toHaveLength(0);
+	});
+
+	test("re-reads the full public inventory even on idempotent retries", async () => {
+		const { gh, options, full, remote } = await setup();
+		gh.seed(mergeUpdateIndex(null, full.release, source.repository), full.notes);
+		remote.prerelease = true;
+		await expect(publishUpdateIndex(options)).rejects.toThrow("public Release identity");
+		remote.prerelease = false;
+		remote.published_at = "2026-07-02T00:00:00.000Z";
+		await expect(publishUpdateIndex(options)).rejects.toThrow("public Release identity");
+		remote.published_at = publishedAt;
+		const omitted = {
+			...full.release,
+			files: full.release.files.map((file) => ({ ...file, patches: [] })),
+		};
+		gh.seed(mergeUpdateIndex(null, omitted, source.repository), full.notes);
+		await expect(publishUpdateIndex({ ...options, release: omitted })).rejects.toThrow(
+			"public Release identity",
+		);
+		expect(gh.writes()).toHaveLength(0);
+	});
+
+	test("a CAS retry cannot replace a changed entry or publish stale public assets", async () => {
+		for (const changeIndex of [true, false]) {
+			const { gh, options, index, full, remote } = await setup();
+			gh.seed(index, full.notes);
+			gh.conflicts = 1;
+			gh.onConflict = () => {
+				if (changeIndex) index.releases[0].files[0].size++;
+				else remote.assets[0].digest = null;
+				gh.seed(index, full.notes);
+			};
+			await expect(publishUpdateIndex(options)).rejects.toThrow("identity mismatch");
+			expect(gh.index()).toEqual(index);
+			expect(gh.writes().filter((c) => c.args.includes("PATCH"))).toHaveLength(1);
+		}
 	});
 });
 

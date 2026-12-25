@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { releaseMatrix, runCiRelease } from "../../scripts/ci-release";
 import {
 	computeBinaryMetadataFromBuffer,
 	formatMetadataJson,
@@ -28,6 +38,7 @@ import {
 import { generateZstdPatchToFile } from "../../server/lib/zstd-patch";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
+import { UPDATE_INDEX_FILE, type UpdateIndexRelease } from "../../shared/update-index-types";
 import { remoteReleaseFixture } from "./remote-frontend-release.fixture";
 
 const roots: string[] = [];
@@ -151,19 +162,24 @@ function expectPairedPhases(records: PhaseRecord[]) {
 	}
 }
 
-async function fixture(declareHelpers = false) {
+async function fixture(
+	declareHelpers = false,
+	recovery?: Pick<CiReleasePlan, "version" | "commit" | "buildSource">,
+) {
 	const root = await mkdtemp(join(tmpdir(), "nf-ci-bundle-test-"));
 	roots.push(root);
+	const version = recovery?.version ?? "2.0.0";
 	const plan: CiReleasePlan = {
 		schemaVersion: 1,
 		repository: "NarraFork/NarraFork",
-		tag: "v2.0.0",
-		version: "2.0.0",
-		commit: "a".repeat(40),
+		tag: `v${version}`,
+		version,
+		commit: recovery?.commit ?? "a".repeat(40),
+		...(recovery ? { defaultBranch: "main", buildSource: recovery.buildSource } : {}),
 		workflowCommit: "b".repeat(40),
 		bunVersion: CI_RELEASE_BUN,
 		channel: "stable",
-		changelog: { version: "2.0.0", date: "2026-10-08", en: "Release", "zh-CN": "发布" },
+		changelog: { version, date: "2026-10-08", en: "Release", "zh-CN": "发布" },
 		runId: 1,
 		runAttempt: 1,
 		baselines: [],
@@ -172,6 +188,8 @@ async function fixture(declareHelpers = false) {
 	const smokeDir = join(root, "smoke");
 	const bundleDir = join(root, "bundle");
 	for (const target of CI_RELEASE_TARGETS) {
+		if (plan.buildSource && !plan.buildSource.platforms.some((p) => p.target === target.target))
+			continue;
 		const directory = join(platformsDir, target.target);
 		const smokeDirectory = join(smokeDir, target.target);
 		await mkdir(directory, { recursive: true });
@@ -180,6 +198,7 @@ async function fixture(declareHelpers = false) {
 		const bytes = Buffer.from(`new-${target.platform}-binary-content\n`.repeat(1024));
 		const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
 			version: plan.version,
+			repository: plan.defaultBranch ? plan.repository : undefined,
 			platformId: target.platform,
 			target: `bun-${target.target}`,
 			commit: plan.commit.slice(0, 12),
@@ -192,6 +211,7 @@ async function fixture(declareHelpers = false) {
 		await writeFile(join(directory, `${name}.metadata.json`), formatMetadataJson(metadata));
 		const smoke: CiReleaseSmokeResult = {
 			schemaVersion: 1,
+			repository: plan.defaultBranch ? plan.repository : undefined,
 			target: target.target,
 			commit: plan.commit,
 			version: plan.version,
@@ -238,11 +258,12 @@ async function fixtureSnapshot(f: Awaited<ReturnType<typeof fixture>>) {
 function baselineAsset(
 	{ platform, suffix, target }: (typeof CI_RELEASE_TARGETS)[number],
 	index: number,
+	version: string,
 ) {
 	const bytes = Buffer.from(`old-${platform}-binary-content\n`.repeat(1024));
-	const name = `narrafork-1.0.0-${suffix}`;
+	const name = `narrafork-${version}-${suffix}`;
 	const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
-		version: "1.0.0",
+		version,
 		platformId: platform,
 		target: `bun-${target}`,
 		commit: "c".repeat(40),
@@ -251,7 +272,7 @@ function baselineAsset(
 	const sidecar = formatMetadataJson(metadata);
 	const base: CiReleaseBaseline = {
 		releaseId: 1,
-		version: "1.0.0",
+		version,
 		platform,
 		binaryAsset: { id: 2 + 2 * index, name, size: bytes.length },
 		metadataAsset: {
@@ -268,10 +289,12 @@ function baselineAsset(
 async function baseline(
 	f: Awaited<ReturnType<typeof fixture>>,
 	targets: readonly (typeof CI_RELEASE_TARGETS)[number][] = [CI_RELEASE_TARGETS[0]],
+	version = "1.0.0",
 ) {
 	const assets = new Map<number, Buffer | string>();
 	const binaryIds = new Set<number>();
-	for (const { base, bytes, sidecar } of targets.map(baselineAsset)) {
+	for (const [index, target] of targets.entries()) {
+		const { base, bytes, sidecar } = baselineAsset(target, index, version);
 		f.plan.baselines.push(base);
 		assets.set(base.binaryAsset.id, bytes);
 		assets.set(base.metadataAsset.id, sidecar);
@@ -1053,6 +1076,187 @@ describe("immutable helper dependencies in release bundles", () => {
 			delete manifest.helperDistribution;
 		});
 		await expect(verifyReleaseBundle(f.options.bundleDir)).rejects.toThrow("declaration mismatch");
+	});
+});
+
+describe("v0.11.0 seven-platform recovery", () => {
+	const targets = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
+	const targetNames = targets.map(({ target }) => target);
+	function sevenPlatformFixture(declareHelpers = false) {
+		return fixture(declareHelpers, {
+			version: "0.11.0",
+			commit: "bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb",
+			buildSource: {
+				runId: 51799935674,
+				runAttempt: 1,
+				workflowCommit: "fbd98b4fb2614a61998f88a23229221ea897ffd6",
+				controlArtifact: {
+					id: 900,
+					digest: "sha256:46f85e4478d676a5f73a6db108bb18fdab56bca29850555e19b3ddd9299636ed",
+					size: 1000,
+				},
+				platforms: targets.map(({ target }, index) => ({
+					target,
+					artifact: { id: 901 + index, digest: `sha256:${"e".repeat(64)}`, size: 1000 },
+				})),
+			},
+		});
+	}
+
+	test("assembles exact attempt directories, verifies the full-only seal and previews only those binaries", async () => {
+		const { root, plan, options } = await sevenPlatformFixture();
+		const { platformsDir, smokeDir, bundleDir } = options;
+		const matrix = releaseMatrix(plan).include;
+		expect(matrix.map(({ target }) => target)).toEqual(targetNames);
+		for (const [kind, dir] of [
+			["platform", platformsDir],
+			["smoke", smokeDir],
+		] as const) {
+			for (const target of targetNames) {
+				await rename(
+					join(dir, target),
+					join(dir, `release-${kind}-${target}-${plan.runId}-${plan.runAttempt}`),
+				);
+			}
+		}
+		const planFile = join(root, "plan.json");
+		const preview = join(root, "preview");
+		await writeFile(planFile, JSON.stringify(plan));
+		// Only the target dependency lookup crosses the network boundary in this CLI path.
+		await withFakeGh(
+			`if (process.argv.slice(2).join(" ") !== "api repos/${plan.repository}/git/trees/${plan.commit}") process.exit(7);
+			console.log(JSON.stringify({truncated:false,tree:[]}));`,
+			async () => {
+				const previous = process.env.GITHUB_STEP_SUMMARY;
+				process.env.GITHUB_STEP_SUMMARY = join(root, "summary");
+				try {
+					await runCiRelease([
+						"assemble",
+						`--plan=${planFile}`,
+						`--platforms-dir=${platformsDir}`,
+						`--smoke-dir=${smokeDir}`,
+						`--bundle-dir=${bundleDir}`,
+						`--preview-dir=${preview}`,
+					]);
+				} finally {
+					if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+					else process.env.GITHUB_STEP_SUMMARY = previous;
+				}
+			},
+		);
+		const sealed = await verifyReleaseBundle(bundleDir, plan);
+		expect(sealed.smoke.map(({ target }) => target)).toEqual(targetNames);
+		expect(sealed.plan.buildSource).toEqual(plan.buildSource);
+		const names = matrix.map(({ binary }) => binary).sort();
+		const sums = `narrafork-${plan.version}-SHA256SUMS`;
+		expect(sealed.files.map(({ name }) => name)).toEqual(
+			[
+				...names.flatMap((name) => [name, `${name}.metadata.json`]),
+				sums,
+				`narrafork-${plan.version}-checksums.txt`,
+			].sort(),
+		);
+		const hashes = await readFile(join(bundleDir, "dist", sums), "utf8");
+		expect(
+			hashes
+				.trim()
+				.split("\n")
+				.map((line) => line.split("  ")[1])
+				.sort(),
+		).toEqual(names);
+		const release: UpdateIndexRelease = JSON.parse(
+			await readFile(join(preview, "release.json"), "utf8"),
+		);
+		expect(release.files.map(({ name }) => name).sort()).toEqual(names);
+		expect(JSON.parse(await readFile(join(preview, UPDATE_INDEX_FILE), "utf8")).releases).toEqual([
+			release,
+		]);
+		expect(await readFile(join(root, "summary"), "utf8")).toContain("7 native smoke results");
+		for (const phase of ["platform.read", "bundle.verify.platform.read"]) {
+			expect(phasePeak(phaseRecords(), phase)).toBe(4);
+		}
+	});
+
+	test("seals real patches, helper pins and both frozen remote assets without inventing a missing target", async () => {
+		const f = await sevenPlatformFixture(true);
+		if (!f.plan.buildSource) throw new Error("fixture missing build source");
+		f.plan.remoteFrontend = REMOTE_FRONTEND_CAPABILITY;
+		f.plan.buildSource.remoteFrontend = { id: 990, digest: `sha256:${"f".repeat(64)}`, size: 1000 };
+		const remote = await remoteReleaseFixture(f.root, f.plan);
+		const { downloaded } = await baseline(f, targets, "0.10.0");
+		const sealed = await assembleReleaseBundle({
+			...f.options,
+			remoteFrontendDir: remote.directory,
+		});
+		expect(downloaded).toHaveLength(14);
+		expect(sealed.files.filter(({ name }) => name.endsWith(".zstd-patch"))).toHaveLength(7);
+		expect(sealed.files).toHaveLength(32);
+		expect(sealed.files.some(({ name }) => name.includes("macos-arm64"))).toBe(false);
+		expect(sealed.helperDistribution).toEqual(f.options.targetHelperDistribution);
+		expect(await verifyReleaseBundle(f.options.bundleDir)).toEqual(sealed);
+	});
+
+	test("rejects an extra build, an excluded baseline and a missing native smoke before sealing", async () => {
+		const f = await sevenPlatformFixture();
+		const extra = join(f.options.platformsDir, "darwin-arm64");
+		await mkdir(extra);
+		await expect(assembleReleaseBundle(f.options)).rejects.toThrow("build platforms");
+		await rm(extra, { recursive: true });
+		const excluded = CI_RELEASE_TARGETS.find(({ target }) => target === "darwin-arm64");
+		if (!excluded) throw new Error("fixture missing darwin-arm64");
+		f.plan.baselines.push(baselineAsset(excluded, 0, "0.10.0").base);
+		await expect(assembleReleaseBundle(f.options)).rejects.toThrow(/baseline/i);
+		f.plan.baselines = [];
+		await rm(join(f.options.smokeDir, "darwin-x64"), { recursive: true });
+		await expect(assembleReleaseBundle(f.options)).rejects.toThrow("smoke platforms");
+		await expect(readdir(f.options.bundleDir)).rejects.toThrow();
+	});
+
+	test("cannot re-label the seal as fresh, forge its control digest or replace a smoke target", async () => {
+		const f = await sevenPlatformFixture();
+		const { bundleDir } = f.options;
+		const seal = await assembleReleaseBundle(f.options);
+		const source = f.plan.buildSource;
+		await expect(
+			verifyReleaseBundle(bundleDir, { ...f.plan, defaultBranch: undefined }),
+		).rejects.toThrow("defaultBranch");
+		if (!source) throw new Error("fixture missing build source");
+		for (const buildSource of [
+			undefined,
+			{
+				...source,
+				controlArtifact: { ...source.controlArtifact, digest: `sha256:${"0".repeat(64)}` },
+			},
+		]) {
+			const forged = { ...f.plan, buildSource };
+			expect(releaseMatrix(forged).include).toHaveLength(8);
+			await changeManifest(f, (manifest) => {
+				manifest.plan = forged;
+			});
+			await expect(verifyReleaseBundle(bundleDir)).rejects.toThrow();
+		}
+		await changeManifest(f, (manifest) => {
+			manifest.plan = seal.plan;
+			manifest.smoke = manifest.smoke.map((entry) =>
+				entry.target === "darwin-x64" ? { ...entry, target: "darwin-arm64" } : entry,
+			);
+		});
+		await expect(verifyReleaseBundle(bundleDir)).rejects.toThrow("smoke platforms");
+	});
+
+	test("rejects an excluded binary even when listed and correctly hashed in the manifest", async () => {
+		const f = await sevenPlatformFixture();
+		await assembleReleaseBundle(f.options);
+		const name = `narrafork-${f.plan.version}-macos-arm64`;
+		const path = join(f.options.bundleDir, "dist", name);
+		await writeFile(path, "unexpected");
+		const identity = await hashReleaseFile(path);
+		await changeManifest(f, (manifest) => {
+			manifest.files.push({ name, ...identity });
+		});
+		await expect(verifyReleaseBundle(f.options.bundleDir)).rejects.toThrow(
+			"allowed release assets",
+		);
 	});
 });
 
