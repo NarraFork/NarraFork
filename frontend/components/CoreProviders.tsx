@@ -48,12 +48,18 @@ export function CoreProviders({
 			cssVariablesResolver={mantineVariables}
 		>
 			<DatesProvider settings={{ firstDayOfWeek: 1 }}>
-				<ConfirmDialogProvider>
-					<ImageViewerProvider>
-						{notifications && <AppNotifications />}
-						<QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-					</ImageViewerProvider>
-				</ConfirmDialogProvider>
+				{/*
+				 * Outside the dialog provider: a confirmation renders its message there, not at the
+				 * caller, and some messages load data while the dialog is open.
+				 */}
+				<QueryClientProvider client={queryClient}>
+					<ConfirmDialogProvider>
+						<ImageViewerProvider>
+							{notifications && <AppNotifications />}
+							{children}
+						</ImageViewerProvider>
+					</ConfirmDialogProvider>
+				</QueryClientProvider>
 			</DatesProvider>
 		</MantineProvider>
 	);
