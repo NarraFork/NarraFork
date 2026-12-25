@@ -5,7 +5,12 @@
  * Nothing here is stored: the upper levels are the directories (`knowledge-tree-model.ts`), the
  * lower ones a text parsed when it is opened (`parseMarkdownSections`).
  */
-import { blockTitle, type OutlineItem, parseMarkdownSections } from "@shared/outline";
+import {
+	blockTitle,
+	type OutlineItem,
+	parseMarkdownSections,
+	type TaskStatus,
+} from "@shared/outline";
 import { type KnowledgeTreeNode } from "./knowledge-tree-model";
 
 export interface KnowledgeOutlineNode {
@@ -16,7 +21,7 @@ export interface KnowledgeOutlineNode {
 	/** A directory or a file of the tree. */
 	page?: KnowledgeTreeNode;
 	/** A block's markdown, and the file it is written in. */
-	block?: { content: string; heading: boolean; path: string };
+	block?: { content: string; heading: boolean; path: string; status?: TaskStatus };
 	children: KnowledgeOutlineNode[];
 	/** Has something inside, whether or not it is read yet. */
 	folds: boolean;
@@ -31,13 +36,11 @@ const HEADING = /^#{1,6}\s+/;
 
 function blockNode(item: OutlineItem, path: string, id: string): KnowledgeOutlineNode {
 	const heading = HEADING.test(item.content);
-	const box = item.task ? { todo: "☐ ", doing: "◐ ", done: "☑ ", cancelled: "☒ " } : null;
-	const content =
-		(box && item.task ? box[item.task.status] : "") + item.content.replace(HEADING, "");
+	const content = item.content.replace(HEADING, "");
 	return {
 		id,
 		title: blockTitle(content),
-		block: { content, heading, path },
+		block: { content, heading, path, ...(item.task ? { status: item.task.status } : {}) },
 		children: item.children.map((child, index) => blockNode(child, path, `${id}.${index}`)),
 		folds: item.children.length > 0,
 	};

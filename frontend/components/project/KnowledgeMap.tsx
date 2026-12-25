@@ -21,6 +21,7 @@ import { IconMinus, IconPlus, IconZoomReset } from "@tabler/icons-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { wheelZoomFactor } from "../common/pan-zoom-math";
+import { OutlineStatusIcon } from "../outline/OutlineStatusIcon";
 import { knowledgeConnections, type KnowledgeOutlineNode } from "./knowledge-outline-model";
 import type { KnowledgeTreeNode } from "./knowledge-tree-model";
 import classes from "./KnowledgeOutline.module.css";
@@ -29,6 +30,8 @@ import classes from "./KnowledgeOutline.module.css";
 const MAP_BUDGET = 800;
 const LABEL_MAX = 220;
 const PADDING_X = 22;
+/** A task's state icon and the gap after it. */
+const STATUS_WIDTH = 20;
 const LINE = 18;
 const EDGE = 48;
 const GAP = { gapDepth: 56, gapSibling: 10 };
@@ -83,7 +86,9 @@ function place(root: KnowledgeOutlineNode) {
 		const node = byId.get(id) as KnowledgeOutlineNode;
 		const width = textWidth(node.title, !!node.page || !!node.block?.heading) + 1;
 		const lines = width > LABEL_MAX ? 2 : 1;
-		const placed = box(id, Math.min(width, LABEL_MAX) + PADDING_X, lines * LINE + 10, parent);
+		const icon = node.block?.status ? STATUS_WIDTH : 0;
+		const w = Math.min(width, LABEL_MAX) + PADDING_X + icon;
+		const placed = box(id, w, lines * LINE + 10, parent);
 		placed.node = node;
 		placed.kids = (plan.shown.get(id) ?? []).map((child) => build(child, placed));
 		const more = plan.more.get(id);
@@ -347,7 +352,7 @@ function MapNode({
 	onSelect: () => void;
 	onToggle: () => void;
 }) {
-	const { t } = useTranslation("projects");
+	const { t } = useTranslation(["projects", "outline"]);
 	const { node, x, y, w, h } = item;
 	if (!node)
 		return (
@@ -372,6 +377,15 @@ function MapNode({
 				style={{ left: x, top: y, width: w, height: h }}
 				onClick={onSelect}
 			>
+				{node.block?.status && (
+					<span className={classes.status}>
+						<OutlineStatusIcon
+							status={node.block.status}
+							size={14}
+							label={t(`outline:board.status.${node.block.status}`)}
+						/>
+					</span>
+				)}
 				<span className={classes.label}>{node.title}</span>
 			</UnstyledButton>
 			{node.folds && !root && (

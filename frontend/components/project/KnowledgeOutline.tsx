@@ -16,6 +16,7 @@ import {
 import { memo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { OutlineBlockBody } from "../outline/OutlineBlockBody";
+import { OutlineStatusIcon } from "../outline/OutlineStatusIcon";
 import type { KnowledgeOutlineNode } from "./knowledge-outline-model";
 import type { KnowledgeTreeNode } from "./knowledge-tree-model";
 import classes from "./KnowledgeOutline.module.css";
@@ -68,7 +69,7 @@ const OutlineRow = memo(function OutlineRow({
 	onPage,
 	scope,
 }: Omit<OutlineProps, "root"> & { node: KnowledgeOutlineNode; open: boolean; depth: number }) {
-	const { t } = useTranslation("projects");
+	const { t } = useTranslation(["projects", "outline"]);
 	const { page, block } = node;
 	const label = t(open ? "knowledgeFiles.fold" : "knowledgeFiles.unfold", { title: node.title });
 	return (
@@ -93,7 +94,15 @@ const OutlineRow = memo(function OutlineRow({
 				<span className={classes.toggle} />
 			)}
 			<span className={classes.bullet}>
-				<span className={classes.dot} data-closed={node.folds && !open} />
+				{block?.status ? (
+					<OutlineStatusIcon
+						status={block.status}
+						size={16}
+						label={t(`outline:board.status.${block.status}`)}
+					/>
+				) : (
+					<span className={classes.dot} data-closed={node.folds && !open} />
+				)}
 			</span>
 			<div className={classes.content} data-heading={block?.heading}>
 				{page && (

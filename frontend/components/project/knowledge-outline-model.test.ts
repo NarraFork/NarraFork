@@ -28,13 +28,15 @@ describe("knowledge outline", () => {
 		const blocks = knowledgeBlocks("knowledge/git/index.md", TEXT);
 		expect(blocks.map(shape)).toEqual([
 			"分支与合并。",
-			["规则", [["先看", ["再改"]], "☐ 待办", ["细则", ["一段"]]]],
+			["规则", [["先看", ["再改"]], "待办", ["细则", ["一段"]]]],
 		]);
 		expect(blocks[1]).toMatchObject({
 			id: "knowledge/git/index.md#1",
 			block: { content: "规则", heading: true, path: "knowledge/git/index.md" },
 			folds: true,
 		});
+		// A checkbox is a state of the block, never a character in its text.
+		expect(blocks[1].children[1].block).toMatchObject({ content: "待办", status: "todo" });
 		expect(blocks[1].children[2].id).toBe("knowledge/git/index.md#1.2");
 		// Two top headings are two sections, not a title.
 		expect(knowledgeBlocks("a.md", "# 一\n甲\n\n# 二\n乙\n").map((node) => node.title)).toEqual([
