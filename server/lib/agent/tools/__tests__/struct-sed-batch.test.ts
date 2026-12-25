@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "../../types";
 import { structSedTool } from "../struct-sed";
+import { previewStructSedChange } from "../struct-sed/tool";
 
 const PLAIN_SOURCE = "alpha\nbravo\ncharlie\ndelta\necho\n";
 
@@ -240,5 +241,110 @@ describe("batch dry run", () => {
 		});
 		expect(r.isError).toBe(true);
 		expect(readFileSync(plainFile, "utf8")).toBe(PLAIN_SOURCE);
+	});
+});
+
+describe("copy and move mixed with other operations", () => {
+	/** Lines 1-8; each line is its own number, so the result shows where everything went. */
+	async function result(operations: Array<Record<string, unknown>>): Promise<string> {
+		writeFileSync(join(workDir, "lines.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n");
+		const outcome = await previewStructSedChange({ file_path: "lines.txt", operations }, makeCtx());
+		if ("error" in outcome) throw new Error(outcome.error);
+		return outcome.preview.after.trimEnd().replaceAll("\n", " ");
+	}
+	const move = (from: string, to?: string, placement?: string) => ({
+		command: "move",
+		address: from,
+		...(to ? { to_address: to } : {}),
+		...(placement ? { placement } : {}),
+	});
+	const copy = (from: string, to: string, placement?: string) => ({
+		...move(from, to, placement),
+		command: "copy",
+	});
+	const cut = (address: string) => ({ command: "delete", address });
+	const put = (command: string, address: string, content: string) => ({
+		command,
+		address,
+		content,
+	});
+	const swap = (address: string, pattern: string, replacement: string) => ({
+		command: "substitute",
+		address,
+		pattern,
+		replacement,
+	});
+
+	test.each([
+		// Something between source and destination changes the line count.
+		["move down, delete between", [move("1", "5"), cut("3")], "2 4 5 1 6 7 8"],
+		["move up, delete between", [move("7", "2"), cut("4")], "1 2 7 3 5 6 8"],
+		[
+			"move down, replace grows",
+			[move("1", "5"), put("replace", "3", "a\nb")],
+			"2 a b 4 5 1 6 7 8",
+		],
+		["move up, replace between", [move("7", "2"), put("replace", "4", "X")], "1 2 7 3 X 5 6 8"],
+		["move up, insert between", [move("7", "2"), put("insert", "4", "X")], "1 2 7 3 X 4 5 6 8"],
+		["move up, append between", [move("7", "2"), put("append", "4", "X")], "1 2 7 3 4 X 5 6 8"],
+		["move up, substitute between", [move("7", "2"), swap("3,4", "4", "X")], "1 2 7 3 X 5 6 8"],
+		["copy down, delete between", [copy("1", "5"), cut("3")], "1 2 4 5 1 6 7 8"],
+		["copy up, replace between", [copy("7", "2"), put("replace", "4", "X")], "1 2 7 3 X 5 6 7 8"],
+		["copy up, insert between", [copy("7", "2"), put("insert", "4", "X")], "1 2 7 3 X 4 5 6 7 8"],
+		// Several relocations at once.
+		["two moves crossing", [move("2", "7"), move("6", "3")], "1 3 6 4 5 7 2 8"],
+		["swap two lines", [move("2", "6"), move("6", "2")], "1 6 3 4 5 2 7 8"],
+		["move and copy crossing", [move("7", "1"), copy("2", "5")], "1 7 2 3 4 5 2 6 8"],
+		// Several blocks at one place: in the order they were listed.
+		["same destination", [move("1", "5"), move("7", "5")], "2 3 4 5 1 7 6 8"],
+		["same destination, listed the other way", [move("7", "5"), move("1", "5")], "2 3 4 5 7 1 6 8"],
+		["both to the end", [move("1"), move("3")], "2 4 5 6 7 8 1 3"],
+		[
+			"after a line, then before the next",
+			[copy("1", "6", "before"), copy("8", "5")],
+			"1 2 3 4 5 8 1 6 7 8",
+		],
+		[
+			"end of file after an append to the last line",
+			[move("1"), put("append", "8", "X")],
+			"2 3 4 5 6 7 8 X 1",
+		],
+		// The destination line itself changes: the block keeps that line's place.
+		["destination deleted", [move("1", "5"), cut("5")], "2 3 4 1 6 7 8"],
+		["destination deleted, before", [move("1", "5", "before"), cut("5")], "2 3 4 1 6 7 8"],
+		["destination inside a deleted range", [move("1", "5"), cut("4,6")], "2 3 1 7 8"],
+		["destination replaced", [move("1", "5"), put("replace", "5", "a\nb")], "2 3 4 a b 1 6 7 8"],
+		[
+			"destination replaced, before",
+			[move("1", "5", "before"), put("replace", "5", "a\nb")],
+			"2 3 4 1 a b 6 7 8",
+		],
+		["destination substituted", [move("1", "5"), swap("4,6", "\\d", "x")], "2 3 x x 1 x 7 8"],
+		[
+			"destination has content appended",
+			[move("1", "5"), put("append", "5", "X")],
+			"2 3 4 5 1 X 6 7 8",
+		],
+		[
+			"destination has content inserted",
+			[move("1", "5", "before"), put("insert", "5", "X")],
+			"2 3 4 1 X 5 6 7 8",
+		],
+		["destination moves away", [move("1", "5"), move("5", "8")], "2 3 4 1 6 7 8 5"],
+		[
+			"destination inside a copied range",
+			[move("1", "5"), copy("4,6", "8")],
+			"2 3 4 5 1 6 7 8 4 5 6",
+		],
+	])("%s", async (_name, operations, expected) => {
+		expect(await result(operations)).toBe(expected);
+	});
+
+	test.each([
+		["replaced", put("replace", "4,6", "X")],
+		["moved", move("4,6", "8")],
+	])("a destination in the middle of a %s range is refused", async (_name, operation) => {
+		// Neither side of the gap survives as it was, so there is no place to put the block.
+		await expect(result([move("1", "5"), operation])).rejects.toThrow(/Operation 1 .*operation 2/);
 	});
 });

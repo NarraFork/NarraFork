@@ -14,20 +14,14 @@ import {
 } from "../db/schema";
 import { LOCAL_DEVICE_ID, type PathFlavor } from "../lib/agent/execution/backend";
 import { targetPathSemantics } from "../lib/agent/execution/path-resolve";
-import {
-	appendAfter,
-	deleteRange,
-	insertBefore,
-	relocateRange,
-	replaceRange,
-	substituteInRange,
-} from "../lib/agent/structural/edit-ops";
+import { applyBatch, type BatchEdit, type LineRange } from "../lib/agent/structural/edit-ops";
 import { replace } from "../lib/agent/tools/edit";
 import {
 	applyLineEnding,
 	detectLineEnding,
 	normalizeLineEndings,
 } from "../lib/agent/tools/encoding";
+import { STRUCT_SED_BATCH_VERSION } from "../lib/agent/tools/struct-sed/commands";
 import { logger } from "../lib/logger";
 
 // Threshold for logging: file state rebuild must be complete for correctness
@@ -570,33 +564,45 @@ export function applyToolCall(
 /**
  * The batched operations of a StructSed call, in any recorded shape.
  *
- * Current writes record `operations` as one JSON string holding the whole list, because the
- * recorded input admits only a few scalar fields. Two older shapes stay readable, or reverts
- * of that history would fail: `operations: <count>` plus one JSON string per operation
- * (`op1`, `op2`…), and before that `operations` as the array itself.
+ * Current writes record `operations` as one JSON string, `{version, operations}`, because the
+ * recorded input admits only a few scalar fields. Older shapes stay readable, or reverts of
+ * that history would fail: the bare list as a JSON string, `operations: <count>` plus one JSON
+ * string per operation (`op1`, `op2`…), and before that `operations` as the array itself.
+ *
+ * `sequential` marks those older shapes: they were written by applying one operation after
+ * another, and have to be replayed that way (see `STRUCT_SED_BATCH_VERSION`).
  *
  * Returns null when this is not a batch at all (the ordinary single-operation shape).
  */
 function readStructSedBatch(
 	input: Record<string, unknown>,
 	toolCall: OrderedToolCall,
-): Record<string, unknown>[] | null {
+): { entries: Record<string, unknown>[]; sequential: boolean } | null {
 	const recorded = input.operations;
 	// Legacy shape: the operations travelled inline as objects.
 	if (Array.isArray(recorded)) {
-		return recorded.map((entry) => (entry ?? {}) as Record<string, unknown>);
+		return {
+			entries: recorded.map((entry) => (entry ?? {}) as Record<string, unknown>),
+			sequential: true,
+		};
 	}
 	if (typeof recorded === "string") {
 		// Same rule as below: an unreadable entry is divergence, never a skipped operation.
 		try {
 			const parsed: unknown = JSON.parse(recorded);
-			if (!Array.isArray(parsed)) throw new Error("not a list");
-			for (const [index, entry] of parsed.entries()) {
+			const sequential = Array.isArray(parsed);
+			const current = parsed as { version?: unknown; operations?: unknown } | null;
+			if (!sequential && current?.version !== STRUCT_SED_BATCH_VERSION) {
+				throw new Error(`unknown batch version ${String(current?.version)}`);
+			}
+			const entries: unknown = sequential ? parsed : current?.operations;
+			if (!Array.isArray(entries)) throw new Error("not a list");
+			for (const [index, entry] of entries.entries()) {
 				if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
 					throw new Error(`operation ${index + 1} is not an object`);
 				}
 			}
-			return parsed as Record<string, unknown>[];
+			return { entries: entries as Record<string, unknown>[], sequential };
 		} catch (error) {
 			throw new ReplayDivergedError(
 				`StructSed call ${toolCall.toolUseId} has unreadable batched operations: ` +
@@ -632,7 +638,7 @@ function readStructSedBatch(
 			);
 		}
 	}
-	return out;
+	return { entries: out, sequential: true };
 }
 
 function applyStructSedCall(
@@ -650,28 +656,33 @@ function applyStructSedCall(
 	// A batch recorded every operation with its own resolved range. Replaying only the
 	// first would silently rebuild the file as though the rest never happened.
 	const batch = readStructSedBatch(input, toolCall);
-	if (Array.isArray(batch)) {
-		if (batch.length === 0) {
+	if (batch) {
+		if (batch.entries.length === 0) {
 			throw new ReplayDivergedError(
 				`StructSed call ${toolCall.toolUseId} recorded an empty batch.`,
 				toolCall.toolUseId,
 			);
 		}
 		let text = normalizeLineEndings(currentContent);
-		// Bottom-up, matching how the tool applied them: every recorded address is relative
+		if (!batch.sequential) {
+			const operations = batch.entries.map((entry, index) => ({
+				index: index + 1,
+				...readRecordedOperation(entry, toolCall),
+			}));
+			try {
+				text = applyBatch(text, operations).text;
+			} catch (error) {
+				throw structSedNoLongerApplies(toolCall, error);
+			}
+			return applyLineEnding(text, detectLineEnding(currentContent));
+		}
+		// Bottom-up, matching how the tool applied them then: every recorded address is relative
 		// to the original file, so a change below must not shift the ones above it.
-		const ordered = [...batch].sort(
+		const ordered = [...batch.entries].sort(
 			(a, b) => structSedStartLine(b, toolCall) - structSedStartLine(a, toolCall),
 		);
 		for (const entry of ordered) {
-			const applied = applyStructSedOperation(text, toolCall, entry, false);
-			if (applied === null) {
-				throw new ReplayDivergedError(
-					`StructSed call ${toolCall.toolUseId} could not replay one of its batched operations.`,
-					toolCall.toolUseId,
-				);
-			}
-			text = applied;
+			text = applyStructSedOperation(text, toolCall, entry, false);
 		}
 		return applyLineEnding(text, detectLineEnding(currentContent));
 	}
@@ -696,6 +707,76 @@ function structSedStartLine(entry: unknown, toolCall: OrderedToolCall): number {
 	return line;
 }
 
+/** One recorded operation: its resolved range and what it did there. Missing data diverges. */
+function readRecordedOperation(
+	input: Record<string, unknown>,
+	toolCall: OrderedToolCall,
+): { range: LineRange; edit: BatchEdit } {
+	const command = input.command;
+	const startLine = input.resolvedStartLine;
+	const endLine = input.resolvedEndLine;
+	const missing = (what: string) =>
+		new ReplayDivergedError(
+			`StructSed call ${toolCall.toolUseId} has no recorded ${what} to replay.`,
+			toolCall.toolUseId,
+		);
+	if (typeof command !== "string") throw missing("command");
+	if (typeof startLine !== "number" || typeof endLine !== "number") throw missing("line range");
+	const range = { startLine, endLine };
+	switch (command) {
+		case "delete":
+			return { range, edit: { command } };
+		case "copy":
+		case "move": {
+			// The destination travelled resolved, like the source. Its absence is a real
+			// state (append at end of file), not missing data, so it does not diverge.
+			const toStart = input.resolvedToStartLine;
+			const toEnd = input.resolvedToEndLine;
+			const hasAnchor = typeof toStart === "number" && typeof toEnd === "number";
+			return {
+				range,
+				edit: {
+					command,
+					...(hasAnchor ? { anchor: { startLine: toStart, endLine: toEnd } } : {}),
+					placement: input.placement === "before" ? "before" : "after",
+				},
+			};
+		}
+		case "replace":
+		case "insert":
+		case "append":
+			if (typeof input.content !== "string") throw missing(`${command} content`);
+			return { range, edit: { command, content: normalizeLineEndings(input.content) } };
+		case "substitute": {
+			const { pattern, replacement, flags } = input;
+			if (typeof pattern !== "string" || typeof replacement !== "string") {
+				throw missing("substitute pattern/replacement");
+			}
+			return {
+				range,
+				edit: { command, pattern, replacement, ...(typeof flags === "string" ? { flags } : {}) },
+			};
+		}
+		default:
+			throw new ReplayDivergedError(
+				`StructSed call ${toolCall.toolUseId} has an unknown command "${command}".`,
+				toolCall.toolUseId,
+			);
+	}
+}
+
+/**
+ * A range past the end means the reconstructed content no longer matches what the tool
+ * edited, which is divergence, not a recoverable condition.
+ */
+function structSedNoLongerApplies(toolCall: OrderedToolCall, error: unknown): ReplayDivergedError {
+	return new ReplayDivergedError(
+		`StructSed call ${toolCall.toolUseId} no longer applies to the reconstructed content: ` +
+			`${error instanceof Error ? error.message : String(error)}`,
+		toolCall.toolUseId,
+	);
+}
+
 /**
  * Replay ONE recorded operation.
  *
@@ -708,93 +789,14 @@ function applyStructSedOperation(
 	toolCall: OrderedToolCall,
 	input: Record<string, unknown>,
 	restoreLineEnding: boolean,
-): string | null {
-	const command = input.command;
-	const startLine = input.resolvedStartLine;
-	const endLine = input.resolvedEndLine;
-	if (typeof command !== "string") {
-		throw new ReplayDivergedError(
-			`StructSed call ${toolCall.toolUseId} has no recorded command to replay.`,
-			toolCall.toolUseId,
-		);
-	}
-	if (typeof startLine !== "number" || typeof endLine !== "number") {
-		throw new ReplayDivergedError(
-			`StructSed call ${toolCall.toolUseId} has no recorded line range to replay.`,
-			toolCall.toolUseId,
-		);
-	}
-
-	const content = normalizeLineEndings(currentContent);
-	const range = { startLine, endLine };
-	const applyLineEnding_ = (text: string): string =>
-		restoreLineEnding ? applyLineEnding(text, detectLineEnding(currentContent)) : text;
+): string {
+	const operation = readRecordedOperation(input, toolCall);
 	try {
-		switch (command) {
-			case "delete":
-				return applyLineEnding_(deleteRange(content, range));
-			case "copy":
-			case "move": {
-				// The destination travelled resolved, like the source. Its absence is a real
-				// state (append at end of file), not missing data, so it does not diverge.
-				const toStart = input.resolvedToStartLine;
-				const toEnd = input.resolvedToEndLine;
-				const hasAnchor = typeof toStart === "number" && typeof toEnd === "number";
-				const next = relocateRange(content, range, {
-					...(hasAnchor ? { anchor: { startLine: toStart, endLine: toEnd } } : {}),
-					placement: input.placement === "before" ? "before" : "after",
-					removeSource: command === "move",
-				});
-				return applyLineEnding_(next);
-			}
-			case "replace":
-			case "insert":
-			case "append": {
-				const text = input.content;
-				if (typeof text !== "string") {
-					throw new ReplayDivergedError(
-						`StructSed ${command} call ${toolCall.toolUseId} has no recorded content to replay.`,
-						toolCall.toolUseId,
-					);
-				}
-				const normalized = normalizeLineEndings(text);
-				const next =
-					command === "replace"
-						? replaceRange(content, range, normalized)
-						: command === "insert"
-							? insertBefore(content, range, normalized)
-							: appendAfter(content, range, normalized);
-				return applyLineEnding_(next);
-			}
-			case "substitute": {
-				const pattern = input.pattern;
-				const replacement = input.replacement;
-				if (typeof pattern !== "string" || typeof replacement !== "string") {
-					throw new ReplayDivergedError(
-						`StructSed substitute call ${toolCall.toolUseId} has no recorded pattern/replacement to replay.`,
-						toolCall.toolUseId,
-					);
-				}
-				const result = substituteInRange(content, range, pattern, replacement, {
-					...(typeof input.flags === "string" ? { flags: input.flags } : {}),
-				});
-				return applyLineEnding_(result.text);
-			}
-			default:
-				throw new ReplayDivergedError(
-					`StructSed call ${toolCall.toolUseId} has an unknown command "${command}".`,
-					toolCall.toolUseId,
-				);
-		}
+		// One operation on its own gives the same text whichever way a batch is applied.
+		const { text } = applyBatch(normalizeLineEndings(currentContent), [{ index: 1, ...operation }]);
+		return restoreLineEnding ? applyLineEnding(text, detectLineEnding(currentContent)) : text;
 	} catch (error) {
-		if (error instanceof ReplayDivergedError) throw error;
-		// An out-of-range line range means the reconstructed content no longer matches
-		// what the tool edited, which is divergence, not a recoverable condition.
-		throw new ReplayDivergedError(
-			`StructSed call ${toolCall.toolUseId} no longer applies to the reconstructed content: ` +
-				`${error instanceof Error ? error.message : String(error)}`,
-			toolCall.toolUseId,
-		);
+		throw structSedNoLongerApplies(toolCall, error);
 	}
 }
 

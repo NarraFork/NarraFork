@@ -1,82 +1,43 @@
 /**
- * Text transforms behind StructSed: applying one command and building bounded excerpts.
+ * Text helpers behind StructSed: naming what one command does and building bounded excerpts.
  * Card diffs and statistics run separately in the shared diff worker.
  *
  * Nothing here touches IO or the tool context, so it is unit-tested directly and shared by
  * both the dry-run preview and the applied write.
  */
 
-import {
-	appendAfter,
-	deleteRange,
-	EditOpError,
-	insertBefore,
-	type LineRange,
-	type MovePlacement,
-	relocateRange,
-	replaceRange,
-	substituteInRange,
-} from "../../structural/edit-ops";
+import { type BatchEdit, EditOpError, type LineRange } from "../../structural/edit-ops";
 import { normalizeLineEndings } from "../encoding";
-import { type Command, MAX_PREVIEW_LINES } from "./commands";
+import { MAX_PREVIEW_LINES } from "./commands";
+import type { ValidatedSpec } from "./resolve";
 
-/** Apply the command to LF-normalized text. Throws `EditOpError` on an invalid request. */
-export function applyCommand(
-	command: Command,
-	text: string,
-	range: LineRange,
-	args: {
-		content?: string;
-		pattern?: string;
-		replacement?: string;
-		flags?: string;
-		/** Resolved destination for copy/move; absent means end of file. */
-		anchor?: LineRange;
-		placement?: MovePlacement;
-	},
-): { text: string; replacements?: number } {
+/** What a validated operation does, once its destination is resolved. */
+export function toBatchEdit(spec: ValidatedSpec, anchor: LineRange | undefined): BatchEdit {
+	const { command } = spec;
+	const missing = (field: string) =>
+		new EditOpError(
+			`Operation ${spec.index} (${command}) failed: command=${command} requires \`${field}\`.`,
+		);
 	switch (command) {
 		case "delete":
-			return { text: deleteRange(text, range) };
+			return { command };
 		case "copy":
 		case "move":
+			return { command, ...(anchor ? { anchor } : {}), placement: spec.placement };
+		case "replace":
+		case "insert":
+		case "append":
+			if (typeof spec.content !== "string") throw missing("content");
+			return { command, content: normalizeLineEndings(spec.content) };
+		case "substitute":
+			if (!spec.pattern) throw missing("pattern");
+			if (spec.replacement === undefined) throw missing("replacement");
 			return {
-				text: relocateRange(text, range, {
-					...(args.anchor ? { anchor: args.anchor } : {}),
-					placement: args.placement ?? "after",
-					removeSource: command === "move",
-				}),
+				command,
+				pattern: spec.pattern,
+				replacement: spec.replacement,
+				...(spec.flags ? { flags: spec.flags } : {}),
 			};
-		case "replace": {
-			if (typeof args.content !== "string") {
-				throw new EditOpError("command=replace requires `content`.");
-			}
-			return { text: replaceRange(text, range, normalizeLineEndings(args.content)) };
-		}
-		case "insert": {
-			if (typeof args.content !== "string") {
-				throw new EditOpError("command=insert requires `content`.");
-			}
-			return { text: insertBefore(text, range, normalizeLineEndings(args.content)) };
-		}
-		case "append": {
-			if (typeof args.content !== "string") {
-				throw new EditOpError("command=append requires `content`.");
-			}
-			return { text: appendAfter(text, range, normalizeLineEndings(args.content)) };
-		}
-		case "substitute": {
-			if (typeof args.pattern !== "string" || !args.pattern) {
-				throw new EditOpError("command=substitute requires `pattern`.");
-			}
-			if (typeof args.replacement !== "string") {
-				throw new EditOpError("command=substitute requires `replacement`.");
-			}
-			const result = substituteInRange(text, range, args.pattern, args.replacement, {
-				...(args.flags ? { flags: args.flags } : {}),
-			});
-			return { text: result.text, replacements: result.replacements };
-		}
 	}
 }
 

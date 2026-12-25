@@ -56,6 +56,15 @@ export const MAX_PREVIEW_LINES = 80;
  */
 export const MAX_BATCH_OPERATIONS = 200;
 
+/**
+ * How a recorded batch has to be replayed.
+ *
+ * Records without a version were applied one operation at a time from the bottom up, which
+ * put copy/move in the wrong place when mixed with other operations. A revert must rebuild
+ * what was really written, so those keep replaying that way; version 2 is `applyBatch`.
+ */
+export const STRUCT_SED_BATCH_VERSION = 2;
+
 /** Context lines kept around each changed hunk in the card's diff. */
 export const DIFF_CONTEXT_LINES = 3;
 
