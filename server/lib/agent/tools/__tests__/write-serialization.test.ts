@@ -145,6 +145,22 @@ test("a failed diff after remote dispatch keeps the applied Edit receipt", async
 	}
 });
 
+test("remote Write leaves creating the parent directory to writeFileBytes", async () => {
+	const f = fixture();
+	const mkdirp = spyOn(f.backend, "mkdirp");
+	try {
+		const result = await writeTool.execute(
+			{ file_path: "/remote/new/deep/b.txt", content: "created" },
+			f.context(),
+		);
+		expect(result.isError).not.toBe(true);
+		expect(new TextDecoder().decode(f.files.get("/remote/new/deep/b.txt"))).toBe("created");
+		expect(mkdirp).not.toHaveBeenCalled();
+	} finally {
+		mkdirp.mockRestore();
+	}
+});
+
 test("remote wait cancellation leaves the active writer intact", async () => {
 	const f = fixture();
 	const first = writeTool.execute({ file_path: "/remote/a.txt", content: "first" }, f.context());
