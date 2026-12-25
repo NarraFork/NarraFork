@@ -7,6 +7,9 @@ anchors:
   - scripts/release.ts
   - scripts/lib/ci-release-types.ts
   - scripts/lib/ci-release-plan.ts
+  - scripts/lib/ci-release-io.ts
+  - scripts/lib/ci-release-bundle.ts
+  - tests/scripts/release-ci-bundle.test.ts
   - tests/scripts/release-ci-plan.test.ts
   - scripts/lib/update-index.ts
   - scripts/lib/stable-baseline-patch.ts
@@ -108,7 +111,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: 519e13ac8db14a9b949e736e0a97f632fd5d1138
+verified_at: bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb
 ---
 # 发布与更新
 
@@ -119,6 +122,7 @@ GitHub Release 是发布的权威来源；更新服务器（`update-server/`）�
 - `--target=github` 才发布：先读 `changelogs/v<version>.json`（字段 `version`、`date`、`en`、`zh-CN`），升 `package.json` 版本，提交 `release: v<version>`（提交只允许含 `package.json` 和该 changelog，工作区有别的改动直接拒绝），再 tag `v<version>`。已声明 remote-peer 的版本（`releaseSourceDeclaresRemotePeer`）不在本机构建：要求 HEAD 干净、打 tag 后用 `scripts/lib/main-release-dispatch.ts:dispatchMainRelease` 触发并等待 `.github/workflows/release.yml`；其它情形走本机 `build-cross-platform.ts` 构建后上传（本机没有 Go 时只打警告，产物不含本地执行器）。已发布的 Release 身份不可变，`--overwrite-release` 已被拒绝，只能发新版本。
 - `release.yml` 只能 `workflow_dispatch`（输入 `tag`、`publish`、`index_only` 等），`publish` 默认 false；作业链为 preflight → 各平台 peer 构建/冒烟/组装 → verify（调用 ci.yml 全量检查）→ 各目标 Build（装 Go 1.26.12，构建 Linux/macOS 目标内嵌的本地执行器，见[构建与打包](build.md)）与原生 Smoke → assemble → publish verified release → Release Gate；并发组 `main-program-release` 串行，不取消进行中的发布。另有一组 `restore-*` 作业用于不重建地恢复原始产物。
 - 主程序的构建和原生验收共用预检生成的八平台矩阵。`scripts/lib/ci-release-types.ts` 中 `darwin-arm64` 两步都用 `macos-26`，`darwin-x64` 两步都用 `macos-15-intel`。矩阵来自工作流提交，构建源码来自目标标签。
+- `assemble` 在同一作业内使用 `ci-release-io.ts:mapReleaseItems`，每阶段固定最多 4 个任务。平台校验、暂存、各基线的下载和 zstd 生成/还原、清单哈希、离线复核和索引预览按独立输入并行；每条基线校验完元数据才读旧包，还原后再验字节。顺序由输入确定而非完成时间。磁盘预算计入最大的四份并发临时空间和 4 GiB 预留。失败停止取新任务并取消在途工作，全部收尾后才清理暂存目录。整包验收成功后才原子封存。
 - Bun 版本绑定（`scripts/lib/ci-release-plan.ts`）：新建发布要求目标 tag 的 `packageManager` 等于 `CI_RELEASE_BUN`，计划里记下这个版本；`source_run_id`/`build_run_id` 恢复按封存计划记录的 `bunVersion` 核对 tag 的钉版；`index_only` 不编译，接受已发布 tag 自己钉的 Bun 并记入计划。所以升级 Bun 后，旧版本发布仍能恢复和修索引。
 - `promote=true` 与恢复参数互斥，预检走 index-only。只读作业输出绑定索引 head、tag、提交和完整资产身份的证明；受保护的发布作业复核后才可将已有 Release 设为正式版和 Latest，复用原 notes、文件和补丁，保留较新的 beta。重复晋升不额外增加索引代次。普通发布的防降级检查也按公开的 prerelease 标记识别已转正版本。
 - `prepareIndexRepairReceiptAssets` 在变更索引前检查公开资产，有远程前端时必须同时有可验证的 manifest 和归档。回执再次核对 Release 和资产 ID；仅主程序已公开索引修复可标记 `promote: true`。
