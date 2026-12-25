@@ -65,6 +65,29 @@ export interface ProcessInfo {
 	rss: number;
 	cpu: number;
 	elapsed: string;
+	/** Process group and terminal; Windows has neither. */
+	pgid?: number;
+	tty?: string;
+}
+
+/**
+ * Columns of a process snapshot. One `-o` per column: BSD ps (macOS) reads everything
+ * after the first `=` of an argument as that column's header. The name and the command
+ * line can contain spaces, so they come last.
+ */
+const PS_SNAPSHOT_ARGS = "pid ppid pgid tty stat rss %cpu etime comm args"
+	.split(" ")
+	.flatMap((column) => ["-o", `${column}=`]);
+
+/** How long after its shell a background process still counts as part of the startup files. */
+const SHELL_STARTUP_SECONDS = 3;
+
+/** Seconds in a ps `etime` (`[[dd-]hh:]mm:ss`). */
+function elapsedSeconds(etime: string): number {
+	const [days, time] = etime.includes("-") ? etime.split("-") : ["0", etime];
+	return (
+		time.split(":").reduce((total, part) => total * 60 + Number(part), 0) + Number(days) * 86_400
+	);
 }
 
 type WinRunner = { type: "gitbash"; bash: string } | { type: "powershell"; pwsh: string } | null;
@@ -128,10 +151,7 @@ export class ProcessSnapshot {
 	}
 
 	private async _buildFromUnix(): Promise<void> {
-		const result = await runCommand(
-			["ps", "-ax", "-o", "pid=,ppid=,comm=,stat=,rss=,%cpu=,etime=,args="],
-			{ timeout: 5000 },
-		);
+		const result = await runCommand(["ps", "-ax", ...PS_SNAPSHOT_ARGS], { timeout: 5000 });
 		if (result) this._parseUnixPs(result);
 	}
 
@@ -140,10 +160,7 @@ export class ProcessSnapshot {
 		if (!runner) return;
 
 		if (runner.type === "gitbash") {
-			const result = await runGitBash(
-				runner.bash,
-				"ps -ax -o pid=,ppid=,comm=,stat=,rss=,%cpu=,etime=,args=",
-			);
+			const result = await runGitBash(runner.bash, `ps -ax ${PS_SNAPSHOT_ARGS.join(" ")}`);
 			if (result) {
 				this._parseUnixPs(result);
 			}
@@ -179,27 +196,24 @@ export class ProcessSnapshot {
 		for (const line of output.trim().split(/\r?\n/)) {
 			const trimmed = line.trim();
 			const parts = trimmed.split(/\s+/);
-			if (parts.length < 7) continue;
+			if (parts.length < 9) continue;
 			const pid = Number.parseInt(parts[0], 10);
 			const ppid = Number.parseInt(parts[1], 10);
 			if (Number.isNaN(pid) || Number.isNaN(ppid)) continue;
 			this.infoByPid.set(pid, {
 				pid,
 				ppid,
-				command: parts[2],
-				state: parts[3],
-				rss: Number.parseInt(parts[4], 10),
-				cpu: Number.parseFloat(parts[5]),
-				elapsed: parts[6],
+				pgid: Number.parseInt(parts[2], 10),
+				tty: parts[3],
+				state: parts[4],
+				rss: Number.parseInt(parts[5], 10),
+				cpu: Number.parseFloat(parts[6]),
+				elapsed: parts[7],
+				command: parts[8],
 			});
-			// Extract the full args preserving original whitespace by locating
-			// the 8th token's position in the raw line.
-			if (parts.length > 7) {
-				const argsStart = trimmed.indexOf(parts[7], trimmed.indexOf(parts[6]) + parts[6].length);
-				if (argsStart !== -1) {
-					this.argsByPid.set(pid, trimmed.substring(argsStart));
-				}
-			}
+			// The rest of the line, whitespace preserved: the full command line.
+			const args = /^(?:\S+\s+){9}(.*)$/.exec(trimmed)?.[1];
+			if (args) this.argsByPid.set(pid, args);
 			this._addChild(ppid, pid);
 		}
 	}
@@ -232,6 +246,30 @@ export class ProcessSnapshot {
 
 	getChildren(pid: number): number[] {
 		return this.childrenByPid.get(pid) ?? [];
+	}
+
+	/**
+	 * Whether a descendant of a terminal's shell is something started from its prompt,
+	 * rather than a helper that the shell's own setup keeps running (prompt themes,
+	 * command suggestions and the like). Shell job control tells most apart: every
+	 * command, in the foreground or with `&`, gets a process group of its own on the
+	 * shell's terminal, while a helper stays in the shell's group or has another
+	 * terminal. A startup file can also start a helper as a background job; that one is
+	 * known by having started together with the shell.
+	 */
+	isShellJob(shellPid: number, pid: number): boolean {
+		const shell = this.infoByPid.get(shellPid);
+		const info = this.infoByPid.get(pid);
+		if (!shell || !info || pid === shellPid || info.state.startsWith("Z")) return false;
+		// No process groups (Windows) or no controlling terminal ("?", "??", "-"), so no
+		// job control: any descendant may be a running command.
+		if (shell.pgid === undefined || !shell.tty || /^[?-]/.test(shell.tty)) return true;
+		if (info.pgid === shell.pgid || info.tty !== shell.tty) return false;
+		const foreground = info.state.includes("+");
+		return (
+			foreground ||
+			elapsedSeconds(shell.elapsed) - elapsedSeconds(info.elapsed) > SHELL_STARTUP_SECONDS
+		);
 	}
 
 	/** Find PIDs whose command line contains `searchArg` (in-memory, no subprocess). */
