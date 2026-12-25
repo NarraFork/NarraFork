@@ -13,7 +13,11 @@ import { readQuery } from "./db/worker-read";
 import type { ServerRequestLifecycle } from "./http-request-lifecycle";
 import { toDatabaseReadUnavailablePayload, toErrorPayload } from "./lib/app-error-response";
 import { verifyToken } from "./lib/auth";
-import { isTrustedProxyAddress, resolveClientIp } from "./lib/client-ip";
+import {
+	DEFAULT_TRUSTED_PROXY_CIDRS,
+	isTrustedProxyAddress,
+	resolveClientIp,
+} from "./lib/client-ip";
 import {
 	type DatabaseReaderReadiness,
 	databaseReadersAvailable,
@@ -293,7 +297,7 @@ export function createServerRequestDispatcher(options: {
 						peerIp: server.requestIP(req)?.address,
 						xForwardedFor: req.headers.get("x-forwarded-for"),
 						xRealIp: req.headers.get("x-real-ip"),
-						trustedProxyCidrs: settings.auth.trustedProxyCidrs ?? ["127.0.0.0/8", "::1/128"],
+						trustedProxyCidrs: settings.auth.trustedProxyCidrs ?? DEFAULT_TRUSTED_PROXY_CIDRS,
 					});
 					if (wsData.channel !== "narrator") {
 						return new Response("Unknown WebSocket endpoint", { status: 404 });
@@ -376,7 +380,7 @@ export function createServerRequestDispatcher(options: {
 			// headers solely because a caller supplied them.
 			const remote = trustedRemoteRequestContext(req);
 			const peerIp = remote ? undefined : server.requestIP(req)?.address;
-			const trustedProxyCidrs = settings.auth.trustedProxyCidrs ?? ["127.0.0.0/8", "::1/128"];
+			const trustedProxyCidrs = settings.auth.trustedProxyCidrs ?? DEFAULT_TRUSTED_PROXY_CIDRS;
 			const clientIp = resolveClientIp({
 				peerIp,
 				xForwardedFor: req.headers.get("x-forwarded-for"),

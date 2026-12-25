@@ -1668,6 +1668,10 @@ export const miscApi = {
 	getLicenseText: (id: string) => request<{ id: string; text: string }>(`/licenses/text/${id}`),
 
 	// Storage
+	getStorageDiskSpace: (signal?: AbortSignal) =>
+		request<{ space: { freeBytes: number; totalBytes: number } | null }>("/storage/disk-space", {
+			signal,
+		}),
 	getDatabaseIntegrityStatus: (signal?: AbortSignal) =>
 		request<{ state: DatabaseIntegrityState }>("/storage/database/integrity/status", { signal }),
 	startDatabaseIntegrityCheck: (mode: DatabaseIntegrityMode) =>

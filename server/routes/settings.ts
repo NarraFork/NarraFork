@@ -40,7 +40,6 @@ import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url
 import { switchableModelProtocols } from "../lib/agent/switchable-protocols";
 import { maskAuthSettings, maskSecret } from "../lib/auth-settings";
 import { normalizeBrandingSettings } from "../lib/branding";
-import { isValidTrustedProxyCidr } from "../lib/client-ip";
 import { getCodexManager } from "../lib/codex-manager";
 import { peekCommandCodeModels } from "../lib/commandcode-models";
 import { closeAllComputerUseSessions } from "../lib/computer-use/session";
@@ -114,6 +113,7 @@ import {
 	codexTierOrderSchema,
 	commandBlacklistEntrySchema,
 	commandWhitelistEntrySchema,
+	trustedProxyCidrsSchema,
 	whitelistDirEntrySchema,
 } from "../lib/validators";
 import {
@@ -773,16 +773,7 @@ export const updateSettingsSchema = z
 		auth: z
 			.object({
 				registrationOpen: z.boolean(),
-				trustedProxyCidrs: z
-					.array(
-						z
-							.string()
-							.trim()
-							.min(1)
-							.max(64)
-							.refine(isValidTrustedProxyCidr, "Must be an IP address or CIDR"),
-					)
-					.max(32),
+				trustedProxyCidrs: trustedProxyCidrsSchema,
 			})
 			.partial()
 			.optional(),

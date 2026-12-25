@@ -3,6 +3,9 @@ import { networkInterfaces } from "node:os";
 import type { Context } from "hono";
 import { isLoopbackHostname } from "./public-origin";
 
+/** Reverse proxies on this machine; also the list used when the setting is absent. */
+export const DEFAULT_TRUSTED_PROXY_CIDRS: readonly string[] = ["127.0.0.0/8", "::1/128"];
+
 const MAX_FORWARDED_HEADER_CHARS = 2_048;
 const MAX_FORWARDED_HOPS = 20;
 
@@ -83,8 +86,10 @@ function parseTrustedProxySubnet(rawEntry: string): TrustedProxySubnet | null {
 	const version = isIP(address);
 	if (version !== 4 && version !== 6) return null;
 	const maxPrefix = version === 4 ? 32 : 128;
-	const prefix = slash >= 0 ? Number(entry.slice(slash + 1)) : maxPrefix;
-	if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) return null;
+	const rawPrefix = slash >= 0 ? entry.slice(slash + 1).trim() : String(maxPrefix);
+	if (!/^\d{1,3}$/.test(rawPrefix)) return null;
+	const prefix = Number(rawPrefix);
+	if (prefix > maxPrefix) return null;
 	return { address, prefix, version };
 }
 

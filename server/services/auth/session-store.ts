@@ -84,6 +84,16 @@ export interface NewAuthSession {
 	expiresAt: number;
 }
 
+export interface OwnPasswordChange {
+	userId: string;
+	/** The stored hash the current password was verified against. */
+	verifiedHash: string;
+	newHash: string;
+	/** The session that asked for the change, and the generation it was live under. */
+	sessionId: string;
+	sessionTokenVersion: number;
+}
+
 /**
  * A session row joined with its account: everything the gate needs to accept or reject a
  * presented token in one read. The role and the account's token generation are LIVE values.
@@ -123,6 +133,13 @@ export interface AuthSessionStore {
 	 * holds. Returns the NEW value; an unknown account returns 0 and changes nothing.
 	 */
 	bumpTokenVersion(userId: string): Promise<number>;
+	/**
+	 * Replace the account's own password and bump its token generation, keeping one session.
+	 * All or nothing: a session never survives without the new password, nor the reverse.
+	 * Returns the new generation, or null (nothing written) when the account no longer matches
+	 * what the caller verified: another password, or a generation that ended the session.
+	 */
+	changeOwnPassword(change: OwnPasswordChange): Promise<number | null>;
 	/** Persist a freshly issued session. */
 	createSession(session: NewAuthSession): Promise<void>;
 	/** Resolve a session by token hash, joined with its account. Unknown → null. */

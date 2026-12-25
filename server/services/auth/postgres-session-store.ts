@@ -7,7 +7,8 @@
  * every operation in this port is a SINGLE statement. A server-side abort of an autocommit
  * statement (40001/40P01/55P03) means that statement never took effect, so replaying it
  * cannot duplicate anything; `bumpTokenVersion` in particular must stay one atomic
- * increment statement, never a read-modify-write spread over two.
+ * increment statement, never a read-modify-write spread over two. The one exception is
+ * `changeOwnPassword`: a two-statement transaction, replayed whole.
  *
  * No unique-violation translation lives in this file. The only insert is `createSession`,
  * whose unique key is the SHA-256 of 32 fresh random bytes and whose primary key is a fresh
@@ -18,7 +19,7 @@
 import { withPgRetry } from "@server/db/pg-retry";
 import { authSessions, userPreferences, users } from "@server/db/postgres-schema";
 import { ValidationError } from "@server/lib/errors";
-import { and, eq, inArray, isNotNull, isNull, lt, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import type { AccountRole } from "../registration/account-store";
 import type {
@@ -26,6 +27,7 @@ import type {
 	AuthSessionStore,
 	LoginCredential,
 	NewAuthSession,
+	OwnPasswordChange,
 	SessionProfile,
 	SessionState,
 } from "./session-store";
@@ -33,6 +35,39 @@ import type {
 /** The schema stores role as text; the two role names are all it ever holds. */
 function asRole(role: string): AccountRole {
 	return role === "admin" ? "admin" : "user";
+}
+
+/** Transaction handle as produced by `db.transaction(async (tx) => …)`. PG-side only. */
+type PgTransaction = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
+
+/** The whole atomic section, extracted so `withPgRetry` replays it as one unit. */
+async function changeOwnPasswordSection(
+	tx: PgTransaction,
+	change: OwnPasswordChange,
+): Promise<number | null> {
+	const [account] = await tx
+		.update(users)
+		.set({ passwordHash: change.newHash, tokenVersion: sql`${users.tokenVersion} + 1` })
+		.where(
+			and(
+				eq(users.id, change.userId),
+				eq(users.passwordHash, change.verifiedHash),
+				lte(users.tokenVersion, change.sessionTokenVersion),
+			),
+		)
+		.returning({ tokenVersion: users.tokenVersion });
+	if (!account) return null;
+	await tx
+		.update(authSessions)
+		.set({ tokenVersion: account.tokenVersion })
+		.where(
+			and(
+				eq(authSessions.id, change.sessionId),
+				eq(authSessions.userId, change.userId),
+				isNull(authSessions.revokedAt),
+			),
+		);
+	return account.tokenVersion;
 }
 
 /**
@@ -178,6 +213,12 @@ export function createPostgresAuthSessionStore(db: BunSQLDatabase): AuthSessionS
 				},
 				{ label: "authSession.bumpTokenVersion" },
 			);
+		},
+
+		async changeOwnPassword(change: OwnPasswordChange): Promise<number | null> {
+			return withPgRetry(() => db.transaction((tx) => changeOwnPasswordSection(tx, change)), {
+				label: "authSession.changeOwnPassword",
+			});
 		},
 
 		async createSession(session: NewAuthSession): Promise<void> {

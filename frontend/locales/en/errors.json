@@ -71,6 +71,7 @@
 	"ADMIN_REQUIRED": "This action requires administrator access",
 	"ADMIN_REQUIRES_SESSION": "Administrator actions require signing in directly, not an API token",
 	"LOGIN_THROTTLED": "Too many attempts. Try again later.",
+	"CURRENT_PASSWORD_INVALID": "The current password is incorrect.",
 
 	"showOriginal": "Show original message",
 	"hideOriginal": "Hide original message",

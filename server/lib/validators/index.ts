@@ -6,6 +6,7 @@ export {
 	adminCreateUserSchema,
 	adminUpdateSettingsSchema,
 	adminUpdateUserSchema,
+	changePasswordSchema,
 	createGitIdentitySchema,
 	type LdapSettingsInput,
 	ldapConnectionTestSchema,
@@ -24,6 +25,7 @@ export {
 	stepUpSchema,
 	totpActivateSchema,
 	totpDisableSchema,
+	trustedProxyCidrsSchema,
 	updateGitIdentitySchema,
 	updateProfileSchema,
 } from "./auth";
