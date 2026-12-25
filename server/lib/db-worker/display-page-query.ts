@@ -373,13 +373,15 @@ export function runDisplayPageQuery(
 			WHERE ${latestWhere()} ORDER BY tc.created_at, tc.id LIMIT ${limits.maxRows}`,
 			(row) => addToolCall(row, boundedHistory),
 		);
-		queryRows<Record<string, unknown>>(
-			`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, false, true, SCRIPT_CALL_IO)}
-			FROM narrator_tool_calls tc WHERE tc.id IN (SELECT value FROM json_each(?))
-			ORDER BY tc.created_at, tc.id`,
-			(row) => addToolCall(row, true),
-			[JSON.stringify(scriptCalls.idsIn(byId))],
-		);
+		const scriptCallIds = scriptCalls.idsIn(byId);
+		if (scriptCallIds.length)
+			queryRows<Record<string, unknown>>(
+				`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, false, true, SCRIPT_CALL_IO)}
+				FROM narrator_tool_calls tc WHERE tc.id IN (${scriptCallIds.map(() => "?").join(",")})
+				ORDER BY tc.created_at, tc.id`,
+				(row) => addToolCall(row, true),
+				scriptCallIds,
+			);
 		scriptCalls.mark(byId.values());
 		const messages: NarratorDisplayMessage[] = [];
 		let outputBytes = 2;

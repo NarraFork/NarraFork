@@ -34,7 +34,6 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/sqlite-core";
 import { activeDatabaseBackend, db, sqlite } from "../db";
 import {
 	agentMessageTasks,
@@ -4693,7 +4692,17 @@ const sqliteNarratorPersistence = {
 
 	/** The calls a script made, oldest first. Small columns only: a detail read has the rest. */
 	async listNestedCalls(narratorId: string, scriptToolCallId: string) {
-		const script = alias(narratorToolCalls, "nested_call_script");
+		const [script] = await db
+			.select({ segmentId: narratorToolCalls.executionSegmentId })
+			.from(narratorToolCalls)
+			.where(
+				and(
+					eq(narratorToolCalls.id, scriptToolCallId),
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.toolName, SCRIPT_TOOL_NAME),
+				),
+			);
+		if (!script?.segmentId) return { calls: [], truncated: false };
 		const rows = await db
 			.select({
 				toolCallId: narratorToolCalls.id,
@@ -4710,20 +4719,14 @@ const sqliteNarratorPersistence = {
 				>`substr(CAST(${narratorToolCalls.inputJson} AS TEXT), 1, ${NESTED_CALL_TEXT_CHARS})`,
 				createdAt: narratorToolCalls.createdAt,
 			})
-			.from(script)
-			.innerJoin(
-				fileChangeExecutionSegments,
-				eq(fileChangeExecutionSegments.parentSegmentId, script.executionSegmentId),
-			)
+			.from(fileChangeExecutionSegments)
 			.innerJoin(
 				narratorToolCalls,
 				eq(narratorToolCalls.id, fileChangeExecutionSegments.sourceToolCallId),
 			)
 			.where(
 				and(
-					eq(script.id, scriptToolCallId),
-					eq(script.narratorId, narratorId),
-					eq(script.toolName, SCRIPT_TOOL_NAME),
+					eq(fileChangeExecutionSegments.parentSegmentId, script.segmentId),
 					eq(narratorToolCalls.narratorId, narratorId),
 					eq(narratorToolCalls.isInternal, true),
 				),
