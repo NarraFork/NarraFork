@@ -77,7 +77,13 @@ export interface ListenerOptions {
 	subscriptionId?: number;
 }
 
-export type HistoryRecoveryCallback = (phase: "begin" | "ready") => void;
+/**
+ * `begin`: a new subscription is on its way. `ready`: it is confirmed, or its frames are
+ * known to be incomplete; read the history again. `recheck`: the subscription never
+ * broke, this is only a look for something missed (window focus, after a send).
+ */
+export type HistoryRecoveryPhase = "begin" | "ready" | "recheck";
+export type HistoryRecoveryCallback = (phase: HistoryRecoveryPhase) => void;
 
 interface SubscriptionRecord {
 	id: number;
@@ -1398,7 +1404,7 @@ export class NarratorWSManager {
 		this.messageVersionEpochs.set(narratorId, (this.messageVersionEpochs.get(narratorId) ?? 0) + 1);
 	}
 
-	private _notifyHistoryRecovery(record: SubscriptionRecord, phase: "begin" | "ready"): void {
+	private _notifyHistoryRecovery(record: SubscriptionRecord, phase: HistoryRecoveryPhase): void {
 		try {
 			record.onHistoryRecovery?.(phase);
 		} catch (error) {
@@ -1410,19 +1416,22 @@ export class NarratorWSManager {
 		}
 	}
 
-	private _recheckWindow(record: SubscriptionRecord): void {
+	private _recheckWindow(record: SubscriptionRecord, phase: "ready" | "recheck"): void {
 		// Until the subscribe barrier arrives its upcoming verification covers this check.
 		if (!record.historyReady || this.ws?.readyState !== 1) return;
 		// Do not restart the subscription generation for coalescible REST retries.
-		this._notifyHistoryRecovery(record, "ready");
+		this._notifyHistoryRecovery(record, phase);
 	}
 
 	/**
 	 * Recheck every ready window locally. Only a legacy history owner needs a
 	 * sync_check frame; a local REST check must not arm the WS liveness timeout.
 	 * Returns whether a frame was actually written to the socket.
+	 *
+	 * `framesLost`: a frame is known to have been dropped, so nothing read earlier under
+	 * this subscription may be trusted.
 	 */
-	checkSync(narratorId: string): boolean {
+	checkSync(narratorId: string, framesLost = false): boolean {
 		if (this.ws?.readyState !== 1) return false;
 		let handle: SubscriptionRecord | undefined;
 		let hasWindow = false;
@@ -1431,7 +1440,7 @@ export class NarratorWSManager {
 			if (!record) continue;
 			if (record.onHistoryRecovery) {
 				hasWindow = true;
-				this._recheckWindow(record);
+				this._recheckWindow(record, framesLost ? "ready" : "recheck");
 			} else if (usesCatchUp(record) && !handle?.ownsMessageSnapshot) {
 				// Prefer a snapshot owner over the first manual handle.
 				if (!handle || record.ownsMessageSnapshot) handle = record;
@@ -2354,7 +2363,7 @@ export class NarratorWSManager {
 				if (subscriptionRequestId && id !== targetSubscriptionId) continue;
 				const record = this.subscriptions.get(id);
 				if (!record?.onHistoryRecovery) continue;
-				if (msgType === "full_reload") this._recheckWindow(record);
+				if (msgType === "full_reload") this._recheckWindow(record, "ready");
 				else {
 					record.historyReady = false;
 					this._clearRequestsForHandle(id);
@@ -2446,7 +2455,7 @@ export class NarratorWSManager {
 					this.clearCommittedCatchUpAnchor(narratorId);
 					const recoveryNarratorId = narratorId;
 					queueMicrotask(() => {
-						if (!this.cancelled) this.checkSync(recoveryNarratorId);
+						if (!this.cancelled) this.checkSync(recoveryNarratorId, true);
 					});
 				}
 			}

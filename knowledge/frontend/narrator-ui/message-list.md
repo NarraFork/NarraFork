@@ -19,6 +19,7 @@ anchors:
   - frontend/components/narrator/vlist/{pretext,prepared,measure-cache,usePretext,segment,source-slice,parse-markdown,katex,message-math,guard-source,registry,render-registry,ExactRow,PretextExact,VListHarness}*
   - frontend/components/narrator/vlist/{vlist-live,vlist-message,vlist-data,vlist-reload,vlist-pipeline,vlist-persisted,vlist-head,vlist-tail,vlist-tool,streaming,exact-streaming,useVList,useReasoning,reasoning-translation,compact-progress,communication-navigation}*
   - frontend/components/narrator/vlist/mermaid-height*
+  - frontend/components/narrator/vlist/recent-history-reads*
   - frontend/components/narrator/vlist/{VList,Question,Reminder,auxiliary,send-body,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
   - frontend/components/narrator/vlist/{team-conversation.,team-conversation-}*
   - frontend/components/narrator/team-conversation-mode.ts
@@ -96,7 +97,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 3e5e4897b
+verified_at: b9ad4d55a
 ---
 # 消息列表
 
@@ -154,7 +155,8 @@ verified_at: 3e5e4897b
   - 接缝提交后，接缝及以下的实时消息照常写入（`belongsToLiveTail`），不再等前缀核验；前缀行、提问和中段插入仍延后。最终由 `joinAtSeam` 取核验过的前缀与实时的后缀。
   - 读尾页期间又有持久化事件时重读，最多 3 次；仍被打断也要核验前缀，再安排下一轮，不让忙碌会话的旧状态一直得不到更正。
 - `pretext-window-recovery.ts:resolveRecoveryBounds` 根据已加载范围定位边界，`reconcileHistoryWindow` 按该范围核验。仍有更新页（`hasNext`）的窗口以原末行定位为上界；已加载到尾部的窗口取[清单](../../narrator/messages/refs-paging.md)首读的 `throughSeq`，不追随后续追加。按实际 `seq` 续读，不能假设序号连续。缺口超过行数预算时，贴底窗口取新的连续尾页，上滚窗口只发布已核对的连续部分，保留 `hasNext`，不拼接断开的两段。超过分页、字节或时限预算，下一轮改读有界尾页或当前阅读锚点附近的切片。
-- 清单标记可复用后，还要求原 REST 对象只含一个已封口的具名纯文本块，消息 ID、`seq`、正文与状态修订、`windowDisplayKey` 都匹配。旧末行、带嵌套行的消息、工具行、占位行或实时补丁替换过的对象等都从展示页重读，相邻缺口合并请求。
+- 清单标记可复用后，还要求原 REST 对象只含一个已封口的具名纯文本块，消息 ID、`seq`、正文与状态修订、`windowDisplayKey` 都匹配。旧末行、带嵌套行的消息、占位行、实时补丁替换过的对象，以及不满足下一条的工具行，都从展示页重读，相邻缺口合并请求。
+  - 刚读过的行另有一条路（`recent-history-reads.ts:RecentHistoryReads`，每个 coordinator 一份）：同一次订阅确认之后 5 分钟内读过、之后没有事件点名、修订与清单一致的行，不再下载，工具行也算。依据是订阅没断时改动会有事件通知，所以订阅确认前的读取不记；`begin`、`ready`（含 `full_reload`）、`check`、删除和替换都整份作废；带消息 id 的事件和实时补丁只作废那几行，哪怕正在路上的那页还没到。工具账本的变化不动消息修订，所以只认已结束、有账本 id 的调用。Agent、Task、Send、Await 的卡片还显示别的会话或投递，一律重读；没列进允许范围的块也重读。核对末尾清单发现某个复用行变了，只安排下一轮，不让本轮失败。测试：`recent-history-reads.test.ts`。
   - 非空窗口补齐后复读同范围清单，核对成员次序及复用条件；不要求全局版本不变，也不承诺跨页强快照。
   - 从历史中段开始查却已无可见行时，取一页尾部恢复可用游标。单条边界定位的 404 按原位置重新查询清单，仍须通过读权限检查。
   - 旧服务端忽略清单参数返回 v2 页时复用同一定位结果，按版本固定的分页路径重读，不再查询已删除的首行 ID。若脱尾窗口末行已删除，保留原窗口并按阅读锚点缩窗重试，附近无可见行才回到尾页。单条位置 404 不代表撤权，展示页自身的 404 仍清空文档。
