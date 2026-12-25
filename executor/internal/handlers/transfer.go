@@ -146,11 +146,32 @@ type Transfers struct {
 	h        *Handlers
 	sender   BinarySender
 	ctx      context.Context
+	cancel   context.CancelFunc
 	mu       sync.Mutex
 	sessions map[string]*transferSession
 	closed   bool
 	// backpressure high-water mark in bytes.
 	highWater int
+	// Inbound upload chunks are written by one worker on this queue. Bounded, so
+	// a full queue blocks the connection read loop and slows the sender down
+	// instead of buffering an unbounded stream in memory.
+	chunkQueue      chan chunkWriteJob
+	chunkStop       chan struct{}
+	chunkWriterDone chan struct{}
+}
+
+// chunkWriteQueueDepth is how many received chunk frames may wait for their disk
+// write. A chunk is ~1 MiB on NarraFork, so this caps queued upload data at
+// 8 MiB beyond the write in progress.
+const chunkWriteQueueDepth = 8
+
+type chunkWriteJob struct {
+	transferId string
+	chunkIndex int
+	payload    []byte
+	// done is set on a barrier job (no chunk): the worker closes it once every
+	// job queued ahead of it has been written.
+	done chan struct{}
 }
 
 func NewTransfers(h *Handlers, sender BinarySender) *Transfers {
@@ -161,13 +182,20 @@ func NewTransfers(h *Handlers, sender BinarySender) *Transfers {
 // connection. Cancelling ctx stops download senders; Close persists upload
 // checkpoints and releases all session resources.
 func NewTransfersWithContext(ctx context.Context, h *Handlers, sender BinarySender) *Transfers {
-	return &Transfers{
-		h:         h,
-		sender:    sender,
-		ctx:       ctx,
-		sessions:  map[string]*transferSession{},
-		highWater: 8 * 1024 * 1024,
+	workerCtx, cancel := context.WithCancel(ctx)
+	t := &Transfers{
+		h:               h,
+		sender:          sender,
+		ctx:             workerCtx,
+		cancel:          cancel,
+		sessions:        map[string]*transferSession{},
+		highWater:       8 * 1024 * 1024,
+		chunkQueue:      make(chan chunkWriteJob, chunkWriteQueueDepth),
+		chunkStop:       make(chan struct{}),
+		chunkWriterDone: make(chan struct{}),
 	}
+	go t.runChunkWriter()
+	return t
 }
 
 func requiredAbsoluteTransferPath(key, raw string) (string, error) {
@@ -498,13 +526,26 @@ func (t *Transfers) Close() {
 		return
 	}
 	t.closed = true
+	t.mu.Unlock()
+
+	// Chunk frames already read from the wire belong to the checkpoint saved
+	// below: let their writes land while the sessions are still resolvable, then
+	// stop the writer. The barrier ignores the connection context, which is
+	// usually already cancelled by the time a connection closes.
+	barrier := make(chan struct{})
+	t.chunkQueue <- chunkWriteJob{done: barrier}
+	<-barrier
+	close(t.chunkStop)
+	<-t.chunkWriterDone
+	t.cancel()
+
+	t.mu.Lock()
 	sessions := make([]*transferSession, 0, len(t.sessions))
 	for id, sess := range t.sessions {
 		sessions = append(sessions, sess)
 		delete(t.sessions, id)
 	}
 	t.mu.Unlock()
-
 	for _, sess := range sessions {
 		sess.cancel()
 		if sess.direction != "upload" {
@@ -589,8 +630,57 @@ func (t *Transfers) sendFile(ctx context.Context, sess *transferSession) {
 	}
 }
 
-// WriteChunk handles an inbound chunk frame (upload direction).
+// WriteChunk queues an inbound chunk frame (upload direction). The disk write runs
+// on the manager's chunk writer instead of the connection read loop, so a slow
+// receiver cannot head-of-line block JSON RPCs that arrive behind the chunk
+// stream. A full queue blocks the read loop, which turns a slow disk into TCP
+// backpressure for the sender.
 func (t *Transfers) WriteChunk(transferId string, chunkIndex int, payload []byte) {
+	select {
+	case t.chunkQueue <- chunkWriteJob{transferId: transferId, chunkIndex: chunkIndex, payload: payload}:
+	case <-t.ctx.Done():
+	}
+}
+
+func (t *Transfers) runChunkWriter() {
+	defer close(t.chunkWriterDone)
+	for {
+		select {
+		case <-t.chunkStop:
+			return
+		case job := <-t.chunkQueue:
+			if job.done != nil {
+				close(job.done)
+				continue
+			}
+			t.writeChunk(job.transferId, job.chunkIndex, job.payload)
+		}
+	}
+}
+
+// drainChunkWrites blocks until every chunk frame already queued has been
+// written. Complete and Abort call it so a finalize request that arrives behind
+// the last chunk cannot overtake that chunk's queued write.
+func (t *Transfers) drainChunkWrites(ctx context.Context) bool {
+	done := make(chan struct{})
+	select {
+	case t.chunkQueue <- chunkWriteJob{done: done}:
+	case <-ctx.Done():
+		return false
+	case <-t.ctx.Done():
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-t.ctx.Done():
+		return false
+	}
+}
+
+func (t *Transfers) writeChunk(transferId string, chunkIndex int, payload []byte) {
 	sess := t.get(transferId)
 	if sess == nil || chunkIndex < 0 || chunkIndex >= sess.totalChunks {
 		return
@@ -650,6 +740,14 @@ func (t *Transfers) Ack(params map[string]any) (any, error) {
 func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// The finalize request travels behind the chunk stream, so every chunk it
+	// depends on is already queued: wait for those writes before taking the session.
+	if !t.drainChunkWrites(ctx) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("transfer manager is closed")
 	}
 	var p protocol.TransferCompleteParams
 	decodeParams(params, &p)
@@ -741,6 +839,9 @@ func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, e
 func (t *Transfers) Abort(params map[string]any) (any, error) {
 	var p protocol.TransferAbortParams
 	decodeParams(params, &p)
+	// An abort travels behind the chunk stream like a complete does: writes queued
+	// before it belong to the checkpoint being saved or discarded.
+	t.drainChunkWrites(t.ctx)
 	transferId := p.TransferID
 	preserve := p.PreservePartial
 	sess := t.take(transferId)
