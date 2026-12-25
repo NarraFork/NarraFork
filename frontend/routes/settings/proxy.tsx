@@ -197,6 +197,8 @@ function OutboundProxyCard() {
 					allowDeselect={false}
 				/>
 
+				{mode === "system" && <SystemProxyResult />}
+
 				{mode === "custom" && (
 					<TextInput
 						label={t("proxyUrlLabel")}
@@ -217,8 +219,17 @@ function OutboundProxyCard() {
 						<List.Item>{t("proxyScopeImGateway")}</List.Item>
 						<List.Item>{t("proxyScopeHooks")}</List.Item>
 						<List.Item>{t("proxyScopeUpdates")}</List.Item>
-						<List.Item>{t("proxyScopeImWsLimit")}</List.Item>
-						<List.Item>{t("proxyScopeLoopbackExempt")}</List.Item>
+					</List>
+					<Text size="xs" c="dimmed" mt="xs">
+						{t("proxyDirectNote")}
+					</Text>
+					<List size="xs" c="dimmed" mt={4}>
+						<List.Item>{t("proxyDirectCommands")}</List.Item>
+						<List.Item>{t("proxyDirectImWs")}</List.Item>
+						<List.Item>{t("proxyDirectCheckedDownloads")}</List.Item>
+						<List.Item>{t("proxyDirectOther")}</List.Item>
+						<List.Item>{t("proxyDirectLocal")}</List.Item>
+						<List.Item>{t("proxyDirectLan")}</List.Item>
 					</List>
 				</Alert>
 
@@ -234,6 +245,37 @@ function OutboundProxyCard() {
 				</Group>
 			</Stack>
 		</Card>
+	);
+}
+
+/** What "follow the system proxy" finds on the server, so a missing proxy is not a surprise. */
+function SystemProxyResult() {
+	const { t } = useTranslation("settings");
+	const { data } = useQuery({
+		queryKey: ["admin", "system-proxy"],
+		queryFn: api.getSystemProxy,
+	});
+	const address = data?.address ?? "";
+
+	return (
+		<Stack gap={4}>
+			{data?.status === "detected" && (
+				<Text size="xs">{t("proxySystemDetected", { address })}</Text>
+			)}
+			{data?.status === "none" && (
+				<Text size="xs" c="orange">
+					{t("proxySystemNone")}
+				</Text>
+			)}
+			{data?.status === "unsupported" && (
+				<Text size="xs" c="red">
+					{t("proxySystemUnsupported", { address })}
+				</Text>
+			)}
+			<Text size="xs" c="dimmed">
+				{t("proxySystemHint")}
+			</Text>
+		</Stack>
 	);
 }
 
