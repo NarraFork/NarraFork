@@ -772,11 +772,12 @@ async function uploadFileInner(args: {
 	// resumed (a task row), or when the receiver still holds a checkpoint from a
 	// previous failed attempt: the identity is what lets that receiver trust and
 	// continue its partial file. A first attempt has neither and skips the pre-pass,
-	// hashing the chunks it reads instead.
+	// hashing the chunks it reads instead. Single-chunk files gain nothing from a
+	// resume, so they skip the checkpoint probe.
 	const bindIdentity =
 		supportsContentIdentity &&
 		(args.resumable === true ||
-			(await remoteUploadCheckpointExists(deviceId, remoteDest, args.signal)));
+			(totalChunks > 1 && (await remoteUploadCheckpointExists(deviceId, remoteDest, args.signal))));
 	const contentIdentity = bindIdentity
 		? { algorithm: "sha256" as const, digest: await hashFileSha256(src, args.signal) }
 		: undefined;

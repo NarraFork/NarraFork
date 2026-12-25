@@ -251,6 +251,8 @@ test("one-off upload of an empty source completes with the empty digest", async 
 	const work = upload();
 	await expect(work).resolves.toMatchObject({ bytes: 0 });
 	expect(calls.some((call) => call.method === "transfer.begin")).toBe(true);
+	// No resume value in a file with no chunks, so no checkpoint probe either.
+	expect(calls.some((call) => call.method === "transfer.stat")).toBe(false);
 	expect(calls.find((call) => call.method === "transfer.complete")?.params.sha256).toBe(
 		sha256Hex(""),
 	);
