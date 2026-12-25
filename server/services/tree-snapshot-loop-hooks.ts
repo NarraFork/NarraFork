@@ -35,7 +35,7 @@
  */
 import { lstat } from "node:fs/promises";
 import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
-import { GEN_UI_TOOL_NAME, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAMES, isCanvasToolName, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { localBackend } from "../lib/agent/execution/local-backend";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
@@ -73,13 +73,12 @@ export const FILE_MUTATING_TOOLS = new Set([
 	"Edit",
 	"StructSed",
 	SHELL_TOOL_NAME,
-	GEN_UI_TOOL_NAME,
+	...CANVAS_TOOL_NAMES,
 ]);
 
 function isFileMutation(toolName: string, input: unknown): boolean {
 	return (
-		FILE_MUTATING_TOOLS.has(toolName) &&
-		!(toolName === GEN_UI_TOOL_NAME && isGenUiReadAction(input))
+		FILE_MUTATING_TOOLS.has(toolName) && !(isCanvasToolName(toolName) && isGenUiReadAction(input))
 	);
 }
 
@@ -292,7 +291,7 @@ export function buildTreeSnapshotEventHooks(
 			// resulting tree delta be attributed in a shared worktree. Bash cannot,
 			// so it declares nothing and its set is derived instead.
 			const lexicalDeclared =
-				toolName === SHELL_TOOL_NAME || toolName === GEN_UI_TOOL_NAME
+				toolName === SHELL_TOOL_NAME || isCanvasToolName(toolName)
 					? null // create allocates its unique directory at execution time.
 					: declaredWorktreePaths(session.cwd, input);
 			localCalls.delete(toolUseId);
@@ -359,7 +358,7 @@ export function buildTreeSnapshotEventHooks(
 		onSnapshotAfter: async (toolUseId, toolName) => {
 			if (!FILE_MUTATING_TOOLS.has(toolName)) return;
 			// show never admitted a before boundary; do not manufacture an unavailable after.
-			if (toolName === GEN_UI_TOOL_NAME && !localCalls.has(toolUseId)) return;
+			if (isCanvasToolName(toolName) && !localCalls.has(toolUseId)) return;
 			const capturedCwd = localCalls.get(toolUseId);
 			localCalls.delete(toolUseId);
 			const bashWindow =

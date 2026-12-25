@@ -115,7 +115,7 @@ export function ContinueForm({ item, onClose }: { item: Artifact; onClose: () =>
 			onSuccess: (handoffId) => {
 				// Only the two opaque identifiers belong in the draft. In particular, do not
 				// interpolate a potentially agent-written title, content or server-side prompt.
-				requestComposerAppend(narratorId, `${t("editDraft")}\nCanvas: ${item.id}/${handoffId}\n`);
+				requestComposerAppend(narratorId, `${t("editDraft")}\nArtifact: ${item.id}/${handoffId}\n`);
 				onClose();
 				view(narratorId);
 			},
@@ -129,7 +129,7 @@ export function ContinueForm({ item, onClose }: { item: Artifact; onClose: () =>
 				required
 				sources={[item]}
 				label={t("target")}
-				description={t("canvasRequired")}
+				description={t("toolRequired")}
 				value={session}
 				onChange={(next) => {
 					handoff.reset();

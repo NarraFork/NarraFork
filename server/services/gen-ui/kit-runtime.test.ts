@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { LocalBackend } from "@server/lib/agent/execution/local-backend";
-import { genUiParameters, genUiTool } from "@server/lib/agent/tools/gen-ui";
+import { canvasTool, genUiParameters } from "@server/lib/agent/tools/gen-ui";
 import type { ToolContext } from "@server/lib/agent/types";
 import { readGenUiKitNotice } from "@shared/gen-ui-kit";
 import type { WorkspaceContext } from "@shared/workspace-context";
@@ -103,14 +103,14 @@ const KIT_JSON = JSON.stringify({ version: 1, components: [{ name: "Pill", from:
 
 describe("GenUI tool schema", () => {
 	test("the first tool description gates kit_build on a project-specific prototype", () => {
-		const description = String(genUiTool.description);
+		const description = String(canvasTool.description);
 		const introduction = description.slice(0, 512);
 		expect(introduction).toContain("Do not suggest a component kit");
 		expect(introduction).toContain("explicitly requests a prototype matching this project's UI");
 		expect(introduction).toContain("Reuse an existing kit");
 	});
 	test("simple choices use the native questionnaire rather than a new canvas", () => {
-		expect(genUiTool.description).toContain("For simple A/B choices prefer AskUserQuestion");
+		expect(canvasTool.description).toContain("For simple A/B choices prefer AskUserQuestion");
 	});
 	test("each action accepts exactly its own fields", () => {
 		const ok = [
@@ -388,7 +388,7 @@ describe("kit_build confirmation", () => {
 		const item = await getSessionKitAttention("n", async () => env.workspace);
 		expect(item).toMatchObject({
 			id: `kit:${notice(result)?.request?.id}`,
-			toolName: "GenUI",
+			toolName: "Canvas",
 			toolCallId: "row",
 			toolUseId: "use",
 			blocking: false,

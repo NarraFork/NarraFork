@@ -1,4 +1,4 @@
-import { BASH_TOOL_NAME } from "@server/lib/agent/tool-name";
+import { BASH_TOOL_NAME, canonicalizeToolName } from "@server/lib/agent/tool-name";
 import {
 	isOutlineTool,
 	OUTLINE_EDIT_TOOL,
@@ -12,6 +12,8 @@ import {
 	type AgentCapabilityPatch,
 	type AgentCapabilityView,
 } from "@shared/agent-capabilities";
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
+import { CANVAS_TOOL_NAME } from "@shared/gen-ui-tool-policy";
 
 /**
  * Server-resolved capability ceiling for one narrator. It is derived from traits
@@ -68,7 +70,9 @@ const READ_TOOLS = Object.freeze([
 	"ContextBrief",
 	"Send",
 	// Only show passes a read-only execution policy; create remains gated.
-	"GenUI",
+	CANVAS_TOOL_NAME,
+	// Only list and read pass; saving and changing stay gated.
+	ARTIFACT_TOOL_NAME,
 	...OUTLINE_READ_TOOLS,
 ]);
 const GENERAL_TOOLS = Object.freeze([...READ_TOOLS, "Write", "Edit", "Skill", OUTLINE_EDIT_TOOL]);
@@ -513,6 +517,7 @@ export function isRuntimeToolAllowed(
 	mcpBehavior?: string | null,
 ): boolean {
 	const caps = policy.capabilities;
+	toolName = canonicalizeToolName(toolName);
 	// Frozen provider declarations and stored allowlists never revive the retired tool.
 	if (toolName === "Await") return false;
 	if (toolName === "Question") return true;

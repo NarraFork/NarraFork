@@ -1,3 +1,4 @@
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import type { HumanAttentionDecision } from "../narrator/question/GlobalQuestionInbox";
 
@@ -75,7 +76,7 @@ export function attentionProjects(
 
 /** A change event can outrun the form POST. Keep only its receipt listener, never private text. */
 export function formReceiptTarget(item: HumanAttentionItem): HumanAttentionItem | undefined {
-	if (item.source !== "question" || item.toolName !== "GenUI") return;
+	if (item.source !== "question" || !isCanvasToolName(item.toolName)) return;
 	const { id, kind, source, requestId, toolName, toolCallId, toolUseId, narratorId } = item;
 	return {
 		id,

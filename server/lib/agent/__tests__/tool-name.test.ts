@@ -3,6 +3,7 @@ import { PARALLEL_GROUP_SHELL_TOOL_NAME } from "@shared/tool-parallel-groups";
 import {
 	BASH_TOOL_NAME,
 	canonicalizeToolName,
+	canonicalizeToolNames,
 	isBashToolName,
 	isValidToolName,
 	MAX_TOOL_NAME_LENGTH,
@@ -20,6 +21,13 @@ import {
  */
 test("the shared parallel-group predicates spell the shell tool the same way", () => {
 	expect(PARALLEL_GROUP_SHELL_TOOL_NAME).toBe(BASH_TOOL_NAME);
+});
+
+test("renamed built-in tools resolve to their current name and nothing else changes", () => {
+	expect(canonicalizeToolName("GenUI")).toBe("Canvas");
+	expect(canonicalizeToolName("Canvas")).toBe("Canvas");
+	expect(canonicalizeToolName("mcp__design__GenUI")).toBe("mcp__design__GenUI");
+	expect(canonicalizeToolNames(["GenUI", "Recall", "Canvas"])).toEqual(["Canvas", "Recall"]);
 });
 
 describe("isValidToolName", () => {

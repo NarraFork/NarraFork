@@ -12,12 +12,14 @@ import {
 	artifactShareRateLimiter,
 	createArtifactShare,
 	listArtifactShares,
+	openArtifactStream,
 	readArtifact,
+	readArtifactStream,
 	readArtifactThumbnail,
 	revokeArtifactShare,
 } from "@server/services/artifacts-sharing";
 import { resolveArtifactCanvas } from "@server/services/artifacts-store";
-import { ARTIFACT_FORMATS, ARTIFACT_USAGES } from "@shared/artifacts";
+import { ARTIFACT_FORMATS, ARTIFACT_USAGES, isInlineArtifactMime } from "@shared/artifacts";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -69,12 +71,18 @@ async function content(c: Context, reader: ArtifactReader, download: boolean) {
 		c.header("Content-Type", "application/json; charset=UTF-8");
 		return c.body(result.json);
 	}
-	if (!download || !result.bytes || result.content.kind !== "file") return c.json(result.content);
-	c.header(
-		"Content-Disposition",
-		`attachment; filename*=UTF-8''${encodeURIComponent(result.content.name).replaceAll("'", "%27")}`,
-	);
-	return binary(c, result.content.mime, result.bytes);
+	if (!download || result.content.kind !== "file") return c.json(result.content);
+	c.header("Content-Disposition", attachment(result.content.name));
+	if (result.path) {
+		c.header("Content-Security-Policy", "default-src 'none'; sandbox");
+		c.header("Content-Type", result.content.mime);
+		c.header("Content-Length", String(result.content.bytes));
+		return c.body(Bun.file(result.path).stream());
+	}
+	return binary(c, result.content.mime, result.bytes!);
+}
+function attachment(name: string) {
+	return `attachment; filename*=UTF-8''${encodeURIComponent(name).replaceAll("'", "%27")}`;
 }
 function binary(c: Context, mime: string, bytes: Buffer) {
 	c.header("Content-Security-Policy", "default-src 'none'; sandbox");
@@ -159,6 +167,14 @@ artifactRoutes.delete("/:id/shares/:shareId", (c) => {
 	);
 	return c.json({ ok: true });
 });
+artifactRoutes.post("/:id/stream", async (c) =>
+	c.json(
+		await openArtifactStream(
+			{ actor: requestActor(c), artifactId: id.parse(c.req.param("id")) },
+			c.req.raw.signal,
+		),
+	),
+);
 artifactRoutes.post("/:id/continue", async (c) => {
 	const { narratorId } = target.parse(await c.req.json());
 	return c.json(
@@ -198,4 +214,58 @@ for (const action of ["content", "download"] as const) {
 		);
 	});
 }
+publicArtifactRoutes.post("/:shareId/stream", async (c) =>
+	c.json(
+		await openArtifactStream(
+			{ shareId: id.parse(c.req.param("shareId")), authorization: c.req.header("Authorization") },
+			c.req.raw.signal,
+		),
+	),
+);
 publicArtifactRoutes.all("*", missing);
+
+/**
+ * The ticket is the credential, so this needs no session and no share header. Returns the plain
+ * `Bun.file` response, never one rebuilt by Hono: that is what serves Range and 206 natively.
+ */
+export const artifactStreamRoutes = new Hono();
+artifactStreamRoutes.get("/:ticket", async (c) => {
+	const secure = {
+		"Cache-Control": "no-store",
+		"Referrer-Policy": "no-referrer",
+		"X-Robots-Tag": "noindex, nofollow, noarchive",
+		"X-Content-Type-Options": "nosniff",
+	};
+	let file: Awaited<ReturnType<typeof readArtifactStream>>;
+	try {
+		file = await readArtifactStream(c.req.param("ticket"), c.req.raw.signal);
+	} catch {
+		// Only failures count: playing a video asks for many ranges.
+		try {
+			artifactShareRateLimiter.consume("ip", getClientIp(c));
+		} catch {
+			return Response.json(
+				{ error: "Too many requests", code: "PUBLIC_SHARE_RATE_LIMITED" },
+				{ status: 429, headers: secure },
+			);
+		}
+		return Response.json(
+			{ error: "File link unavailable", code: "ARTIFACT_UNAVAILABLE" },
+			{ status: 404, headers: secure },
+		);
+	}
+	const download = c.req.query("download") === "1" || !isInlineArtifactMime(file.mime);
+	return new Response(Bun.file(file.path), {
+		headers: {
+			...secure,
+			"Content-Type": file.mime,
+			"Content-Disposition": download ? attachment(file.name) : "inline",
+			"Accept-Ranges": "bytes",
+			// Chrome's PDF viewer refuses to run under a sandbox; it is isolated by itself.
+			"Content-Security-Policy":
+				file.mime === "application/pdf"
+					? "default-src 'none'; base-uri 'none'; form-action 'none'"
+					: "default-src 'none'; sandbox",
+		},
+	});
+});

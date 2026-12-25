@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
 import { LocalBackend } from "@server/lib/agent/execution/local-backend";
-import { genUiParameters, genUiTool } from "@server/lib/agent/tools/gen-ui";
+import { canvasTool, genUiParameters } from "@server/lib/agent/tools/gen-ui";
 import type { ToolContext } from "@server/lib/agent/types";
 import { AppError } from "@server/lib/errors";
 import { BOT_RUNTIME_CEILING, resolveRuntimePolicy } from "@server/services/agent-runtime/policy";
@@ -171,25 +171,20 @@ describe("persistent GenUI requests", () => {
 		expect(result.metadata?.genUiRequest).toEqual({ version: 1, requestId: "new-question" });
 	});
 
-	test("artifact registration, metadata changes, and user handoffs are separate actions", () => {
+	test("the retired artifact action names the tool that replaced it", async () => {
+		const { ctx } = await fixture();
 		for (const args of [
 			{ path: "report.pdf" },
-			{ artifactId: "one", usage: "long_term" },
-			{ artifactId: "one", handoffId: "grant", path: "App.tsx", offset: 0 },
 			{ artifactId: "one", handoffId: "grant", path: "report.pdf", writeBack: true },
-		])
-			expect(genUiParameters.safeParse({ action: "artifact", ...args }).success).toBe(true);
-		for (const args of [
-			{ artifactId: "one" },
-			{ artifactId: "one", path: "x" },
-			{ handoffId: "grant" },
-			{ handoffId: "grant", artifactId: "one", writeBack: true },
-			{ handoffId: "grant", artifactId: "one", writeBack: true, path: "x", offset: 30 },
-			{ writeBack: true, path: "x" },
-			{ artifactId: "one", handoffId: "grant", usage: "temporary" },
-			{ path: "x", offset: 3 },
-		])
-			expect(genUiParameters.safeParse({ action: "artifact", ...args }).success).toBe(false);
+		]) {
+			const input = { action: "artifact", ...args };
+			const parsed = genUiParameters.safeParse(input);
+			expect(parsed.success).toBe(false);
+			if (parsed.success) continue;
+			const message = canvasTool.formatValidationError?.(parsed.error, input);
+			expect(message).toContain("Artifact tool: save(");
+			expect(await canvasTool.execute(input, ctx)).toEqual({ output: message!, isError: true });
+		}
 	});
 
 	test("a handoff is all-or-nothing and legacy waiting calls cannot publish", () => {
@@ -269,10 +264,10 @@ describe("persistent GenUI requests", () => {
 		const invalid = { ...input, source: "<Stack/>" };
 		const preflight = genUiParameters.safeParse(invalid);
 		if (preflight.success) throw new Error("Invalid markup passed tool preflight");
-		const wrongShape = await genUiTool.execute({ ...input, wait: false }, ctx);
+		const wrongShape = await canvasTool.execute({ ...input, wait: false }, ctx);
 		expect(wrongShape.isError).toBe(true);
 		expect(events).toEqual([]);
-		const result = await genUiTool.execute(invalid, ctx);
+		const result = await canvasTool.execute(invalid, ctx);
 		expect(events).toEqual(["recheck"]);
 		expect(result).toEqual({ output: preflight.error.issues[0]?.message, isError: true });
 	});
@@ -289,7 +284,7 @@ describe("persistent GenUI requests", () => {
 			{ action: "render", source: "<Text>private</Text>" },
 			{ action: "artifact", artifactId: "one", handoffId: "secret" },
 		]) {
-			const result = await genUiTool.execute(args, ctx);
+			const result = await canvasTool.execute(args, ctx);
 			expect(result.isError).toBe(true);
 			expect(result.output).not.toContain("private");
 		}

@@ -77,3 +77,18 @@ describe("Notification routing-only summary", () => {
 		expect(getCategory("Notification")).toBe("generic");
 	});
 });
+
+describe("Artifact summary", () => {
+	it("names the action and what it is about, never an id", () => {
+		expect(getSummary("Artifact", { action: "save", path: "out/report.pdf" })).toBe(
+			"save · report.pdf",
+		);
+		expect(
+			getSummary("Artifact", { action: "save", path: "out/report.pdf", title: "Weekly report" }),
+		).toBe("save · Weekly report");
+		expect(getSummary("Artifact", { action: "list", query: "poster" })).toBe("list · poster");
+		expect(getSummary("Artifact", { action: "read", artifactId: "a1", handoffId: "h1" })).toBe(
+			"read",
+		);
+	});
+});

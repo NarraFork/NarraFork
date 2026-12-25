@@ -32,13 +32,16 @@
  *     mid-stream) is by definition partial — a reader never has to guess.
  */
 
+import {
+	isPrivateCardToolName,
+	PRIVATE_CARD_TOOL_NAMES,
+	PRIVATE_CARD_TOOL_NAMES_SQL,
+} from "@shared/artifact-tool";
 import { parseCompactMessageBlock } from "@shared/compact-message";
 import { expandTurnRange, parseTurnRange, TURN_RANGE_MAX_TURNS } from "@shared/export-turn-range";
 import {
 	GEN_UI_PUBLIC_SUMMARY,
 	GEN_UI_PUBLIC_SUMMARY_CODE,
-	GEN_UI_TOOL_NAME,
-	isGenUiToolName,
 	publicGenUiSummary,
 } from "@shared/gen-ui-public";
 import { clearedToolOutputSql, isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
@@ -54,6 +57,7 @@ const CLEARED_EXPORT_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_call
 import { db, sqlite } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators, narratorToolCalls } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import { canonicalizeToolName } from "../lib/agent/tool-name";
 import { ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { blockBodies, bodySql, readBodies } from "../lib/narrator-bodies";
@@ -628,7 +632,7 @@ export async function* iterateNarratorTranscript(
 const messageHasPrivateUi = sql<number>`EXISTS (
 	SELECT 1 FROM narrator_tool_calls AS private_ui_call
 	WHERE private_ui_call.message_id = narrator_messages.id
-	AND private_ui_call.tool_name = ${GEN_UI_TOOL_NAME}
+	AND private_ui_call.tool_name IN ${sql.raw(PRIVATE_CARD_TOOL_NAMES_SQL)}
 	LIMIT 1
 )`;
 
@@ -747,17 +751,17 @@ async function loadToolCallMeta(messageIds: string[]) {
 			createdAt: narratorToolCalls.createdAt,
 			// A private UI contributes no source, error excerpt or source-length side channel.
 			errorMessage: sql<string | null>`CASE
-				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} THEN NULL
+				WHEN ${narratorToolCalls.toolName} IN ${sql.raw(PRIVATE_CARD_TOOL_NAMES_SQL)} THEN NULL
 				ELSE substr(${narratorToolCalls.errorMessage}, 1, ${EXPORT_TOOL_ERROR_LIMIT})
 				END`.as("error_excerpt"),
 			errorBytes: sql<number>`CASE
-				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} THEN 0
+				WHEN ${narratorToolCalls.toolName} IN ${sql.raw(PRIVATE_CARD_TOOL_NAMES_SQL)} THEN 0
 				ELSE length(COALESCE(${narratorToolCalls.errorMessage}, '')) END`.as("error_bytes"),
 			inputBytes: sql<number>`CASE
-				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} OR ${CLEARED_EXPORT_TOOL_SQL} THEN 0
+				WHEN ${narratorToolCalls.toolName} IN ${sql.raw(PRIVATE_CARD_TOOL_NAMES_SQL)} OR ${CLEARED_EXPORT_TOOL_SQL} THEN 0
 				ELSE length(COALESCE(CAST(${narratorToolCalls.inputJson} AS TEXT), '')) END`.as("input_bytes"),
 			outputBytes: sql<number>`CASE
-				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} THEN 0
+				WHEN ${narratorToolCalls.toolName} IN ${sql.raw(PRIVATE_CARD_TOOL_NAMES_SQL)} THEN 0
 				ELSE length(COALESCE(CAST(${toolOutputJson} AS TEXT), '')) END`.as("output_bytes"),
 			rank: sql<number>`row_number() OVER (
 					PARTITION BY ${narratorToolCalls.messageId}
@@ -801,7 +805,7 @@ function selectToolBodyIds(rows: Awaited<ReturnType<typeof loadToolCallMeta>>): 
 	let spent = 0;
 	for (const row of rows) {
 		// Excluded BEFORE the body query, even when includeToolIO was requested.
-		if (isGenUiToolName(row.toolName)) continue;
+		if (isPrivateCardToolName(row.toolName)) continue;
 		const projected =
 			Math.min(row.inputBytes, EXPORT_TOOL_FIELD_LIMIT) +
 			Math.min(row.outputBytes, EXPORT_TOOL_FIELD_LIMIT);
@@ -1101,7 +1105,7 @@ export function assemblePage(
 }
 
 /**
- * GenUI cards have the same static boundary as an anonymous share;
+ * Canvas cards have the same static boundary as an anonymous share;
  * clamped child JSON must not resurrect preview references via contentText.
  * Ordinary file-tool history, including UI source, is not classified as private.
  * Metadata is batched by indexed message IDs and bounded independently of IO.
@@ -1123,7 +1127,7 @@ async function projectExportMessages(
 				.where(
 					and(
 						inArray(narratorToolCalls.messageId, ids.slice(start, start + 128)),
-						eq(narratorToolCalls.toolName, GEN_UI_TOOL_NAME),
+						inArray(narratorToolCalls.toolName, PRIVATE_CARD_TOOL_NAMES),
 					),
 				)
 				.limit(maxIdentities - count + 1),
@@ -1436,7 +1440,8 @@ function renderMessageBody(row: ExportMessageRow, lang: NarratorExportLang): str
 }
 
 function renderToolCall(tool: ExportToolCall, lang: NarratorExportLang): string {
-	if (isGenUiToolName(tool.toolName)) return details(GEN_UI_TOOL_NAME, privateUiSummaryLabel(lang));
+	if (isPrivateCardToolName(tool.toolName))
+		return details(canonicalizeToolName(tool.toolName), privateUiSummaryLabel(lang));
 	const heading = [
 		tool.toolName,
 		tool.status,
@@ -1530,7 +1535,7 @@ function jsonMessage(message: ExportMessage, includeToolIO: boolean) {
 		folded: message.folded,
 		content: contentBlocks(message.row.contentJson),
 		toolCalls: message.toolCalls.map((tool) =>
-			isGenUiToolName(tool.toolName)
+			isPrivateCardToolName(tool.toolName)
 				? { ...publicGenUiSummary({ ...tool }), subagentMessages: [] }
 				: {
 						toolUseId: tool.toolUseId,
@@ -1787,7 +1792,7 @@ export interface ExportTurnSummary {
 /**
  * 选择弹窗用的轮次索引：与导出同一套 scope、同一个轮号计数器，只读预览。
  *
- * Worker 只返回预览，不传输正文。GenUI 私有卡片和独立答复都只给公开摘要。
+ * Worker 只返回预览，不传输正文。Canvas 私有卡片和独立答复都只给公开摘要。
  */
 export async function listNarratorExportTurns(
 	narratorId: string,

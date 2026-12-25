@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { isAbsolute } from "node:path";
+import { canonicalizeToolNames } from "@server/lib/agent/tool-name";
 import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import type { ComposerDocument } from "@shared/composer-document";
 import { isNonTurnHostRow } from "@shared/continue-tail";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
+import { CANVAS_TOOL_NAMES } from "@shared/gen-ui-tool-policy";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import {
 	isMediaContentBlock,
@@ -1925,7 +1927,7 @@ async function createNarrator(
 		}
 		// Merge tools explicitly enabled on this narrator (via /load).
 		if (Array.isArray(narrator.enabledTools)) {
-			for (const toolName of narrator.enabledTools) {
+			for (const toolName of canonicalizeToolNames(narrator.enabledTools)) {
 				if (OPTIONAL_TOOLS.has(toolName)) active._enabledOptionalTools.add(toolName);
 			}
 		}
@@ -2740,7 +2742,7 @@ async function deliverPendingInjectionsInOrder(
 								answeredBy: narratorQuestions.decidedBy,
 							})
 							.from(narratorMessageRefs)
-							// A GenUI form (`input_request`) is an agent-made page: not the person's words.
+							// A Canvas form (`input_request`) is an agent-made page: not the person's words.
 							.leftJoin(
 								narratorQuestions,
 								and(
@@ -6520,7 +6522,7 @@ async function readQuestionAnswerScope(
 					or(
 						and(
 							eq(narratorQuestions.origin, "input_request"),
-							eq(narratorToolCalls.toolName, "GenUI"),
+							inArray(narratorToolCalls.toolName, CANVAS_TOOL_NAMES),
 						),
 						and(
 							inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
@@ -10864,7 +10866,9 @@ export async function resolveOptionalToolState(
 		};
 	}
 
-	const persisted = Array.isArray(narrator.enabledTools) ? narrator.enabledTools : [];
+	const persisted = Array.isArray(narrator.enabledTools)
+		? canonicalizeToolNames(narrator.enabledTools)
+		: [];
 	const loaded = globallyEnabled || persisted.includes(toolName);
 	return { state: loaded ? "loaded" : "not_loaded", globallyEnabled, ...(mode ? { mode } : {}) };
 }

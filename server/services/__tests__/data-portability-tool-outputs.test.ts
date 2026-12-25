@@ -183,7 +183,7 @@ test("an imported GenUI request is actionable only at its new assignment and nev
 		const actor = { userId: "writer", narratorId: "n", requestId: "pending" };
 		const page = await listHumanAttentionForPrincipal({ userId: actor.userId, isAdmin: true });
 		expect(page.items).toMatchObject([
-			{ requestId: actor.requestId, toolName: "GenUI", summary: form.title, canAct: true },
+			{ requestId: actor.requestId, toolName: "Canvas", summary: form.title, canAct: true },
 		]);
 		const detail = await getGenUiRequest(actor);
 		expect(detail).toMatchObject({ ...form, status: "open" });

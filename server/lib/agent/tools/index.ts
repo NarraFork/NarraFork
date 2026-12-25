@@ -1,5 +1,6 @@
 import { type ToolProvider, toolRegistry } from "../tool-registry";
 import type { ToolDefinition } from "../types";
+import { artifactTool } from "./artifact";
 import { askUserQuestionTool } from "./ask-user-question";
 import { bashTool } from "./bash";
 import { browserTool } from "./browser";
@@ -15,7 +16,7 @@ import {
 	planReviewTool,
 } from "./exit-plan-reflection";
 import { forkNarratorTool } from "./fork-narrator";
-import { genUiTool } from "./gen-ui";
+import { canvasTool } from "./gen-ui";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
 import { hookAdminTool } from "./hook-admin";
@@ -70,7 +71,8 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"Eval",
 	"Terminal",
 	"ShareFile",
-	"GenUI",
+	"Canvas",
+	"Artifact",
 	"ImageGen",
 	"Notification",
 	"Recall",
@@ -116,7 +118,8 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["Eval", evalTool],
 		["Terminal", terminalTool],
 		["ShareFile", shareFileTool],
-		["GenUI", genUiTool],
+		["Canvas", canvasTool],
+		["Artifact", artifactTool],
 		["ImageGen", imageGenTool],
 		["Notification", notificationTool],
 		["Recall", recallTool],

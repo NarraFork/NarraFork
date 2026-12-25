@@ -1,4 +1,5 @@
 import type { SQLQueryBindings } from "bun:sqlite";
+import { CANVAS_TOOL_NAMES_SQL } from "@shared/gen-ui-tool-policy";
 import { sql } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { OPEN_CANVAS_QUESTIONS_SQL } from "../lib/canvas-question-sql";
@@ -210,7 +211,7 @@ export function reconcileQuestionHistoryInTransaction(
 		/** Only the caller's selected refs and tool blocks can rewrite its question history. */
 		deletedMessageIds: string[];
 		deletedToolBlocks?: { messageId: string; toolUseId: string }[];
-		/** GenUI tool PKs from proven orphan cleanup or owner COW, not additional selections. */
+		/** Canvas tool PKs from proven orphan cleanup or owner COW, not additional selections. */
 		derivedDisplayToolIds?: readonly string[];
 	},
 ): QuestionHistoryResult {
@@ -239,7 +240,7 @@ export function reconcileQuestionHistoryInTransaction(
 		// Another holder unlinking a shared message does not invalidate the original show.
 		for (const row of read<{ id: string }>(
 			`SELECT t.id FROM narrator_tool_calls t INDEXED BY idx_toolcalls_message
-			 WHERE t.message_id=? AND t.tool_name='GenUI' AND (t.narrator_id=? OR NOT EXISTS (
+			 WHERE t.message_id=? AND t.tool_name IN ${CANVAS_TOOL_NAMES_SQL} AND (t.narrator_id=? OR NOT EXISTS (
 				SELECT 1 FROM narrator_message_refs r WHERE r.message_id=t.message_id AND r.narrator_id<>?
 			 )) ${toolUseId === undefined ? "" : "AND t.tool_use_id=?"} LIMIT ?`,
 			[

@@ -1,3 +1,4 @@
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
 import {
 	communicationSelectors,
 	communicationTargetLabel,
@@ -512,6 +513,14 @@ export function getSummary(
 				? (input as Record<string, unknown>)._streamingFields
 				: undefined;
 		return notificationSummary(fields && typeof fields === "object" ? fields : input);
+	}
+	// Artifact stays generic for the same reason: its result is not a ShareFile link card.
+	if (toolName === ARTIFACT_TOOL_NAME) {
+		const path = getFilePath(input);
+		const target =
+			extractField(input, "title") || extractField(input, "query") || (path && basename(path));
+		const summary = [extractField(input, "action"), target].filter(Boolean).join(" · ");
+		if (summary) return short(summary, 80);
 	}
 	if (
 		typeof input === "object" &&

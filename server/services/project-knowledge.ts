@@ -18,6 +18,7 @@ import { parseNode } from "@shared/knowledge-tree";
 import type {
 	KnowledgeCanvasResponse,
 	KnowledgeFileKind,
+	KnowledgeLinksResponse,
 	KnowledgeListResponse,
 	KnowledgePageResponse,
 	KnowledgeSearchResponse,
@@ -48,6 +49,10 @@ export const KNOWLEDGE_INDEX_LIMITS = {
 	linksPerFile: 500,
 	hits: 50,
 	backlinks: 200,
+	/** Links of the whole tree drawn on its map. */
+	links: 20_000,
+	/** Of a summary shown in a list row. */
+	rowSummary: 240,
 	terms: 8,
 };
 const READ_CONCURRENCY = 16;
@@ -355,7 +360,12 @@ export async function listKnowledge(
 	const { truncated } = await refreshIndex(projectId, root);
 	const rows = await readQuery(
 		db
-			.select({ path: files.path, kind: files.kind, title: files.title })
+			.select({
+				path: files.path,
+				kind: files.kind,
+				title: files.title,
+				summary: sql<string>`substr(${files.summary}, 1, ${KNOWLEDGE_INDEX_LIMITS.rowSummary})`,
+			})
 			.from(files)
 			.where(eq(files.projectId, projectId))
 			.orderBy(asc(files.path))
@@ -363,6 +373,26 @@ export async function listKnowledge(
 		workerRead(KNOWLEDGE_INDEX_LIMITS.files, "knowledge.list", signal),
 	);
 	return { files: rows, truncated };
+}
+
+/** Every link between the tree's texts (`readKnowledgePage` gives one file's backlinks). */
+export async function listKnowledgeLinks(
+	projectId: string,
+	principal: ProjectPrincipal,
+	signal?: AbortSignal,
+): Promise<KnowledgeLinksResponse> {
+	const root = await openProject(projectId, principal);
+	if (!root) return { links: [] };
+	await refreshIndex(projectId, root);
+	const rows = await readQuery(
+		db
+			.select({ from: links.fromPath, to: links.toPath })
+			.from(links)
+			.where(and(eq(links.projectId, projectId), eq(links.kind, "link")))
+			.limit(KNOWLEDGE_INDEX_LIMITS.links),
+		workerRead(KNOWLEDGE_INDEX_LIMITS.links, "knowledge.links", signal),
+	);
+	return { links: rows };
 }
 
 const like = (term: string) => `%${term.replace(/[\\%_]/g, "\\$&")}%`;

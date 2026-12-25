@@ -17,6 +17,7 @@ import {
 	type UpdateToolStartGrant,
 	waitUntilUpdateGateOpens,
 } from "@server/services/update-coordinator";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
 import type { ZodError } from "zod/v4";
@@ -1304,11 +1305,11 @@ async function executeToolUntraced(
 		// Keep the policy event (including the ability to block it) without sending
 		// request definitions, receipts or answers to existing command / HTTP hooks.
 		const privateRequest =
-			tu.name === "GenUI" &&
+			isCanvasToolName(tu.name) &&
 			(tu.input.action === "request" || permission.updatedInput?.action === "request");
 		const hookInput = () => {
 			if (privateRequest) return { action: "request" };
-			if (tu.name === "GenUI" && "_raw" in tu.input) return {};
+			if (isCanvasToolName(tu.name) && "_raw" in tu.input) return {};
 			return truncateToolInput(tu.name === "Question" ? questionHookInput(tu.input) : tu.input);
 		};
 		// PreToolUse hook check — fail-open: if the hook itself errors (timeout,

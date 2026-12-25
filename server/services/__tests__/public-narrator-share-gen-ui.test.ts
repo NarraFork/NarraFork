@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { isPrivateCardToolName, PRIVATE_CARD_TOOL_NAMES } from "@shared/artifact-tool";
 import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
@@ -128,6 +129,21 @@ function assertStatic(value: unknown) {
 	expect(text).toContain(GEN_UI_PUBLIC_SUMMARY_CODE);
 }
 
+test("an Artifact card keeps its own name and nothing it said", () => {
+	const projected = projectPublicNarratorPayload("destination", [
+		{
+			toolName: "Artifact",
+			toolUseId: "use",
+			toolCallId: "row",
+			status: "success",
+			inputJson: { action: "list", query: secret },
+			outputJson: { text: secret },
+		},
+	]);
+	assertStatic(projected);
+	expect(projected[0]).toMatchObject({ toolName: "Artifact", status: "success", inputJson: {} });
+});
+
 describe("GenUI anonymous read boundary", () => {
 	test("history replaces all UI input/output/metadata while keeping surrounding text", async () => {
 		const f = await fixture();
@@ -189,7 +205,7 @@ describe("GenUI anonymous read boundary", () => {
 	});
 
 	test("a known text ref cannot bypass UI denial; ordinary Write source still works", async () => {
-		for (const toolName of ["GenUI", "Write"]) {
+		for (const toolName of [...PRIVATE_CARD_TOOL_NAMES, "Write"]) {
 			const f = await fixture(toolName);
 			const ref = toolInputStreamSource.create(
 				{
@@ -205,7 +221,7 @@ describe("GenUI anonymous read boundary", () => {
 			const read = spyOn(toolInputStreamSource, "getTextDocumentRange");
 			try {
 				const response = await f.get(`/text-documents/${ref.id}`);
-				if (toolName === "GenUI") {
+				if (isPrivateCardToolName(toolName)) {
 					expect(response.status).toBe(404);
 					expect(read).not.toHaveBeenCalled();
 				} else {
@@ -241,6 +257,17 @@ describe("GenUI anonymous read boundary", () => {
 			expect(text).not.toContain(GEN_UI_PUBLIC_SUMMARY_CODE);
 		});
 	}
+
+	test.each([...PRIVATE_CARD_TOOL_NAMES])(
+		"%s cards stay static under either stored name",
+		async (name) => {
+			const f = await fixture(name);
+			for (const path of ["/pretext-document", `/tool-calls/${f.toolUseId}`]) {
+				const response = await f.get(path);
+				expect(await response.text()).not.toContain(secret);
+			}
+		},
+	);
 
 	test("a non-UI tool's similarly named metadata is not a privacy control", async () => {
 		const f = await fixture("Bash");

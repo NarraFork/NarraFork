@@ -5,7 +5,7 @@ import {
 } from "@shared/compact-message";
 import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import { type FileReferenceDisplay, fileReferenceDisplay } from "@shared/file-reference";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAMES, isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import {
 	ACTIVITY_VISIBLE_SUFFIX,
 	type HistoryFallback,
@@ -751,7 +751,7 @@ function planDerivedHistoryCleanup(
 				if (checkpoint) checkpoints.push(checkpoint);
 				for (const tool of toolsByMessage.get(id) ?? []) {
 					toolCallIds.push(tool.id);
-					if (tool.toolName === GEN_UI_TOOL_NAME) displayToolIds.push(tool.id);
+					if (isCanvasToolName(tool.toolName)) displayToolIds.push(tool.id);
 					pending.push({ call: tool, seq, shared: false, depth: depth + 1 });
 				}
 			}
@@ -977,7 +977,7 @@ function planBlockDeletions(
 	for (const plan of plans) {
 		if (!plan.isShared || !plan.remaining.length) continue;
 		for (const tool of plan.toolCalls) {
-			if (tool.narratorId === narratorId && tool.toolName === GEN_UI_TOOL_NAME)
+			if (tool.narratorId === narratorId && isCanvasToolName(tool.toolName))
 				derived.displayToolIds.push(tool.id);
 		}
 	}
@@ -2276,7 +2276,7 @@ const SKIP_TRUNCATE_TOOLS = new Set(["ExitPlanMode"]);
 /**
  * Tool names whose inputJson should not be truncated. OutlineEdit's input is the markdown it
  * writes, bounded by the tool (200 edits, 256 KiB of text), and its card renders it whole.
- * GenUI `render` carries the UI itself in `source` (schema-capped at 12K chars): a truncated
+ * Canvas `render` carries the UI itself in `source` (schema-capped at 12K chars): a truncated
  * leaf is not markup, so the finished card would drop the UI and show the model-facing output.
  */
 const SKIP_INPUT_TRUNCATE_TOOLS = new Set([
@@ -2284,7 +2284,7 @@ const SKIP_INPUT_TRUNCATE_TOOLS = new Set([
 	"Task",
 	"Send",
 	OUTLINE_EDIT_TOOL,
-	GEN_UI_TOOL_NAME,
+	...CANVAS_TOOL_NAMES,
 ]);
 
 const SPEC_TASKS_URI = "spec://tasks.json";

@@ -1,9 +1,15 @@
+import { CANVAS_TOOL_NAMES } from "./gen-ui-tool-policy";
 /** Retention policies, cleanup responses and durable content markers shared by both clients. */
 export const STORAGE_RETENTION_TARGETS = ["toolCallPayloads", "messageHistory"] as const;
 export type StorageRetentionTarget = (typeof STORAGE_RETENTION_TARGETS)[number];
 
 /** Inputs still used by legacy first-touch file reconstruction, kept outside ordinary details. */
-export const STORAGE_REPLAY_INPUT_TOOLS = ["Write", "Edit", "StructSed", "GenUI"] as const;
+export const STORAGE_REPLAY_INPUT_TOOLS = [
+	"Write",
+	"Edit",
+	"StructSed",
+	...CANVAS_TOOL_NAMES,
+] as const;
 export function retainsStorageReplayInput(toolName: string): boolean {
 	return (STORAGE_REPLAY_INPUT_TOOLS as readonly string[]).includes(toolName);
 }

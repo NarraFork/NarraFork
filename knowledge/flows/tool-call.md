@@ -49,7 +49,7 @@ verified_at: 198598cb38c9d8059aa88467a9fbd92824e6d3c7
 - 执行前复核：`buildFinalToolStartAuthorization` 重查实际调用人的权限、运行时能力上限和本次审批。`recheckFinalToolExecutionPermission` 用同一份策略快照编译和判定；`tool_executing` 回调后、调用工具主体前，执行器同步调用 `assertStillCurrent()` 再验证，防止等待期间的撤权被旧批准覆盖。
 - `RemoveWorktree`（实际删除）和 `Team cleanup` 在第 6 步先检查硬边界，再对服务端的具体计划判定自动授权或等待本人批准。第 10 步只把通过复核的 `worktreeRemovalAuthorization` 和同步 `assertFinalExecutionPermission` 传给工具，退役服务在仓库锁内对照计划摘要并再次复核；预览、复制的结果和恢复的旧批准都不能授权删除。见[审批流程](../security/tool-permissions/flow.md)。
 - 子会话待批重判也会检查当前能力。最终准入票据携带本次获准的 `runtimePolicy`，执行器仅更新这次调用的 `ctx`；`assertStillCurrent()` 同步核对整条策略来源链，审批或准备期间被撤权的调用不能凭旧上下文启动。
-- 对 `GenUI` 的 `request`，通用 Pre/PostToolUse 只给动作名而不传表单，Pre 仍可拦截；Post 不转发创建回执。`Question` 结果在工具内部按结构去除表单、回答和备注后才交给通用钩子，不影响给模型的正文。请求创建与后续答复是两次动作，工具返回不代表用户已答。
+- 对 `Canvas` 的 `request`，通用 Pre/PostToolUse 只给动作名而不传表单，Pre 仍可拦截；Post 不转发创建回执。`Question` 结果在工具内部按结构去除表单、回答和备注后才交给通用钩子，不影响给模型的正文。请求创建与后续答复是两次动作，工具返回不代表用户已答。
 - [危险反思](../security/tool-permissions/reflection.md) 无有效决策时，`cancelDangerReflection` 同样阻止执行，但以 `failed: true` 区别于明确拒绝；`useNarratorWS` 把该帧还原成 `failed`，而非 `cancelled`。
 11. 结果整理：输出超限由 `truncateOutput` 截断（工具自己已截断的原样放行），对所有会话相同（协调者也一样，P5 删了它的结果加注）；得到 `ToolExecResult`（输出、`isError`、`durationMs`）。
 12. 回写：`loop.ts` 产出 `tool_result`；`processEvent` 核验执行绑定（`validateToolCallBinding`）后按调用行结算：状态在 `narrator_tool_calls`，输出经 `tool-call-output.ts` 写入以 `tool_call_id` 为键的旁表 `narrator_tool_outputs`，再广播 `tool_completed`。工具长输出期间的 `tool_output` / `tool_progress` 只广播不落库。

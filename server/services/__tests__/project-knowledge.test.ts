@@ -113,11 +113,11 @@ describe("project knowledge", () => {
 		expect(body).toEqual({
 			truncated: false,
 			files: [
-				{ path: "knowledge/git/graph/App.tsx", kind: "canvas", title: "graph" },
-				{ path: "knowledge/git/index.md", kind: "text", title: "Git" },
-				{ path: "knowledge/git/report.html", kind: "html", title: "周报" },
-				{ path: "knowledge/index.md", kind: "text", title: "总览" },
-				{ path: "knowledge/plain.md", kind: "text", title: "没有头部" },
+				{ path: "knowledge/git/graph/App.tsx", kind: "canvas", title: "graph", summary: "" },
+				{ path: "knowledge/git/index.md", kind: "text", title: "Git", summary: "分支与合并" },
+				{ path: "knowledge/git/report.html", kind: "html", title: "周报", summary: "" },
+				{ path: "knowledge/index.md", kind: "text", title: "总览", summary: "入口" },
+				{ path: "knowledge/plain.md", kind: "text", title: "没有头部", summary: "" },
 			],
 		});
 		expect((await get("owner", "", "empty")).body.files).toEqual([]);
@@ -130,6 +130,13 @@ describe("project knowledge", () => {
 		expect(body.backlinks).toEqual([{ path: "knowledge/index.md", kind: "text", title: "总览" }]);
 		expect((await page("knowledge/git/graph/App.tsx")).body.backlinks).toHaveLength(1);
 		expect((await page("knowledge/git/report.html")).body.content).toContain("<p>hi</p>");
+	});
+
+	test("gives the links between the files, without the code they describe", async () => {
+		const { body } = await get("owner", "/links");
+		expect(body.links).toContainEqual({ from: "knowledge/index.md", to: "knowledge/git/index.md" });
+		expect(body.links.every((link: any) => link.to.startsWith("knowledge/"))).toBe(true);
+		expect((await get("owner", "/links", "empty")).body.links).toEqual([]);
 	});
 
 	test("searches titles, paths, summaries and text; every word must match", async () => {
@@ -147,7 +154,7 @@ describe("project knowledge", () => {
 
 	test("members only, and only paths of the tree", async () => {
 		// Public: its sessions can be seen by everyone signed in, the files of its directory not.
-		for (const path of ["", "/search?q=git", "/page?path=knowledge/index.md"])
+		for (const path of ["", "/links", "/search?q=git", "/page?path=knowledge/index.md"])
 			expect((await get("stranger", path)).status).toBe(404);
 		expect((await get("stranger", "", "empty")).status).toBe(404);
 		for (const path of [

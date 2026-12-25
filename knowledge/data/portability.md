@@ -48,7 +48,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: 567af687c
+verified_at: 71ff79239
 ---
 # 数据导入导出
 
@@ -59,7 +59,7 @@ verified_at: 567af687c
 - `narrator_worktree_retirements` 与 `narrator_worktree_resources` 只保护本机检出，不在 `SNAPSHOT_TABLES`、`applyImport` 的合并列表或 `clearData` 的清空列表里。清会话会删除工作项，但不能因此释放未决退役对路径的保护；旧关联已经丢失时，恢复必须报告冲突，不能凭原 ID 认领新资源。
 - `project_knowledge_files`、`project_knowledge_links` 是仓库文件的搜索索引，换机器后打开浏览页会重建，不导出（见[知识文件浏览页](../kb/repo-browse.md)）。
 - 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_questions`（仅下述待答投影）、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`、`artifacts`、`artifact_chunks`。新表不会自动进入，必须手工加。`narrator_steps`（步骤和目标）不进快照。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
-- `copyOpenForms` 在快照读事务中仅带走本人普通主会话未决定的 GenUI 定义、关联 ID、责任版本和创建时间；不带执行主体、提交标识或问卷事件。核实真实调用、执行人和回合，排除定时运行；已在本机受限恢复的表单可再次备份。管理员 ZIP 仍包含原始聊天历史（包括已写入会话的答复），不是脱敏导出。
+- `copyOpenForms` 在快照读事务中仅带走本人普通主会话未决定的 Canvas 定义、关联 ID、责任版本和创建时间；不带执行主体、提交标识或问卷事件。核实真实调用、执行人和回合，排除定时运行；已在本机受限恢复的表单可再次备份。管理员 ZIP 仍包含原始聊天历史（包括已写入会话的答复），不是脱敏导出。
 - `restoreOpenForms` 仅在 SQLite 本地引用后端，且当前管理员、原受派人、会话所有者 ID 相同时恢复。会话、调用、消息、引用均须本次新增，成功回执、工具参数和内置定义须一致。重新校验提问权限，分配新责任版本并禁止跨会话 Recall；不投递或唤醒。旧包、覆盖、错账号只导入历史。待答投影超过 256 行或定义共超过 1 MiB 时整包仅保留历史并记录警告。
 - `createExportZip` 在建快照前取得导出名额：每个服务进程同时 1 份，至多 2 份排队，等候上限 1 分钟，全程预算 11 分钟（不含下载）。请求取消会传给排队、快照和封包。
 - 快照在子进程里构建（`snapshot-build.ts`，默认超时 5 分钟），不占主线程；子进程只读源库、只写目标库。
@@ -75,7 +75,7 @@ verified_at: 567af687c
 - 归档不能证明本机的画布消息验权。导入 `narrator_messages` 时，`copyTable` 仅将 `origin_label` 以 `canvas:` 开头的来源降为 `canvas` 渠道标记，其他来源原样保留。
 - 会话 id 冲突在预览阶段联查检出，由调用方选 `overwrite` / `skip`（`ConflictDecision`）；跳过的会话连同其消息、引用、工具调用、块一起不导入（`copyTable` 的 `excludeNarrators`）。
 - 版本：manifest `version` 1=无密钥、3=带 sealed 密钥；高于导入端支持版本抛 `IMPORT_VERSION_TOO_NEW`（`assertVersion`）。供应商密钥不进 `providers.json`，用口令封进 `provider-keys.sealed.json`（`data-portability-keys.ts`）。
-- `artifacts` 只带当前版本的 `artifact_chunks`，不迁移分享授权和交接凭证。归档与导入都将失效来源断开；缺失用户不恢复成创建者。只接收普通产物 ID，不允许保留的 `:kit` 进入主库；入站 `kit_hash` 一律置 NULL，兼容缺列和内联组件包。仅清 sessions 时固化最后根所有者并保留产物与分享，显式清 all 才删除三表。
+- `artifacts` 只带当前版本的 `artifact_chunks`，不迁移分享授权和交接凭证。超过 16 MiB 的产物存在磁盘上，不在归档里：导出时整条略过，不带没有内容的空壳。归档与导入都将失效来源断开；缺失用户不恢复成创建者。只接收普通产物 ID，不允许保留的 `:kit` 进入主库；入站 `kit_hash` 一律置 NULL，兼容缺列和内联组件包。仅清 sessions 时固化最后根所有者并保留产物与分享，显式清 all 才删除三表。
 - 产物校验子进程只读归档，逐份验证元数据、分块次序、尺寸、内容、文件长度和源码结构；将完整通过的元数据和块的精确 rowid 写进独立的临时 SQLite 白名单。损坏或重复 ID 的产物整体跳过，缺块表时仅跳过该批产物；其它合法产物及会话仍导入。仅本次新增的版本可写入其已验证的块；本机已有产物、固定快照、同版本孤块均不覆盖。`ImportResult` 返回 `artifactsInserted`、`artifactsSkipped`（含冲突和所属会话跳过）、`artifactsInvalid` 及最多 10 个 `artifactIssues` 样本；导入结果界面显示数量与可用 ID。归档触发器、产物表的更新级联动作、子进程故障或无有效回执、SQL 和存储错误仍使导入失败，不在主线程重算。
 - `clearData`（requests / sessions / providers / all）在一个事务内执行；清 sessions 要先断开 terminals、benchmark 结果等对会话的引用，并先删 team 五表（`team_path_locks`、`team_work_events`、`team_work_item_dependencies`、`team_work_items`、`project_teams`，它们不导出）。清空前由路由校验当前用户密码（`storage-transfer.ts` 的 `/clear`）。
 - 不导出的会话附属表：`outline_spec_imports`、`outline_spec_loss_*`、team 四表；导入后 `reconcileImportedTeamTraits` 按本机有无 team 行修正 `team` trait。

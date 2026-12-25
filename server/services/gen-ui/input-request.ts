@@ -25,9 +25,10 @@ import type {
 	GenUiRequestReceipt,
 	GenUiRequestSubmission,
 } from "@shared/gen-ui-request";
+import { CANVAS_TOOL_NAME, CANVAS_TOOL_NAMES } from "@shared/gen-ui-tool-policy";
 import type { CanvasMessageOrigin } from "@shared/message-origin";
 import { QUESTION_ANSWER_MAX_BYTES, QUESTION_SNAPSHOT_MAX_BYTES } from "@shared/question-protocol";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import type { PgRuntimeTx } from "../agent-runtime/postgres-runtime-queue";
 import { notifyHumanAttentionChanged } from "../human-attention-events";
@@ -424,7 +425,7 @@ function sourceCall(
 				eq(narratorToolCalls.id, owner.toolCallId),
 				eq(narratorToolCalls.narratorId, owner.narratorId),
 				eq(narratorToolCalls.toolUseId, owner.toolUseId),
-				eq(narratorToolCalls.toolName, "GenUI"),
+				inArray(narratorToolCalls.toolName, CANVAS_TOOL_NAMES),
 				isNull(narratorToolCalls.executionOriginToolCallId),
 			),
 		)
@@ -984,7 +985,7 @@ export async function submitGenUiRequest(
 		requestId,
 		questionId: requestId,
 		userId,
-		target: { narratorId, toolName: "GenUI" },
+		target: { narratorId, toolName: CANVAS_TOOL_NAME },
 		decision: answer ? "allow" : "deny",
 		kind: answer ? "question.answered" : "question.dismissed",
 	});

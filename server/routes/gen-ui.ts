@@ -5,7 +5,7 @@ import {
 	readGenUiFileReference,
 } from "@shared/gen-ui-files";
 import type { GenUiKitBundle } from "@shared/gen-ui-kit";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { QUESTION_ANSWER_MAX_BYTES } from "@shared/question-protocol";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -43,7 +43,7 @@ export interface GenUiRouteDependencies {
 	}>;
 	/**
 	 * The reference for an app whose tool call has not returned yet. Only `render({path})`
-	 * qualifies, and the service refuses anything outside the workspace GenUI directory.
+	 * qualifies, and the service refuses anything outside the workspace Canvas directory.
 	 */
 	liveReference: typeof import("../services/gen-ui/live-reference").resolveLiveGenUiReference;
 	knowledgeReference: typeof import("../services/gen-ui/live-reference").resolveKnowledgeCanvas;
@@ -209,11 +209,7 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 				404,
 				"UI_REFERENCE_NOT_FOUND",
 			);
-		if (
-			tool.toolName !== GEN_UI_TOOL_NAME ||
-			tool.id !== toolCallId ||
-			tool.toolUseId !== toolUseId
-		)
+		if (!isCanvasToolName(tool.toolName) || tool.id !== toolCallId || tool.toolUseId !== toolUseId)
 			throw unavailable();
 		const output = tool.outputJson;
 		const metadata =

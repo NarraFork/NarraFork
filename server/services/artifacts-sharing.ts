@@ -2,18 +2,21 @@ import { createHash, randomBytes } from "node:crypto";
 import { db } from "@server/db";
 import { artifacts, artifactShares as shares, users } from "@server/db/schema";
 import { AppError } from "@server/lib/errors";
+import { hotSafe } from "@server/lib/hot-safe";
 import { generateId } from "@server/lib/id";
 import {
 	ARTIFACT_THUMBNAIL_BYTES,
 	type ArtifactContent,
 	type ArtifactFormat,
 	type ArtifactShare,
+	type ArtifactStream,
 	type CreateArtifactShare,
 	type CreatedArtifactShare,
 	isArtifactThumbnailMime,
 } from "@shared/artifacts";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { filePresentation } from "./artifacts";
+import { isLargeArtifactFile, largeFilePath } from "./artifacts-files";
 import {
 	accessArtifact,
 	type ArtifactPrincipal,
@@ -248,7 +251,12 @@ export async function readArtifactThumbnail(
 	return { mime, bytes };
 }
 
-type DeliveryResult = { content: ArtifactContent; bytes?: Buffer };
+type DeliveryResult = {
+	content: ArtifactContent;
+	/** A path instead of bytes for a file that is only ever streamed. */
+	bytes?: Buffer;
+	path?: string;
+};
 type WireResult = DeliveryResult | { json: Uint8Array<ArrayBuffer> };
 export function readArtifact(
 	reader: ArtifactReader,
@@ -280,10 +288,14 @@ export async function readArtifact(
 		wire && !download ? { title, description } : undefined,
 	);
 	let bytes: Buffer | undefined;
+	let path: string | undefined;
 	if (download) {
 		if (data.kind !== "file") throw unavailable();
-		bytes = await readSnapshot(selected, "download", signal);
-		if (bytes.length !== data.bytes) throw unavailable();
+		if (isLargeArtifactFile(data.bytes)) path = await largeFilePath(selected, data.bytes);
+		else {
+			bytes = await readSnapshot(selected, "download", signal);
+			if (bytes.length !== data.bytes) throw unavailable();
+		}
 	}
 	if ("actor" in reader) await assertArtifactSession(reader.actor, signal);
 	revalidate(reader, selected, signal);
@@ -292,5 +304,73 @@ export async function readArtifact(
 		data.kind === "file"
 			? { ...data, title, description, mime: filePresentation(data.name).mime }
 			: { ...data, title, description };
-	return { content, bytes };
+	return { content, bytes, path };
+}
+
+/**
+ * A media element or a browser download cannot send an Authorization header. A ticket names one
+ * large file for one reader, and every use goes through the reader's current access again:
+ * signing out, revoking the share or publishing a new version ends it at once.
+ */
+type StreamTicket = {
+	reader: ArtifactReader;
+	owner: string;
+	selected: Delivery;
+	name: string;
+	bytes: number;
+	expires: number;
+};
+const streams = hotSafe("artifact.streams", () => new Map<string, StreamTicket>());
+const STREAM_TTL_MS = 12 * 60 * 60_000;
+const MAX_STREAMS = 1024;
+const MAX_STREAMS_PER_OWNER = 32;
+export async function openArtifactStream(
+	reader: ArtifactReader,
+	requestSignal: AbortSignal,
+): Promise<ArtifactStream> {
+	const selected = resolve(reader);
+	if (!("actor" in reader)) artifactShareRateLimiter.consume("read", reader.shareId);
+	const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(15_000)]);
+	const data = await readDelivery(selected, signal, selected.grant !== null, undefined, true);
+	// Smaller files are read whole through the ordinary download.
+	if (data.kind !== "file" || !isLargeArtifactFile(data.bytes)) throw unavailable();
+	await largeFilePath(selected, data.bytes);
+	if ("actor" in reader) await assertArtifactSession(reader.actor, signal);
+	revalidate(reader, selected, signal);
+	const now = Date.now();
+	const owner = selected.budgetKey!;
+	const mine: string[] = [];
+	for (const [key, entry] of streams) {
+		if (entry.expires <= now) streams.delete(key);
+		else if (entry.owner === owner) mine.push(key);
+	}
+	// Insertion order is age: the preview opened longest ago gives way.
+	if (mine.length >= MAX_STREAMS_PER_OWNER) streams.delete(mine[0]!);
+	else if (streams.size >= MAX_STREAMS) streams.delete(streams.keys().next().value!);
+	const ticket = randomBytes(32).toString("base64url");
+	const expires = now + STREAM_TTL_MS;
+	streams.set(ticket, { reader, owner, selected, name: data.name, bytes: data.bytes, expires });
+	return { ticket, expiresAt: new Date(expires).toISOString() };
+}
+export async function readArtifactStream(ticket: string, signal: AbortSignal) {
+	const entry = streams.get(ticket);
+	if (!entry || entry.expires <= Date.now()) throw unavailable();
+	const { reader, selected, name, bytes } = entry;
+	try {
+		if ("actor" in reader) await assertArtifactSession(reader.actor, signal);
+		signal.throwIfAborted();
+		// A new title must not stop a video that is playing; new content or access must.
+		const current = resolve(reader);
+		if (
+			current.artifactId !== selected.artifactId ||
+			current.revision !== selected.revision ||
+			current.grant !== selected.grant
+		)
+			throw unavailable();
+	} catch (error) {
+		if (!signal.aborted) streams.delete(ticket);
+		throw error;
+	}
+	const { mime } = filePresentation(name);
+	return { path: await largeFilePath(selected, bytes), name, mime, bytes };
 }

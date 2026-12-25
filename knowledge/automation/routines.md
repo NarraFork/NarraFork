@@ -35,7 +35,7 @@ keywords:
   - 自动
   - 例程
 status: draft
-verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
+verified_at: 71ff79239
 ---
 # 例程与可选工具
 
@@ -55,7 +55,8 @@ verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
 - 只读路径走读 Worker（`worker-required`）：`GET /api/routines/project/:projectId`、`command-service.ts` 读用户/项目命令与斜杠菜单的叙述者行。
 - 路由 `/api/routines`：`GET /`、`POST /:id/toggle`、`POST /:id/mode`（值只能是 manual/auto/resident）、`/project/:projectId...`（项目 mode 额外允许 `global`，需项目 manage 权限）、`/global-prompt`（读取上限 200000 字节，写入需管理员）。
 - 会话级临时装载（`narrators.enabledTools`）与此正交，由 `command-service.ts` 的 `/load <例程名>` 触发。
-- Canvas（画布）用 `/load canvas`、`/unload canvas`；旧参数 `gen_ui` 仍有效。例程设置键仍是 `gen_ui`，实际工具声明、历史调用、加载清单和权限仍用 `GenUI`。`shared/tool-display-name.ts` 分开展示名和命令参数；两者都不替代权限判定用的工具名。ToolSearch 只在已有授权候选里按 Canvas 查找。
+- Artifact（产物）的例程键是 `artifact`，用 `/load artifact` 加载，默认按需加载。
+- Canvas（画布）用 `/load canvas`、`/unload canvas`；旧参数 `gen_ui` 仍有效。例程设置键仍是 `gen_ui`，工具名是 `Canvas`（旧名 `GenUI`，旧会话的加载清单里仍可能是它，读取时对照成新名）。`shared/tool-display-name.ts` 分开展示名和命令参数；两者都不替代权限判定用的工具名。ToolSearch 只在已有授权候选里按 Canvas 查找。
 - 内置 `computer_use`（工具 `ComputerUse`）缺省 `auto`，只有管理员能发现和加载；总开关关闭时也能加载，因为 agent 要靠它在会话里显示开关，见[桌面控制](../agent/tools/computer-use.md)。
 - `model_routing` 例程注册[管理工具 ModelRouting](../agent/tools/admin.md)，缺省 `auto`。只有管理员可经 ToolSearch 发现或 `/load` 加载；撤销管理员角色后不再可发现（`tool-search-service.test.ts`）。
 - 内置 Recall 缺省为 `manual`。定时运行使用同一项目优先的模式解析：有效模式为 `auto` 或 `resident` 且工具准入满足时才提示如何发现历史会话（`tool-loading-service.ts:getScheduledRecallHint`）；提示既不加载工具，也不批准跨会话读取。

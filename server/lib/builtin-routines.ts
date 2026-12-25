@@ -111,10 +111,21 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		type: "tool",
 		category: "tools",
 		tool: {
-			toolName: "GenUI",
+			toolName: "Canvas",
 			descriptionEn:
 				"Create a Canvas for interactive prototypes, charts, or forms. Ask for a decision separately when you need one.",
 			descriptionZh: "创建画布，展示交互原型、图表或表单。需要用户做决定时，再单独提问。",
+		},
+	},
+	{
+		id: "artifact",
+		type: "tool",
+		category: "tools",
+		tool: {
+			toolName: "Artifact",
+			descriptionEn:
+				"Save finished files (images, video, audio, PDFs, documents) to Artifacts, and find earlier ones",
+			descriptionZh: "把做好的图片、视频、音频、PDF 和文档存进产物，也能查找以前的产物",
 		},
 	},
 	{

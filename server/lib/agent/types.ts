@@ -8,6 +8,8 @@ import type {
 	ReasoningProviderMetadata,
 	ReferencePricingSnapshot,
 } from "@shared/agent-protocol/types";
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
+import { CANVAS_TOOL_NAMES } from "@shared/gen-ui-tool-policy";
 import type {
 	MediaContentBlock,
 	NativeMediaFallbackWarning,
@@ -123,7 +125,7 @@ export interface WorktreeRemovalAuthorization {
 export interface ToolFinalStartAuthorizationTicket {
 	/** The admitted call's ceiling, which may have changed since the model request. */
 	readonly runtimePolicy?: RuntimePolicy;
-	/** A GenUI display was admitted as a preview, not a delivery. */
+	/** A Canvas display was admitted as a preview, not a delivery. */
 	readonly genUiPreviewOnly?: true;
 	assertStillCurrent: () => void;
 	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
@@ -1012,7 +1014,9 @@ export const PLAN_MODE_ALLOWED_TOOLS = new Set([
 	"Skill",
 	"LearningGuide",
 	// Visibility only: narrator-permission admits show, never create.
-	"GenUI",
+	...CANVAS_TOOL_NAMES,
+	// Same: list and read are admitted, save and update never.
+	ARTIFACT_TOOL_NAME,
 	...OUTLINE_READ_TOOLS,
 	// Planning writes the outline: OutlineEdit then writes only the session's own space.
 	OUTLINE_EDIT_TOOL,

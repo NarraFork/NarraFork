@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { resolvePermissionDecision } from "@server/services/narrator-permission";
-import { genUiParameters, genUiTool } from "./tools/gen-ui";
+import { canvasTool, genUiParameters } from "./tools/gen-ui";
 import type { AgentConfig } from "./types";
 
 const cwd = "/project";
 const path = `${cwd}/.narrafork/gen_ui/demo-abc123/App.tsx`;
 
 function resolveTarget(input: Record<string, unknown>, overrides: Partial<AgentConfig> = {}) {
-	const routing = genUiTool.executionRouting;
+	const routing = canvasTool.executionRouting;
 	if (routing?.kind !== "single") throw new Error("GenUI must use ordinary file routing");
 	return routing.resolve(input, { cwd, ...overrides } as AgentConfig);
 }
@@ -64,20 +64,11 @@ describe("GenUI file execution routing", () => {
 		}
 	});
 
-	test("only reading a handoff is exempt from the write ceiling", () => {
+	test("replacing a handed-over canvas never passes the write ceiling", () => {
 		const grant = { artifactId: "one", handoffId: "grant" };
-		const read = { action: "artifact", ...grant, path: "App.tsx", offset: 0 };
-		expect(resolveTarget(read)).toMatchObject({
-			operation: "read",
-			path: `${cwd}/.narrafork/gen_ui`,
-		});
-		expect(
-			resolvePermissionDecision({ toolName: "GenUI", input: read, cwd, permMode: "readOnly" }),
-		).toBe("allow");
 		for (const input of [
 			{ action: "show", path, ...grant },
 			{ action: "render", source: "<Text>new</Text>", ...grant },
-			{ action: "artifact", path, writeBack: true, ...grant },
 		]) {
 			expect(resolveTarget(input)).toMatchObject({
 				operation: "write",

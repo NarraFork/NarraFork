@@ -1,5 +1,15 @@
 /** Kept dependency-free so permission gates never load the preview compiler. */
-export const GEN_UI_TOOL_NAME = "GenUI";
+export const CANVAS_TOOL_NAME = "Canvas";
+/** The name used before the rename. Stored calls, blocks and settings are never rewritten. */
+export const LEGACY_CANVAS_TOOL_NAME = "GenUI";
+/** Every name a stored Canvas call can carry. Readers must accept both, writers use the first. */
+export const CANVAS_TOOL_NAMES = [CANVAS_TOOL_NAME, LEGACY_CANVAS_TOOL_NAME] as const;
+/** The same list for raw SQL: `tool_name IN ${CANVAS_TOOL_NAMES_SQL}`. */
+export const CANVAS_TOOL_NAMES_SQL = `('${CANVAS_TOOL_NAMES.join("','")}')`;
+
+export function isCanvasToolName(name: unknown): name is (typeof CANVAS_TOOL_NAMES)[number] {
+	return name === CANVAS_TOOL_NAME || name === LEGACY_CANVAS_TOOL_NAME;
+}
 export const GEN_UI_KIT_GUIDANCE =
 	"Do not suggest a component kit. Only build or update one if the user explicitly requests a prototype matching this project's UI and you determine the real components are needed. Reuse an existing kit when possible.";
 export const GEN_UI_ACTIONS = [
@@ -7,7 +17,6 @@ export const GEN_UI_ACTIONS = [
 	"show",
 	"render",
 	"request",
-	"artifact",
 	"inspect",
 	"kit_status",
 	"kit_build",
@@ -20,24 +29,7 @@ export type GenUiToolAction = (typeof GEN_UI_ACTIONS)[number];
 export function isGenUiReadAction(input: unknown): boolean {
 	const args = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
 	const action = args ? args.action : input;
-	if (action === "artifact")
-		return (
-			!!args &&
-			typeof args.artifactId === "string" &&
-			!!args.artifactId &&
-			typeof args.handoffId === "string" &&
-			!!args.handoffId &&
-			args.writeBack === undefined &&
-			args.title === undefined &&
-			args.description === undefined &&
-			args.usage === undefined
-		);
-	if (
-		args?.artifactId !== undefined ||
-		args?.handoffId !== undefined ||
-		args?.writeBack !== undefined
-	)
-		return false;
+	if (args?.artifactId !== undefined || args?.handoffId !== undefined) return false;
 	return (
 		action === "show" || action === "render" || action === "request" || action === "kit_status"
 	);
