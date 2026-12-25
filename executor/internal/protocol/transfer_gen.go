@@ -78,9 +78,9 @@ type TransferStatResult struct {
 type TransferAckParams struct {
 	// Caller-chosen id; routes chunk frames and acks.
 	TransferID string `json:"transferId"`
-	// Chunks the receiver has durably written.
+	// Chunks the receiver has durably written; also the download sender's flow-control window.
 	ChunkIndices []int `json:"chunkIndices"`
-	// CRC-32C of each chunk, parallel to chunkIndices.
+	// Legacy: accepted but ignored. Acks drive flow control only.
 	Crc32c []int64 `json:"crc32c,omitempty"`
 }
 

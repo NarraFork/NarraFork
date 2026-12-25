@@ -43,7 +43,6 @@ import {
 	type TransferDirection,
 	type TransferStatResult,
 } from "../lib/agent/execution/rpc-types";
-import { crc32c } from "../lib/crc32c";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -250,7 +249,6 @@ interface ReceiveState {
 	received: Set<number>;
 	bytesWritten: number;
 	pendingAckIndices: number[];
-	pendingAckCrc: number[];
 	ackTimer: ReturnType<typeof setInterval> | null;
 	lastProgressAt: number;
 	idleTimeoutMs: number;
@@ -631,7 +629,6 @@ async function downloadFileInner(args: {
 						0,
 					),
 					pendingAckIndices: [],
-					pendingAckCrc: [],
 					ackTimer: null,
 					lastProgressAt: performance.now(),
 					idleTimeoutMs: transferIdleTimeoutMs(),
@@ -1216,7 +1213,6 @@ async function writeChunk(
 	state.lastProgressAt = performance.now();
 	state.bytesWritten += payload.length;
 	state.pendingAckIndices.push(header.chunkIndex);
-	state.pendingAckCrc.push(crc32c(payload));
 
 	// Report AFTER the bytes are durable-ish (written to the .part handle) so the
 	// number never overstates what has actually landed. The upload path reports
@@ -1237,22 +1233,24 @@ async function writeChunk(
 	}
 }
 
+/**
+ * Tell the sender which chunks are durably on disk.
+ *
+ * The ack batch is the download's flow-control window: the executor keeps at most
+ * a fixed number of unacknowledged chunks in flight, and only counts a chunk as
+ * acked once `writeChunk` has written it here. Without this the sender streams at
+ * network speed while slow disk writes pile up as pending promises in memory.
+ * The wire is integrity-protected by TCP + WebSocket framing and finalizeReceive
+ * enforces the exact byte count. Acks are best-effort — a lost batch only shrinks
+ * the sender's window until the next one arrives (or the sender's idle timeout).
+ */
 function flushAcks(state: ReceiveState): void {
 	if (state.pendingAckIndices.length === 0) return;
 	const chunkIndices = state.pendingAckIndices;
-	const crc = state.pendingAckCrc;
 	state.pendingAckIndices = [];
-	state.pendingAckCrc = [];
-	// The crc32c values are advisory: the executor (the download sender) currently
-	// treats acks as progress only and does not re-send on mismatch. The wire is
-	// already integrity-protected by TCP + WebSocket framing, and finalizeReceive
-	// enforces the exact byte count, so a corrupted download is caught by the size
-	// check. Set transferVerify: "sha256" for end-to-end whole-file verification on
-	// the upload path (server → device). See finalizeReceive for the download note.
 	sendRpc(state.deviceId, "transfer.ack", {
 		transferId: state.transferId,
 		chunkIndices,
-		crc32c: crc,
 	}).catch(() => {
 		// ack is best-effort; the sender also tracks completion
 	});

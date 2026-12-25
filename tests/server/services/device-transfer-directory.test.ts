@@ -257,6 +257,26 @@ test("upload skips recorded files that are unchanged locally and present remotel
 	]);
 });
 
+test("download acks carry chunk indices only", async () => {
+	// The ack batch advances the sender's flow-control window; the retired
+	// per-chunk CRC array must not come back.
+	const content = Buffer.alloc(80, 7); // 20 chunks at the 4-byte test chunk size
+	remoteFiles.set("/remote/ack.bin", { content, mtimeMs: 1 });
+	const result = await service.downloadFile({
+		deviceId: DEVICE_ID,
+		remotePath: "/remote/ack.bin",
+		localDest: join(fileRoot, "ack.bin"),
+		remoteSize: content.byteLength,
+		remoteMtimeMs: 1,
+		remotePlatformOs: "linux",
+	});
+
+	expect(result.bytes).toBe(80);
+	const acks = rpcCalls.filter((call) => call.method === "transfer.ack");
+	expect(acks.some((call) => (call.params.chunkIndices as number[]).length === 16)).toBe(true);
+	for (const ack of acks) expect("crc32c" in ack.params).toBe(false);
+});
+
 test("upload re-sends a recorded file whose local source changed without asking the device", async () => {
 	const localDir = fileRoot;
 	await writeFile(join(localDir, "a.txt"), "aaaa");
