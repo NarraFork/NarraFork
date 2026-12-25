@@ -446,11 +446,12 @@ export class WorkerPool<Request, Result> {
 	private availableCell(taskClass: TaskClass): CapacityCell<Request, Result> | undefined {
 		const eligible = (cell: CapacityCell<Request, Result>) =>
 			!cell.claim && !cell.starting && !cell.slot?.closing && !cell.slot?.quarantined;
-		if (taskClass === "short") {
-			const reserved = this.cells?.find((cell) => cell.reserved && eligible(cell));
-			if (reserved) return reserved;
-		}
-		return this.cells?.find((cell) => !cell.reserved && eligible(cell));
+		const pick = (reserved: boolean) => {
+			const free = this.cells?.filter((cell) => cell.reserved === reserved && eligible(cell));
+			// A ready worker beats an empty cell: starting another one can be slow or fail.
+			return free?.find((cell) => cell.slot && !cell.slot.worker.closed) ?? free?.[0];
+		};
+		return (taskClass === "short" ? pick(true) : undefined) ?? pick(false);
 	}
 
 	private claimCell(taskClass: TaskClass): CapacityClaim<Request, Result> {
