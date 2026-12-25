@@ -26,8 +26,13 @@ const { keyQuotaBlockedUntil } = await import("../provider-key-quota");
 const { saveSettings, settings } = await import("../settings");
 const { quotaStore } = await import("../sourcing/quota-store");
 const { readQuotaSnapshots, refreshQuotaSnapshots } = await import("../sourcing/quota-snapshots");
-const { getKimiKeyUsages, getKimiCachedUsage, parseKimiUsagesResponse, refreshKimiKeyUsage } =
-	await import("../kimi-usage-cache");
+const {
+	getKimiKeyUsages,
+	getKimiCachedUsage,
+	kimiQuotaIdentity,
+	parseKimiUsagesResponse,
+	refreshKimiKeyUsage,
+} = await import("../kimi-usage-cache");
 const {
 	getOpencodeKeyUsages,
 	parseOpencodeUsageResponse,
@@ -161,21 +166,12 @@ describe("legacy cache files", () => {
 
 describe("Kimi Code quota probe", () => {
 	const body = {
-		usage: { used: 55, limit: 100, resetTime: RESET_WEEK },
-		limits: [
-			{
-				window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" },
-				detail: { used: 100, limit: 100, remaining: 0, resetTime: RESET_5H },
-			},
-			{
-				window: { duration: 1, timeUnit: "TIME_UNIT_MONTH" },
-				detail: { used: 10, limit: 100, resetTime: RESET_MONTH },
-			},
-			{
-				window: { duration: 1, timeUnit: "TIME_UNIT_DAY" },
-				detail: { used: 1, limit: 2, resetTime: RESET_WEEK },
-			},
-		],
+		usage: { used: 100, limit: 100, resetTime: RESET_WEEK },
+		usages: {
+			limit_5h: { used_ratio: 1, reset_time: RESET_5H },
+			limit_month_total: { used_ratio: 0.1, reset_time: RESET_MONTH },
+			limit_month_code: { used_ratio: 0.08, reset_time: RESET_MONTH },
+		},
 	};
 
 	test("windows, scope and detail; the legacy cache is the same payload back", async () => {
@@ -187,9 +183,7 @@ describe("Kimi Code quota probe", () => {
 		expect(snapshot?.error).toBeUndefined();
 		expect(snapshot?.windows).toEqual([
 			{ kind: "5h", usedRatio: 1, resetsAt: Date.parse(RESET_5H) },
-			{ kind: "weekly", usedRatio: 0.55, resetsAt: Date.parse(RESET_WEEK) },
 			{ kind: "monthly", usedRatio: 0.1, resetsAt: Date.parse(RESET_MONTH) },
-			{ kind: "other", label: "1d", usedRatio: 0.5, resetsAt: Date.parse(RESET_WEEK) },
 		]);
 		expect(snapshot?.balances).toEqual([]);
 		expect(snapshot?.detail).toEqual(parseKimiUsagesResponse(body));
@@ -203,13 +197,45 @@ describe("Kimi Code quota probe", () => {
 		expect(keyQuotaBlockedUntil(config.id)).toBe(Date.parse(RESET_5H));
 	});
 
+	test("restoring an older Kimi snapshot drops retired limits before key selection", async () => {
+		const config = useProvider(provider("kimi-restore", "https://api.kimi.com/coding/v1"));
+		respond = async () => Response.json(body);
+		await refreshKimiKeyUsage(config.id);
+		const snapshot = quotaStore.peek(config.id);
+		if (!snapshot) throw new Error("missing probe snapshot");
+		const weekly = { used: 100, limit: 100, resetTime: RESET_WEEK };
+		quotaStore.set(config.id, kimiQuotaIdentity(saved(config.id)), {
+			...snapshot,
+			windows: [
+				...snapshot.windows,
+				{ kind: "weekly", usedRatio: 1, resetsAt: Date.parse(RESET_WEEK) },
+			],
+			detail: {
+				...parseKimiUsagesResponse(body),
+				weekly,
+				extraWindows: [{ label: "1w", ...weekly }],
+			},
+		});
+		quotaStore.forget(config.id);
+		expect(getKimiCachedUsage(config.id)?.monthly?.usedRatio).toBe(0.1);
+		expect(quotaStore.peek(config.id)?.windows).toEqual(snapshot.windows);
+		expect(keyQuotaBlockedUntil(config.id)).toBe(Date.parse(RESET_5H));
+	});
+
 	test("a window reporting nothing left is used up even without a used/limit pair", async () => {
 		const config = useProvider(provider("kimi-remaining", "https://api.kimi.ai/coding/v1"));
 		respond = async () =>
-			Response.json({ usage: { remaining: 0, limit: 100, resetTime: RESET_WEEK } });
+			Response.json({
+				limits: [
+					{
+						window: { duration: 1, timeUnit: "TIME_UNIT_MONTH" },
+						detail: { remaining: 0, limit: 100, resetTime: RESET_MONTH },
+					},
+				],
+			});
 		await refreshKimiKeyUsage(config.id);
 		expect(quotaStore.peek(config.id)?.windows[0]?.usedRatio).toBe(1);
-		expect(keyQuotaBlockedUntil(config.id)).toBe(Date.parse(RESET_WEEK));
+		expect(keyQuotaBlockedUntil(config.id)).toBe(Date.parse(RESET_MONTH));
 	});
 
 	test("changing the key or the endpoint withdraws the cached numbers", async () => {
@@ -280,9 +306,7 @@ describe("Kimi Code quota probe", () => {
 			balances: [],
 			windows: [
 				{ kind: "5h", usedRatio: 1, resetsAt: Date.parse(RESET_5H) },
-				{ kind: "weekly", usedRatio: 0.55, resetsAt: Date.parse(RESET_WEEK) },
 				{ kind: "monthly", usedRatio: 0.1, resetsAt: Date.parse(RESET_MONTH) },
-				{ kind: "other", label: "1d", usedRatio: 0.5, resetsAt: Date.parse(RESET_WEEK) },
 			],
 		});
 		expect(Number.isFinite(snapshot?.fetchedAt)).toBe(true);
