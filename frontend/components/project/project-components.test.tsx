@@ -455,7 +455,7 @@ describe("settings page", () => {
 		expect(readOnly).toContain('data-routines="read-only"');
 		expect(readOnly).not.toContain("data-rule-editor");
 		expect(readOnly).not.toContain("data-commands-editor");
-		for (const href of ["/settings/workspace", "/settings/devices", "/knowledge"])
+		for (const href of ["/settings/environment", "/settings/devices", "/knowledge"])
 			expect(readOnly).toContain(`href="${href}"`);
 
 		canManage = true;

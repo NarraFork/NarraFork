@@ -38,7 +38,7 @@ export function NarratorProjectSettingsModal({
 							<Button component={Link} to="/settings/agent" variant="light">
 								{t("compatibility.instanceSettings")}
 							</Button>
-							<Button component={Link} to="/settings/workspace" variant="light">
+							<Button component={Link} to="/settings/environment" variant="light">
 								{t("compatibility.workspaceContainers")}
 							</Button>
 							<Button component={Link} to="/settings/devices" variant="light">

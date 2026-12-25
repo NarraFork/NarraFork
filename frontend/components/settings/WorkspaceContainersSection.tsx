@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Stack, Text, Title } from "@mantine/core";
+import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,10 +18,6 @@ export function WorkspaceContainersSection() {
 
 	return (
 		<Stack>
-			<Title order={5}>{t("containersSubSection")}</Title>
-			<Text size="sm" c="dimmed">
-				{t("containersDesc")}
-			</Text>
 			{containersCapability.supported ? (
 				<Group gap="sm">
 					<Text size="sm">

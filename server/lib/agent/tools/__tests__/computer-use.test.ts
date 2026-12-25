@@ -86,7 +86,7 @@ describe("ComputerUse administrator switch and final check", () => {
 			settings.agent.computerUse = value;
 			const result = await computerUseTool.execute({ action: "list_apps" }, ctx());
 			expect(result.isError).toBe(true);
-			expect(result.output).toContain("Settings > AI Agent > Safety guards");
+			expect(result.output).toContain("Settings > Agent behavior > Permissions & safety");
 			const status = await computerUseTool.execute({ action: "status" }, ctx());
 			expect(status.output).toContain("Desktop control switch: off");
 		}

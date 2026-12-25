@@ -231,10 +231,10 @@ resolveRoute({ modelValue, billingOwner, narratorId, epoch, caps }) →
 
 - **凭据文件**：`codex-credentials.json`（已有），以及通用凭据池的 `provider-keys.json`。每条凭据：id、所属来源组、`ownerUserId`（空 = 团队）、标签、登录方式、秘密、状态、优先级、归档时间、网络身份、计费、隐私标志。额度快照只在内存与 `*-stats.json`，不写进凭据文件。
 - **服务配置**（名称、协议、baseUrl、高级项）仍留在 `settings.json`。自定义 API 供应商的 Key 已迁进 `provider-keys.json`（`server/lib/provider-keys.ts`），磁盘上的 settings.json 不再写 `apiKey`；内存里 `apiKey` 是该供应商的第一个 Key（`settings/provider-keys-projection.ts`），所以读单个 Key 的旧代码不变，写这个字段就是改第一个 Key。迁移出来的 Key 沿用供应商 id，已记账的用量仍归到它名下。凭据文件读不了时什么都不迁，settings.json 照旧保存 Key。回退到此前的版本会读到空 Key，需要重新填写。NUG 供应商、TokenDance、Command Code 和自定义搜索供应商的 `apiKey` 用同一套投影迁出，各占一个 Key，存在带命名空间的归属 id 下（`nug:<id>`、`builtin:tokendance`、`builtin:CommandCode`、`search:<id>`）；删除这些条目或清空 Key 时，存储里对应的 Key 一并删除。NUG 的 OAuth client secret 也沿用标量投影，归属为 `nug-oauth:<id>`，不进入推理 Key 池；搜索供应商的敏感请求头保存为 `search-provider-secrets.json` 中按供应商 id 分组的小 map，复用相同的文件加密与访问保护，普通请求头仍留在 settings.json。加载时自动迁移，内存字段、掩码回传和保存操作不变；显式清空、删除后不恢复旧值。搜索配置本来不属于数据导出或凭据迁移范围，本次不扩展。
-- **加密（默认开，可关）**：`server/lib/secret-store.ts` 用 AES-256-GCM 写信封 `{format:"narrafork.secret.v1", iv, tag, data}`，密钥在 `~/.narrafork/secret.key`（0600，首次写入时生成）。读取同时接受信封和明文 JSON，所以开关切换（`settings.secrets.encrypt`，设置 → 服务器与系统）只是把已登记的文件按新形式重写一遍，不会丢数据。
+- **加密（默认开，可关）**：`server/lib/secret-store.ts` 用 AES-256-GCM 写信封 `{format:"narrafork.secret.v1", iv, tag, data}`，密钥在 `~/.narrafork/secret.key`（0600，首次写入时生成）。读取同时接受信封和明文 JSON，所以开关切换（`settings.secrets.encrypt`，设置 → 常规）只是把已登记的文件按新形式重写一遍，不会丢数据。
 - **它防什么**：凭据文件被单独拷走（备份、同步盘、误分享）。密钥和文件在同一目录，能读整个数据目录的人照样能解密；界面说明如实写出这一点。“不计入团队统计”同样是产品承诺，不是密码学保证。
 - **解不开就不写**：文件存在但解密失败（密钥丢失或被换）时，所属管理器只记错误、不加载、不保存，绝不用空列表覆盖唯一一份数据。`secret.key` 与凭据文件一样在 `fs-secret-paths` 拒读名单里。
-- **迁移到另一台实例**（设置 → 存储空间 → 凭据迁移，仅管理员）：
+- **迁移到另一台实例**（设置 → 数据迁移 → 凭据迁移，仅管理员）：
   - 导出单个、多个或全部凭据前，先过**二次核验**：账号密码 + 第二因素（验证器动态码、备用码或通行密钥），见 `server/services/step-up-service.ts`。没有登记任何第二因素的账号不能导出。核验成功得到 5 分钟内、仅本会话、仅“凭据导出”这一用途、只能用一次的授权；失败次数与登录 MFA 共用限流。
   - 导出文件用管理员现场设定的口令加密（scrypt N=2¹⁶ + AES-256-GCM，`server/lib/credential-transfer/bundle.ts`），与本机 `secret.key` 无关，所以能在任何拿到口令的实例上打开。文件只带登录、设置与网络身份，不带额度快照、失败计数等运行时状态；手动停用和封禁会随账号带走。
   - 导入先预览：按账号识别“新增 / 本机已有 / 本机不支持”，新增默认勾选，覆盖已有账号需要显式勾选；覆盖时保留本机的 id、优先级和统计。导入只需管理员身份和口令——它能做的事管理员本来就能手动做。
@@ -412,7 +412,7 @@ resolveRoute({ modelValue, billingOwner, narratorId, epoch, caps }) →
 | P0 | `api_requests.billingUserId / projectId`；`usage_daily` 日账本（SQLite 0236、PG 0053）；首页“今日开销”只算本人 | `server/services/usage-daily.ts`、`user-usage-totals.ts`、`server/lib/request-source.ts`、`routes/dashboard.ts` |
 | P1 | 模型目录重做：3 层合并、8 类字段、`model-catalog/overrides.json`、精简在线更新、新模型卡界面 | `shared/model-catalog/{override,resolve}.ts`、`server/lib/model-catalog/`、`routes/model-catalog.ts`、`frontend/components/settings/ModelCatalogSection.tsx` 等 |
 | P2 | 逐凭据网络身份（Codex 账号） | `shared/credential-network.ts`、`server/lib/codex-network.ts`、`CredentialNetworkEditor.tsx` |
-| P2 | 凭据文件加密（可关） | `server/lib/secret-store.ts`、设置 → 服务器与系统 |
+| P2 | 凭据文件加密（可关） | `server/lib/secret-store.ts`、设置 → 常规 |
 | P2 | 凭据迁移：密码 + 第二因素核验、口令加密导出、预览导入 | `server/services/step-up-service.ts`、`server/lib/credential-transfer/`、`routes/credential-transfer.ts`、`CredentialTransferCard.tsx` |
 | P2 | 自定义 API 供应商多 Key 池：Key 迁出 settings.json、会话粘性轮换与故障切换、逐 Key 额度与网络身份、Key 列表界面 | `server/lib/provider-keys.ts`、`settings/provider-keys-projection.ts`、`agent/pooled-provider.ts`、`provider-key-{subjects,quota}.ts`、`routes/provider-keys.ts`、`ProviderKeysPanel.tsx` |
 | P2 | NUG、TokenDance、Command Code、自定义搜索供应商的 `apiKey` 迁出 settings.json（同一投影，归属 id 带命名空间） | `settings/provider-keys-projection.ts` |

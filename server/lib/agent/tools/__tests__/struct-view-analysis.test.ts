@@ -292,7 +292,7 @@ describe("modes that require a grammar", () => {
 			const result = await run({ file_path: unknown, mode });
 			expect(result.isError).toBe(true);
 			// Names the fix rather than just failing, and points at the modes that do work.
-			expect(result.output).toContain("Settings → Structural Parsing");
+			expect(result.output).toContain("Settings → Environment → Code language support");
 			expect(result.output).toContain("mode=print");
 		}
 	});

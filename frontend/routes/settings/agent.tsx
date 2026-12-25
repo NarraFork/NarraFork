@@ -1,9 +1,7 @@
-import { Card, Divider, Stack, Text, Title } from "@mantine/core";
-import { createFileRoute, useRouterState } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { Stack, Title } from "@mantine/core";
+import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { AgentSection } from "../../components/settings/AgentSection";
-import { TraitLayerEditor } from "../../components/settings/TraitLayerEditor";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 
@@ -15,17 +13,6 @@ function SettingsAgentPage() {
 	const { t } = useTranslation("settings");
 	const is = useInstanceSettingsContext();
 	const { data: currentUser } = useCurrentUser();
-	const hash = useRouterState({ select: (s) => s.location.hash });
-
-	useEffect(() => {
-		if (hash !== "request-evidence") return;
-		requestAnimationFrame(() => {
-			document.getElementById("request-evidence")?.scrollIntoView({
-				behavior: "smooth",
-				block: "center",
-			});
-		});
-	}, [hash]);
 
 	return (
 		<Stack>
@@ -42,20 +29,8 @@ function SettingsAgentPage() {
 				setPermissionMode={is.setPermissionMode}
 				maxTurns={is.maxTurns}
 				setMaxTurns={is.setMaxTurns}
-				legacyEncoding={is.legacyEncoding}
-				setLegacyEncoding={is.setLegacyEncoding}
-				freshShellEnv={is.freshShellEnv}
-				setFreshShellEnv={is.setFreshShellEnv}
-				translateReasoning={is.translateReasoning}
-				setTranslateReasoning={is.setTranslateReasoning}
-				ringEnabled={is.ringEnabled}
-				setRingEnabled={is.setRingEnabled}
-				ringRequestBytes={is.ringRequestBytes}
-				setRingRequestBytes={is.setRingRequestBytes}
-				ringResponseBytes={is.ringResponseBytes}
-				setRingResponseBytes={is.setRingResponseBytes}
-				autoPin={is.autoPin}
-				setAutoPin={is.setAutoPin}
+				codeMode={is.codeMode}
+				setCodeMode={is.setCodeMode}
 				defaultNarratorVisibility={is.defaultNarratorVisibility}
 				setDefaultNarratorVisibility={is.setDefaultNarratorVisibility}
 				defaultNarratorWriteAudience={is.defaultNarratorWriteAudience}
@@ -110,8 +85,6 @@ function SettingsAgentPage() {
 				setContextThresholds={is.setContextThresholds}
 				autoCompactKeepPairs={is.autoCompactKeepPairs}
 				setAutoCompactKeepPairs={is.setAutoCompactKeepPairs}
-				codeMode={is.codeMode}
-				setCodeMode={is.setCodeMode}
 				compactUsePrimaryModel={is.compactUsePrimaryModel}
 				setCompactUsePrimaryModel={is.setCompactUsePrimaryModel}
 				queueDuringCompaction={is.queueDuringCompaction}
@@ -125,20 +98,6 @@ function SettingsAgentPage() {
 				globalCommandBlacklist={is.globalCommandBlacklist}
 				setGlobalCommandBlacklist={is.setGlobalCommandBlacklist}
 			/>
-			{currentUser?.id ? (
-				<>
-					<Divider />
-					<Stack gap="xs">
-						<Title order={4}>{t("traitLayerUserTitle")}</Title>
-						<Text size="sm" c="dimmed">
-							{t("traitLayerUserDesc")}
-						</Text>
-						<Card withBorder padding="md">
-							<TraitLayerEditor layer="user" ownerId={currentUser.id} />
-						</Card>
-					</Stack>
-				</>
-			) : null}
 		</Stack>
 	);
 }

@@ -92,7 +92,7 @@ export function unsupportedModeMessage(
 	return (
 		`mode=${mode} needs parsed structure, which is unavailable for ${lang} ` +
 		`(currently using ${resolved.provider.label}). ` +
-		`Install the parser under Settings → Structural Parsing, or use mode=outline / mode=print, which work without one.`
+		`Install the parser under Settings → Environment → Code language support, or use mode=outline / mode=print, which work without one.`
 	);
 }
 

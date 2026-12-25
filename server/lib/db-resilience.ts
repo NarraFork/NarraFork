@@ -175,7 +175,7 @@ export async function withDbRetry<T>(
 					const suspectedCorruption = isIntegrityCorruption(failure);
 					logger.error(
 						suspectedCorruption
-							? "Possible SQLite corruption — back up the database and run a manual integrity check in Settings > Storage"
+							? "Possible SQLite corruption — back up the database and run a manual integrity check in Settings > Maintenance & diagnostics"
 							: "Database operation failed",
 						{
 							operation,

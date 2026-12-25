@@ -22,6 +22,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
+import { RegistrationSection } from "../../components/settings/RegistrationSection";
 import {
 	useAuthConfig,
 	useCurrentUser,
@@ -398,6 +399,8 @@ function SettingsAuthenticationPage() {
 	return (
 		<Stack>
 			<Title order={3}>{t("authenticationSection")}</Title>
+
+			<RegistrationSection />
 
 			{error && <Alert color="red">{error}</Alert>}
 

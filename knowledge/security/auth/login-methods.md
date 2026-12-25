@@ -82,7 +82,7 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 - 身份来源标识：LDAP 绑定的 `user_identities.provider` 以 `ldap:` 开头（`shared/identity-providers.ts`），前端据此不给解绑按钮，服务端也拒绝解绑，错误码 `LDAP_IDENTITY_MANAGED`（两处必须一致）。
 - 管理员配置：`GET/PATCH /api/admin/auth-config` 返回前经 `lib/auth-settings.ts:maskAuthSettings` 去掉 `jwtSecret`、遮蔽 OIDC `clientSecret` 与 LDAP `bindPassword`；写入时以 `*` 开头或为空的值视为「保持原值」（`isMaskedSecret`），所以不能把真实以 `*` 开头的密钥存进去。
 - 同一接口还读写 `auth.trustedProxyCidrs`（不带就保持原值）。返回里的 `untrustedProxyPeer` 是这次请求的对端地址，只在请求带 `X-Forwarded-For`/`X-Real-IP` 而对端不在名单里时才有；页面据此提示加入，点了只填进输入框，不会自动保存。前端逐行校验在 `frontend/lib/trusted-proxies.ts`，与服务端 `isValidTrustedProxyCidr` 的一致性由 `trusted-proxies.test.ts` 守着；没改过名单时不提交它，手写进 `settings.json` 的旧条目不会挡住这页的其他修改。
-- 前端：`frontend/lib/api/auth.ts` 封装全部登录/MFA/Passkey/SSO/step-up 调用（含 `@simplewebauthn/browser`）；`routes/login.tsx` 登录页；`routes/settings/security.tsx` 个人密码（`PasswordCard.tsx`）、TOTP、Passkey、绑定身份；`routes/settings/authentication.tsx` 管理员配 LDAP/OIDC/WebAuthn 与反向代理；`components/settings/RegistrationCodesSection.tsx` 邀请码管理；`StepUpFields.tsx` 导出凭据时的密码加第二因子表单。
+- 前端：`frontend/lib/api/auth.ts` 封装全部登录/MFA/Passkey/SSO/step-up 调用（含 `@simplewebauthn/browser`）；`routes/login.tsx` 登录页；`components/settings/SecuritySections.tsx`（账户与安全页）个人密码（`PasswordCard.tsx`）、TOTP、Passkey、绑定身份；`routes/settings/authentication.tsx` 管理员配 LDAP/OIDC/WebAuthn 与反向代理；`components/settings/RegistrationCodesSection.tsx` 邀请码管理；`StepUpFields.tsx` 导出凭据时的密码加第二因子表单。
 
 ## 从哪读起
 - `server/lib/auth.ts:loginUser`、`registerUser`；`server/routes/auth.ts`：全部 `/api/auth/*`。

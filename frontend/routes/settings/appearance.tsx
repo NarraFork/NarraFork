@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { AppearanceSection } from "../../components/settings/AppearanceSection";
 import { AppearanceSwitch } from "../../components/settings/AppearanceSyncControl";
+import { BrowserCacheCard } from "../../components/settings/BrowserCacheCard";
 import { PluginOverlaySettings } from "../../components/settings/PluginOverlaySettings";
 import { useLocalNumberPref, useLocalPref } from "../../hooks/useLocalPref";
 import {
@@ -26,7 +27,6 @@ function SettingsAppearancePage() {
 	const [blurInMs, setBlurInMs] = useLocalNumberPref("narrafork_blur_in_ms");
 	const [streamTokenMs, setStreamTokenMs] = useLocalNumberPref("narrafork_stream_token_ms");
 	const [centeredColumn, setCenteredColumn] = useLocalPref("narrafork_narrator_centered_column");
-	const [lodAltGesture, setLodAltGesture] = useLocalPref("narrafork_lod_alt_gesture");
 	// TEMPORARY debug toggle — see components/narrator/mock/README-REMOVAL.md.
 	// Kept here rather than inside AppearanceSection so removal touches one file.
 	const [mockStream, setMockStream] = useLocalPref("narrafork_mock_stream");
@@ -58,10 +58,9 @@ function SettingsAppearancePage() {
 				setStreamTokenMs={setStreamTokenMs}
 				centeredColumn={centeredColumn}
 				setCenteredColumn={setCenteredColumn}
-				lodAltGesture={lodAltGesture}
-				setLodAltGesture={setLodAltGesture}
 			/>
 			<PluginOverlaySettings />
+			<BrowserCacheCard />
 			{/* TEMPORARY debug toggle (mock stream harness), development builds only. Delete with ../mock/. */}
 			{import.meta.env.DEV && (
 				<AppearanceSwitch

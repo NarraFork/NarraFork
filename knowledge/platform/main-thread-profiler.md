@@ -1,7 +1,7 @@
 ---
 id: platform.main-thread-profiler
 title: 主线程阻塞分析
-summary: 默认关闭的常开采样加全入口计时：主线程卡住时记下当时的调用栈、计时到的入口与会话、主线程 SQLite 语句；设置 > 服务器开关与面板。
+summary: 默认关闭的常开采样加全入口计时：主线程卡住时记下当时的调用栈、计时到的入口与会话、主线程 SQLite 语句；设置 > 维护与诊断开关与面板。
 anchors:
   - server/services/main-thread-profiler.ts
   - server/services/__tests__/main-thread-profiler.test.ts
@@ -30,7 +30,7 @@ verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
 ---
 # 主线程阻塞分析
 
-管理员在设置 > 服务器打开后，服务端持续采样主线程调用栈，并给每个把工作交给主线程的入口计时。事件循环监控（[主线程性能规则](main-thread.md)）看到超过阈值的卡顿时，记一条卡顿记录：那段时间采到的调用栈、重叠的入口回调和主线程 SQLite 语句、还在等结果的入口。默认关闭。
+管理员在设置 > 维护与诊断打开后，服务端持续采样主线程调用栈，并给每个把工作交给主线程的入口计时。事件循环监控（[主线程性能规则](main-thread.md)）看到超过阈值的卡顿时，记一条卡顿记录：那段时间采到的调用栈、重叠的入口回调和主线程 SQLite 语句、还在等结果的入口。默认关闭。
 
 ## 开关与设置
 - 设置键 `diagnostics.mainThreadProfiler.enabled`（默认缺省 = 关）和 `stallThresholdMs`（默认 200，校验范围 50–60000，`lib/validators/settings.ts:diagnosticsSettingsSchema`，PATCH `/api/settings` 仅管理员）。`main.ts` 在 `startEventLoopMonitor()` 之后按设置调用 `mainThreadProfiler.configure`，并订阅设置变更，改了立即生效。
@@ -57,7 +57,7 @@ verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
 
 ## 接口与界面
 - `GET /api/diagnostics/main-thread`：快照（类型 `shared/main-thread-diagnostics.ts`）；`GET /api/diagnostics/main-thread/stalls/:id/profile`：某次卡顿的 `.cpuprofile`，过期或不存在 404；`DELETE /api/diagnostics/main-thread`：清空记录。都要管理员，两个 `GET` 在数据库锁住时也能打开（`requireDiagnosticsAdmin`），`Cache-Control: private, no-store`。
-- 设置 > 服务器的 `MainThreadProfilerCard`：开关和阈值（直接 PATCH 设置），状态，最近 10 次卡顿（入口、最热帧、SQL）与下载按钮，函数自身耗时、入口和会话表，复制诊断 JSON、刷新、清空；开启时每 15 秒刷新。
+- 设置 > 维护与诊断的 `MainThreadProfilerCard`：开关和阈值（直接 PATCH 设置），状态，最近 10 次卡顿（入口、最热帧、SQL）与下载按钮，函数自身耗时、入口和会话表，复制诊断 JSON、刷新、清空；开启时每 15 秒刷新。
 - 发布版构建保留函数名（`--keep-names`，见[构建与打包](../engineering/build.md)），采样栈里才是源码函数名；服务端 JS 包约大 0.9 MB（24.4 → 25.3 MB）。
 
 ## 开销（Bun 1.5 实测）

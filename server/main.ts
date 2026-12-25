@@ -322,7 +322,7 @@ if (activeDatabaseBackend === "sqlite") {
 
 // Track event-loop stalls early so blocking operations are visible in logs/diagnostics.
 startEventLoopMonitor();
-// Who blocked the main thread: off unless Settings > Server switches it on.
+// Who blocked the main thread: off unless Settings > Maintenance & diagnostics switches it on.
 const applyMainThreadProfilerSettings = () =>
 	void mainThreadProfiler.configure(settings.diagnostics?.mainThreadProfiler);
 applyMainThreadProfilerSettings();
@@ -344,11 +344,14 @@ void inspectApplicationDataDirectory(getNarraforkHome())
 				...status.details,
 			});
 		} else if (status.status !== "ok") {
-			logger.warn("Application data directory needs attention; check Settings > Storage", {
-				status: status.status,
-				canRepair: status.canRepair,
-				...status.details,
-			});
+			logger.warn(
+				"Application data directory needs attention; check Settings > Maintenance & diagnostics",
+				{
+					status: status.status,
+					canRepair: status.canRepair,
+					...status.details,
+				},
+			);
 		}
 	})
 	.catch((error) => {

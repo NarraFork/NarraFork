@@ -1,6 +1,6 @@
 /**
  * What the memory report (`server/services/memory-diagnostics.ts`) returns through
- * `POST /api/diagnostics/memory` and Settings > Server.
+ * `POST /api/diagnostics/memory` and Settings > Maintenance & diagnostics.
  *
  * Meant to be copied into a bug report: worker entry names, cache names, object type names,
  * narrator ids and sizes. Never message contents, file paths or keys of a cache.

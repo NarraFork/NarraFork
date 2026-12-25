@@ -60,7 +60,7 @@ verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 `Script` 工具让模型写一段 JavaScript，在里面用 `tools.<名字>(输入)` 调它自己的工具，只有打印的内容回到上下文。分三层：`tools/script.ts` 是工具本身，`code-mode/nested-calls.ts` 执行脚本里的每个调用，`code-mode/host.ts:runScript` 为每段脚本起一个 `narrafork-executor code-mode` 进程，用标准输入输出一行一个 JSON 帧通信。
 
 ## 开关
-- 默认值是 `settings.agent.codeMode`（出厂关闭），会话用 `narrators.codeModeOverride`（inherit/on/off）覆盖，合并在 `settings/provider.ts:resolveCodeMode`；经 `PATCH /:id/reflection-overrides` 修改，分叉、子代理和提取沿用来源会话的值。界面在设置的代理页和会话详情。
+- 默认值是 `settings.agent.codeMode`（出厂关闭），会话用 `narrators.codeModeOverride`（inherit/on/off）覆盖，合并在 `settings/provider.ts:resolveCodeMode`；经 `PATCH /:id/reflection-overrides` 修改，分叉、子代理和提取沿用来源会话的值。界面在设置的「智能体行为」页和会话详情。
 - 编排器的 `requestToolAllowed` 按它决定声明不声明 `Script`，每轮读一次。会话里打开时另写一条声明重建通知（`requestToolDeclarationRebaseline`）；只改全局默认时，不能中途加工具的会话要到下次压缩后才有它。关掉后已经声明的 `Script` 由执行器拒绝。
 
 ## 脚本里的调用

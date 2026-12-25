@@ -78,7 +78,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 手动指定项目目录会认领 rootKey 并在后台重推全部会话链接（`indexNewProjectRoot`）。
 - 默认项目目录（与项目归属无关的邻近功能）：`settings.paths.defaultProjectDir` 初始不设置、服务端不再创建；`project-dir.ts:getProjectDirStatus` 判 `valid/unset/missing/not_directory`，`/api/fs/project-dir[/candidates]` 暴露，候选扫描有上限（主目录 500 项、最多扫 60 个目录、每目录 200 子项、每候选最多数 50 个仓库、返回 8 个）；设置页 `ProjectDirChooser` 只能从已存在目录里选，前端用 `useProjectDirStatus` 判断是否可用。
 - 收藏目录：`/api/favorites` 的 GET/POST/PATCH/DELETE/PUT reorder 管每个用户自己的目录收藏（`user_favorite_directories`），供目录选择器使用，与项目归属无关。列表走读 Worker；POST 在一个事务里查重（重复报 ValidationError）、取 `max(sortOrder)+1` 并插入；PATCH/DELETE 把 `userId` 放进写条件，没命中行即 404（`routes/favorites.ts`）。
-- 旧"章节"路由只剩跳转：`/chapters/$chapterId` 跳 `/projects`，`/settings/chapters` 跳 `/settings/workspace`。
+- 旧"章节"路由只剩跳转：`/chapters/$chapterId` 跳 `/projects`，`/settings/chapters` 跳 `/settings/environment`。
 
 ## 前端
 - 侧栏「项目」入口（`nav-items.tsx` 的 `projects` → `/projects`）是进入项目页和团队的唯一导航入口，见[应用框架与路由](../frontend/shell-routing.md)。

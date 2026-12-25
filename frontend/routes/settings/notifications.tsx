@@ -2,6 +2,7 @@ import { Stack, Title } from "@mantine/core";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { NotificationSection } from "../../components/settings/NotificationSection";
+import { OutlineDigestSettingsSection } from "../../components/settings/OutlineDigestSettingsSection";
 import {
 	useUpdateUserPreferencesDetail as useUpdateUserPreferences,
 	useUserPreferencesDetail as useUserPreferences,
@@ -20,6 +21,7 @@ function SettingsNotificationsPage() {
 		<Stack>
 			<Title order={3}>{t("notificationSection")}</Title>
 			<NotificationSection userPrefs={userPrefs} updateUserPref={updateUserPref} />
+			<OutlineDigestSettingsSection />
 		</Stack>
 	);
 }

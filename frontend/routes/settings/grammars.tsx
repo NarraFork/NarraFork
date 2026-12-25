@@ -1,19 +1,8 @@
-import { Stack, Title } from "@mantine/core";
-import { createFileRoute } from "@tanstack/react-router";
-import { useTranslation } from "react-i18next";
-import { StructuralGrammarsSection } from "../../components/settings/StructuralGrammarsSection";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
+/** Old address, kept for bookmarks and links in released versions. */
 export const Route = createFileRoute("/settings/grammars")({
-	component: SettingsGrammarsPage,
+	beforeLoad: () => {
+		throw redirect({ to: "/settings/environment", hash: "grammars", replace: true });
+	},
 });
-
-function SettingsGrammarsPage() {
-	const { t } = useTranslation("settings");
-
-	return (
-		<Stack>
-			<Title order={3}>{t("grammarsSection")}</Title>
-			<StructuralGrammarsSection />
-		</Stack>
-	);
-}
