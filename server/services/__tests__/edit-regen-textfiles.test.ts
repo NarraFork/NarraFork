@@ -534,6 +534,34 @@ describe("editAndRegenerate text_file management", () => {
 		},
 	);
 
+	test("defers regeneration: refuses attaching text files to a legacy chapter session without a directory", async () => {
+		seed("", [{ type: "text", text: "old" }]);
+		db.update(narrators).set({ cwd: null, traits: [] }).where(eq(narrators.id, "n1")).run();
+		const newFile = new File(["should not land in home"], "orphan.md", {
+			type: "text/markdown",
+		});
+		let thrown: unknown;
+		try {
+			await editAndRegenerate("n1", "m1", "new", "en", false, {
+				userId: "attachment-user",
+				revertFiles: false,
+				deferContinuation: true,
+				keepTextFilePaths: [],
+				newTextFiles: [newFile],
+			});
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({
+			statusCode: 409,
+			code: "WORKSPACE_DIRECTORY_REQUIRED",
+		});
+		const msg = await db.query.narratorMessages.findFirst({
+			where: eq(narratorMessages.id, "m1"),
+		});
+		expect(msg?.contentText).toBe("old");
+	});
+
 	test("preserves dimensions on retained image blocks", async () => {
 		const uploadsRoot = mkdtempSync(join(tmpdir(), "nf-edit-retained-image-"));
 		const imageDir = join(uploadsRoot, "n1");

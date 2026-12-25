@@ -147,20 +147,23 @@ export async function admitBotPost(post: BotPost): Promise<void> {
 		}),
 	]);
 	if (!narrator) throw new NotFoundError("Bot", post.narratorId);
-	if (post.attachments.length > 0 && !narrator.cwd)
-		throw new ValidationError("This bot has no working directory to receive files");
 
-	const projectId = await resolveNarratorProjectId(narrator);
-	const project = projectId
-		? await db.query.projects.findFirst({
-				where: eq(projects.id, projectId),
-				columns: { gitPath: true },
-			})
-		: undefined;
-	const files = await copyIntoWorktree(
-		resolveNarratorLocalCwd(narrator, project?.gitPath, getHome()),
-		post.attachments,
-	);
+	let files: TextFileRef[] = [];
+	if (post.attachments.length > 0) {
+		if (!narrator.cwd)
+			throw new ValidationError("This bot has no working directory to receive files");
+		const projectId = await resolveNarratorProjectId(narrator);
+		const project = projectId
+			? await db.query.projects.findFirst({
+					where: eq(projects.id, projectId),
+					columns: { gitPath: true },
+				})
+			: undefined;
+		files = await copyIntoWorktree(
+			resolveNarratorLocalCwd(narrator, project?.gitPath, getHome()),
+			post.attachments,
+		);
+	}
 	const prompt = [quoteLine(post.replyToPreview), post.text].filter(Boolean).join("\n\n");
 	const input = [prompt, buildAttachedFilesHint(files)].filter(Boolean).join("\n");
 	try {
@@ -198,11 +201,10 @@ function quoteLine(preview: string | null): string {
  * be copied refuses it rather than delivering it without that file.
  */
 async function copyIntoWorktree(
-	cwd: string | null,
+	cwd: string,
 	attachments: readonly PostedFile[],
 ): Promise<TextFileRef[]> {
 	if (attachments.length === 0) return [];
-	if (!cwd) throw new ValidationError("This bot has no working directory to receive files");
 	const files: TextFileRef[] = [];
 	try {
 		for (const attachment of attachments) {
