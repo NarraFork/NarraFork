@@ -165,6 +165,7 @@ async function execute(ctx: AdapterContext): Promise<SearchChannelResult> {
 	const client = new Client({ name: "narrafork-search", version: "0.1.0" }, { capabilities: {} });
 	const transport = new StreamableHTTPClientTransport(tavilyMcpUrl(provider), {
 		requestInit: { headers: tavilyHeaders(provider) },
+		fetch: ctx.fetchEndpoint,
 	});
 	try {
 		await client.connect(transport);

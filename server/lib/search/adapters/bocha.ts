@@ -74,7 +74,7 @@ async function execute(ctx: AdapterContext): Promise<SearchChannelResult> {
 		freshness: bochaFreshness(request.recencyDays),
 		count: boundedInt(request.maxResults, 1, 50, 10),
 	};
-	const response = await fetch(bochaSearchUrl(provider), {
+	const response = await ctx.fetchEndpoint(bochaSearchUrl(provider), {
 		method: "POST",
 		headers,
 		body: JSON.stringify(payload),

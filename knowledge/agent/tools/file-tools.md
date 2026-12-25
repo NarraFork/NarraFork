@@ -69,7 +69,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。
 - 行数统计：Write/Edit（本机、远程、Spec）和 `POST /api/fs/write` 经 `tools/file-diff-stats-worker.ts` 向共用差异池提交 `file-stats`，由 `tools/file-diff-stats.ts` 计算。整文件重写前后归一化换行后合计最多 64,000 字符；新建和替换最多 240,000 字符，替换只传匹配段、替换段和次数。沿用原操作取消信号，最长 1 秒。超限、取消或故障时省略两个统计值，不重新计算，也不影响已成功的写入；`{added:0, removed:0}` 只表示确实没改任何行。
 - `server/lib/vfs-grep.ts`：对内存文件列表的极简 grep，供 `spec://` 虚拟路径用（JS 正则、三种输出模式、路径前缀与简单 glob、分页；不支持上下文行、文件类型过滤和编码检测，这些只在 ripgrep 路径）。
-- 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。「全部更新」只逐个重下已安装且大小不匹配的非内置语法。`grammar-store.ts` 对 `tree-sitter-wasm` 的下载逐个核对大小与 SHA-256，经 Worker 试解析后原子替换，成功后路由使解析器缓存失效。
+- 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。「全部更新」只逐个重下已安装且大小不匹配的非内置语法。下载走「软件更新和辅助工具」的代理设置，由路由把 `fetch` 传进 `downloadGrammar`，因为结构分析 Worker 也加载 `grammar-store.ts`。`grammar-store.ts` 对 `tree-sitter-wasm` 的下载逐个核对大小与 SHA-256，经 Worker 试解析后原子替换，成功后路由使解析器缓存失效。
 - `server/services/file-read-snapshots.ts` 只是对 `lib/db-worker/file-read-snapshots` 里编辑器/回退读取快照类型的再导出。
 
 ## 改它时

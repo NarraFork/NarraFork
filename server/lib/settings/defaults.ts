@@ -379,7 +379,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 
 	// ── proxy ───────────────────────────────────────────────────────────
 	"proxy.mode": {
-		desc: '统一出站代理模式，作用于所有出站网络请求（Codex/Anthropic/OpenAI/NUG/WebFetch/浏览器）。默认 "direct" 直连不走代理，"system" 跟随系统代理（读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量），"custom" 使用手动配置的 URL。本地/回环目标始终豁免。',
+		desc: 'NarraFork 服务端访问外网时的默认代理模式，不影响终端、git 等命令。默认 "direct" 直连不走代理，"system" 跟随系统代理（读取启动时的 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量，Windows 上没有时读系统设置），"custom" 使用手动配置的 URL。本地/回环目标始终豁免。',
 		type: "string",
 		valid: '"direct" | "system" | "custom"',
 	},

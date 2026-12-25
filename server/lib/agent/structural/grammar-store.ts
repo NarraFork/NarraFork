@@ -197,6 +197,8 @@ export interface DownloadGrammarResult {
 	error?: string;
 }
 
+type GrammarFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
 export interface DownloadGrammarOptions {
 	/** Reuse a valid cached copy instead of re-downloading. Defaults to true. */
 	useCache?: boolean;
@@ -204,8 +206,11 @@ export interface DownloadGrammarOptions {
 	bypassFailureCache?: boolean;
 	/** Override the URL templates, e.g. for an intranet mirror. */
 	urlTemplates?: string[];
-	/** Injected for tests so the suite never touches the network. */
-	fetchImpl?: typeof fetch;
+	/**
+	 * How to reach the CDN. The caller supplies it because the parsing worker loads this
+	 * module too and must stay clear of the settings the outbound proxy comes from.
+	 */
+	fetchImpl: GrammarFetch;
 	/**
 	 * Load and parse-test the grammar before caching it. Defaults to true; only tests
 	 * that supply synthetic bytes turn it off.
@@ -222,7 +227,7 @@ export interface DownloadGrammarOptions {
  */
 export async function downloadGrammar(
 	languageId: string,
-	options: DownloadGrammarOptions = {},
+	options: DownloadGrammarOptions,
 ): Promise<DownloadGrammarResult> {
 	const entry = getGrammarEntry(languageId);
 	if (!entry) {
@@ -254,7 +259,6 @@ export async function downloadGrammar(
 	}
 
 	const templates = options.urlTemplates ?? [DEFAULT_CDN_TEMPLATE, FALLBACK_CDN_TEMPLATE];
-	const doFetch = options.fetchImpl ?? fetch;
 	const errors: string[] = [];
 
 	for (const template of templates) {
@@ -262,7 +266,7 @@ export async function downloadGrammar(
 			.replaceAll("{version}", GRAMMAR_PACKAGE_VERSION)
 			.replaceAll("{name}", entry.wasmName);
 		try {
-			const bytes = await fetchGrammarBytes(doFetch, url);
+			const bytes = await fetchGrammarBytes(options.fetchImpl, url);
 			if (!verifyDigest(bytes, entry)) {
 				errors.push(`${url}: digest/size mismatch (rejected)`);
 				logger.warn("Rejected tree-sitter grammar download after digest mismatch", {
@@ -350,7 +354,7 @@ export async function grammarCacheSize(): Promise<number> {
 
 // ── internals ────────────────────────────────────────────────────────
 
-async function fetchGrammarBytes(doFetch: typeof fetch, url: string): Promise<Uint8Array> {
+async function fetchGrammarBytes(doFetch: GrammarFetch, url: string): Promise<Uint8Array> {
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
 	try {

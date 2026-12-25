@@ -20,7 +20,7 @@ import {
 import { join } from "node:path";
 import { logger } from "../../lib/logger";
 import { getNarraforkHome } from "../../lib/narrafork-home";
-import { resolveProxyForUrl } from "../../lib/net/proxy";
+import { proxiedFetch } from "../../lib/net/proxied-fetch";
 import type { ProxyOverride } from "../../lib/settings/types";
 import { BaseAdapter } from "../base-adapter";
 import type { GatewayPlatform, InboundMessage, WeixinConfig } from "../types";
@@ -179,15 +179,17 @@ async function ilinkPost(
 	const url = `${baseUrl.replace(/\/+$/, "")}/${endpoint}`;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	const proxy = resolveProxyForUrl(url, proxyOverride);
 	try {
-		const resp = await fetch(url, {
-			method: "POST",
-			headers: ilinkHeaders(token, body),
-			body,
-			signal: controller.signal,
-			...(proxy ? { proxy } : {}),
-		});
+		const resp = await proxiedFetch(
+			url,
+			{
+				method: "POST",
+				headers: ilinkHeaders(token, body),
+				body,
+				signal: controller.signal,
+			},
+			proxyOverride,
+		);
 		const text = await resp.text();
 		if (!resp.ok)
 			throw new Error(`iLink POST ${endpoint} HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -207,17 +209,19 @@ export async function ilinkGet(
 	const url = `${baseUrl.replace(/\/+$/, "")}/${endpoint}`;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	const proxy = resolveProxyForUrl(url, proxyOverride);
 	try {
-		const resp = await fetch(url, {
-			method: "GET",
-			headers: {
-				"iLink-App-Id": ILINK_APP_ID,
-				"iLink-App-ClientVersion": ILINK_APP_CLIENT_VERSION,
+		const resp = await proxiedFetch(
+			url,
+			{
+				method: "GET",
+				headers: {
+					"iLink-App-Id": ILINK_APP_ID,
+					"iLink-App-ClientVersion": ILINK_APP_CLIENT_VERSION,
+				},
+				signal: controller.signal,
 			},
-			signal: controller.signal,
-			...(proxy ? { proxy } : {}),
-		});
+			proxyOverride,
+		);
 		const text = await resp.text();
 		if (!resp.ok)
 			throw new Error(`iLink GET ${endpoint} HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -383,15 +387,17 @@ async function uploadCiphertext(
 ): Promise<string> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 120_000);
-	const proxy = resolveProxyForUrl(uploadUrl, proxyOverride);
 	try {
-		const resp = await fetch(uploadUrl, {
-			method: "POST",
-			headers: { "Content-Type": "application/octet-stream" },
-			body: new Uint8Array(ciphertext),
-			signal: controller.signal,
-			...(proxy ? { proxy } : {}),
-		});
+		const resp = await proxiedFetch(
+			uploadUrl,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/octet-stream" },
+				body: new Uint8Array(ciphertext),
+				signal: controller.signal,
+			},
+			proxyOverride,
+		);
 		if (resp.status === 200) {
 			const encryptedParam = resp.headers.get("x-encrypted-param");
 			if (encryptedParam) {
@@ -428,12 +434,14 @@ async function downloadAndDecryptMedia(
 
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
-	const proxy = resolveProxyForUrl(url, proxyOverride);
 	try {
-		const resp = await fetch(url, {
-			signal: controller.signal,
-			...(proxy ? { proxy } : {}),
-		});
+		const resp = await proxiedFetch(
+			url,
+			{
+				signal: controller.signal,
+			},
+			proxyOverride,
+		);
 		if (!resp.ok) throw new Error(`CDN download HTTP ${resp.status}`);
 		const raw = Buffer.from(await resp.arrayBuffer());
 		if (aesKeyB64) {

@@ -9,6 +9,7 @@
  * Reference: sub2api openai_codex_pat_service.go
  */
 
+import { outboundFetch } from "./net/outbound-fetch";
 import { getHttpCodexUserAgent } from "./user-agent";
 
 const WHOAMI_URL = "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami";
@@ -53,11 +54,7 @@ export function isCodexPersonalAccessToken(token: string | undefined): boolean {
 }
 
 function pfetch(url: string, init: RequestInit, proxy?: string): Promise<Response> {
-	if (proxy) {
-		// Bun-specific `proxy` extension on RequestInit
-		return fetch(url, { ...init, proxy } as any);
-	}
-	return fetch(url, init);
+	return outboundFetch(url, init, { proxyUrl: proxy, retryPolicy: "never" });
 }
 
 async function readLimitedText(response: Response): Promise<string> {

@@ -51,6 +51,15 @@ export const proxyOverrideSchema = z
 	})
 	.optional();
 
+/**
+ * What "follow the system proxy" finds right now. `address` never carries credentials.
+ * `unsupported` means a proxy is set that requests cannot use, such as a SOCKS one.
+ */
+export interface SystemProxyStatus {
+	status: "detected" | "none" | "unsupported";
+	address?: string;
+}
+
 // ---------------------------------------------------------------------------
 // no_proxy rules
 // ---------------------------------------------------------------------------

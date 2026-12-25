@@ -3,6 +3,7 @@
 
 import type { QuotaSnapshot } from "@shared/quota-snapshot";
 import { logger } from "./logger";
+import { outboundFetch } from "./net/outbound-fetch";
 import { applyProxyExemptions } from "./net/proxy";
 
 export type CodexUsageWindowType = "5h" | "weekly" | "monthly" | "unknown";
@@ -379,13 +380,12 @@ export async function fetchCodexUsage(
 	// `settings.proxy.noProxyRules` is reached directly, whichever proxy mode
 	// (custom / system / inherited global) produced this URL.
 	const effectiveProxy = proxy ? applyProxyExemptions(proxy, USAGE_API_URL) : undefined;
-	if (effectiveProxy) {
-		// @ts-expect-error - Bun supports proxy option
-		fetchOptions.proxy = effectiveProxy;
-	}
 
 	try {
-		const response = await fetch(USAGE_API_URL, fetchOptions);
+		const response = await outboundFetch(USAGE_API_URL, fetchOptions, {
+			proxyUrl: effectiveProxy,
+			retryPolicy: "never",
+		});
 		if (!response.ok) {
 			let responseBody: string | undefined;
 			try {
@@ -473,13 +473,12 @@ export async function consumeCodexResetCredit(
 	const effectiveProxy = proxy
 		? applyProxyExemptions(proxy, RESET_CREDITS_CONSUME_API_URL)
 		: undefined;
-	if (effectiveProxy) {
-		// @ts-expect-error - Bun supports proxy option
-		fetchOptions.proxy = effectiveProxy;
-	}
 
 	try {
-		const response = await fetch(RESET_CREDITS_CONSUME_API_URL, fetchOptions);
+		const response = await outboundFetch(RESET_CREDITS_CONSUME_API_URL, fetchOptions, {
+			proxyUrl: effectiveProxy,
+			retryPolicy: "never",
+		});
 		if (!response.ok) {
 			let responseBody: string | undefined;
 			try {

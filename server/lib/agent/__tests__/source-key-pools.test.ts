@@ -561,11 +561,13 @@ describe("real NUG preparation and relay ownership through pools", () => {
 		});
 		expect(relayClients).toHaveLength(2);
 		expect(relayClients[0]?.status).toBe("offline");
-		for (const [index, apiKey] of [first.apiKey, second.apiKey].entries())
+		// The connection to NUG uses its key's own proxy, like that key's other requests.
+		for (const [index, { apiKey, network }] of [first, second].entries())
 			expect(relayClients[index]?.options).toEqual({
 				providerId: original.id,
 				baseUrl: original.baseUrl,
 				apiKey,
+				proxy: network?.proxy,
 				egressProxyUrl: original.egressProxyUrl,
 			});
 	});

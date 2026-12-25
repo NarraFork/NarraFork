@@ -13,6 +13,9 @@ anchors:
   - server/lib/net/__tests__/outbound-fetch-connection-reuse.test.ts
   - server/lib/net/__tests__/outbound-fetch-tls-retry.test.ts
   - server/lib/net/proxy-env.ts
+  - server/lib/net/proxied-fetch.ts
+  - server/lib/net/__tests__/proxied-fetch.test.ts
+  - server/lib/net/__tests__/outbound-fetch.guard.test.ts
   - server/lib/net/proxy.ts
   - server/lib/net/tls-transport-error.ts
   - server/lib/net/windows-system-proxy.ts
@@ -36,6 +39,10 @@ keywords:
   - HTTP_1_1_REQUIRED
   - HTTP2StreamReset
   - resolveProxyForUrl
+  - proxiedFetch
+  - endpointFetch
+  - 跟随系统代理
+  - /api/settings/system-proxy
   - INVALID_OUTBOUND_PROXY_URL
   - UNSUPPORTED_OUTBOUND_PROXY_PROTOCOL
   - UNKNOWN_CERTIFICATE_VERIFICATION_ERROR
@@ -43,17 +50,18 @@ keywords:
   - 局域网地址
   - redactDiagnosticUrl
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 ---
 
 # 出站网络与代理
 
-服务端发给外部（模型提供商、WebFetch、网关、更新等）的请求都由 `settings.proxy` 这一份全局策略决定走不走代理；本页还包括 TLS 握手错误的重放判断、监听地址解析和诊断信息脱敏。
+服务端发给外部（模型提供商与登录、搜索、WebFetch、HTTP MCP、OIDC、通知、网关、更新等）的请求都由 `settings.proxy` 这一份全局策略决定走不走代理；本页还包括 TLS 握手错误的重放判断、监听地址解析和诊断信息脱敏。
 
 ## 关键规则
 - 启动最先中和环境代理：`server/index.ts` 在其他逻辑之前调用 `neutralizeAmbientProxyEnv`，把 `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY`（大小写两套）快照后写成空串；用赋值不用 `delete`，因为只有赋值能到达 Bun 原生环境（`proxy-env.ts`）。幂等，二次调用不覆盖快照。
 - 「系统」模式先读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；在 Windows 上环境为空时异步读取当前用户 WinINET 代理（`HKCU\\...\\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`，支持 `host:port`、`http=`/`https=` 按目标协议映射以及 `ProxyOverride` 绕过列表），启动时预热并去重缓存 2 秒，不在主线程同步执行子进程（`windows-system-proxy.ts`）。用户驱动的子进程（终端、容器、更新）用 `envWithAmbientProxy` 恢复原环境值，NarraFork 自己的出站请求不得用它。
 - 全局策略 `getOutboundProxy`：`system` 走上一条的系统代理检测；`custom` 取 `settings.proxy.url`；其余（含无配置）直连。逐处覆盖 `resolveOverride`：`default` 回落全局，`direct`/`system`/`custom` 各自处理（`proxy.ts`）。
+- 设置页选「跟随系统代理」时显示检测结果：`GET /api/settings/system-proxy`（仅管理员）返回 `proxy.ts:describeSystemProxy`，地址只留协议、主机和端口，不带账号密码；SOCKS 等用不了的代理标为 `unsupported`。
 - 豁免只会让目标直连，不会强制走代理；`explainProxyBypass` 按顺序判断：回环/本机地址 → 环境 `NO_PROXY` 快照（支持 `*`、后缀、前导点）→ `settings.proxy.noProxyRules`；入口是 `resolveProxyForUrl`/`applyProxyExemptions`，所有渠道经此继承豁免（`proxy.ts`）。
 - 规则匹配（`no-proxy.ts:matchNoProxyRules`）：
   - `regex` 规则先于 `wildcard`，同类内按列表顺序首个命中即止。
@@ -63,6 +71,11 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 规则数上限 `MAX_NO_PROXY_RULES = 200`，单条 ≤ 500 字符，正则在保存时编译校验（`shared/proxy-settings.ts`）。`PATCH /api/settings` 的 `proxy` 整体替换，但缺省 `noProxyRules` 时保留已存列表，显式 `[]` 才清空（`routes/settings.ts:mergeProxySettingsPatch`）。
 - 只支持 HTTP/HTTPS 代理：无协议的地址补 `http://`；非法地址抛 `INVALID_OUTBOUND_PROXY_URL`，其他协议抛 `UNSUPPORTED_OUTBOUND_PROXY_PROTOCOL`，不会悄悄改直连（`outbound-fetch.ts:OutboundProxyConfigurationError`）。
 - `outboundFetch` 走 Bun 原生 fetch：有 `proxyUrl` 传该地址，否则传 `proxy: false` 明确直连；`tlsRejectUnauthorized === false` 才关证书校验；不加 `Connection: close`，连接复用交给 Bun（有测试守着，`outbound-fetch-connection-reuse.test.ts`）。
+- 直接发请求用 `proxied-fetch.ts`，两者都只尝试一次，不改调用方的取消、重定向和流式行为：
+  - `proxiedFetch(url, init, override?)`：外部服务。
+  - `endpointFetch(url, init, override?)`：用户自己填的地址（搜索、HTTP MCP、OIDC、通知 webhook、NUG 与 CommandCode 的登录和额度）。目标明显在局域网时直连（`isLocalNetworkHost`：私网/链路本地/ULA/CGNAT 地址、单段主机名、`*.local`、`*.lan`、`*.internal`、`*.home.arpa`，不解析域名）。模型请求、WebFetch、IM、Hook 等原本就走代理的渠道没有这条豁免。
+- 服务端不直接调全局 `fetch`：`outbound-fetch.guard.test.ts` 列出允许的文件和原因，多一个或少一个都会失败。
+- 有意不走代理的：插件包 URL 下载（`plugin-install.ts`）和网页链接导入技能（`skill-link-download.ts`）要先核对目标地址再直连；远程设备、vnet、LDAP；Discord 与 Slack 的事件长连接。设置页的「不走这里的代理」列的就是这些。
 - 不用 Bun fetch 的客户端：接受 `http.Agent` 的（ws、axios）用 `createProxyAgent`；discord.js 在 Bun 下用全局 fetch，它的 `agent` 选项不起作用，所以和 Slack 一样把 `outboundFetch` 作为请求函数传进去（`server/gateway/platforms/discord.ts`、`slack.ts`）。
 - 出站协议（`outbound-fetch.ts`）：显式 `init.protocol` 原样保留。否则，默认只对无请求体、无 `HTTP1_HEADERS` 所列字段、未自带 Unix socket 或 `FetchSession` 的直连 HTTPS GET/HEAD 优先尝试 HTTP/2。走代理、POST、上传、显式 `retryPolicy: "never"` 的请求固定走 HTTP/1.1；设置 `NARRAFORK_OUTBOUND_HTTP2=0` 可关掉出站优选，与入站监听无关。
   - 不设置 Bun 的全局实验开关。若进程已通过 `--experimental-http2-fetch` 或 `BUN_FEATURE_FLAG_EXPERIMENTAL_HTTP2_CLIENT=1` 开启原生协商，合格请求由 Bun 处理 ALPN 和响应前的 `HTTP_1_1_REQUIRED`。
@@ -83,7 +96,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 前端：`frontend/routes/settings/proxy.tsx`（设置页）、`frontend/lib/proxy.ts`（策略摘要与规则校验再导出）。
 
 ## 改它时
-- 新增出站渠道：用 `resolveProxyForUrl(url, override)` 求代理再交给 `outboundFetch`，不要自己读环境变量；子进程要继承用户代理时用 `envWithAmbientProxy`。
+- 新增出站渠道：用 `proxiedFetch`，地址由用户填写的用 `endpointFetch`，SDK 把它们作为 `fetch` 选项传进去；需要重试或已有求好的代理时用 `resolveProxyForUrl` 加 `outboundFetch`。不要自己读环境变量。渠道范围变了要同步设置页的两张清单（`proxyScope*`、`proxyDirect*`）；子进程要继承用户代理时用 `envWithAmbientProxy`。
 - 改 `noProxyRules` 的形状：同步 `shared/proxy-settings.ts`（zod + `MAX_*`）、`routes/settings.ts` 的 `updateSettingsSchema`/`mergeProxySettingsPatch`、前端 `settings/proxy.tsx`；测试 `tests/server/lib/net-no-proxy-rules.test.ts`、`net-proxy.test.ts`、`proxy-env.test.ts`。
 - 改系统代理检测：`proxy.ts:detectSystemProxy` 先读环境快照，再在 Windows 上回退到 `windows-system-proxy.ts` 的 WinINET 读取；测试 `tests/server/lib/windows-system-proxy.test.ts`、`net-proxy.test.ts`、`proxy-env.test.ts`。
 - 改重放或 TLS 判断：`outbound-fetch-tls-retry.test.ts` 钉着「握手错误可重放、确定性证书错误不重放、POST 不因模糊 ECONNRESET 重放」。

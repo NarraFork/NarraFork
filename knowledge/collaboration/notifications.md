@@ -107,7 +107,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
   - 不是完整的 `https://` 地址：400 `NOTIFICATION_WEBHOOK_HTTPS_REQUIRED`。
   - 非管理员填 `localhost` 或本机、内网、链路本地的字面地址：400 `NOTIFICATION_WEBHOOK_LOCAL_ADDRESS`。只看字面，不解析域名。
   - 与已存值相同（含打码后原样送回）不再校验；投递时不校验，早先保存的地址照常使用。
-- 投递（`notification-delivery.ts`）：超时 10s、响应体上限 8KB、排队上限 32，渠道为 dingtalk / feishu。
+- 投递（`notification-delivery.ts`）：超时 10s、响应体上限 8KB、排队上限 32，渠道为 dingtalk / feishu；走全局出站代理，局域网里的转发地址直连。
 
 - 通知中心维护：后台每 60s 一轮，每轮最多处理 8 个用户、每用户删 100 行、每轮共 400 行，单轮时间预算 25ms（`notification-center-maintenance.ts`）。
 - 通知铃铛里除了 `notifications` 表的行，还有知识库评审提示（`frontend/components/notifications/KnowledgeReviewNotices.tsx`）：它们不是 `notifications` 行，由知识库的评审收件箱/结果接口驱动，避免把带密级的标题写进通知表。

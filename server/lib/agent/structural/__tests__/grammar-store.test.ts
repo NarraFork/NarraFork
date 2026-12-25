@@ -113,7 +113,7 @@ if (process.env.NARRAFORK_TEST_GRAMMAR_DOWNLOADS === "1") {
 	for (const grammar of GRAMMAR_MANIFEST) {
 		if (grammar.builtin) continue;
 		test(`download, verify and parse ${grammar.id} in the worker`, async () => {
-			const result = await downloadGrammar(grammar.id, { useCache: false });
+			const result = await downloadGrammar(grammar.id, { useCache: false, fetchImpl: fetch });
 			expect(result.ok, result.error).toBe(true);
 			expect((await readInstalledGrammar(grammar.id))?.byteLength).toBe(grammar.bytes);
 		}, 150_000);

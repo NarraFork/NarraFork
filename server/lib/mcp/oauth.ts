@@ -27,6 +27,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { logger } from "../logger";
 import { getNarraforkPath } from "../narrafork-home";
+import { endpointFetch } from "../net/proxied-fetch";
 import { onSecretEncryptionChange, readSecretJSON, writeSecretJSON } from "../secret-store";
 import type { McpServerConfig } from "../settings";
 
@@ -387,6 +388,7 @@ export async function startMcpOAuth(
 	const scope = config.oauth?.scope ?? challenge?.scope;
 	const result = await auth(provider, {
 		serverUrl: config.url,
+		fetchFn: endpointFetch,
 		...(scope && { scope }),
 		...(challenge?.resourceMetadataUrl && { resourceMetadataUrl: challenge.resourceMetadataUrl }),
 	});
@@ -413,7 +415,11 @@ export async function finishMcpOAuth(
 	if (!config?.url || !supportsMcpOAuth(config) || bindingOf(config) !== flow.binding)
 		throw new Error("The MCP server changed while it was being authorized");
 	const provider = new NarraForkOAuthProvider(config, config.id, flow);
-	const result = await auth(provider, { serverUrl: config.url, authorizationCode: code });
+	const result = await auth(provider, {
+		serverUrl: config.url,
+		authorizationCode: code,
+		fetchFn: endpointFetch,
+	});
 	if (result !== "AUTHORIZED") throw new Error("Authorization did not complete");
 	return config;
 }

@@ -14,6 +14,8 @@
  */
 import type { Socket } from "bun";
 import { logger } from "../logger";
+import { resolveProxyForEndpoint } from "../net/proxied-fetch";
+import type { ProxyOverride } from "../settings/types";
 import {
 	DEFAULT_ALLOWED_RELAY_HOSTS,
 	dialRelayTarget,
@@ -45,6 +47,8 @@ export interface NugRelayClientOptions {
 	baseUrl: string;
 	/** NUG API key, sent as Authorization: Bearer on the relay upgrade. */
 	apiKey: string;
+	/** The provider's proxy override, for the connection to NUG itself. */
+	proxy?: ProxyOverride;
 	/** Local proxy URL for egress (e.g. "http://127.0.0.1:7890"); empty = direct. */
 	egressProxyUrl?: string;
 	/** Dial allowlist; defaults to chatgpt.com only. Tests may extend it. */
@@ -132,8 +136,11 @@ export class NugRelayClient {
 		try {
 			// Bun extension: headers on the WebSocket constructor. The relay
 			// endpoint authenticates with the same API key as chat requests.
-			ws = new WebSocket(this.relayWsUrl(), {
+			const url = this.relayWsUrl();
+			ws = new WebSocket(url, {
 				headers: { Authorization: `Bearer ${this.options.apiKey}` },
+				// Resolved as the http(s) address, the form no_proxy rules are written in.
+				proxy: resolveProxyForEndpoint(url.replace(/^ws/i, "http"), this.options.proxy),
 			} as never);
 		} catch (err) {
 			logger.warn("nug relay connect failed", {

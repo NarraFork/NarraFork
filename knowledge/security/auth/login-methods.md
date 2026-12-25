@@ -70,7 +70,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - Step-up（`step-up-service.ts`）：导出凭据与含提供商的数据导出前，需再次验证密码（先试本地，不通过再试 LDAP 绑定身份）加第二因子，得到 5 分钟、单次、绑定用户/会话/用途的内存授权 `nfsu_…`，用途 `credentials.export`、`storage.export.providers`；失败共用 MFA 限流桶，无任何因子的账号不能 step up。
 
 - WebAuthn 的 RP 由请求的 `Origin` 头推出（`lib/webauthn-rp.ts:resolveRp`）：`settings.auth.webauthn` 的 `rpID`/`origins` 优先，验证时接受配置的源加当前请求源；既无 Origin 又无配置源报 `WEBAUTHN_NO_ORIGIN`，无法定 rpID 报 `WEBAUTHN_NO_RP`（均 400）。
-- OIDC 发现文档与 JWKS 按 issuer 缓存（`lib/oidc.ts:discover`），授权 URL 带 state、nonce、PKCE，id_token 经 JWKS 验签（`exchangeAndVerify`）。
+- OIDC 发现文档与 JWKS 按 issuer 缓存（`lib/oidc.ts:discover`），授权 URL 带 state、nonce、PKCE，id_token 经 JWKS 验签（`exchangeAndVerify`）。发现、换令牌、取 JWKS 都走出站代理，局域网里的 IdP 直连。
 - 身份来源标识：LDAP 绑定的 `user_identities.provider` 以 `ldap:` 开头（`shared/identity-providers.ts`），前端据此不给解绑按钮，服务端也拒绝解绑，错误码 `LDAP_IDENTITY_MANAGED`（两处必须一致）。
 - 管理员配置：`GET/PATCH /api/admin/auth-config` 返回前经 `lib/auth-settings.ts:maskAuthSettings` 去掉 `jwtSecret`、遮蔽 OIDC `clientSecret` 与 LDAP `bindPassword`；写入时以 `*` 开头或为空的值视为「保持原值」（`isMaskedSecret`），所以不能把真实以 `*` 开头的密钥存进去。
 - 前端：`frontend/lib/api/auth.ts` 封装全部登录/MFA/Passkey/SSO/step-up 调用（含 `@simplewebauthn/browser`）；`routes/login.tsx` 登录页；`routes/settings/security.tsx` 个人 TOTP、Passkey、绑定身份；`routes/settings/authentication.tsx` 管理员配 LDAP/OIDC/WebAuthn；`components/settings/RegistrationCodesSection.tsx` 邀请码管理；`StepUpFields.tsx` 导出凭据时的密码加第二因子表单。

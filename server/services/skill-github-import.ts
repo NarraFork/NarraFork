@@ -1,5 +1,5 @@
 import { AppError, ValidationError } from "@server/lib/errors";
-import { outboundFetch } from "@server/lib/net/outbound-fetch";
+import { proxiedFetch } from "@server/lib/net/proxied-fetch";
 
 export interface DownloadedSkillFile {
 	path: string;
@@ -192,7 +192,7 @@ async function requestGitHub(
 	checkAbort(signal);
 	try {
 		const response = await withAbort(
-			outboundFetch(
+			proxiedFetch(
 				`https://api.github.com/repos/${encodeURIComponent(location.owner)}/${encodeURIComponent(location.repo)}/git/${resource}`,
 				{
 					signal,
@@ -204,7 +204,6 @@ async function requestGitHub(
 						"X-GitHub-Api-Version": "2022-11-28",
 					},
 				},
-				{ retryPolicy: "never" },
 			),
 			signal,
 			discardResponse,

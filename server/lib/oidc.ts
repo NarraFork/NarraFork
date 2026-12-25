@@ -12,7 +12,8 @@
  * provision a local user.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createRemoteJWKSet, type JWTPayload, jwtVerify } from "jose";
+import { createRemoteJWKSet, customFetch, type JWTPayload, jwtVerify } from "jose";
+import { endpointFetch } from "./net/proxied-fetch";
 import type { OidcProviderConfig } from "./settings/types";
 
 const DISCOVERY_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -45,7 +46,7 @@ export async function discover(issuer: string): Promise<CachedDiscovery> {
 	if (cached && Date.now() - cached.fetchedAt < DISCOVERY_TTL_MS) return cached;
 
 	const url = `${key}/.well-known/openid-configuration`;
-	const res = await fetch(url, { headers: { Accept: "application/json" } });
+	const res = await endpointFetch(url, { headers: { Accept: "application/json" } });
 	if (!res.ok) {
 		throw new Error(`OIDC discovery failed (${res.status}) for ${key}`);
 	}
@@ -68,7 +69,7 @@ export async function discover(issuer: string): Promise<CachedDiscovery> {
 	};
 	const entry: CachedDiscovery = {
 		endpoints,
-		jwks: createRemoteJWKSet(new URL(endpoints.jwksUri)),
+		jwks: createRemoteJWKSet(new URL(endpoints.jwksUri), { [customFetch]: endpointFetch }),
 		fetchedAt: Date.now(),
 	};
 	discoveryCache.set(key, entry);
@@ -152,7 +153,7 @@ export async function exchangeAndVerify(params: {
 		client_secret: params.provider.clientSecret,
 		code_verifier: params.codeVerifier,
 	});
-	const tokenRes = await fetch(endpoints.tokenEndpoint, {
+	const tokenRes = await endpointFetch(endpoints.tokenEndpoint, {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/x-www-form-urlencoded",

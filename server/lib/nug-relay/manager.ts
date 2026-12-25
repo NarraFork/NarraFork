@@ -19,6 +19,8 @@ interface ManagedRelay {
 	client: NugRelayClient;
 	/** Fingerprint of the config the client was built from; changes restart. */
 	signature: string;
+	/** Proxy override the connection was opened with. It changes the route, not the identity. */
+	proxy: string;
 }
 
 const managed = new Map<string, ManagedRelay>();
@@ -66,7 +68,8 @@ function ensureCommittedNugRelayClient(config: NUGProviderConfig): void {
 		return;
 	}
 	const signature = relaySignature(config);
-	if (existing && existing.signature === signature) {
+	const proxy = JSON.stringify(config.proxy ?? null);
+	if (existing && existing.signature === signature && existing.proxy === proxy) {
 		return;
 	}
 	existing?.client.stop();
@@ -74,9 +77,10 @@ function ensureCommittedNugRelayClient(config: NUGProviderConfig): void {
 		providerId: config.id,
 		baseUrl: config.baseUrl,
 		apiKey: config.apiKey,
+		proxy: config.proxy,
 		egressProxyUrl: config.egressMode === "local-proxy" ? config.egressProxyUrl : undefined,
 	});
-	managed.set(config.id, { client, signature });
+	managed.set(config.id, { client, signature, proxy });
 	client.start();
 }
 

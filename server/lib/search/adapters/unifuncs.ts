@@ -71,7 +71,7 @@ async function execute(ctx: AdapterContext): Promise<SearchChannelResult> {
 	};
 	const freshness = unifuncsFreshness(request.recencyDays);
 	if (freshness) payload.freshness = freshness;
-	const response = await fetch(unifuncsSearchUrl(provider), {
+	const response = await ctx.fetchEndpoint(unifuncsSearchUrl(provider), {
 		method: "POST",
 		headers,
 		body: JSON.stringify(payload),
