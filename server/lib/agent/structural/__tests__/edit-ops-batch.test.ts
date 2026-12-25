@@ -4,30 +4,31 @@
  * The property under test is that EVERY address is relative to the original file. Applied in
  * the caller's order instead, the second operation's address would depend on how far the
  * first shifted the file, and the model would have to predict the intermediate state to
- * write it. Bottom-up application is what makes the documented semantics true.
+ * write it. Copy and move mixed with the rest are covered in tools/__tests__/struct-sed-batch.
  */
 
 import { describe, expect, test } from "bun:test";
 import {
-	applyBatch,
+	applyBatch as applyBatchWithStats,
 	type BatchOperation,
-	deleteRange,
 	EditOpError,
 	rangesOverlap,
-	replaceRange,
 } from "@server/lib/agent/structural/edit-ops";
 
 function del(index: number, startLine: number, endLine: number): BatchOperation {
-	return { index, label: "delete", range: { startLine, endLine }, apply: deleteRange };
+	return { index, range: { startLine, endLine }, edit: { command: "delete" } };
 }
 
 function put(index: number, startLine: number, endLine: number, content: string): BatchOperation {
 	return {
 		index,
-		label: "replace",
 		range: { startLine, endLine },
-		apply: (text, range) => replaceRange(text, range, content),
+		edit: { command: "replace", content },
 	};
+}
+
+function applyBatch(text: string, operations: BatchOperation[]): string {
+	return applyBatchWithStats(text, operations).text;
 }
 
 const FIVE = "a\nb\nc\nd\ne\n";
@@ -62,8 +63,8 @@ describe("addresses are relative to the original file", () => {
 		);
 	});
 
-	test("a single operation behaves like calling it directly", () => {
-		expect(applyBatch(FIVE, [del(1, 2, 2)])).toBe(deleteRange(FIVE, { startLine: 2, endLine: 2 }));
+	test("a batch may hold a single operation", () => {
+		expect(applyBatch(FIVE, [del(1, 2, 2)])).toBe("a\nc\nd\ne\n");
 	});
 });
 
@@ -105,11 +106,8 @@ describe("atomicity and validation", () => {
 	test("a failing operation names its index", () => {
 		const boom: BatchOperation = {
 			index: 4,
-			label: "replace",
 			range: { startLine: 1, endLine: 1 },
-			apply: () => {
-				throw new Error("nope");
-			},
+			edit: { command: "substitute", pattern: "(", replacement: "" },
 		};
 		expect(() => applyBatch(FIVE, [boom])).toThrow(/Operation 4/);
 	});
@@ -117,14 +115,9 @@ describe("atomicity and validation", () => {
 	test("a throwing operation leaves no partial result, because one string is returned", () => {
 		const boom: BatchOperation = {
 			index: 2,
-			label: "replace",
 			range: { startLine: 4, endLine: 4 },
-			apply: () => {
-				throw new Error("nope");
-			},
+			edit: { command: "substitute", pattern: "(", replacement: "" },
 		};
-		// The L1 delete would already have run bottom-up if it sorted first; it must not
-		// surface as a value.
 		expect(() => applyBatch(FIVE, [del(1, 1, 1), boom])).toThrow(EditOpError);
 	});
 });

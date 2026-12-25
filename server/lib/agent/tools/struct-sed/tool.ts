@@ -45,12 +45,7 @@ import { rethrowConfirmedToolDiskError } from "../../disk-safety";
 import { withDeviceParam } from "../../execution/device-schema";
 import { resolveBackendPath, toolBaseCwd } from "../../execution/path-resolve";
 import { getToolBackend } from "../../execution/tool-backend";
-import {
-	applyBatch,
-	type BatchOperation,
-	EditOpError,
-	type LineRange,
-} from "../../structural/edit-ops";
+import { applyBatch, EditOpError, type LineRange } from "../../structural/edit-ops";
 import {
 	dropStash,
 	formatStashSize,
@@ -68,8 +63,13 @@ import {
 	normalizeLineEndings,
 } from "../encoding";
 import { trackFileChange, withOverlapHint } from "../track-file-change";
-import { applyCommand, previewRegion } from "./apply";
-import { COMMANDS, MAX_BATCH_OPERATIONS, MAX_FILE_BYTES } from "./commands";
+import { previewRegion, toBatchEdit } from "./apply";
+import {
+	COMMANDS,
+	MAX_BATCH_OPERATIONS,
+	MAX_FILE_BYTES,
+	STRUCT_SED_BATCH_VERSION,
+} from "./commands";
 import type { DiffHunks } from "./diff";
 import { resolveToRange, type ValidatedSpec, validateSpec } from "./resolve";
 
@@ -481,39 +481,18 @@ export const structSedTool: ToolDefinition = {
 				? `${resolvedOps.length} operations`
 				: `${first.spec.command} on ${first.label}`;
 
-			// Substitute reports how many replacements it made. Summed across the batch, since a
-			// batch reports one figure for the whole call.
+			// Substitute reports how many replacements it made, summed across the batch.
 			let replacements: number | undefined;
-			const runOne = (op: ResolvedOp, text: string, range: LineRange): string => {
-				const applied = applyCommand(op.spec.command, text, range, {
-					...(op.spec.content !== undefined ? { content: op.spec.content } : {}),
-					...(op.spec.pattern !== undefined ? { pattern: op.spec.pattern } : {}),
-					...(op.spec.replacement !== undefined ? { replacement: op.spec.replacement } : {}),
-					...(op.spec.flags !== undefined ? { flags: op.spec.flags } : {}),
-					...(op.anchor ? { anchor: op.anchor } : {}),
-					...(op.spec.isRelocation ? { placement: op.spec.placement } : {}),
-				});
-				if (applied.replacements != null) {
-					replacements = (replacements ?? 0) + applied.replacements;
-				}
-				return applied.text;
-			};
-
-			// Built from one function so the preview and the write cannot disagree about what the
-			// call does — an earlier version assembled the arguments separately and the copy/move
-			// anchor was missing from both, so the block would have appended at EOF while the card
-			// reported the requested destination.
-			const buildOperations = (): BatchOperation[] =>
-				resolvedOps.map((op) => ({
-					index: op.spec.index,
-					label: op.spec.command,
-					range: op.range,
-					apply: (text: string, range: LineRange) => runOne(op, text, range),
-				}));
-
 			let nextText: string;
 			try {
-				nextText = applyBatch(normalized, buildOperations());
+				({ text: nextText, replacements } = applyBatch(
+					normalized,
+					resolvedOps.map(({ spec, range, anchor }) => ({
+						index: spec.index,
+						range,
+						edit: toBatchEdit(spec, anchor),
+					})),
+				));
 			} catch (err) {
 				return {
 					output:
@@ -566,7 +545,12 @@ export const structSedTool: ToolDefinition = {
 			// So the whole batch travels as ONE JSON string. A field per operation tied the batch
 			// limit to the 16-field budget shared by every file tool.
 			const recordedInput: Record<string, unknown> = isBatch
-				? { operations: JSON.stringify(resolvedOps.map(recordOne)) }
+				? {
+						operations: JSON.stringify({
+							version: STRUCT_SED_BATCH_VERSION,
+							operations: resolvedOps.map(recordOne),
+						}),
+					}
 				: recordOne(first);
 
 			// Default-on preview. The model sees the resolved range and the result before

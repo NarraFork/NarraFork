@@ -14,7 +14,7 @@ import { posixPathSemantics, windowsPathSemantics } from "../../execution/path-s
 import { peekStash, putStash, resetStash } from "../../structural/stash";
 import type { ToolContext } from "../../types";
 import { structSedTool } from "../struct-sed";
-import { MAX_BATCH_OPERATIONS } from "../struct-sed/commands";
+import { MAX_BATCH_OPERATIONS, STRUCT_SED_BATCH_VERSION } from "../struct-sed/commands";
 import { previewStructSedChange } from "../struct-sed/tool";
 
 function context(windows = false) {
@@ -226,7 +226,8 @@ test("bound remote batch persists all resolved operations and required device sn
 			.get();
 		const input = row?.inputJson as Record<string, unknown>;
 		expect(input.device).toBe("device-a");
-		const recorded = JSON.parse(input.operations as string);
+		const { version, operations: recorded } = JSON.parse(input.operations as string);
+		expect(version).toBe(STRUCT_SED_BATCH_VERSION);
 		expect(recorded).toHaveLength(2);
 		expect(recorded[0].resolvedStartLine).toBe(1);
 		expect(recorded[1].resolvedStartLine).toBe(2);
@@ -253,10 +254,12 @@ test("a full remote batch replays from its record to the exact bytes it wrote", 
 		written = Buffer.from(bytes).toString();
 	};
 	const fixture = bind(ctx, backend, path);
-	// Every fourth line, cycling through commands that grow, shrink and keep the line count.
+	// Every fourth line, cycling through commands that grow, shrink and keep the line count;
+	// copy and move cross the whole file, over all the others.
 	const operations = Array.from({ length: MAX_BATCH_OPERATIONS }, (_, i) => {
 		const address = String(i * 4 + 1);
-		switch (i % 5) {
+		const across = { to_address: String((MAX_BATCH_OPERATIONS - i) * 4 - 1) };
+		switch (i % 7) {
 			case 0:
 				return { command: "replace", address, content: `R${i} "x"\nsecond \\ line` };
 			case 1:
@@ -265,6 +268,10 @@ test("a full remote batch replays from its record to the exact bytes it wrote", 
 				return { command: "insert", address, content: `I${i}\n\t缩进` };
 			case 3:
 				return { command: "append", address, content: `A${i}` };
+			case 4:
+				return { command: "move", address, ...across };
+			case 5:
+				return { command: "copy", address, ...across, placement: "before" };
 			default:
 				return { command: "substitute", address, pattern: "(line) (\\d+)", replacement: "$2 $1" };
 		}

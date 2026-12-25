@@ -1,16 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import {
-	appendAfter,
-	deleteRange,
+	applyBatch,
+	type BatchEdit,
 	EditOpError,
 	extractBlock,
-	insertBefore,
+	type LineRange,
 	MAX_SUBSTITUTE_MATCHES,
 	reindentBlock,
-	relocateRange,
-	replaceRange,
 	substituteInRange,
 } from "@server/lib/agent/structural/edit-ops";
+
+const one = (text: string, range: LineRange, edit: BatchEdit) =>
+	applyBatch(text, [{ index: 1, range, edit }]).text;
+const deleteRange = (text: string, range: LineRange) => one(text, range, { command: "delete" });
+const replaceRange = (text: string, range: LineRange, content: string) =>
+	one(text, range, { command: "replace", content });
+const insertBefore = (text: string, range: LineRange, content: string) =>
+	one(text, range, { command: "insert", content });
+const appendAfter = (text: string, range: LineRange, content: string) =>
+	one(text, range, { command: "append", content });
+const relocateRange = (
+	text: string,
+	range: LineRange,
+	{
+		removeSource,
+		...target
+	}: { removeSource: boolean; anchor?: LineRange; placement?: "before" | "after" },
+) => one(text, range, { command: removeSource ? "move" : "copy", ...target });
 
 const CLASS = "class A {\n\tfoo() {\n\t\treturn 1;\n\t}\n}\n";
 
