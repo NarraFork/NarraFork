@@ -65,7 +65,7 @@ describe("Agent task tool", () => {
 		// A fixed effort for a model outside its type pool must not be advertised as a
 		// pool tier. The id may still appear in the unrestricted-types dump below.
 		expect(schema.properties.model.description).not.toContain("p:not-in-pool [fixed");
-		expect(schema.properties.reasoning_effort.description).toContain("overrides this parameter");
+		expect(schema.properties.reasoning_effort.description).toContain("model pool wins");
 		expect(agentTool.parameters.safeParse({ title: "x", reasoning_effort: "none" }).success).toBe(
 			true,
 		);
@@ -409,9 +409,11 @@ describe("Agent capability changes", () => {
 		expect(structuredClone(raw)).toMatchObject({
 			required: [],
 			properties: {
-				title: { type: "string", description: expect.stringContaining("Required when starting") },
-				template: { type: "string", description: expect.stringContaining("inherit") },
-				subagent_type: { description: expect.stringContaining("Deprecated") },
+				title: {
+					type: "string",
+					description: expect.stringContaining("Required to start a session"),
+				},
+				template: { type: "string", description: expect.any(String) },
 				update: { type: "string", description: expect.stringContaining("direct child") },
 				readOnly: { type: "boolean" },
 				deny: { items: { enum: ["Agent", "Browser", "Terminal", "Write"] } },
@@ -429,7 +431,6 @@ describe("Agent capability changes", () => {
 					readOnly: true,
 					deny: ["Agent", "Browser"],
 				},
-				{ title: "Look", prompt: "look", subagent_type: "explore" },
 				{
 					update: "frontend",
 					capabilities: { write: true, terminal: false, browser: "inherit", delegate: false },
@@ -779,8 +780,8 @@ describe("Agent archive / unarchive commands", () => {
 		const raw = agentTool.rawJsonSchema as {
 			properties: Record<string, { description?: string }>;
 		};
-		expect(raw.properties.archive?.description).toContain("broadcast");
-		expect(raw.properties.unarchive?.description).toContain("Restore");
+		expect(raw.properties.archive?.description).toContain("no more messages");
+		expect(raw.properties.unarchive?.description).toContain("restore");
 		expect(agentTool.parameters.safeParse({ archive: "child-1" }).success).toBe(true);
 		expect(agentTool.parameters.safeParse({ unarchive: "child-1" }).success).toBe(true);
 	});

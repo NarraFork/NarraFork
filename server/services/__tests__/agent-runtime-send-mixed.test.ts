@@ -954,6 +954,6 @@ test("an archived child's rejected model does not drop the live recipient", asyn
 });
 
 test("tool instructions expose mixed async destinations and deferred foreground parent semantics", () => {
-	expect(sendTool.description).toContain("mix parent and sibling");
-	expect(sendTool.description).toContain("do not start a second parent loop");
+	expect(sendTool.description).toContain("your parent, children, siblings or connected peers");
+	expect(sendTool.description).toContain("never waits for a reply");
 });

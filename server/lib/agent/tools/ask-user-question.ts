@@ -61,47 +61,19 @@ async function isOutlineRootSession(narratorId: string): Promise<boolean> {
 
 export const askUserQuestionTool: ToolDefinition = {
 	name: "AskUserQuestion",
-	description:
-		"Use this tool when you need to ask the user questions during execution. This allows you to:\n" +
-		"1. Gather user preferences or requirements\n" +
-		"2. Clarify ambiguous instructions\n" +
-		"3. Get decisions on implementation choices as you work\n" +
-		"4. Offer choices to the user about what direction to take.\n\n" +
-		"Prefer this native questionnaire to Canvas for simple A/B choices. A choice is not permission to execute a protected action.\n" +
-		"IMPORTANT — use ONLY these two field names for text on questions and options:\n" +
-		"- `header`: SHORT title for the question; a clear, distinct, short answer on each option.\n" +
-		"- `description`: Put the FULL prompt in the question's description, as one short question when possible. Put background in top-level `context`. Omit option descriptions when the headers suffice.\n" +
-		"For complex decisions explain why the choice matters, how the options differ, their effects and why you recommend one.\n" +
-		"Do not invent other field names (`id`, `question`, `content`, `label`, ...). Do not cram the long prompt into `header`.\n\n" +
-		"Usage notes:\n" +
-		'- Users will always be able to select "Other" to provide custom text input\n' +
-		"- Use multiSelect: true to allow multiple answers to be selected for a question\n" +
-		'- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the header\n\n' +
-		'Plan mode note: In plan mode, use this tool to clarify requirements or choose between approaches BEFORE finalizing your plan. Do NOT use this tool to ask "Is my plan ready?" or "Should I proceed?" - use ExitPlanMode for plan approval. IMPORTANT: Do not reference "the plan" in your questions (e.g., "Do you have feedback about the plan?", "Does the plan look good?") because the user cannot see the plan in the UI until you call ExitPlanMode. If you need plan approval, use ExitPlanMode instead.\n\n' +
-		"Preview feature:\n" +
-		"Use the optional `preview` field on options when presenting concrete artifacts that users need to visually compare:\n" +
-		"- ASCII mockups of UI layouts or components\n" +
-		"- Code snippets showing different implementations\n" +
-		"- Diagram variations\n" +
-		"- Configuration examples\n\n" +
-		"Preview content is rendered as markdown in a monospace box. Multi-line text with newlines is supported. When any option has a preview, the UI switches to a side-by-side layout with a vertical option list on the left and preview on the right. Do not use previews for simple preference questions where headers and descriptions suffice. Note: previews are only supported for single-select questions (not multiSelect).\n\n" +
-		"Asynchronous mode (`async: true`):\n" +
-		"Not in a session that has the `Ask` tool (its tasks are outline tasks): there `async: true` is refused; ask without stopping with `Ask` instead (it puts the question under your task with your recommendation). Subagents keep `async`.\n" +
-		"Provide non-empty context (maximum 2KiB UTF-8) describing the task background, applicability and your action while waiting. Question action=get/list recovers historical items after compact; Question action=resolve confirms handling of a specific latest answerMessageId; Question action=withdraw withdraws open items.\n" +
-		"By default this tool BLOCKS until the user answers. Set `async: true` to submit the question without stopping: you get an immediate acknowledgement, keep working with a sensible default, and the user's answer arrives later as a message in the conversation — at which point you adjust.\n" +
-		"Use async when ALL of these hold:\n" +
-		"- The answer refines the work but does not decide your next action\n" +
-		"- There is a reasonable default you can proceed with right now\n" +
-		"- Waiting would stall a long task for a small decision\n" +
-		"Use the normal blocking mode when the answer changes what you should do next (which architecture, whether to proceed, which file to modify) — guessing there wastes far more work than waiting does.\n" +
-		"Batch related questions into ONE async call (up to 4) rather than making several; each call becomes a separate item in the user's inbox.\n" +
-		"If you later cannot proceed without the answer, end the turn and let the answer notification resume you. Use Question action=get to inspect the existing question; do not re-ask it synchronously.\n" +
-		'When an async question stops mattering (you found the answer, the plan changed), withdraw it via `withdraw: ["<id>"]` so the user is not asked something that no longer matters. Do not re-ask a question you already submitted asynchronously.',
+	description: `Ask the user one to four questions and wait for the answers. Use it for preferences, unclear requirements and choices that are theirs. An answer is not permission for a protected action.
+
+- header is a short title; the full question goes in description; background goes in context. There are no other text fields (no question, label or content).
+- Give 2 to 4 options, or none for free text. "Other" is always added. Put the option you recommend first and end its header with "(Recommended)".
+- Explain effects and trade-offs only when the headers are not enough. Use preview (markdown, single-select only) when the user has to compare mockups, code or diagrams.
+- In plan mode, clarify before the plan is final. To get the plan approved use ExitPlanMode; the user cannot see the plan before that.
+
+async: true asks without waiting: you get an id, carry on with a sensible default, and the answer arrives later as a message. Use it only when the answer would refine the work, not decide your next step. It needs context: the background and what you will do meanwhile. Do not ask the same question again; if you cannot go on, end the turn. Withdraw questions that no longer matter with withdraw. If you have the Ask tool, async is refused: use Ask instead.`,
 	rawJsonSchema: {
 		type: "object",
 		properties: {
 			questions: {
-				description: "Questions to ask the user (1-4 questions)",
+				description: "1 to 4 questions",
 				minItems: 1,
 				maxItems: 4,
 				type: "array",
@@ -109,18 +81,16 @@ export const askUserQuestionTool: ToolDefinition = {
 					type: "object",
 					properties: {
 						header: {
-							description:
-								"SHORT title for this question (about 1-8 words), shown as the heading. Do not put the long prompt here.",
+							description: "Short title, 1 to 8 words",
 							type: "string",
 							minLength: 1,
 						},
 						description: {
-							description: questionPrompt,
+							description: "The full question",
 							type: "string",
 						},
 						options: {
-							description:
-								"The available choices for this question. Use an empty array for free-form input, or provide 2-4 options for a choice question. Put all choices inside this question's options array, not as separate questions. Each option should be a distinct, mutually exclusive choice (unless multiSelect is enabled). There should be no 'Other' option, that will be provided automatically.",
+							description: "2 to 4 distinct choices, or an empty array for free text",
 							minItems: 0,
 							maxItems: 4,
 							type: "array",
@@ -128,18 +98,16 @@ export const askUserQuestionTool: ToolDefinition = {
 								type: "object",
 								properties: {
 									header: {
-										description:
-											'Short title for this option that the user will see and select. Concise (1-5 words). End with "(Recommended)" on the first option if you recommend it.',
+										description: "Choice, 1 to 5 words",
 										type: "string",
 										minLength: 1,
 									},
 									description: {
-										description: optionExplanation,
+										description: "Effect of this choice, when the header is not enough",
 										type: "string",
 									},
 									preview: {
-										description:
-											"Optional preview content rendered when this option is focused. See the tool description for the expected content format.",
+										description: "Markdown shown beside the options",
 										type: "string",
 									},
 								},
@@ -148,8 +116,7 @@ export const askUserQuestionTool: ToolDefinition = {
 							},
 						},
 						multiSelect: {
-							description:
-								"Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive.",
+							description: "Allow several answers",
 							default: false,
 							type: "boolean",
 						},
@@ -160,33 +127,18 @@ export const askUserQuestionTool: ToolDefinition = {
 			},
 			context: {
 				type: "string",
-				description:
-					"Required for new async questions: task background, answer applicability and what you will do while waiting. Maximum 2KiB UTF-8.",
+				description: "Background; required with async, up to 2 KiB",
 			},
 			async: {
-				description:
-					"Set to true to submit the question(s) WITHOUT blocking. You receive an immediate acknowledgement with a question id, keep working with a sensible default, and the user's answer arrives later as a message. Use only when the answer does not decide your next action. Defaults to false (blocking).",
+				description: "Ask without waiting",
 				default: false,
 				type: "boolean",
 			},
 			withdraw: {
 				description:
-					"Ids of your own previously submitted asynchronous questions that no longer need an answer. Withdrawn questions disappear from the user's inbox. May be sent on its own (omit `questions`) or alongside new questions.",
+					"Ids of your async questions that no longer need an answer; can be sent without questions",
 				type: "array",
 				items: { type: "string" },
-			},
-			metadata: {
-				description:
-					"Optional metadata for tracking and analytics purposes. Not displayed to user.",
-				type: "object",
-				properties: {
-					source: {
-						description:
-							'Optional identifier for the source of this question (e.g., "remember" for /remember command). Used for analytics tracking.',
-						type: "string",
-					},
-				},
-				additionalProperties: false,
 			},
 		},
 		// `questions` stays required in the ADVERTISED schema: asking is what this tool
@@ -200,42 +152,25 @@ export const askUserQuestionTool: ToolDefinition = {
 			questions: z
 				.array(
 					z.object({
-						header: nonEmptyText.describe("SHORT title for this question (about 1-8 words)"),
-						description: z.string().optional().describe(questionPrompt),
-						options: z
-							.array(
-								z.object({
-									header: nonEmptyText.describe("Short option title shown to the user"),
-									description: z.string().optional().describe(optionExplanation),
-									preview: z.string().optional(),
-								}),
-							)
-							.describe("Available choices. Provide an empty array for free-form input"),
-						multiSelect: z
-							.boolean()
-							.optional()
-							.describe(
-								"If true the user can pick multiple options. Defaults to false (single-select)",
-							),
+						header: nonEmptyText,
+						description: z.string().optional(),
+						options: z.array(
+							z.object({
+								header: nonEmptyText,
+								description: z.string().optional(),
+								preview: z.string().optional(),
+							}),
+						),
+						multiSelect: z.boolean().optional(),
 					}),
 				)
 				// Optional (not `.min(1)`) so a withdraw-only maintenance call validates. A
 				// call with neither questions nor withdraw ids is rejected by the refinement
 				// below rather than silently doing nothing.
-				.optional()
-				.describe("The list of questions to present to the user"),
-			context: z
-				.string()
-				.optional()
-				.describe("Required non-empty background for async=true; maximum 2KiB UTF-8"),
-			async: z
-				.boolean()
-				.optional()
-				.describe("Submit without blocking; the answer arrives later as a message"),
-			withdraw: z
-				.array(z.string())
-				.optional()
-				.describe("Ids of previously submitted async questions that no longer need an answer"),
+				.optional(),
+			context: z.string().optional(),
+			async: z.boolean().optional(),
+			withdraw: z.array(z.string()).optional(),
 		})
 		.refine(
 			(value) => (value.questions?.length ?? 0) > 0 || (value.withdraw?.length ?? 0) > 0,

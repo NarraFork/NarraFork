@@ -19,29 +19,22 @@ import { zodToJsonSchema } from "../tool-registry";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
 import { looseNumber, normalizeNumber } from "./number-param";
 
-const PROMPT_DESCRIPTION = "Initial message. Only required when launching without a task.";
-const TIMEOUT_DESCRIPTION =
-	"Execution timeout in milliseconds (default: 5 hours). Use 0 for no wall-clock limit.";
+const PROMPT_DESCRIPTION = "First message, when there is no task";
+const TIMEOUT_DESCRIPTION = "Milliseconds; default 5 hours, 0 for no limit";
 
 const REASONING_EFFORT_DESCRIPTION =
-	'Reasoning/thinking effort for this subagent. Use "none" to disable thinking where supported. ' +
-	'Valid values: "none", "low", "medium", "high", "xhigh", "max" ("max" is only honored by some providers like DeepSeek; other providers clamp it down). ' +
-	"If the selected model/provider does not support configurable thinking intensity, this option is ignored. " +
-	"A fixed reasoning effort configured in the matching model pool overrides this parameter.";
+	"Thinking effort. A fixed effort in the model pool wins; ignored where the model has none.";
 
-const TASK_DESCRIPTION =
-	"Task text to assign to the new session. Its recipient reports completion explicitly with Send; a final chat reply does not complete it. This is not an outline address.";
+const TASK_DESCRIPTION = "The assignment";
 
 const ISOLATION_DESCRIPTION =
-	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base, or from base, and its own worktree) and starts the agent there. ' +
-	"When that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled; otherwise the item stays in progress. Not combinable with workdir.";
+	"Team coordinators only: start in a new team work item with its own branch and worktree. Not with workdir.";
 
 const BASE_DESCRIPTION =
-	"With isolation \"worktree\": the branch the work item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base.";
+	"With isolation: branch to start from and merge back into (local, origin/<branch> as last fetched, or another work item's). Default: the team's base.";
 
 const TITLE_DESCRIPTION =
-	"Required when starting a session: a short, specific name for its work (3–7 words), shown to people wherever the session appears. " +
-	"With isolation \"worktree\" it is also the work item's title and names its branch; a title without English words leaves the branch to alias's English words. Omit with update, archive and unarchive.";
+	"3 to 7 words naming the work. Required to start a session; omit with update, archive and unarchive. With isolation it also names the work item and branch.";
 
 const MISSING_TITLE =
 	'Agent needs a title for the new session; nothing was started. Call it again with the same arguments plus title, a short name for the work, e.g. title: "Review login diff".';
@@ -135,12 +128,10 @@ const capabilityMode = z
 	)
 	.optional();
 const capabilitiesSchema = z.strictObject({
-	write: capabilityMode.describe("Write access. Set false for read-only work."),
-	terminal: capabilityMode.describe("Interactive Terminal access. Requires write access."),
-	browser: capabilityMode.describe("Browser access. Read-only agents can only inspect pages."),
-	delegate: capabilityMode.describe(
-		"Allow this child to start its own agents within the depth limit.",
-	),
+	write: capabilityMode,
+	terminal: capabilityMode.describe("Needs write"),
+	browser: capabilityMode,
+	delegate: capabilityMode.describe("May start its own agents"),
 } satisfies Record<AgentCapabilityKey, typeof capabilityMode>);
 
 const RETIRED_PARAMETERS = {
@@ -162,14 +153,7 @@ function buildParameters() {
 		},
 		z.strictObject({
 			title: z.string().trim().max(200).optional().describe(TITLE_DESCRIPTION),
-			template: z
-				.string()
-				.trim()
-				.min(1)
-				.optional()
-				.describe(
-					"Optional custom template name or legacy preset. Omit for normal launches to inherit capabilities.",
-				),
+			template: z.string().trim().min(1).optional().describe("Preset or custom template"),
 			subagent_type: z
 				.string()
 				.trim()
@@ -182,27 +166,25 @@ function buildParameters() {
 				.min(1)
 				.optional()
 				.describe(
-					"Change a direct child's capabilities by ID or alias. Use only with capabilities, readOnly or deny; does not launch a session.",
+					"ID or alias of the direct child to change; only with capabilities, readOnly or deny",
 				),
 			capabilities: capabilitiesSchema
 				.optional()
 				.describe(
-					'On launch or update: true allows, false denies, and "inherit" follows the parent. Omit unchanged capabilities. User locks and parent restrictions still apply.',
+					'true allows, false denies, "inherit" follows you. Omitted ones stay as they are.',
 				),
-			readOnly: z
-				.boolean()
-				.optional()
-				.describe("Set true to deny writes or false to allow them within the parent's limits."),
+			readOnly: z.boolean().optional().describe("Deny writes"),
 			deny: z
 				.array(z.enum(Object.keys(deniedTools) as (keyof typeof deniedTools)[]))
 				.min(1)
 				.max(AGENT_CAPABILITY_KEYS.length)
 				.optional()
-				.describe(
-					"Deny capabilities by tool name: Agent disables delegation, Write makes the session read-only.",
-				),
+				.describe("Capabilities to deny"),
 			timeout: looseNumber(TIMEOUT_DESCRIPTION),
-			model: z.string().optional().describe(MODEL_PARAM_BASE),
+			model: z
+				.string()
+				.optional()
+				.describe("Model for this session; see the model list in the system prompt"),
 			reasoning_effort: z
 				.enum(REASONING_EFFORT_VALUES)
 				.optional()
@@ -210,9 +192,7 @@ function buildParameters() {
 			workdir: z
 				.string()
 				.optional()
-				.describe(
-					"Working directory for the subagent. Defaults to the parent narrator's cwd. When set to a different directory, user approval is required before the subagent is created, and the subagent's permission checks will be scoped to this directory.",
-				),
+				.describe("Directory for the session; a different one needs approval"),
 			prompt: z.string().optional().describe(PROMPT_DESCRIPTION),
 			task: z.string().optional().describe(TASK_DESCRIPTION),
 			isolation: z.enum(["worktree"]).optional().describe(ISOLATION_DESCRIPTION),
@@ -220,27 +200,13 @@ function buildParameters() {
 			alias: z
 				.string()
 				.optional()
-				.describe(
-					'A short human-readable alias for the new session (e.g. "run-tests", "build-frontend"). ' +
-						"Must be unique within the current session. If omitted, an alias is auto-generated from the title. " +
-						"Use this alias with Send to address the session later.",
-				),
+				.describe('Short unique name for Send, e.g. "run-tests"; made from the title if omitted'),
 
 			archive: z
 				.string()
 				.optional()
-				.describe(
-					"Archive a subagent by its ID or alias. When provided, no new agent is launched. " +
-						"Running work is stopped first. Archived subagents are excluded from TeamStatus " +
-						"broadcast (@all members) and will not be woken by broadcasts; direct Send to them is also rejected.",
-				),
-			unarchive: z
-				.string()
-				.optional()
-				.describe(
-					"Restore an archived subagent by its ID or alias so it can receive messages and " +
-						"broadcasts again. When provided, no new agent is launched.",
-				),
+				.describe("ID or alias to stop and archive; it gets no more messages"),
+			unarchive: z.string().optional().describe("ID or alias to restore"),
 		}),
 	);
 }
@@ -317,11 +283,18 @@ async function resolveArchiveTargetId(
 	return resolveAgentLifecycleTarget(callerNarratorId, selector, action);
 }
 
+/** `subagent_type` still parses for old calls, but models are only told about `template`. */
+function advertisedParameters(): Record<string, unknown> {
+	const schema = zodToJsonSchema(parameters);
+	const { subagent_type: _legacy, ...properties } = schema.properties as Record<string, unknown>;
+	return { required: [], ...schema, properties };
+}
+
 export const agentTool: ToolDefinition = {
 	name: "Agent",
-	description: `${baseDescription}\nTo cancel a running agent, use Stop({ type: "agent", id }). Agent does not accept stop. Consult the current model and tool-availability context for available models, search tools and runtime restrictions.`,
+	description: baseDescription.trim(),
 	parameters,
-	rawJsonSchema: { required: [], ...zodToJsonSchema(parameters) },
+	rawJsonSchema: advertisedParameters(),
 	validateBeforePermission: true,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parameters.safeParse(args);

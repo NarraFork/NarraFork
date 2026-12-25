@@ -688,17 +688,8 @@ describe("the prompts state the format with the check's numbers", () => {
 	});
 
 	test("the tools' text and EnterPlanMode's answer", () => {
-		const exit = exitPlanModeTool.description;
-		expect(exit).toContain(
-			`The root's first block is the background: one concise paragraph (at most ${backgroundChars} characters`,
-		);
-		expect(exit).toContain(
-			`"${NOTABLE_POINTS_TITLE.en}" (「${NOTABLE_POINTS_TITLE["zh-CN"]}」 in Chinese, not a task)`,
-		);
-		expect(exit).toContain(`at most ${pointChars} characters); a detail at most ${detailChars}`);
-		expect(enterPlanModeTool.description).toContain(
-			"the background paragraph goes in the first block under it",
-		);
+		// The format itself is in the plan-mode context; repeating it here would be paid by every session.
+		expect(exitPlanModeTool.description).toContain("in the format described there");
 		const root = { address: "k/AbCdEfGh", title: "导入器", version: 1 };
 		expect(getOutlinePlanEnterOutput("zh-CN", root, "created")).toContain(
 			"第一块是背景（一段话；根下已有块时用 add 的 before 插到最前面）",

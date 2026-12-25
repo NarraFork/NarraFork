@@ -453,28 +453,18 @@ export const editTool: ToolDefinition = {
 			};
 		},
 	},
-	description:
-		"Performs exact string replacements in local files or the narrator's Dynamic Spec virtual files.\n\n" +
-		'FOR A WHOLE DECLARATION OR A LINE RANGE, PREFER StructSed: `symbol: "Class.method"` ' +
-		"rewrites that method without you quoting its entire body back, and an `address` like " +
-		"`/marker/,$` edits a region by position. It also moves code between files without the " +
-		"text passing through the conversation (StructView mode=stash, then StructSed " +
-		"from_stash), which Edit cannot do. Edit stays right for a small, surgical replacement " +
-		"where you already know the exact old text.\n\n" +
-		"Usage:\n" +
-		"- You must use your `Read` tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file. \n" +
-		"- Dynamic Spec support: file_path may be a spec:// URI such as spec://tasks.json or spec://index.md. Keep spec://tasks.json to only tasks[].text/status/protected. Every open task must be finite and executable.\n" +
-		"- Set protected:true only when the user explicitly demanded that a task's completion be guaranteed. Otherwise leave it off: requirements change, and a task you protected yourself becomes a commitment you cannot retract.\n" +
-		"- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: spaces + line number + tab. Everything after that tab is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.\n" +
-		"- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n" +
-		"- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.\n" +
-		"- The edit will FAIL if `old_string` is not unique in the file. Either provide a larger string with more surrounding context to make it unique or use `replace_all` to change every instance of `old_string`.\n" +
-		"- Use `replace_all` for replacing and renaming strings across the file. This parameter is useful if you want to rename a variable for instance.",
+	description: `Replace exact text in a file. Paths may be absolute or spec:// URIs.
+
+- Read the file first. old_string must match the file exactly, including indentation, without the line number and │ that Read adds.
+- old_string must occur once: add surrounding lines to make it unique, or set replace_all to change every occurrence.
+- To rewrite a whole function or class, or a line range, use StructSed: it needs only the name or address, not the old text.
+- In spec://tasks.json, set protected: true only when the user demanded that the task be guaranteed.
+- Do not add emojis unless the user asks.`,
 	rawJsonSchema: withDeviceParam({
 		type: "object",
 		properties: {
 			file_path: {
-				description: "The absolute local path or spec:// Dynamic Spec URI to modify",
+				description: "File to change",
 				type: "string",
 			},
 			old_string: {
@@ -486,7 +476,7 @@ export const editTool: ToolDefinition = {
 				type: "string",
 			},
 			replace_all: {
-				description: "Replace all occurrences of old_string (default false)",
+				description: "Replace every occurrence",
 				default: false,
 				type: "boolean",
 			},
@@ -495,15 +485,10 @@ export const editTool: ToolDefinition = {
 		additionalProperties: false,
 	}),
 	parameters: z.object({
-		file_path: z.string().describe("The absolute local path or spec:// Dynamic Spec URI to modify"),
-		old_string: z.string().describe("The text to replace"),
-		new_string: z
-			.string()
-			.describe("The text to replace it with (must be different from old_string)"),
-		replace_all: z
-			.boolean()
-			.optional()
-			.describe("Replace all occurrences of old_string (default false)"),
+		file_path: z.string(),
+		old_string: z.string(),
+		new_string: z.string(),
+		replace_all: z.boolean().optional(),
 	}),
 	execute: withFileToolNoDispatch("Edit", async (args, ctx, flow): Promise<ToolResult> => {
 		const specError = toolSpecPathError("Edit", args);

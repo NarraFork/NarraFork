@@ -22,14 +22,7 @@ export const dangerConfirmTool: ToolDefinition = {
 	name: DANGER_CONFIRM_TOOL_NAME,
 	reflectionOnly: true,
 	description: describeReflectionOnlyTool(
-		"Confirm the currently paused dangerous operation after reflecting on the warning. " +
-			"This is only for an active danger reflection pause; it is not a general confirmation tool. " +
-			"In an ordinary turn, do not call it — continue the task and let the permission system start " +
-			"danger reflection if this operation requires review. In an active danger reflection, this " +
-			"decision permits the pending operation. Use it only when conversation context shows the " +
-			"operation is intentional and necessary enough that the concrete risk is acceptable, including " +
-			"carefully justified dangerous operations and bounded read-only inspection wrapped in a " +
-			"syntactically risky command.",
+		"Danger review: let the pending operation run. Use it only when the conversation shows the operation is intended and necessary enough to accept its concrete risk.",
 	),
 	parameters: z.object({
 		confirm: z
@@ -67,13 +60,7 @@ export const dangerCancelTool: ToolDefinition = {
 	name: DANGER_CANCEL_TOOL_NAME,
 	reflectionOnly: true,
 	description: describeReflectionOnlyTool(
-		"Cancel the currently paused dangerous operation. This is only for an active danger reflection " +
-			"pause; it is not a general refusal or stop tool. In an ordinary turn, do not call it — continue " +
-			"the task and let the permission system start danger reflection if this operation requires review. " +
-			"In an active danger reflection, this decision prevents the pending operation from running. " +
-			"Use it when conversation context does not clearly justify the operation, it may be accidental or " +
-			"stale, the necessity is unclear, the risk-benefit tradeoff is not justified, or a materially safer " +
-			"alternative preserves the task.",
+		"Danger review: stop the pending operation. Use it when the operation may be accidental or stale, its need is unclear, the risk is not justified, or a materially safer way does the same job.",
 	),
 	parameters: z.object({
 		confirm: z

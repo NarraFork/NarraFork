@@ -463,7 +463,7 @@ describe("Bash background kinds", () => {
 			});
 			expect(properties.background_kind).toHaveProperty(
 				"description",
-				expect.stringContaining("dev/preview/watch"),
+				expect.stringContaining("service needs run_in_background"),
 			);
 		}
 	});
