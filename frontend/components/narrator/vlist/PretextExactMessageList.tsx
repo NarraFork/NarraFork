@@ -273,6 +273,7 @@ import {
 	toggleVListTraceRow,
 	type VListInteractionState,
 } from "./vlist-interaction-state";
+import { ITEM_OVERSCAN, useJumpOverscan } from "./vlist-jump-overscan";
 import {
 	findToolJumpRow,
 	type JumpScrollAlign,
@@ -387,7 +388,6 @@ const OriginalContentModal = lazy(() =>
 	import("../message/MessageOriginalContent").then((m) => ({ default: m.OriginalContentModal })),
 );
 
-const ITEM_OVERSCAN = 600;
 /**
  * Horizontal (and canvas vertical) gutter of the content column.
  *
@@ -3272,12 +3272,13 @@ export const PretextExactMessageList = memo(
 			// The mounted window is derived from scrollTop, but scrollTop only advances
 			// as React state when the window actually shifts (see onScroll), so in-window
 			// scrolling triggers zero re-renders / reconciliation.
+			const { overscan, recordWindowMove } = useJumpOverscan(scrollTop);
 			const visible = useMemo(
 				() =>
 					exactLayout
-						? resolveVisibleWindow(exactLayout, scrollTop, viewportHeight, ITEM_OVERSCAN)
+						? resolveVisibleWindow(exactLayout, scrollTop, viewportHeight, overscan)
 						: { start: 0, end: 0, topSpacer: 0, bottomSpacer: 0 },
-				[exactLayout, scrollTop, viewportHeight],
+				[exactLayout, scrollTop, viewportHeight, overscan],
 			);
 			const visibleRef = useRef(visible);
 			visibleRef.current = visible;
@@ -4732,6 +4733,8 @@ export const PretextExactMessageList = memo(
 				resizeControllerRef.current?.refresh();
 				const layout = exactLayoutRef.current;
 				if (!layout) return;
+				// Past a whole viewport, no row of the previous window is still on screen.
+				const jumped = Math.abs(settledTop - previousTop) > liveViewportHeight;
 				// This frame sampled the native position before React mounts the new band.
 				// Reuse only for a whole-viewport jump with unchanged document geometry.
 				// Fine scrolling keeps its original pre-paint layout-read order; deferring
@@ -4739,7 +4742,7 @@ export const PretextExactMessageList = memo(
 				if (
 					resizeControllerRef.current?.isPending() !== true &&
 					liveViewportHeight === viewportHeightRef.current &&
-					Math.abs(settledTop - previousTop) > liveViewportHeight
+					jumped
 				) {
 					morphScrollOrigin.record(
 						{
@@ -4756,9 +4759,11 @@ export const PretextExactMessageList = memo(
 				} else {
 					morphScrollOrigin.invalidate();
 				}
-				const nextWindow = resolveVisibleWindow(layout, settledTop, viewportHeight, ITEM_OVERSCAN);
+				const nextOverscan = jumped ? 0 : ITEM_OVERSCAN;
+				const nextWindow = resolveVisibleWindow(layout, settledTop, viewportHeight, nextOverscan);
 				const cur = visibleRef.current;
 				if (nextWindow.start !== cur.start || nextWindow.end !== cur.end) {
+					recordWindowMove(jumped ? settledTop : null);
 					setScrollTop(settledTop);
 				}
 			}, [
@@ -4773,6 +4778,7 @@ export const PretextExactMessageList = memo(
 				viewportHeight,
 				getSmoothFollower,
 				writeScrollTop,
+				recordWindowMove,
 			]);
 
 			const onScroll = useCallback(() => {

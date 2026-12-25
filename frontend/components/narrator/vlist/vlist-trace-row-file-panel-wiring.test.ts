@@ -23,7 +23,7 @@ import { shellSource } from "./guard-source";
 
 const DIR = import.meta.dir;
 const SHELL = shellSource();
-const TRACE_ROW = readFileSync(join(DIR, "..", "trace", "TraceRowInteraction.tsx"), "utf8");
+const TRACE_ROW = readFileSync(join(DIR, "..", "trace", "TraceRowInteractionControls.tsx"), "utf8");
 const TOOL_META = readFileSync(join(DIR, "vlist-tool-meta.ts"), "utf8");
 const TRACE_BINDINGS = readFileSync(join(DIR, "useVListTraceBindings.tsx"), "utf8");
 const FILE_NAVIGATION = readFileSync(

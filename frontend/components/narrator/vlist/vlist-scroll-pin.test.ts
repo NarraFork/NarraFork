@@ -208,6 +208,7 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 	const processScrollFrame = shellScrollCallback<() => void>(source, "processScrollFrame", {
 		...scroll,
 		...liveBindings,
+		recordWindowMove: () => {},
 		scrollRafRef: { current: 0 },
 		BOTTOM_DISTANCE_EPSILON: 1,
 		hasNextRef: { current: false },

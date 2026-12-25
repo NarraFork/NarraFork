@@ -96,7 +96,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 3e5e4897b
+verified_at: b9ad4d55a
 ---
 # 消息列表
 
@@ -197,6 +197,8 @@ verified_at: 3e5e4897b
 - `MarkdownContent` 在文件视图开启 `sourceLines` 时保留原始缩进和开头空行，从语法树取 `data-line` 和 `data-line-end`（从 0 开始，含末行），用于滚动同步和源码行号。`rehypeMathSourceLines` 在 KaTeX 替换独立公式或 math 围栏前把源码范围保留在外层，行内公式沿用段落锚点。普通聊天不生成这些属性。
 - 文件源码的 `lineNumbers` 是显式开关：`ContentViewer` 的内嵌和全屏视图都传给 `ContentBody`，共享文件的源码视图也启用。普通聊天代码、渲染后的 Markdown 和差异视图不变。`content/NumberedText.tsx` 为纯文本生成行号，Shiki 直接复用 `.line`；两者都用 CSS 生成左栏，不改复制内容。
 - 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
+- 折叠轨迹行的外壳（`trace/TraceRowInteraction.tsx`）只留手势、多选和选中样式。菜单要用的翻译、平台查询、剪贴板、文件跳转和各菜单项都在 `trace/TraceRowInteractionControls.tsx`，到这一行第一次右键或左滑时才挂上，之后一直留到该行卸载，因为从菜单打开的弹窗和「已复制」提示要活得比菜单久。滚动时折叠行挂得最多，往外壳里加 hook 就是给每一行加开销。测试：`TraceRowInteraction.idle.test.tsx`。
+- 屏幕外多挂 600px（`vlist/vlist-jump-overscan.ts:ITEM_OVERSCAN`）。一帧滚动超过一整个视口时（拖滚动条），这一帧只挂视口里的行；停下 120 毫秒，或接着小幅滚动，再补齐上下两段。缩窄只对落点那个 `scrollTop` 有效，别的滚动写入自动用完整的 600px。`processScrollFrame` 判断窗口有没有变，和渲染用的 `visible`，必须用同一个值，否则每帧都会重渲染。测试：`vlist-jump-overscan.test.tsx`。
 
 ## 从哪读起
 - `vlist/PretextExactMessageList.tsx`（近 6000 行外壳）：滚动坐标系、可见窗口、WS 接线。
