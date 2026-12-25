@@ -417,6 +417,7 @@
 		"loadError": "无法加载预览，请下载文件或重试。",
 		"codec": "浏览器无法解码该音视频，请下载后使用本地播放器打开。",
 		"truncated": "仅展示部分内容，可放大预览或下载完整文件。",
+		"scriptsRemoved": "预览不运行页面里的脚本，内容可能不完整，请下载查看。",
 		"source": "查看源码",
 		"rendered": "渲染 Markdown",
 		"externalImage": "[分享 Markdown 预览已省略图片]"

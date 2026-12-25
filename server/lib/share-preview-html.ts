@@ -20,8 +20,13 @@ export function shareHtmlWorkerSpecifiers(
 	);
 }
 const SHARE_HTML_IDLE_MS = 30_000;
+export interface SharePreviewPage {
+	html: string;
+	/** The source had scripts, so what they would draw is missing from `html`. */
+	scriptsRemoved: boolean;
+}
 function createPool() {
-	return new WorkerPool<string, string>({
+	return new WorkerPool<string, SharePreviewPage>({
 		concurrency: 2,
 		maxQueued: 0,
 		maxQueuedBytes: 0,
@@ -53,7 +58,10 @@ export async function resetSharePreviewHtmlWorkersForTests(): Promise<void> {
 }
 
 /** Public endpoint: two pooled workers, no waiting queue; startup shares the total budget. */
-export async function renderShareHtml(path: string, externalSignal: AbortSignal): Promise<string> {
+export async function renderShareHtml(
+	path: string,
+	externalSignal: AbortSignal,
+): Promise<SharePreviewPage> {
 	externalSignal.throwIfAborted();
 	const signal = AbortSignal.any([externalSignal, AbortSignal.timeout(SHARE_HTML_TIMEOUT_MS)]);
 	const started = performance.now();
@@ -77,9 +85,11 @@ export async function renderShareHtml(path: string, externalSignal: AbortSignal)
 }
 
 type HtmlWorkerHandle = ReturnType<typeof WorkerHandle.thread>;
-type HtmlWorkerMessage = { ready?: boolean; html?: string; error?: string };
+type HtmlWorkerMessage = { ready?: boolean; error?: string } & Partial<SharePreviewPage>;
 
-async function createHtmlWorker(context: WorkerTaskContext): Promise<PoolWorker<string, string>> {
+async function createHtmlWorker(
+	context: WorkerTaskContext,
+): Promise<PoolWorker<string, SharePreviewPage>> {
 	const { handle } = await connectCompiledWorker(shareHtmlWorkerSpecifiers(), {
 		signal: context.signal,
 		deadlineAt: context.deadlineAt,
@@ -104,7 +114,10 @@ async function createHtmlWorker(context: WorkerTaskContext): Promise<PoolWorker<
 					task.signal,
 					(message) => {
 						if (message.ready === true) return;
-						if (typeof message.html === "string") return { value: message.html };
+						if (typeof message.html === "string")
+							return {
+								value: { html: message.html, scriptsRemoved: message.scriptsRemoved === true },
+							};
 						throw new AppError(message.error ?? "HTML preview failed", 422, "SHARE_PREVIEW_FAILED");
 					},
 					() => handle.resource.postMessage(path),

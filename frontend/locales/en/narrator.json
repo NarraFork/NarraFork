@@ -418,6 +418,7 @@
 		"loadError": "Unable to load the preview. Please download the file or retry.",
 		"codec": "Your browser cannot decode this media. Please download it to play locally.",
 		"truncated": "Only part of the file is shown. Expand the preview or download the full file.",
+		"scriptsRemoved": "Scripts don't run in this preview, so parts of the page may be missing.",
 		"source": "Show source",
 		"rendered": "Show rendered Markdown",
 		"externalImage": "[Image omitted in shared Markdown preview]"

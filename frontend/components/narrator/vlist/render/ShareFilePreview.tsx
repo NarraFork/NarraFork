@@ -29,6 +29,13 @@ const HighlightedCode = lazy(() =>
 	import("../../markdown/HighlightedCode").then((m) => ({ default: m.HighlightedCode })),
 );
 
+/**
+ * The base keeps `#section` links inside the page: a srcdoc otherwise resolves them against the
+ * app's own URL and loads NarraFork in the frame. It precedes the CSP, whose `base-uri 'none'`
+ * then rejects any later one.
+ */
+const SHARE_HTML_SRCDOC_PREFIX = `<base href="about:srcdoc"><meta http-equiv="Content-Security-Policy" content="${SHARE_HTML_CSP}">`;
+
 /** Both card and modal use this body; all asynchronous content stays inside its reserved box. */
 function SharePreviewBody({
 	preview,
@@ -57,6 +64,7 @@ function SharePreviewBody({
 	const [error, setError] = useState<SharePreviewError | null>(null);
 	const [text, setText] = useState<string | null>(null);
 	const [truncated, setTruncated] = useState(false);
+	const [scriptsRemoved, setScriptsRemoved] = useState(false);
 	const [source, setSource] = useState(false);
 	const [retry, setRetry] = useState(0);
 	const url = sharePreviewUrl(preview);
@@ -68,6 +76,7 @@ function SharePreviewBody({
 		setError(null);
 		setText(null);
 		setTruncated(false);
+		setScriptsRemoved(false);
 		if (!active || preview.kind === "unsupported") return;
 		if (!url) {
 			setError("unsupported");
@@ -112,6 +121,7 @@ function SharePreviewBody({
 						: content.text,
 				);
 				setTruncated(content.truncated);
+				setScriptsRemoved(response.headers.get("x-preview-scripts-removed") === "true");
 			}
 			if (!controller.signal.aborted) setReady(true);
 		};
@@ -216,19 +226,32 @@ function SharePreviewBody({
 		);
 	else if ((preview.kind === "pdf" || preview.kind === "html") && url)
 		content = (
-			<iframe
-				src={preview.kind === "pdf" ? url : undefined}
-				srcDoc={
-					preview.kind === "html" && text !== null
-						? `<meta http-equiv="Content-Security-Policy" content="${SHARE_HTML_CSP}">${text}`
-						: undefined
-				}
-				title={preview.filename}
-				sandbox={preview.kind === "html" ? "" : undefined}
-				referrerPolicy="no-referrer"
-				onError={() => setError("loadError")}
-				style={{ border: 0, width: "100%", height: "100%" }}
-			/>
+			<>
+				{scriptsRemoved && (
+					// Takes its line from the iframe below, never from the reserved outer height.
+					<Text size="xs" c="dimmed" w="100%" style={{ flexShrink: 0 }}>
+						{t("sharePreview.scriptsRemoved")}{" "}
+						{download && (
+							<a href={download} download>
+								{t("sharePreview.download")}
+							</a>
+						)}
+					</Text>
+				)}
+				<iframe
+					src={preview.kind === "pdf" ? url : undefined}
+					srcDoc={
+						preview.kind === "html" && text !== null
+							? `${SHARE_HTML_SRCDOC_PREFIX}${text}`
+							: undefined
+					}
+					title={preview.filename}
+					sandbox={preview.kind === "html" ? "" : undefined}
+					referrerPolicy="no-referrer"
+					onError={() => setError("loadError")}
+					style={{ border: 0, width: "100%", flex: 1, minHeight: 0 }}
+				/>
+			</>
 		);
 	else if (text !== null) {
 		const limit = fullscreen ? SHARE_TEXT_MAX_CHARS : 20_000;
