@@ -39,6 +39,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { CopyButton } from "../../components/common/CopyButton";
+import { PasswordCard } from "../../components/settings/PasswordCard";
 import {
 	useDeletePasskey,
 	useIdentities,
@@ -87,6 +88,7 @@ function SettingsSecurityPage() {
 						{t("loginMethodsDescription")}
 					</Text>
 				</Box>
+				<PasswordCard managed={!!status?.passwordManaged} />
 				<PasskeySection />
 				<IdentitiesSection />
 			</Stack>

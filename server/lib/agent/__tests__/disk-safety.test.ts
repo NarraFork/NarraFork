@@ -442,6 +442,7 @@ describe("tool path coverage and error consistency", () => {
 		);
 		expect(result.notice).toContain("Disk space warning: /vol has only 100 MiB free");
 		expect(result.notice).not.toContain("diskSafety.mode");
+		expect(result.notice).not.toContain("Disk space protection");
 	});
 
 	test("failed Bash output cannot inject disk errors, poison the cache or stop the narrator", async () => {

@@ -3,7 +3,9 @@ import { isStorageCategoryKey, type StorageCategoryKey } from "@shared/storage-c
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod/v4";
+import { diskSafetySettings, diskSpaceMonitor } from "../lib/disk-safety";
 import { AppError } from "../lib/errors";
+import { getNarraforkHome } from "../lib/narrafork-home";
 import { requireAdmin } from "../middleware/auth";
 import {
 	databaseCleanupService,
@@ -117,6 +119,22 @@ storageRoutes.post("/blocks/projection", requireAdmin, async (c) => {
 	if (!parsed.success) return c.json({ error: "Invalid projection request" }, 400);
 	const { action } = parsed.data;
 	return c.json({ status: action === "stop" ? stopProjectionJobs() : startProjectionJob(action) });
+});
+
+/**
+ * GET /api/storage/disk-space — Free and total bytes of the volume holding the data directory
+ * (admin only): the disk guard's own cached, time-limited statfs, never a scan. `space` is null
+ * when the volume cannot be read.
+ */
+storageRoutes.get("/disk-space", requireAdmin, async (c) => {
+	const { space } = await diskSpaceMonitor.assess(getNarraforkHome(), {
+		...diskSafetySettings(),
+		// The probe answers nothing while the guard is off, and the page still shows the space.
+		mode: "warn",
+	});
+	return c.json({
+		space: space && { freeBytes: space.freeBytes, totalBytes: space.totalBytes },
+	});
 });
 
 /**

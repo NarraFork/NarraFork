@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidTrustedProxyCidr } from "../client-ip";
 import {
 	hasUsernamePlaceholder,
 	isSupportedLdapUrl,
@@ -78,6 +79,12 @@ export const adminCreateRegistrationCodeSchema = z.object({
 	username: usernameSchema.optional(),
 	/** 1 hour to 1 year; defaults to one week in the service. */
 	expiresInHours: z.number().int().min(1).max(8760).optional(),
+});
+
+/** Change one's own password. The current one is checked, not chosen, so it follows login's limits. */
+export const changePasswordSchema = z.object({
+	currentPassword: loginSchema.shape.password,
+	newPassword: passwordSchema,
 });
 
 export const updateProfileSchema = z.object({
@@ -326,6 +333,18 @@ export const ldapSettingsInputSchema = z
 /** What the admin form submits for the directory (before secret inheritance). */
 export type LdapSettingsInput = z.infer<typeof ldapSettingsInputSchema>;
 
+/** `auth.trustedProxyCidrs`: exact IPs or CIDRs, each checked by the parser that applies them. */
+export const trustedProxyCidrsSchema = z
+	.array(
+		z
+			.string()
+			.trim()
+			.min(1)
+			.max(64)
+			.refine(isValidTrustedProxyCidr, "Must be an IP address or CIDR"),
+	)
+	.max(32);
+
 /** Full admin auth-config payload. */
 export const adminAuthConfigSchema = z.object({
 	oidcProviders: z.array(oidcProviderInputSchema).max(20),
@@ -338,6 +357,8 @@ export const adminAuthConfigSchema = z.object({
 		.optional(),
 	/** Omitted or null = leave the stored directory configuration untouched. */
 	ldap: ldapSettingsInputSchema.nullable().optional(),
+	/** Omitted = leave the stored list untouched. */
+	trustedProxyCidrs: trustedProxyCidrsSchema.optional(),
 });
 
 /**

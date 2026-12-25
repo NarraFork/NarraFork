@@ -10,7 +10,7 @@ import { authMfaStore, authSessionStore } from "../services/auth/store";
 import { registrationAccountStore as accountStore } from "../services/registration/store";
 import { authAttemptLimiter, fingerprintAuthIdentifier } from "./auth-attempt-limiter";
 import { randomAvatarColor } from "./avatar-colors";
-import { AppError, RateLimitError } from "./errors";
+import { AppError, catalogError, RateLimitError } from "./errors";
 import { eventBus } from "./event-bus";
 import { hotTimer, hotTimerClear } from "./hot-safe";
 import { generateId } from "./id";
@@ -107,16 +107,70 @@ export async function revokeSessionToken(payload: SessionPayload): Promise<void>
 /**
  * Bump a user's token generation, invalidating every session they hold.
  *
- * Returns the new value so a caller that is also issuing a replacement token
- * (a self-service password change, say) can bind it to the bumped counter
- * instead of locking itself out. The increment itself is one atomic statement
- * owned by the session store — this layer holds no transaction handle and
- * names no table, so a second backend implements the same capability.
+ * Returns the new value. The increment itself is one atomic statement owned by the
+ * session store — this layer holds no transaction handle and names no table, so a
+ * second backend implements the same capability.
  */
 export async function revokeUserSessions(userId: string): Promise<number> {
 	const version = await authSessionStore.bumpTokenVersion(userId);
 	eventBus.emit({ type: "auth:changed", userId });
 	return version;
+}
+
+/**
+ * Change the signed-in user's own password.
+ *
+ * The current password is checked under the same failure budget as login, so this is no
+ * second place to guess it. The session that asked stays signed in with its token unchanged;
+ * every other session of the account ends, exactly as after an administrator's reset.
+ */
+export async function changeOwnPassword(
+	session: SessionPayload,
+	input: { currentPassword: string; newPassword: string },
+	sourceIp: string,
+): Promise<void> {
+	const userId = session.sub;
+	if (!session.sid) throw catalogError("SESSION_REQUIRED");
+	const account = await authSessionStore.findSessionProfile(userId);
+	if (!account) throw catalogError("USER_GONE");
+
+	const attempt = authAttemptLimiter.beginPassword(account.username, sourceIp);
+	if (!attempt.allowed) {
+		throw new RateLimitError(
+			attempt.reason === "busy" ? "AUTH_BUSY" : "LOGIN_THROTTLED",
+			attempt.retryAfterMs,
+		);
+	}
+	let tokenVersion: number | null;
+	try {
+		const verifiedHash = await authSessionStore.findPasswordHash(userId);
+		if (!verifiedHash || !(await Bun.password.verify(input.currentPassword, verifiedHash))) {
+			const after = attempt.failure();
+			logger.warn("Failed password change attempt", {
+				userId,
+				sourceIp,
+				remaining: after.remaining,
+				locked: after.locked,
+			});
+			if (after.locked) throw new RateLimitError("LOGIN_THROTTLED", after.retryAfterMs);
+			throw catalogError("CURRENT_PASSWORD_INVALID");
+		}
+		tokenVersion = await authSessionStore.changeOwnPassword({
+			userId,
+			verifiedHash,
+			newHash: await Bun.password.hash(input.newPassword, { algorithm: "bcrypt", cost: 10 }),
+			sessionId: session.sid,
+			sessionTokenVersion: session.tokenVersion ?? 0,
+		});
+		attempt.success();
+	} finally {
+		// A no-op once the attempt has settled.
+		attempt.cancel();
+	}
+	// The account was reset or signed out everywhere while this request ran.
+	if (tokenVersion === null) throw catalogError("SESSION_REVOKED");
+	eventBus.emit({ type: "auth:changed", userId });
+	logger.info("User changed their own password", { userId, tokenVersion });
 }
 
 /** Accept a live session row, or throw why it is finished. */

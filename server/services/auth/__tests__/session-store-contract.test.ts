@@ -150,6 +150,51 @@ describe("AuthSessionStore — SQLite", () => {
 		expect(await store.findSessionState(unknown)).toBeNull();
 	});
 
+	test("a password change moves only the asking session to the new generation", async () => {
+		const userId = await makeAccount();
+		const verifiedHash = `hash-${userId.slice(0, 6)}`;
+		const make = async (tokenHash: string) => {
+			const id = generateId();
+			await store.createSession({
+				id,
+				userId,
+				tokenHash,
+				tokenVersion: 0,
+				sessionStart: 1_000,
+				createdAt: 1_000,
+				expiresAt: 9_000,
+			});
+			return id;
+		};
+		const sessionId = await make("asking");
+		await make("other");
+		const change = { userId, verifiedHash, newHash: "new-hash", sessionId, sessionTokenVersion: 0 };
+		expect(await store.changeOwnPassword({ ...change, verifiedHash: "stale" })).toBeNull();
+		expect(await store.findPasswordHash(userId)).toBe(verifiedHash);
+
+		expect(await store.changeOwnPassword(change)).toBe(1);
+		expect(await store.findPasswordHash(userId)).toBe("new-hash");
+		const versions = async (tokenHash: string) => {
+			const session = await store.findSessionByTokenHash(tokenHash);
+			return [session?.sessionTokenVersion, session?.userTokenVersion];
+		};
+		expect(await versions("asking")).toEqual([1, 1]);
+		expect(await versions("other")).toEqual([0, 1]);
+
+		// A session that an earlier bump ended cannot ask for a change.
+		await store.bumpTokenVersion(userId);
+		expect(
+			await store.changeOwnPassword({
+				...change,
+				verifiedHash: "new-hash",
+				newHash: "newer-hash",
+				sessionTokenVersion: 1,
+			}),
+		).toBeNull();
+		expect(await store.findPasswordHash(userId)).toBe("new-hash");
+		expect(await versions("asking")).toEqual([1, 2]);
+	});
+
 	test("a session resolves by token hash with the live account facts", async () => {
 		const userId = await makeAccount({ role: "admin" });
 		const session = {

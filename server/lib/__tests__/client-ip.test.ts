@@ -26,6 +26,12 @@ describe("isValidTrustedProxyCidr", () => {
 		expect(isValidTrustedProxyCidr("10.0.0.0/33")).toBe(false);
 		expect(isValidTrustedProxyCidr("not-an-ip")).toBe(false);
 	});
+
+	test("the prefix is a plain number", () => {
+		for (const entry of ["10.0.0.0/", "10.0.0.0/ ", "10.0.0.0/1e1", "10.0.0.0/0x8", "10.0.0.0/8.0"])
+			expect(isValidTrustedProxyCidr(entry)).toBe(false);
+		expect(isTrustedProxyAddress("198.51.100.10", ["10.0.0.0/"])).toBe(false);
+	});
 });
 
 describe("isTrustedProxyAddress", () => {

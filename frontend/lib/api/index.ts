@@ -94,6 +94,7 @@ export const api = {
 
 export {
 	type AdminAuthConfig,
+	type AdminAuthConfigView,
 	type AdminLdapConfig,
 	type AdminOidcProvider,
 	type AdminWebauthnConfig,

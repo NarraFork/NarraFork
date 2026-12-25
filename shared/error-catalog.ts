@@ -357,6 +357,13 @@ export const ERROR_CATALOG = {
 		en: "Too many attempts. Please try again later.",
 	},
 
+	/** 403, not 401: the session is fine, only the typed password is wrong. */
+	CURRENT_PASSWORD_INVALID: {
+		status: 403,
+		code: "CURRENT_PASSWORD_INVALID",
+		en: "The current password is incorrect",
+	},
+
 	// --- storage data portability ----------------------------------------------
 	EXPORT_PARAMS_INVALID: {
 		status: 400,
