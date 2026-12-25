@@ -880,6 +880,14 @@
 			"prevId": "d523076a-3680-4827-9fda-cfcb6c38a1e5",
 			"version": "7",
 			"snapshotDigest": "1726018553a7a7541a43a1cbbc5c85231478e9a278168b431445aad171c8dbdc"
+		},
+		{
+			"idx": 110,
+			"tag": "0110_project_knowledge_index",
+			"id": "40348bff-0a62-429a-a91e-e165a8821bc2",
+			"prevId": "4fb283c0-1977-473a-9871-bbe0e7f631e1",
+			"version": "7",
+			"snapshotDigest": "dd9e52ecb646b319a745b15bb96b06b73af4f0af54b5c1dca7a79fac568b3289"
 		}
 	]
 }

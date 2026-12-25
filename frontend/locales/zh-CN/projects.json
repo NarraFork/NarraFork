@@ -716,5 +716,22 @@
 			"heldBy": "由 {{agent}} 持有 · {{team}}",
 			"release": "释放"
 		}
+	},
+	"knowledgeFiles": {
+		"title": "知识文件",
+		"back": "返回项目",
+		"search": "搜索知识文件",
+		"noHits": "没有找到。",
+		"empty": "这个项目还没有 knowledge/ 目录。在仓库里建一个 knowledge/index.md，这里就会显示。",
+		"truncated": "文件太多，只列出了一部分。",
+		"loadFailed": "加载失败。",
+		"retry": "重试",
+		"notFound": "这个文件不在 knowledge/ 里，或者已经被删掉。",
+		"tooLarge": "文件太大，不能在这里显示。",
+		"outside": "{{path}} 不在 knowledge/ 里，不能在这里打开。",
+		"backlinks": "链接到这里的",
+		"code": "描述的代码",
+		"canvas": "画布",
+		"html": "网页"
 	}
 }

@@ -220,6 +220,38 @@ export const projects = pgTable(
 	],
 );
 
+export const projectKnowledgeFiles = pgTable(
+	"project_knowledge_files",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references((): PgColumn => projects.id, { onDelete: "cascade" }),
+		path: text("path").notNull(),
+		kind: text("kind").notNull(),
+		title: text("title").notNull(),
+		summary: text("summary").notNull(),
+		body: text("body").notNull(),
+		stamp: text("stamp").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.projectId, table.path] })],
+);
+
+export const projectKnowledgeLinks = pgTable(
+	"project_knowledge_links",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references((): PgColumn => projects.id, { onDelete: "cascade" }),
+		fromPath: text("from_path").notNull(),
+		kind: text("kind").notNull(),
+		toPath: text("to_path").notNull(),
+	},
+	(table) => [
+		index("idx_project_knowledge_links_to").on(table.projectId, table.toPath),
+		primaryKey({ columns: [table.projectId, table.fromPath, table.kind, table.toPath] }),
+	],
+);
+
 export const skillDirectoryCaches = pgTable(
 	"skill_directory_caches",
 	{
@@ -4957,8 +4989,8 @@ export const teamWorkEvents = pgTable(
 );
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 161,
-  "columnCount": 2059,
+  "tableCount": 163,
+  "columnCount": 2070,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -5957,6 +5989,168 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       "foreignKeys": [],
       "uniqueConstraints": [],
       "primaryKeys": []
+    },
+    {
+      "exportName": "projectKnowledgeFiles",
+      "name": "project_knowledge_files",
+      "columns": [
+        {
+          "property": "projectId",
+          "name": "project_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "projects",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "project_knowledge_files_project_id_projects_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "path",
+          "name": "path",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "kind",
+          "name": "kind",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "title",
+          "name": "title",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "summary",
+          "name": "summary",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "body",
+          "name": "body",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "stamp",
+          "name": "stamp",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": [
+        {
+          "columns": [
+            "projectId",
+            "path"
+          ]
+        }
+      ]
+    },
+    {
+      "exportName": "projectKnowledgeLinks",
+      "name": "project_knowledge_links",
+      "columns": [
+        {
+          "property": "projectId",
+          "name": "project_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "projects",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "project_knowledge_links_project_id_projects_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "fromPath",
+          "name": "from_path",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "kind",
+          "name": "kind",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "toPath",
+          "name": "to_path",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_project_knowledge_links_to",
+          "columns": [
+            "projectId",
+            "toPath"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": [
+        {
+          "columns": [
+            "projectId",
+            "fromPath",
+            "kind",
+            "toPath"
+          ]
+        }
+      ]
     },
     {
       "exportName": "skillDirectoryCaches",
