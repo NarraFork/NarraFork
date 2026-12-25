@@ -17,7 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import { constants as fsConstants, mkdirSync } from "node:fs";
-import { lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import {
 	basename,
 	dirname,
@@ -917,9 +917,74 @@ export interface DirectoryTransferResult {
 }
 
 /**
+ * A file an earlier generation of the same directory task already completed.
+ *
+ * Directory transfers are resumed at the file level: a task paused mid-directory
+ * must not re-transfer files that already landed. The fingerprint proves the file
+ * is the one this task wrote, not merely a same-named file someone else left.
+ */
+export interface DirectoryCompletedFile {
+	size: number;
+	/** Source mtime: the remote file's for downloads, the local source's for uploads. */
+	mtimeMs: number;
+	/** Committed local destination mtime (downloads only). */
+	localMtimeMs?: number;
+}
+
+/**
+ * Directory-level resume state for one task generation.
+ *
+ * `record` persists a freshly completed file before the next one starts, so an
+ * interruption at any point keeps everything finished so far.
+ */
+export interface DirectoryTransferResume {
+	completed: Map<string, DirectoryCompletedFile>;
+	record: (relPath: string, file: DirectoryCompletedFile) => Promise<void>;
+}
+
+/** Whether the local destination still holds the file recorded for this entry. */
+async function downloadResumeMatches(
+	resume: DirectoryTransferResume | undefined,
+	entry: { relPath: string; size: number; mtimeMs: number },
+	localFile: string,
+): Promise<boolean> {
+	const saved = resume?.completed.get(entry.relPath);
+	if (!saved || saved.size !== entry.size || saved.mtimeMs !== entry.mtimeMs) return false;
+	if (saved.localMtimeMs === undefined) return false;
+	const local = await stat(localFile).catch(() => null);
+	return (
+		local?.isFile() === true && local.size === saved.size && local.mtimeMs === saved.localMtimeMs
+	);
+}
+
+/** Whether the remote destination still holds the file an upload recorded as sent. */
+async function uploadResumeMatches(
+	deviceId: string,
+	remoteFile: string,
+	platformOs: string,
+	file: { relPath: string; size: number; mtimeMs: number },
+	resume: DirectoryTransferResume | undefined,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const saved = resume?.completed.get(file.relPath);
+	if (!saved || saved.size !== file.size || saved.mtimeMs !== file.mtimeMs) return false;
+	try {
+		const remote = await statRemote(deviceId, remoteFile, {
+			signal,
+			remotePlatformOs: platformOs,
+		});
+		return remote.exists && !remote.isDirectory && remote.size === file.size;
+	} catch {
+		// A failed check falls through to a real upload, which reports its own error.
+		return false;
+	}
+}
+
+/**
  * Download a remote directory recursively to a local directory. Enumerates the
  * remote tree via transfer.stat, then transfers each file with directory-level
- * progress. Per-file resume is inherited from downloadFile.
+ * progress. Per-file resume is inherited from downloadFile; files listed in
+ * `resume` that are still intact at the destination are skipped.
  */
 export async function downloadDirectory(args: {
 	deviceId: string;
@@ -928,6 +993,7 @@ export async function downloadDirectory(args: {
 	remotePlatformOs?: string;
 	signal?: AbortSignal;
 	onProgress?: (progress: TransferProgressUpdate) => void;
+	resume?: DirectoryTransferResume;
 }): Promise<DirectoryTransferResult> {
 	// A directory transfer holds a single device slot for its whole run; the
 	// per-file downloads below pass _slotHeld so they don't each acquire one.
@@ -940,15 +1006,15 @@ export async function downloadDirectory(args: {
 			"Remote download directory",
 		);
 		const localRoot = validateLocalAbsolutePath(args.localDir, "Local download directory");
-		const stat = await statRemote(deviceId, remoteRoot, {
+		const remoteStat = await statRemote(deviceId, remoteRoot, {
 			recursive: true,
 			signal: args.signal,
 			remotePlatformOs: platformOs,
 		});
-		if (!stat.exists || !stat.isDirectory) {
+		if (!remoteStat.exists || !remoteStat.isDirectory) {
 			throw new Error(`Remote path is not a directory: ${remoteRoot}`);
 		}
-		const entries = stat.entries ?? [];
+		const entries = remoteStat.entries ?? [];
 		const totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
 		let baseBytes = 0;
 		let filesDone = 0;
@@ -957,6 +1023,11 @@ export async function downloadDirectory(args: {
 			if (args.signal?.aborted) throw new Error("directory download aborted");
 			const localFile = resolveDownloadManifestPath(localRoot, entry.relPath);
 			const remoteFile = joinRemotePath(remoteRoot, entry.relPath, platformOs);
+			if (await downloadResumeMatches(args.resume, entry, localFile)) {
+				baseBytes += entry.size;
+				filesDone++;
+				continue;
+			}
 			await downloadFile({
 				deviceId,
 				remotePath: remoteFile,
@@ -978,6 +1049,14 @@ export async function downloadDirectory(args: {
 			});
 			baseBytes += entry.size;
 			filesDone++;
+			if (args.resume) {
+				const committed = await stat(localFile);
+				await args.resume.record(entry.relPath, {
+					size: entry.size,
+					mtimeMs: entry.mtimeMs,
+					localMtimeMs: committed.mtimeMs,
+				});
+			}
 		}
 		return { filesTransferred: filesDone, bytesTransferred: baseBytes };
 	});
@@ -985,7 +1064,9 @@ export async function downloadDirectory(args: {
 
 /**
  * Upload a local directory recursively to a remote directory. Enumerates the
- * local tree, then transfers each file with directory-level progress.
+ * local tree, then transfers each file with directory-level progress. Files
+ * listed in `resume` that are unchanged locally and still present remotely are
+ * skipped.
  */
 export async function uploadDirectory(args: {
 	deviceId: string;
@@ -994,6 +1075,7 @@ export async function uploadDirectory(args: {
 	remotePlatformOs?: string;
 	signal?: AbortSignal;
 	onProgress?: (progress: TransferProgressUpdate) => void;
+	resume?: DirectoryTransferResume;
 }): Promise<DirectoryTransferResult> {
 	// A directory transfer holds a single device slot for its whole run; the
 	// per-file uploads below pass _slotHeld so they don't each acquire one.
@@ -1014,6 +1096,13 @@ export async function uploadDirectory(args: {
 		for (const file of files) {
 			if (args.signal?.aborted) throw new Error("directory upload aborted");
 			const remoteFile = joinRemotePath(remoteRoot, file.relPath, platformOs);
+			if (
+				await uploadResumeMatches(deviceId, remoteFile, platformOs, file, args.resume, args.signal)
+			) {
+				baseBytes += file.size;
+				filesDone++;
+				continue;
+			}
 			await uploadFile({
 				deviceId,
 				localPath: file.absPath,
@@ -1033,6 +1122,9 @@ export async function uploadDirectory(args: {
 			});
 			baseBytes += file.size;
 			filesDone++;
+			if (args.resume) {
+				await args.resume.record(file.relPath, { size: file.size, mtimeMs: file.mtimeMs });
+			}
 		}
 		return { filesTransferred: filesDone, bytesTransferred: baseBytes };
 	});
@@ -1042,6 +1134,7 @@ interface LocalFileEntry {
 	absPath: string;
 	relPath: string;
 	size: number;
+	mtimeMs: number;
 }
 
 /** Recursively enumerate files under a local directory (bounded). */
@@ -1068,6 +1161,7 @@ async function enumerateLocalDir(
 					absPath: abs,
 					relPath: relative(root, abs).replaceAll("\\", "/"),
 					size: info.size,
+					mtimeMs: info.mtimeMs,
 				});
 				if (out.length >= maxEntries) return out;
 			}
@@ -1571,6 +1665,91 @@ function transferTaskSummary(task: DeviceTransferTask, result: DirectoryTransfer
 	return `${verb} ${what} — ${route}`;
 }
 
+// ── Directory resume checkpoint ──────────────────────────────────────────────
+//
+// A directory task appends the files it has finished to a per-task NDJSON file so
+// a paused or interrupted task resumes at the first unfinished file instead of
+// re-transferring everything before it. The file follows the task, not a
+// generation: `resume` bumps runGeneration but must keep the finished set. It is
+// removed once the task reaches a state that cannot resume.
+
+const DIRECTORY_CHECKPOINT_DIR = "device-transfer-checkpoints";
+
+function directoryCheckpointPath(taskId: string): string {
+	const safe = taskId.replace(/[^A-Za-z0-9_-]/g, "_");
+	return getNarraforkPath(DIRECTORY_CHECKPOINT_DIR, `${safe}.ndjson`);
+}
+
+/** Open the resume state for a directory task generation. */
+async function openDirectoryResume(taskId: string): Promise<DirectoryTransferResume> {
+	const completed = new Map<string, DirectoryCompletedFile>();
+	const path = directoryCheckpointPath(taskId);
+	try {
+		const raw = await Bun.file(path).text();
+		for (const line of raw.split("\n")) {
+			if (!line.trim()) continue;
+			try {
+				const entry = JSON.parse(line) as {
+					relPath?: unknown;
+					size?: unknown;
+					mtimeMs?: unknown;
+					localMtimeMs?: unknown;
+				};
+				if (
+					typeof entry.relPath !== "string" ||
+					typeof entry.size !== "number" ||
+					typeof entry.mtimeMs !== "number"
+				) {
+					continue;
+				}
+				completed.set(entry.relPath, {
+					size: entry.size,
+					mtimeMs: entry.mtimeMs,
+					...(typeof entry.localMtimeMs === "number" ? { localMtimeMs: entry.localMtimeMs } : {}),
+				});
+			} catch {
+				// A line torn by a crash is dropped; the completions before it still resume.
+			}
+		}
+	} catch {
+		// No checkpoint yet: this is the first run.
+	}
+	let directoryReady = false;
+	let appends: Promise<void> = Promise.resolve();
+	return {
+		completed,
+		record(relPath, file) {
+			// Serialized so appends cannot interleave, and a failed append must not sink
+			// an otherwise finished transfer — it only costs one re-sent file on resume.
+			appends = appends.then(async () => {
+				try {
+					if (!directoryReady) {
+						await mkdir(dirname(path), { recursive: true });
+						directoryReady = true;
+					}
+					await appendFile(path, `${JSON.stringify({ relPath, ...file })}\n`);
+				} catch (error) {
+					logger.warn("Failed to persist directory transfer checkpoint", {
+						taskId,
+						relPath,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			});
+			return appends;
+		},
+	};
+}
+
+async function clearDirectoryCheckpoint(taskId: string): Promise<void> {
+	await rm(directoryCheckpointPath(taskId), { force: true }).catch((error) => {
+		logger.warn("Failed to remove directory transfer checkpoint", {
+			taskId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+	});
+}
+
 export function createDeviceTransferTaskManager(
 	store: DeviceTransferTaskStore,
 	operations: TransferTaskOperations,
@@ -1664,6 +1843,7 @@ export function createDeviceTransferTaskManager(
 			}
 			let result: DirectoryTransferResult;
 			if (task.recursive) {
+				const resume = await openDirectoryResume(task.id);
 				result =
 					task.direction === "download"
 						? await operations.downloadDirectory({
@@ -1672,6 +1852,7 @@ export function createDeviceTransferTaskManager(
 								localDir: task.localPath,
 								signal: run.controller.signal,
 								onProgress: progressWriter.report,
+								resume,
 							})
 						: await operations.uploadDirectory({
 								deviceId: task.deviceId,
@@ -1679,6 +1860,7 @@ export function createDeviceTransferTaskManager(
 								remoteDir: task.remotePath,
 								signal: run.controller.signal,
 								onProgress: progressWriter.report,
+								resume,
 							});
 			} else if (task.direction === "download") {
 				const remote = await operations.statRemote(task.deviceId, task.remotePath, {
@@ -1724,6 +1906,10 @@ export function createDeviceTransferTaskManager(
 			}
 			await progressWriter.flush();
 			const completed = await store.complete(task.id, run.generation, result);
+			// The task can no longer resume once it is completed, so its directory
+			// checkpoint has done its job. A completed miss (row already paused/cancelled)
+			// leaves the checkpoint alone: pause keeps it for the next generation.
+			if (task.recursive && completed) await clearDirectoryCheckpoint(task.id);
 			// Projection updated only AFTER the owning row is durable: the owner is the
 			// source of truth, so the drawer must never claim an outcome the transfer
 			// record itself does not yet carry.
@@ -1793,6 +1979,9 @@ export function createDeviceTransferTaskManager(
 				stopIntent: run.stopIntent,
 				error: message,
 			});
+			if (task.recursive && run.stopIntent === "cancelled") {
+				await clearDirectoryCheckpoint(task.id);
+			}
 			if (!task.parentNarratorId) return;
 			// `stopIntent` is what separates the three endings, and it is the only place
 			// that distinction exists: the thrown error looks the same for a pause, a
@@ -1922,6 +2111,9 @@ export function createDeviceTransferTaskManager(
 				// checkpoint instead of preserving it the way pause does.
 				run.controller.abort(TRANSFER_CANCELLED_ABORT_REASON);
 			}
+			// A cancelled task will never resume, so its directory checkpoint is garbage
+			// even when no run is left to clear it. A live run clears again on exit.
+			if (task.recursive) await clearDirectoryCheckpoint(taskId);
 			return task;
 		},
 		async resume(deviceId: string, taskId: string) {
@@ -1959,6 +2151,7 @@ export function createDeviceTransferTaskManager(
 					operations.onTransferFinished?.(task.id, { status: "cancelled" }, task.runGeneration),
 				);
 			}
+			if (task.recursive) await clearDirectoryCheckpoint(taskId);
 			return task;
 		},
 		recover: ensureRecovery,
