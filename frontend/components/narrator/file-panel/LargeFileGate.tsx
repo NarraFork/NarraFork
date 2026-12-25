@@ -287,7 +287,9 @@ export function LargeFileLocationActions({
 							notifications.show({
 								color: "red",
 								title: t(
-									platform === "macos" ? "largeFile.revealInFinderFailed" : "largeFile.revealFailed",
+									platform === "macos"
+										? "largeFile.revealInFinderFailed"
+										: "largeFile.revealFailed",
 								),
 								message: error instanceof Error ? error.message : String(error),
 							});
