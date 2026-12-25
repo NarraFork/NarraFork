@@ -20,7 +20,10 @@ import {
 	createPrefixSnapshotStore,
 	type PrefixSnapshotStore,
 } from "./narrator-prefix-snapshots";
-import type { PrefixSnapshotRequest } from "./narrator-prefix-snapshots-worker";
+import type {
+	PrefixSnapshotControl,
+	PrefixSnapshotRequest,
+} from "./narrator-prefix-snapshots-worker";
 import { createPrefixToolSnapshots } from "./narrator-prefix-tool-snapshots";
 
 const schema = `
@@ -330,7 +333,13 @@ function controlledQueue() {
 			this.resolveExit(0);
 			return 0;
 		}
-		postMessage(request: PrefixSnapshotRequest) {
+		postMessage(request: PrefixSnapshotRequest | PrefixSnapshotControl) {
+			if (request.action === "close") {
+				// Retiring: the connection closes, then the owner terminates the thread.
+				queueMicrotask(() => this.emit("message", { closed: true }));
+				return;
+			}
+			if (request.action !== "task") return;
 			const dispatch = { worker: this, request };
 			const waiter = waiters.shift();
 			if (waiter) waiter(dispatch);
