@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { statSync } from "node:fs";
 import { BLOCK_INDEX_MERGE_JOB, BLOCK_INDEX_REWRITE_JOB, ensureFts } from "../../db/fts";
 import { blockIndexRewriteState } from "../block-index-rewrite-core";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
@@ -38,7 +39,12 @@ test("the worker runs the pass on its own connection to the end, then stops", as
 		.prepare("SELECT v FROM narrator_blocks_fts_config WHERE k = 'deletemerge'")
 		.get() as { v: number };
 	expect(deleteMerge.v).toBe(10);
+	const wal = `${sqlite.filename}-wal`;
+	sqlite.run("CREATE TABLE wal_filler AS SELECT randomblob(100000) AS body");
+	const walBytes = statSync(wal).size;
 	await rewrite.stopBlockIndexRewrite();
+	// The thread closed its connection first, so ending it did not checkpoint under the write lock.
+	expect(statSync(wal).size).toBe(walBytes);
 	// Stopped for this process: no step runs, and nothing is run on this thread instead.
 	expect(await rewrite.runBlockIndexRewriteSlice()).toBe(false);
 }, 60_000);

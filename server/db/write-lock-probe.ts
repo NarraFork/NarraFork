@@ -15,7 +15,9 @@
  * held after the first error, and which in-process writers on other connections
  * ({@link trackDbWriter}) were busy meanwhile. None busy means the holder is outside this process:
  * another program on the database file, a second copy of the server, a backup, sync or antivirus
- * tool.
+ * tool. One in-process holder escapes this: Bun checkpoints a writable connection's databases in
+ * TRUNCATE mode when its thread is terminated with the connection still open. Workers of ours
+ * close it first (`lib/worker-runtime/close-connection.ts`).
  *
  * The WAL checkpointer thread is not a writer here: a PASSIVE checkpoint never takes the write
  * lock. Read-only connections (the read pool, model-history and audit workers) cannot take it.

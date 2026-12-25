@@ -15,6 +15,7 @@ import { trackDbWriter } from "../db/write-lock-probe";
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
+import { closeConnectionBeforeExit } from "../lib/worker-runtime/close-connection";
 import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { TaskQueue } from "../lib/worker-runtime/queue";
 import { blockIndexRewriteState } from "./block-index-rewrite-core";
@@ -171,29 +172,11 @@ async function closeWorker(): Promise<void> {
 	owner.worker = undefined;
 	owner.handle = undefined;
 	if (!worker || !handle) return;
-	// Let a step end at its next transaction boundary rather than in the middle of one.
-	try {
-		worker.postMessage({ action: "stop" } satisfies BlockIndexRewriteWorkerRequest);
-	} catch {}
-	const pending = owner.pending;
-	if (pending)
-		await Promise.race([
-			new Promise<void>((resolve) => {
-				const settle = () => resolve();
-				owner.pending = {
-					...pending,
-					resolve: (ran) => {
-						pending.resolve(ran);
-						settle();
-					},
-					reject: (error) => {
-						pending.reject(error);
-						settle();
-					},
-				};
-			}),
-			new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
-		]);
+	// Lets a running step end at its next transaction boundary, and closes the connection: the
+	// thread would otherwise checkpoint the database under its write lock on the way out.
+	await closeConnectionBeforeExit(worker, handle, {
+		action: "stop",
+	} satisfies BlockIndexRewriteWorkerRequest);
 	await handle.close();
 }
 
