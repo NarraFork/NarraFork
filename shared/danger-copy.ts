@@ -57,6 +57,24 @@ const EXACT: Map<string, string> = new Map([
 		"Submit the complete plan first, then run implementation tools after approval.",
 		"dangerCopy_planRelaxA2",
 	],
+	// ── package download ────────────────────────────────────────────────────
+	[
+		"The command downloads a package that is not installed here and runs it.",
+		"dangerCopy_packageDownloadSummary",
+	],
+	[
+		"A package is found by name only: it may be unrelated to the intended tool, or published by anyone who took the name.",
+		"dangerCopy_packageDownloadC1",
+	],
+	[
+		"Its code runs at once with this session's access to files, credentials and the network.",
+		"dangerCopy_packageDownloadC2",
+	],
+	["Use the project's own scripts or an installed tool.", "dangerCopy_packageDownloadA1"],
+	[
+		"Check the package's identity and contents first, then run that exact version.",
+		"dangerCopy_packageDownloadA2",
+	],
 	// ── git ─────────────────────────────────────────────────────────────────
 	["Git reset may rewrite the current worktree/index state.", "dangerCopy_gitResetSummary"],
 	["Uncommitted work can be discarded or unstaged.", "dangerCopy_gitResetC1"],
@@ -427,6 +445,7 @@ const DETAIL_PATTERNS: Array<{ re: RegExp; key: string; param: string }> = [
 	{ re: /^Requested workdir: (.+)$/s, key: "dangerDetail_requestedWorkdir", param: "value" },
 	{ re: /^Action: (.+)$/s, key: "dangerDetail_action", param: "value" },
 	{ re: /^Direct: (.+)$/s, key: "dangerDetail_direct", param: "value" },
+	{ re: /^Package: (.+)$/s, key: "dangerDetail_package", param: "value" },
 ];
 
 function fromExactOrTemplate(text: string): DangerCopyRef | null {
@@ -477,6 +496,7 @@ export function dangerCopyEnglishFallbacks(): Record<string, string> {
 	out.dangerDetail_requestedWorkdir = "Requested workdir: {value}";
 	out.dangerDetail_action = "Action: {value}";
 	out.dangerDetail_direct = "Direct: {value}";
+	out.dangerDetail_package = "Package: {value}";
 	return out;
 }
 
@@ -507,6 +527,7 @@ const LABEL_PLACEHOLDERS: Record<string, Record<string, string>> = {
 	dangerDetail_requestedWorkdir: { value: "{value}" },
 	dangerDetail_action: { value: "{value}" },
 	dangerDetail_direct: { value: "{value}" },
+	dangerDetail_package: { value: "{value}" },
 };
 
 /**

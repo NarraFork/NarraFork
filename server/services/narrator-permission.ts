@@ -64,6 +64,7 @@ import {
 	type SubagentDecisionDirectory,
 	subagentDecisionDirectory,
 } from "../lib/agent/execution/subagent-directory";
+import type { PathExists } from "../lib/agent/package-runners";
 import {
 	getPendingPlanReflectionRunner,
 	type PendingPlanReflectionRunner,
@@ -3275,7 +3276,7 @@ function buildPlanModeSoftDenyDanger(
 		...(typeof input.command === "string" ? [`Command: ${input.command}`] : []),
 		...(baseDanger?.details ?? []),
 	];
-	return danger(
+	const relaxed = danger(
 		baseDanger?.summary ?? "Plan mode is about to be relaxed for a non-planning tool call.",
 		[
 			"The narrator is still in plan mode, but this approval will enable relaxed plan mode so edit-capable tools can run.",
@@ -3290,6 +3291,7 @@ function buildPlanModeSoftDenyDanger(
 		details,
 		baseDanger?.severity ?? "medium",
 	);
+	return baseDanger?.packages ? { ...relaxed, packages: baseDanger.packages } : relaxed;
 }
 
 function getGitSubcommand(tokens: string[]): { sub?: string; args: string[] } {
@@ -3546,6 +3548,52 @@ function isUncertainShellDangerPattern(pattern: string): boolean {
 
 function shellDangerPatternSeverity(patterns: string[]): DangerSeverity {
 	return patterns.length > 0 && patterns.every(isUncertainShellDangerPattern) ? "medium" : "high";
+}
+
+/** A package fetched by name and run at once: the name says nothing about whose code it is. */
+function classifyPackageDownload(
+	bashAnalysis: BashAnalysis | undefined,
+	compiledPolicy: CompiledExecutionPolicy,
+): DangerInfo | null {
+	const packages = bashAnalysis?.packageDownloads;
+	if (
+		!bashAnalysis ||
+		!packages?.length ||
+		areUnsafeCommandsWhitelistedForDanger(bashAnalysis, compiledPolicy.commandWhitelist)
+	)
+		return null;
+	return {
+		...danger(
+			"The command downloads a package that is not installed here and runs it.",
+			[
+				"A package is found by name only: it may be unrelated to the intended tool, or published by anyone who took the name.",
+				"Its code runs at once with this session's access to files, credentials and the network.",
+			],
+			[
+				"Use the project's own scripts or an installed tool.",
+				"Check the package's identity and contents first, then run that exact version.",
+			],
+			packages.map((spec) => `Package: ${spec}`),
+			"high",
+		),
+		packages,
+	};
+}
+
+/** Keep the package check when the same command has another, more severe risk. */
+function withPackageDownload(base: DangerInfo | null, download: DangerInfo | null) {
+	if (!base || !download) return base ?? download;
+	const [first, second] =
+		dangerSeverityRank(base.severity) > dangerSeverityRank(download.severity)
+			? [base, download]
+			: [download, base];
+	return {
+		...first,
+		consequences: [...first.consequences, second.summary, ...second.consequences],
+		saferAlternatives: [...first.saferAlternatives, ...second.saferAlternatives],
+		details: [...(first.details ?? []), ...(second.details ?? [])],
+		packages: download.packages,
+	};
 }
 
 function classifyShellDanger(
@@ -3892,6 +3940,7 @@ function withCustomDanger(
 		consequences: [...custom.consequences, builtin.summary, ...builtin.consequences],
 		saferAlternatives: [...custom.saferAlternatives, ...builtin.saferAlternatives],
 		details: [...(custom.details ?? []), ...(builtin.details ?? [])],
+		...(builtin.packages && { packages: builtin.packages }),
 	};
 }
 
@@ -3913,13 +3962,16 @@ function classifyToolDanger(
 			executionContext,
 		);
 	if (isBashToolName(toolName))
-		return classifyShellDanger(
-			input,
-			cwd,
-			bashAnalysis,
-			policy,
-			skipReadOnlyConfirmations,
-			executionContext,
+		return withPackageDownload(
+			classifyShellDanger(
+				input,
+				cwd,
+				bashAnalysis,
+				policy,
+				skipReadOnlyConfirmations,
+				executionContext,
+			),
+			classifyPackageDownload(bashAnalysis, policy),
 		);
 
 	if (toolName === "SwitchWorkingDirectory") {
@@ -5230,6 +5282,15 @@ function permissionPrimaryPath(
 	return undefined;
 }
 
+/** Whether bunx/npx would find a package installed is a question about the target machine. */
+function packagePathLookup(
+	context: ExecutionTargetContext | null | undefined,
+	signal?: AbortSignal,
+): PathExists | undefined {
+	if (!context) return undefined;
+	return async (path) => (await context.backend.statFile(path, { signal })) !== null;
+}
+
 export async function canonicalizeShellAnalysisPaths(
 	analysis: BashAnalysis,
 	context: ExecutionTargetContext,
@@ -6122,6 +6183,7 @@ export async function recheckFinalToolExecutionPermission(
 			cwd,
 			resolvePermissionShellType(context?.backend),
 			context?.paths ?? localPathSemantics,
+			packagePathLookup(context, check.signal),
 		);
 		if (context) analysis = await canonicalizeShellAnalysisPaths(analysis, context, check.signal);
 		if (analysis.commands.length === 0)
@@ -6740,6 +6802,7 @@ export async function handlePermission(
 				shellCwd,
 				shellType,
 				executionContext?.paths ?? localPathSemantics,
+				packagePathLookup(executionContext, signal),
 			);
 			if (executionContext) {
 				bashAnalysis = await canonicalizeShellAnalysisPaths(bashAnalysis, executionContext, signal);
@@ -7693,6 +7756,14 @@ export async function handlePermission(
 		decisionReason = getToolMessage("computerUseSwitchReason", locale);
 	if (bashAnalysis && !bashAnalysis.allWhitelisted) {
 		const parts: string[] = [];
+		if (bashAnalysis.packageDownloads?.length) {
+			const packages = bashAnalysis.packageDownloads.join(", ");
+			parts.push(
+				locale === "zh-CN"
+					? `本地没有安装 ${packages}，会从 registry 下载同名的包并立即执行，请先确认它是谁发布的`
+					: `Not installed here: ${packages}. It will be downloaded from the registry by name and run; check who publishes it first`,
+			);
+		}
 		if (bashAnalysis.nonWhitelisted.length > 0) {
 			parts.push(`Commands requiring approval: ${bashAnalysis.nonWhitelisted.join(", ")}`);
 		}
