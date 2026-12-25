@@ -6031,7 +6031,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 		);
 	}
 	const model = normalizeAutoModelValueForSave(parsed.data.model);
-	await narratorService.updateModel(id, model, { pickedByUser: true });
+	await narratorService.updateModel(id, model, { pickedBy: "user" });
 	await updateNarratorModel(id, model);
 	return c.json({ ok: true });
 });

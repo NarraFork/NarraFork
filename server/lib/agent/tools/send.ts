@@ -1,4 +1,5 @@
 import { cleanAssistantText } from "@shared/citations";
+import { givenSendText } from "@shared/communication-tool";
 import { SUBAGENT_NOTICE_MAX_LENGTH } from "@shared/notification-center";
 import { z } from "zod/v4";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
@@ -134,11 +135,14 @@ export const sendTool: ToolDefinition = {
 			resume?: boolean;
 			model?: string;
 		};
-		// Weak models fill optional strings with ""; only a non-empty user selects a human recipient.
-		if (raw.user?.trim()) {
-			if (raw.task !== undefined || raw.resolve !== undefined)
+		// Only a given user selects a human recipient.
+		if (givenSendText(raw.user)) {
+			if (givenSendText(raw.task) || givenSendText(raw.resolve))
 				return {
-					output: "Send error: user cannot be combined with task or resolve.",
+					output:
+						"Send error: Nothing was sent: user cannot be combined with task or resolve. " +
+						"To write to that person, omit task and resolve and put the text in message. " +
+						"To assign or report a task between agents, omit user. Then call Send again.",
 					isError: true,
 				};
 			return sendToUser(raw, ctx);

@@ -49,7 +49,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 46298744c42b4d572a1cfe1e290a7460c695b616
+verified_at: a1908763b00ebd7ef08692da29ca9abb1512254f
 ---
 # 与人交互的工具
 
@@ -57,10 +57,11 @@ verified_at: 46298744c42b4d572a1cfe1e290a7460c695b616
 
 ## 关键规则
 - Send 的会话目标与用户目标互斥。`user` 为非空用户名时，不能与代理目标、`task`、`resolve`、`doInterrupt`、`resume` 或 `model` 混用。收件人按用户名精确匹配优先，其次唯一的不区分大小写匹配，容许前导 `@`。
+- Send 的 `task`、`resolve`、`user` 为空或只有空白时当作没填（模型常把可选字符串填成 `""`），投递与自动放行都经 `shared/communication-tool.ts:givenSendText` 判断。`task` 和 `resolve` 都有内容、`resolve` 带了目标、任务 ID 不属于本会话、`task` 超过 256 KiB 时整次拒发；报错写明没有发出、每种意图该保留和去掉哪些参数、改好后再次调用。
 - Bot 发给人的消息写入其与收件人的聊天（最多 32000 字符）。普通子代理只能给有权读取本会话的人发单向站内通知（最多 512 个 UTF-16 代码单元；超长拒发，不截断）；对方可在通知中心直接读全文，也可打开来源会话。不创建聊天室、不触发站外通知，也不等待回复。普通主会话不能使用用户目标。
 - `show_to_user` 只改变代理间消息在概览里的展示（折叠成一行 vs 展开），不影响送达与权限；对 `Send({user})` 忽略。
 - Notification：`list_channels` 查询某个确切用户的钉钉/飞书渠道状态，`send` 主动发送；必须恰好给 `user_id` 或 `username` 之一，不能枚举用户；`title` ≤120、`message` ≤4000，`channels` 最多 2 个且去重，选中但不可用的渠道不发送也不改投。只读或严格计划模式、或叙述者已不存在时拒绝发送（`NotificationSendForbiddenError`，`notification-service.ts:assertNotificationSendAllowed` 每次发送都重读叙述者当前模式）；查用户、叙述者与偏好都在读 Worker 上（`worker-required`），Worker 不可用时发送失败，不回主线程；其他错误统一返回通用文案，避免泄露查询或 webhook 地址。
-- ShareFile：生成临时下载链接，默认有效期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；目录自动打成 .tar.gz，单文件可选 gzip，传路径数组则打成 .zip（最多 128 个来源）。归档子进程有 5 分钟硬超时和 8KB 的 stderr 上限（`share-file.ts:runArchiver`）；分享前对来源做隐私扫描（`assertRecordingShareSource`，5 秒期限）；`preview: true` 让聊天卡片内联预览。链接任何持有 URL 的人都能访问。
+- ShareFile：生成临时下载链接，默认有效期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；目录自动打成 .tar.gz，单文件可选 gzip，传路径数组则打成 .zip（最多 128 个来源）。归档子进程有 5 分钟硬超时和 8KB 的 stderr 上限（`share-file.ts:runArchiver`）；分享前对来源做隐私扫描（`assertRecordingShareSource`，5 秒期限）；`preview: true` 让聊天卡片内联预览；没传 `preview` 时，未压缩的单个图片默认预览，其他情况默认不预览，传 `false` 则不预览。链接任何持有 URL 的人都能访问。
 - GenUI：动作 `render`（以类 JSX 的“数据”渲染 Mantine/HTML，非代码；`bind` 保存控件状态，`sendPrompt`/`submit`/`openLink` 是唯一的回传手势，`wait:true` 时调用挂起直到提交、明确结束、超时或中止）、`request`（持久异步表单）、`create` + `show`（完整 React 应用，目录在 `GEN_UI_DIRECTORY`）、`inspect`、`kit_build`、`kit_status`。各动作的参数组合在入参校验里强制（`gen-ui.ts`）。人这一侧的路由（`routes/gen-ui.ts`）要会话写权限；查看或提交 `request`、回答 `wait:true` 的表单（`POST /:id/gen-ui/form/:toolUseId?toolCallId=…`，让挂起的调用继续）与批准构建 kit（`kit/approve`，唤醒会话）算驱动会话，`authorize(c, id, "drive")` 对团队协调者另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）；读 kit、取 bundle、驳回 kit 请求不受此限。这组路由挂在 `narratorRoutes` 之前，不经它的通用门。
 - 工具说明开头、`create` 和 `kit_status` 共用 `GEN_UI_KIT_GUIDANCE`：不要主动建议组件包；仅在用户明确要求按当前项目做原型时，自行判断是否需要真实组件，优先复用已有包。`create`、`show`、`render` 和 `kit_status` 不创建或附带构建请求，即使项目有 `package.json`、组件包未构建或已过期。
 - 只有显式 `kit_build` 才申请构建。`kit.ts:validateKitPaths` 在请求授权前及构建重新读取清单后都校验 Vite 根目录、组件、样式和 setup 的路径。清单无效不新建请求，也不改动已有批准：批准后才写坏清单时，回执说明原因和批准仍有效，不说「没有请求构建」。已有可用包仍按原签名校验。请求按会话和工作区复用，用户在原工具卡或会话待办中确认后宿主才可运行项目 Vite，构建成功后消耗授权。

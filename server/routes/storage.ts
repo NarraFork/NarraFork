@@ -16,6 +16,11 @@ import {
 	stopProjectionJobs,
 } from "../services/narrator-block-backfill";
 import {
+	cancelSessionCleanup,
+	getSessionCleanupJob,
+	startSessionCleanup,
+} from "../services/session-cleanup-job";
+import {
 	cancelStorageScan,
 	getStorageScanJob,
 	startStorageScan,
@@ -144,6 +149,8 @@ const databasePreviewSchema = z.object({
 	target: databaseCleanupTargetSchema,
 	olderThanDays: z.coerce.number().int().positive().max(3650).optional(),
 	sampleLimit: z.coerce.number().int().min(0).max(25).optional(),
+	// Sessions only: false answers at once with the plan, without measuring sizes.
+	statistics: z.boolean().optional(),
 });
 
 const databaseCleanupSchema = z.object({
@@ -211,13 +218,15 @@ storageRoutes.post("/database/preview", requireAdmin, async (c) => {
 	const result = await databaseCleanupService.previewCleanup(parsed.data.target, {
 		olderThanDays: parsed.data.olderThanDays,
 		sampleLimit: parsed.data.sampleLimit,
+		statistics: parsed.data.statistics,
 		signal: c.req.raw.signal,
 	});
 	return c.json(result);
 });
 
 /**
- * POST /api/storage/database/cleanup — Execute database cleanup (admin only).
+ * POST /api/storage/database/cleanup — Start a database cleanup job (admin only). Answers 202
+ * with the job at once; the cleanup goes on when the page is closed.
  */
 storageRoutes.post("/database/cleanup", requireAdmin, async (c) => {
 	const body = await c.req.json().catch(() => ({}));
@@ -233,11 +242,23 @@ storageRoutes.post("/database/cleanup", requireAdmin, async (c) => {
 		const job = await getStorageHistoryService().start("toolCallPayloads", cutoffAt);
 		return c.json({ job }, 202);
 	}
-	const result = await databaseCleanupService.executeCleanup(parsed.data.target, {
-		olderThanDays: parsed.data.olderThanDays,
-	});
-	storageService.invalidateStorageCache();
-	return c.json(result);
+	return c.json(startSessionCleanup(parsed.data.target, parsed.data.olderThanDays), 202);
+});
+
+/**
+ * GET /api/storage/database/session-cleanup — The running or last session cleanup of this server
+ * process, or null (admin only).
+ */
+storageRoutes.get("/database/session-cleanup", requireAdmin, (c) => {
+	return c.json({ job: getSessionCleanupJob() });
+});
+
+/**
+ * POST /api/storage/database/session-cleanup/cancel — Stop the running session cleanup after the
+ * session it is deleting (admin only).
+ */
+storageRoutes.post("/database/session-cleanup/cancel", requireAdmin, (c) => {
+	return c.json({ job: cancelSessionCleanup() });
 });
 
 /**

@@ -31,6 +31,7 @@ import {
 	IconShare,
 	IconTrash,
 } from "@tabler/icons-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -56,6 +57,7 @@ import {
 } from "../../lib/api";
 import { formatLocaleDateTime, formatLocaleTime } from "../../lib/intl-format";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
+import { SESSION_CLEANUP_QUERY_KEY, SessionCleanupCard } from "./SessionCleanupCard";
 
 function formatBytes(bytes: number): string {
 	if (bytes === 0) return "0 B";
@@ -254,10 +256,12 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 	const [categoryJobs, setCategoryJobs] = useState<StorageCategoryJobState[]>([]);
 	const toastedErrors = useRef(new Set<string>());
 	const [cleaningTarget, setCleaningTarget] = useState<string | null>(null);
+	const queryClient = useQueryClient();
 	const [databaseTarget, setDatabaseTarget] = useState<SessionCleanupTarget | null>(null);
 	const [databaseOlderThanDays, setDatabaseOlderThanDays] = useState(STALE_SESSION_DEFAULT_DAYS);
 	const [databasePreview, setDatabasePreview] = useState<DatabaseCleanupPreviewResult | null>(null);
 	const [databasePreviewLoading, setDatabasePreviewLoading] = useState(false);
+	const [databasePreviewMeasuring, setDatabasePreviewMeasuring] = useState(false);
 	const [databasePreviewError, setDatabasePreviewError] = useState<string | null>(null);
 	const [databaseCleaning, setDatabaseCleaning] = useState(false);
 	const [databaseVacuuming, setDatabaseVacuuming] = useState(false);
@@ -406,36 +410,49 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 			setDatabasePreviewError(databasePreviewDisabledReason);
 			return;
 		}
-		let cancelled = false;
-		setDatabasePreviewLoading(true);
-		setDatabasePreviewError(null);
-		api
-			.previewDatabaseCleanup({
-				target: databaseTarget,
-				olderThanDays: databaseTarget === "archivedSessions" ? undefined : databaseOlderThanDays,
-				sampleLimit: 8,
-			})
-			.then((preview) => {
-				if (!cancelled) {
-					setDatabasePreview(preview);
-				}
-			})
-			.catch((error) => {
-				if (!cancelled) {
-					setDatabasePreview(null);
-					setDatabasePreviewError(
-						error instanceof Error ? error.message : t("storageDatabasePreviewFailed"),
-					);
-				}
-			})
-			.finally(() => {
-				if (!cancelled) {
-					setDatabasePreviewLoading(false);
-				}
-			});
-		return () => {
-			cancelled = true;
+		const controller = new AbortController();
+		const { signal } = controller;
+		const input = {
+			target: databaseTarget,
+			olderThanDays: databaseTarget === "archivedSessions" ? undefined : databaseOlderThanDays,
+			sampleLimit: 8,
 		};
+		setDatabasePreviewLoading(true);
+		setDatabasePreviewMeasuring(false);
+		setDatabasePreviewError(null);
+		void (async () => {
+			let plan: DatabaseCleanupPreviewResult;
+			try {
+				plan = await api.previewDatabaseCleanup({ ...input, statistics: false }, signal);
+			} catch (error) {
+				if (signal.aborted) return;
+				setDatabasePreview(null);
+				setDatabasePreviewError(
+					error instanceof Error ? error.message : t("storageDatabasePreviewFailed"),
+				);
+				setDatabasePreviewLoading(false);
+				return;
+			}
+			if (signal.aborted) return;
+			setDatabasePreview(plan);
+			setDatabasePreviewLoading(false);
+			if (plan.counts.sessions === 0) return;
+			// Sizing reads everything the cleanup would delete. The plan can be confirmed without it.
+			setDatabasePreviewMeasuring(true);
+			let measured: DatabaseCleanupPreviewResult;
+			try {
+				measured = await api.previewDatabaseCleanup(input, signal);
+			} catch {
+				measured = {
+					...plan,
+					warningCodes: [...plan.warningCodes, "statisticsUnavailable"],
+				};
+			}
+			if (signal.aborted) return;
+			setDatabasePreview(measured);
+			setDatabasePreviewMeasuring(false);
+		})();
+		return () => controller.abort();
 	}, [
 		databaseTarget,
 		databaseOlderThanDays,
@@ -696,6 +713,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		setDatabasePreview(null);
 		setDatabasePreviewError(null);
 		setDatabasePreviewLoading(false);
+		setDatabasePreviewMeasuring(false);
 		setDatabaseCleaning(false);
 	};
 
@@ -711,34 +729,17 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		}
 		setDatabaseCleaning(true);
 		try {
-			const result = await api.cleanupDatabase({
+			const { started, job } = await api.startSessionCleanup({
 				target: databaseTarget,
 				olderThanDays: databaseTarget === "archivedSessions" ? undefined : databaseOlderThanDays,
 			});
-			const cleanedCount = result.counts.sessions;
-			if (!result.changed || cleanedCount === 0) {
-				notifications.show({
-					color: "blue",
-					message: t("storageDatabaseNothingToCleanup"),
-				});
-			} else {
-				notifications.show({
-					color: "green",
-					message: t("storageDatabaseCleanupSuccess", {
-						target: getDatabaseTargetLabel(databaseTarget),
-						count: cleanedCount,
-						size: formatBytes(result.freedBytes),
-					}),
-				});
-			}
-			if (result.skippedSessions) {
-				notifications.show({
-					color: "yellow",
-					message: t("storageDatabaseCleanupSkippedChanged", { count: result.skippedSessions }),
-				});
+			// The card above the tabs takes over from here; an older poll must not hide the new job.
+			await queryClient.cancelQueries({ queryKey: SESSION_CLEANUP_QUERY_KEY });
+			queryClient.setQueryData(SESSION_CLEANUP_QUERY_KEY, { job });
+			if (!started) {
+				notifications.show({ color: "yellow", message: t("storageSessionCleanupBusy") });
 			}
 			closeDatabasePreview();
-			void handleScan(["database"]);
 		} catch (err) {
 			console.error("Database cleanup failed:", err);
 			notifications.show({
@@ -873,6 +874,8 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		label: t("storageDatabaseOlderThanDaysOption", { days }),
 	}));
 
+	const databasePreviewMeasured =
+		!databasePreviewMeasuring && !databasePreview?.warningCodes.includes("statisticsUnavailable");
 	const databasePreviewCount = databasePreview?.counts.sessions ?? 0;
 	const databaseCleanupCapability = databaseTarget
 		? databaseCleanupCapabilities[databaseTarget]
@@ -937,6 +940,9 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 					</Alert>
 				)}
 
+				{databasePreviewCapability.supported && (
+					<SessionCleanupCard onSettled={() => void handleScan(["database"])} />
+				)}
 				<Tabs value={tab} onChange={(value) => setTab(value ?? "summary")} keepMounted={false}>
 					<Tabs.List style={{ flexWrap: "nowrap", overflowX: "auto" }}>
 						<Tabs.Tab value="summary">{t("storageTabSummary")}</Tabs.Tab>
@@ -1532,9 +1538,19 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 					) : databasePreview ? (
 						<Stack gap="md">
 							<Group gap="xs" wrap="wrap">
-								<Badge variant="light" color="blue">
-									{formatBytes(databasePreview.approxBytes)}
-								</Badge>
+								{databasePreviewMeasuring && (
+									<Group gap={6}>
+										<Loader size={12} />
+										<Text size="xs" c="dimmed">
+											{t("storageDatabasePreviewMeasuring")}
+										</Text>
+									</Group>
+								)}
+								{databasePreviewMeasured && (
+									<Badge variant="light" color="blue">
+										{formatBytes(databasePreview.approxBytes)}
+									</Badge>
+								)}
 								{databasePreview.oldestAt && (
 									<Badge variant="light" color="gray">
 										{t("storageDatabaseSummaryOldest", {
@@ -1562,21 +1578,25 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 										count: databasePreview.counts.narrators,
 									})}
 								</Text>
-								<Text size="sm" c="dimmed">
-									{t("storageDatabaseCountsMessages", {
-										count: databasePreview.counts.messages,
-									})}
-								</Text>
-								<Text size="sm" c="dimmed">
-									{t("storageDatabaseCountsToolCalls", {
-										count: databasePreview.counts.toolCalls,
-									})}
-								</Text>
-								<Text size="sm" c="dimmed">
-									{t("storageDatabaseCountsApiRequests", {
-										count: databasePreview.counts.apiRequests,
-									})}
-								</Text>
+								{databasePreviewMeasured && (
+									<>
+										<Text size="sm" c="dimmed">
+											{t("storageDatabaseCountsMessages", {
+												count: databasePreview.counts.messages,
+											})}
+										</Text>
+										<Text size="sm" c="dimmed">
+											{t("storageDatabaseCountsToolCalls", {
+												count: databasePreview.counts.toolCalls,
+											})}
+										</Text>
+										<Text size="sm" c="dimmed">
+											{t("storageDatabaseCountsApiRequests", {
+												count: databasePreview.counts.apiRequests,
+											})}
+										</Text>
+									</>
+								)}
 								{databasePreview.counts.descendantNarrators > 0 && (
 									<Text size="sm" c="dimmed">
 										{t("storageDatabaseCountsDescendants", {
@@ -1627,9 +1647,11 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 																</Text>
 															)}
 														</div>
-														<Badge variant="light" color="blue">
-															{formatBytes(sample.approxBytes ?? 0)}
-														</Badge>
+														{databasePreviewMeasured && (
+															<Badge variant="light" color="blue">
+																{formatBytes(sample.approxBytes ?? 0)}
+															</Badge>
+														)}
 													</Group>
 												</Paper>
 											) : null,

@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
-import { isParentSelector } from "@shared/communication-tool";
+import { givenSendText, isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
@@ -4365,24 +4365,20 @@ export async function shouldAutoAllowSendWithinScope(
 ): Promise<boolean> {
 	try {
 		if (!caller) return false;
-		// Match dispatch: an empty optional user still addresses an agent. The human
+		// Match dispatch: a blank optional field was not given. The human
 		// path authorizes the persisted sender and recipient's source ACL on delivery.
-		if (typeof input.user === "string" && input.user.trim()) {
+		if (givenSendText(input.user)) {
 			return userSendChannel(caller) !== null;
 		}
 		const root = teamRootOf({ ...caller, id: narratorId });
 		const callerIsSubagent = root !== narratorId;
 		const teamParentId = callerIsSubagent ? root : null;
 		let address = input;
-		if (input.resolve !== undefined) {
-			if (
-				typeof input.resolve !== "string" ||
-				sendSelectors(input).length ||
-				input.task !== undefined
-			)
-				return false;
+		const resolve = givenSendText(input.resolve);
+		if (resolve) {
+			if (sendSelectors(input).length || givenSendText(input.task)) return false;
 			const { assignedTaskSender } = await import("./agent-message-task-view");
-			const id = await assignedTaskSender(narratorId, input.resolve, options.signal);
+			const id = await assignedTaskSender(narratorId, resolve, options.signal);
 			if (!id) return false;
 			address = { ...input, id };
 		}
