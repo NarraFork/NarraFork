@@ -161,7 +161,7 @@ async function execute(ctx: AdapterContext): Promise<SearchChannelResult> {
 		}
 	}
 
-	const response = await fetch(url.toString(), {
+	const response = await ctx.fetchEndpoint(url.toString(), {
 		method,
 		headers,
 		body: method === "POST" ? body : undefined,

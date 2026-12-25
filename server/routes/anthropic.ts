@@ -9,7 +9,7 @@ import {
 	registerModelOptionsCapture,
 } from "../lib/model-options-contract";
 import { getNarraforkHome } from "../lib/narrafork-home";
-import { resolveProxyForUrl } from "../lib/net/proxy";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import {
 	type AnthropicProviderConfig,
 	anthropicProviderPrefix,
@@ -235,9 +235,7 @@ export async function fetchAnthropicModels(
 		try {
 			// Honour the global outbound proxy policy and this provider's proxy
 			// override, same as chat requests (plain fetch would bypass both).
-			const proxy = resolveProxyForUrl(candidateUrl, config.proxy);
-			// Bun-specific `proxy` extension on RequestInit
-			const resp = await fetch(candidateUrl, { headers, ...(proxy ? { proxy } : {}) } as any);
+			const resp = await proxiedFetch(candidateUrl, { headers }, config.proxy);
 			if (resp.ok) {
 				response = resp;
 				// candidates[0] is the configured base URL — no correction needed.

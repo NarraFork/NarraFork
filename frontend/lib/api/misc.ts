@@ -13,6 +13,7 @@ import { isNugPaymentContext, type NugPaymentIntent } from "@shared/nug-payment"
 import type { ProviderBalanceSnapshot } from "@shared/provider-balance";
 import type { ToolRoutineMode, ToolRoutineModeOverride } from "@shared/routine-modes";
 import type { WorkspacePanel, WorkspacePanelInput } from "@shared/workspace-panels";
+import type { ProxyOverride } from "../proxy";
 import type { PreparedUpdateStatus, UpdateCoordinationPhase } from "../update-state";
 import {
 	apiBase,
@@ -1823,7 +1824,7 @@ export const miscApi = {
 		}>("/runtime/cleanup", { method: "POST", body: JSON.stringify({ target, execute: true }) }),
 
 	// Gateway — WeChat QR login
-	gatewayWeixinQrStart: () =>
+	gatewayWeixinQrStart: (proxy?: ProxyOverride) =>
 		request<{
 			qrcodeUrl: string;
 			qrcodeToken: string;
@@ -1836,6 +1837,7 @@ export const miscApi = {
 			code?: string;
 		}>("/gateway/weixin/qr-start", {
 			method: "POST",
+			body: JSON.stringify({ proxy }),
 		}),
 	gatewayWeixinQrPoll: () =>
 		request<{

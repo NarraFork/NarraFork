@@ -327,3 +327,30 @@ describe("NugRelayClient end-to-end", () => {
 		await waitFor(() => client.status === "online", "relay re-online");
 	});
 });
+
+test("the connection to NUG goes through the provider's proxy", async () => {
+	const { promise: requestLine, resolve } = Promise.withResolvers<string>();
+	const proxy = Bun.listen({
+		hostname: "127.0.0.1",
+		port: 0,
+		socket: {
+			data(socket, data) {
+				resolve(data.toString().split("\r\n")[0]);
+				socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+			},
+		},
+	});
+	const client = new NugRelayClient({
+		providerId: "test-provider",
+		baseUrl: "http://nug.example",
+		apiKey: "test-key",
+		proxy: { mode: "custom", url: `http://127.0.0.1:${proxy.port}` },
+	});
+	try {
+		client.start();
+		expect(await requestLine).toBe("CONNECT nug.example:80 HTTP/1.1");
+	} finally {
+		client.stop();
+		proxy.stop(true);
+	}
+});

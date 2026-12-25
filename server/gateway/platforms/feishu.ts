@@ -68,19 +68,13 @@ export class FeishuAdapter extends BaseAdapter {
 			// instance) so its request/response interceptors are preserved, and
 			// only attach an https agent — passing a bare axios instance would drop
 			// those interceptors and break response parsing.
-			// NOTE: this covers REST; the event WSClient has no proxy entry point
-			// and is not routed through the proxy.
+			// The event WSClient takes the same agent for its WebSocket.
 			// `defaultHttpInstance` is a process-wide shared singleton. Always set the
 			// agent fields explicitly (agent when proxied, undefined when not) so a
 			// later reconnect after switching from custom/system to direct clears a
 			// previously-attached agent instead of leaving it stale on the singleton.
 			const proxy = resolveProxyForUrl(FEISHU_API_ENDPOINT, this.config.proxy);
 			const agent = await createProxyAgent(proxy);
-			if (proxy) {
-				logger.warn(
-					"[feishu] Outbound proxy applies to REST only; the event WSClient is not proxied. In a locked-down network the bot may send but not receive events.",
-				);
-			}
 			const httpInstance = lark.defaultHttpInstance;
 			httpInstance.defaults.httpsAgent = agent;
 			httpInstance.defaults.httpAgent = agent;
@@ -107,6 +101,7 @@ export class FeishuAdapter extends BaseAdapter {
 				appId: this.config.appId,
 				appSecret: this.config.appSecret,
 				loggerLevel: lark.LoggerLevel.warn,
+				...(agent ? { agent } : {}),
 				onReady: () => ready.resolve(),
 				onError: (err) => ready.reject(err),
 			}) as unknown as FeishuWsClientLike;

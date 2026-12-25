@@ -3,6 +3,7 @@ import type { DataDirectorySecurityStatus } from "@shared/data-directory-securit
 import type { ExecutorRoutesResponse } from "@shared/executor-routes";
 import type { Locale } from "@shared/i18n-locales";
 import type { ProviderReadiness } from "@shared/provider-readiness";
+import type { SystemProxyStatus } from "@shared/proxy-settings";
 import type {
 	PersistedRecentTab,
 	RecentTabFolderColor,
@@ -254,6 +255,8 @@ export const settingsApi = {
 		),
 	getExecutorRoutes: (options?: object) =>
 		request<ExecutorRoutesResponse>("/settings/executor-routes", pickRequestOptions(options)),
+	getSystemProxy: (options?: object) =>
+		request<SystemProxyStatus>("/settings/system-proxy", pickRequestOptions(options)),
 	getContextThresholds: (model: string, provider: string) =>
 		request<{ compactStart: number }>(
 			`/settings/context-thresholds?model=${encodeURIComponent(model)}&provider=${encodeURIComponent(provider)}`,

@@ -10,7 +10,7 @@ import {
 	registerModelOptionsCapture,
 } from "../lib/model-options-contract";
 import { getNarraforkHome } from "../lib/narrafork-home";
-import { resolveProxyForUrl } from "../lib/net/proxy";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import {
 	customApiProtocolFromOpenAI,
 	getBuiltinCodexModels,
@@ -292,9 +292,7 @@ export async function fetchOpenaiModels(
 		try {
 			// Honour the global outbound proxy policy and this provider's proxy
 			// override, same as chat requests (plain fetch would bypass both).
-			const proxy = resolveProxyForUrl(url, config.proxy);
-			// Bun-specific `proxy` extension on RequestInit
-			const response = await fetch(url, { headers, ...(proxy ? { proxy } : {}) } as any);
+			const response = await proxiedFetch(url, { headers }, config.proxy);
 			if (response.status === 404) {
 				errors.push(`${url} → 404`);
 				continue;

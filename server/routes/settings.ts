@@ -57,6 +57,7 @@ import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
+import { describeSystemProxy } from "../lib/net/proxy";
 import { getNugCachedModelsGrouped } from "../lib/nug-model-cache";
 import { reconcileNugRelayClients } from "../lib/nug-relay/manager";
 import { refreshAllOpencodeUsages, syncOpencodeUsageCache } from "../lib/opencode-usage-cache";
@@ -1460,6 +1461,9 @@ settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
 	};
 	return c.json(response);
 });
+
+// What "follow the system proxy" resolves to, for the proxy page.
+settingsRoutes.get("/system-proxy", requireAdmin, async (c) => c.json(await describeSystemProxy()));
 
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";

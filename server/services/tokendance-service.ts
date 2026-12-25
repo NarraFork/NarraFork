@@ -25,6 +25,8 @@ import { normalizeConfiguredOrigins, resolveAllowedCorsOrigin } from "../lib/cor
 import type { Credential } from "../lib/credential-store";
 import { AppError } from "../lib/errors";
 import { rewriteConnectionOverrides } from "../lib/model-catalog";
+import { OutboundProxyConfigurationError } from "../lib/net/outbound-fetch";
+import { proxiedFetch } from "../lib/net/proxied-fetch";
 import type { UsageSubject } from "../lib/provider-key-subjects";
 import {
 	getProviderKeyStore,
@@ -439,7 +441,7 @@ async function boundedJson(
 	const timer = setTimeout(() => controller.abort(), 30_000);
 	try {
 		const response = await untilAbort(
-			fetch(url, { ...init, signal: controller.signal, redirect: "error" }),
+			proxiedFetch(url, { ...init, signal: controller.signal, redirect: "error" }),
 			controller.signal,
 		);
 		const action = parseTokenDanceRecoveryAction(
@@ -479,7 +481,8 @@ async function boundedJson(
 			body: response.ok ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined,
 			action: parseTokenDanceRecoveryAction(response.headers.get("TokenDance-Recovery-Action")),
 		};
-	} catch {
+	} catch (error) {
+		if (error instanceof OutboundProxyConfigurationError) throw fail(error.message, 502);
 		throw fail("TokenDance request failed; retry or reauthorize", 502);
 	} finally {
 		clearTimeout(timer);

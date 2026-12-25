@@ -794,7 +794,7 @@ function WeixinFields({
 		stopPolling();
 
 		try {
-			const res = await miscApi.gatewayWeixinQrStart();
+			const res = await miscApi.gatewayWeixinQrStart(platform.proxy);
 			setQrUrl(res.qrcodeUrl);
 
 			// Start polling
@@ -842,7 +842,7 @@ function WeixinFields({
 			setQrStatus("error");
 			setQrError(err instanceof Error ? err.message : String(err));
 		}
-	}, [index, onUpdate, qrDisabledReason, stopPolling, weixinQrSupported]);
+	}, [index, onUpdate, platform.proxy, qrDisabledReason, stopPolling, weixinQrSupported]);
 
 	const statusBadge = () => {
 		switch (qrStatus) {

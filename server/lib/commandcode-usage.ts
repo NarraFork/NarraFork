@@ -15,6 +15,7 @@ import {
 	commandCodeApiOrigin,
 	commandCodeProviderBase,
 } from "./commandcode-protocol";
+import { endpointFetch } from "./net/proxied-fetch";
 import type { UsageSubject } from "./provider-key-subjects";
 import { COMMAND_CODE_KEY_OWNER, getProviderKeyStore, withProviderKey } from "./provider-keys";
 import { settings } from "./settings";
@@ -154,12 +155,16 @@ async function getJson(
 	origin: string,
 	signal?: AbortSignal,
 ): Promise<unknown> {
-	const response = await fetch(`${origin}${path}`, {
-		headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-		signal: signal
-			? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
-			: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-	});
+	const response = await endpointFetch(
+		`${origin}${path}`,
+		{
+			headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+			signal: signal
+				? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+				: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+		},
+		settings.commandCode?.proxy,
+	);
 	if (!response.ok) {
 		throw new CommandCodeUsageError(
 			response.status,

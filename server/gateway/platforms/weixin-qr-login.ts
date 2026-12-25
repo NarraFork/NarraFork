@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { logger } from "../../lib/logger";
 import { getNarraforkHome } from "../../lib/narrafork-home";
+import type { ProxyOverride } from "../../lib/settings/types";
 import { ilinkGet } from "./weixin";
 
 // ---------------------------------------------------------------------------
@@ -40,6 +41,8 @@ export interface QrLoginSession {
 	baseUrl: string;
 	/** Number of QR refreshes so far */
 	refreshCount: number;
+	/** Proxy chosen on the platform card; absent follows the global policy */
+	proxy?: ProxyOverride;
 	/** Timestamp when the session was created */
 	createdAt: number;
 }
@@ -98,8 +101,8 @@ function saveCredentials(creds: {
  * Start a new QR login session.
  * Returns the session object with the QR URL for the user to scan.
  */
-export async function startQrLogin(): Promise<QrLoginSession> {
-	const resp = await ilinkGet(ILINK_BASE_URL, `${EP_GET_BOT_QR}?bot_type=3`, QR_TIMEOUT_MS);
+export async function startQrLogin(proxy?: ProxyOverride): Promise<QrLoginSession> {
+	const resp = await ilinkGet(ILINK_BASE_URL, `${EP_GET_BOT_QR}?bot_type=3`, QR_TIMEOUT_MS, proxy);
 
 	const qrcodeToken = String(resp.qrcode ?? "").trim();
 	const qrcodeUrl = String(resp.qrcode_img_content ?? "").trim();
@@ -113,6 +116,7 @@ export async function startQrLogin(): Promise<QrLoginSession> {
 		qrcodeUrl: qrcodeUrl || qrcodeToken,
 		baseUrl: ILINK_BASE_URL,
 		refreshCount: 0,
+		proxy,
 		createdAt: Date.now(),
 	};
 }
@@ -129,6 +133,7 @@ export async function pollQrStatus(session: QrLoginSession): Promise<QrPollStatu
 			session.baseUrl,
 			`${EP_GET_QR_STATUS}?qrcode=${session.qrcodeToken}`,
 			QR_TIMEOUT_MS,
+			session.proxy,
 		);
 
 		const status = String(resp.status ?? "wait");
@@ -158,6 +163,7 @@ export async function pollQrStatus(session: QrLoginSession): Promise<QrPollStatu
 						ILINK_BASE_URL,
 						`${EP_GET_BOT_QR}?bot_type=3`,
 						QR_TIMEOUT_MS,
+						session.proxy,
 					);
 					const newToken = String(refreshResp.qrcode ?? "").trim();
 					const newUrl = String(refreshResp.qrcode_img_content ?? "").trim();

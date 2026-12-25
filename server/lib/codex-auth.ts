@@ -17,6 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readResponseTextWithLimit } from "./agent/response-body";
 import { logger } from "./logger";
+import { outboundFetch } from "./net/outbound-fetch";
 import { applyProxyExemptions } from "./net/proxy";
 import { findExcludingRange, readWindowsExcludedPortRangesAsync } from "./windows-excluded-ports";
 
@@ -67,8 +68,7 @@ interface IdTokenClaims {
 // === Proxy-aware fetch ===
 
 /**
- * Wrapper around global `fetch` that injects Bun's `proxy` option when provided.
- * Bun extends the Fetch API with a non-standard `proxy` property on RequestInit.
+ * One request through the given proxy, or a direct one without it.
  *
  * The caller passes an already-resolved proxy (custom / system / inherited
  * global). Exemptions are applied here rather than at the call sites because this
@@ -82,11 +82,7 @@ function pfetch(
 ): Promise<Response> {
 	const target = typeof input === "string" || input instanceof URL ? input : input.url;
 	const effective = proxy ? applyProxyExemptions(proxy, target) : undefined;
-	if (effective) {
-		// Bun-specific `proxy` extension on RequestInit
-		return fetch(input, { ...init, proxy: effective } as any);
-	}
-	return fetch(input, init);
+	return outboundFetch(input, init, { proxyUrl: effective, retryPolicy: "never" });
 }
 
 // === PKCE helpers ===
