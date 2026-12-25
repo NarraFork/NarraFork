@@ -534,6 +534,7 @@ test("builtin modes, availability and runtime ceilings are applied before rankin
 
 test("a tool set to manual is pointed out to the user instead of loaded", async () => {
 	const id = await fixture();
+	settings.routines = { ...settings.routines, toolModes: { recall: "manual" } };
 	const search = async (query: string, limit?: number) =>
 		JSON.parse((await toolSearchTool.execute({ query, limit }, context(id))).output);
 	const found = await search("Recall");
