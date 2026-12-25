@@ -7,6 +7,7 @@ import type { ToolContext } from "@server/lib/agent/types";
 import {
 	compileDelegationPolicy,
 	type DelegationTemplateInput,
+	editDelegationPolicy,
 	isRuntimeToolAllowed,
 	resolveRuntimePolicy,
 	runtimeInteractionHint,
@@ -142,6 +143,26 @@ describe("shared capability projections", () => {
 		const search = policyOf(template("search"));
 		expect(isRuntimeToolAllowed(search, "OutlineRead")).toBe(false);
 		expect(isRuntimeToolAllowed(policyOf(null), "OutlineEdit")).toBe(true);
+	});
+
+	test("delegates get no Canvas; StructSed goes to the ones that may edit", () => {
+		const canvas = (policy: ReturnType<typeof policyOf>) => isRuntimeToolAllowed(policy, "Canvas");
+		for (const name of ["general", "worker", "explore", "plan", "review", "missing-custom"]) {
+			const policy = policyOf(template(name));
+			expect(canvas(policy), name).toBe(false);
+			expect(isRuntimeToolAllowed(policy, "StructSed"), name).toBe(
+				name === "general" || name === "worker",
+			);
+		}
+		// A definition that names Canvas keeps it, and so does a primary made read-only.
+		const custom = template("custom", { toolAccess: "custom", customTools: ["Canvas"] });
+		expect(canvas(policyOf(custom))).toBe(true);
+		expect(canvas(resolveRuntimePolicy([{ version: 1, readOnly: true }]))).toBe(true);
+		// Turning writes on for a read-only delegate hands it every editing tool.
+		const writer = editDelegationPolicy(compileDelegationPolicy(template("explore")), {
+			capabilities: { write: "allow" },
+		});
+		expect(isRuntimeToolAllowed(resolveRuntimePolicy([writer]), "StructSed")).toBe(true);
 	});
 
 	test("inherited readOnly narrows custom MCP and file access without widening its allowlist", () => {

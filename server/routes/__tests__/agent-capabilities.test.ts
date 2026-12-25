@@ -213,6 +213,27 @@ test("adopts a legacy preset but preserves additional ceilings and non-policy tr
 	expect((await narratorService.getById(ctx.target)).traits).toContain("standalone");
 });
 
+test("adopts a preset stamped before the default tools changed, keeping its own list", async () => {
+	const ctx = await setup();
+	const now = withDelegationDepth(compileDelegationPolicy({ template: "general" }), 1);
+	const stamped = {
+		...now,
+		tools: [
+			...(now.tools ?? []).filter((name) => !["StructSed", "Artifact"].includes(name)),
+			"Canvas",
+		],
+	};
+	await db
+		.update(narrators)
+		.set({ traits: withRuntimePolicyTrait([], stamped) })
+		.where(eq(narrators.id, ctx.target));
+	const res = await updateChildCapabilities({ ...ctx, capabilities: { browser: "allow" } });
+	expect(res.effective.browser).toBe(true);
+	const policy = await resolveNarratorRuntimePolicy(ctx.target);
+	expect(isRuntimeToolAllowed(policy, "Canvas")).toBe(true);
+	expect(isRuntimeToolAllowed(policy, "StructSed")).toBe(false);
+});
+
 test("same working directory admits writes after only the parent switched workspace", async () => {
 	const ctx = await setup();
 	const workspace = localWorkspaceContext(narraforkDir, 7, undefined, undefined);

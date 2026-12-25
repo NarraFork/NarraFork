@@ -17,6 +17,12 @@ export const EXIT_PLAN_REFLECTION_TOOLS = new Set([
  * the plan instead of sending it back. Spec sessions keep the three tools above.
  */
 export { PLAN_REVIEW_TOOL_NAME };
+/** Every decision tool of a plan reflection; useless to a session that cannot submit a plan. */
+export const PLAN_DECISION_TOOLS: ReadonlySet<string> = new Set([
+	...EXIT_PLAN_REFLECTION_TOOLS,
+	EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME,
+	PLAN_REVIEW_TOOL_NAME,
+]);
 export const PLAN_REFLECTION_TYPE = "plan_reflection";
 
 export type PlanReflectionStatus =

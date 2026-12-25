@@ -34,6 +34,7 @@ import {
 	SHELL_TOOL_NAME,
 } from "../../lib/agent/tools/bash";
 import { clearBehaviorFenceEditGrant } from "../../lib/agent/tools/behavior-fence-grant";
+import { PLAN_DECISION_TOOLS } from "../../lib/agent/tools/exit-plan-reflection";
 import { KNOWLEDGE_KIND_DENY_CORE, OPTIONAL_TOOLS } from "../../lib/agent/tools/index";
 import { OUTLINE_ASK_TOOL, OUTLINE_EDIT_TOOL } from "../../lib/agent/tools/outline-names";
 import { buildSkillsContext } from "../../lib/agent/tools/skill";
@@ -1227,7 +1228,9 @@ export async function runAgentLoopUnlocked(
 			};
 			const requestToolAllowed = (tool: ToolDefinition, identity: RequestModelIdentity) => {
 				// Reflection decisions must exist in the parent's immutable declaration set.
-				if (tool.reflectionOnly) return true;
+				// A session that cannot submit a plan never reviews one.
+				if (tool.reflectionOnly)
+					return runtimePolicy.capabilities.planApproval || !PLAN_DECISION_TOOLS.has(tool.name);
 				if (tool.isAvailable && !tool.isAvailable()) return false;
 				// The Team tool is a coordinator's own: offered to team-trait primaries only.
 				if (tool.name === TEAM_TOOL_NAME && !teamCoordinator) return false;

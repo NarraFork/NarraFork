@@ -99,6 +99,7 @@ const unregister = provider.registerExternalProviderResolver({
 });
 const ids = ["contract-parent", "contract-primary", "contract-child"];
 const { compileDelegationCeiling } = await import("../custom-subagent-service");
+const { PLAN_DECISION_TOOLS } = await import("../../lib/agent/tools/exit-plan-reflection");
 const { withRuntimePolicyTrait } = await import("../../lib/runtime-policy-trait");
 // The delegation's capability ceiling, compiled from its template at creation.
 const childCeiling = withRuntimePolicyTrait([], await compileDelegationCeiling("general"));
@@ -2453,6 +2454,44 @@ describe("real shared orchestrator profile contract", () => {
 		if (!read || !write) throw new Error("Core tools must be registered");
 		expect(h.calls[0].config.toolFilter?.(read)).toBe(true);
 		expect(h.calls[0].config.toolFilter?.(write)).toBe(false);
+	});
+
+	test("plan decision tools go only to sessions that can submit a plan, and leave without a notice", async () => {
+		const setDeny = (deny: "planApproval"[]) =>
+			db
+				.update(narrators)
+				.set({
+					traits: withRuntimePolicyTrait([], {
+						version: 1,
+						delegationDepth: 1,
+						tools: ["Read"],
+						deny,
+					}),
+				})
+				.where(eq(narrators.id, "contract-child"))
+				.run();
+		const { narratorStore } = await import("../narrator-store");
+		const notice = spyOn(narratorStore, "appendToolChange");
+		// A child whose epoch was declared while the tools were still handed to everyone.
+		setDeny([]);
+		const h = fixture(profiles[1], [
+			async ({ config }) => {
+				if (!config.rebuildRequestHistory) throw new Error("Missing prefix refresh");
+				const names = (candidates = config.toolCandidates) =>
+					(candidates ?? []).map((tool) => tool.name);
+				const epoch = config.toolLoading?.epochMarkerId;
+				for (const name of PLAN_DECISION_TOOLS) expect(names()).toContain(name);
+				setDeny(["planApproval"]);
+				const next = await config.rebuildRequestHistory();
+				for (const name of PLAN_DECISION_TOOLS)
+					expect(names(next.toolCandidates)).not.toContain(name);
+				expect(names(next.toolCandidates)).toContain("DangerConfirm");
+				expect(next.toolLoading?.epochMarkerId).toBe(epoch);
+				return finished;
+			},
+		]);
+		expect((await h.run()).hasError).toBe(false);
+		expect(notice).not.toHaveBeenCalled();
 	});
 
 	test.each(["replace_tools", "custom_injection"] as const)(
