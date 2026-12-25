@@ -596,6 +596,8 @@ export function useVListLabels(): VListLabels {
 			sidecarSourceKnowledgeBaseHint: t("sidecar.sources.knowledge_base_hint"),
 			sidecarSourceBgAgent: t("sidecar.sources.bg_agent"),
 			sidecarSourceBgBash: t("sidecar.sources.bg_bash"),
+			sidecarSourceDispatchReminder: t("sidecar.sources.dispatch_reminder"),
+			sidecarSourceDispatchUndelivered: t("sidecar.sources.dispatch_undelivered"),
 			watchNoticeLabel: t("sidecar.watchNotice.label"),
 			watchNoticeDeadline: t("sidecar.watchNotice.deadline"),
 			watchNoticeMatched: t("sidecar.watchNotice.matched"),

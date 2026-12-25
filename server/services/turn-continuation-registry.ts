@@ -366,7 +366,9 @@ export const CONTINUATION_SOURCES: readonly ContinuationSource[] = [
 	},
 	{
 		id: "pre-idle-injection-drain",
-		summary: "Second drain, immediately before flipping the persisted status to idle.",
+		summary:
+			"Second drain, immediately before flipping the persisted status to idle. Also takes up " +
+			"the one reminder about a received dispatch without a receipt, queued just before it.",
 		outcome: "inject",
 		orderRationale:
 			"Deliberately duplicated at the very end: it closes the window where the row already " +

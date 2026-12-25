@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,13 +56,21 @@ function spyConnection(implementation: typeof connect) {
 	cleanups.push(() => spy.mockRestore());
 	return spy;
 }
+/** Intercept a worker's tasks only: the request to close its connection still reaches it. */
+function interceptTasks(worker: Worker, onTask: (request: PrefixSnapshotRequest) => void): void {
+	const post = worker.postMessage.bind(worker);
+	spyOn(worker, "postMessage").mockImplementation((message) => {
+		if (message.action === "close") post(message);
+		else onTask(message);
+	});
+}
 
 test("the actor bounds queued items and cancellation removes only its waiter", async () => {
 	const { store } = await fixture();
 	let dispatches = 0;
 	const connection = spyConnection(async (...args) => {
 		const connected = await connect(...args);
-		spyOn(connected.worker, "postMessage").mockImplementation(() => {
+		interceptTasks(connected.worker, () => {
 			dispatches++;
 		});
 		return connected;
@@ -144,7 +153,7 @@ test("unknown JSON reserves the byte budget without serialization or body traver
 	let dispatches = 0;
 	spyConnection(async (...args) => {
 		const connected = await connect(...args);
-		spyOn(connected.worker, "postMessage").mockImplementation(() => {
+		interceptTasks(connected.worker, () => {
 			dispatches++;
 		});
 		return connected;
@@ -306,6 +315,45 @@ test("idle retirement starts a fresh collector rather than restoring an old curs
 	expect(creates).toBe(2);
 });
 
+test("a retired worker neither checkpoints nor locks the main database", async () => {
+	const { path, db } = await fixture();
+	const store = createPrefixSnapshotStore(
+		{ backend: "sqlite", path, storePath: `${path}.store` },
+		{ idleMs: 10 },
+	);
+	let exited = false;
+	spyConnection(async (...args) => {
+		const connected = await connect(...args);
+		connected.worker.once("exit", () => {
+			exited = true;
+		});
+		return connected;
+	});
+	db.run("PRAGMA wal_autocheckpoint = 0");
+	db.run("PRAGMA busy_timeout = 0");
+	db.run("CREATE TABLE filler (body BLOB)");
+	db.transaction(() => {
+		for (let row = 0; row < 500; row++) db.run("INSERT INTO filler VALUES (randomblob(8000))");
+	})();
+	const walBytes = statSync(`${path}-wal`).size;
+	await store.putPrefixText("used once, then idle");
+	const lockErrors: unknown[] = [];
+	const end = Date.now() + 5_000;
+	while (!exited && Date.now() < end) {
+		try {
+			db.run("BEGIN IMMEDIATE");
+			db.run("ROLLBACK");
+		} catch (error) {
+			lockErrors.push(error);
+		}
+		await Bun.sleep(1);
+	}
+	expect(exited).toBe(true);
+	expect(lockErrors).toEqual([]);
+	expect(statSync(`${path}-wal`).size).toBe(walBytes);
+	await store.close();
+});
+
 test("publication protection survives lease RPC completion until publish finally", async () => {
 	const { store, db } = await fixture();
 	const root = await store.putPrefixText("publishing");
@@ -439,7 +487,7 @@ test("old IDs and duplicate ready cannot complete an RPC; malformed matching res
 	const posts: Array<{ worker: Worker; request: PrefixSnapshotRequest }> = [];
 	spyConnection(async (...args) => {
 		const connected = await connect(...args);
-		spyOn(connected.worker, "postMessage").mockImplementation((request) => {
+		interceptTasks(connected.worker, (request) => {
 			posts.push({ worker: connected.worker, request });
 		});
 		return connected;
@@ -565,7 +613,7 @@ test("ready time consumes only the first finite operation budget; reused RPCs ge
 		const connected = await connect(...args);
 		// Deterministically charge startup without a wall-clock sleep or shortening its limit.
 		now += 100;
-		spyOn(connected.worker, "postMessage").mockImplementation((request) => {
+		interceptTasks(connected.worker, (request) => {
 			posts.push({ worker: connected.worker, request });
 		});
 		return connected;

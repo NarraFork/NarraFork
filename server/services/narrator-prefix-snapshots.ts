@@ -4,6 +4,7 @@ import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled
 import { AppError } from "../lib/errors";
 import { hotSafe } from "../lib/hot-safe";
 import { registerMemoryHolder } from "../lib/memory/holders";
+import { closeConnectionBeforeExit } from "../lib/worker-runtime/close-connection";
 import { WorkerCleanupError } from "../lib/worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../lib/worker-runtime/pool";
 import type {
@@ -17,6 +18,7 @@ import {
 } from "./narrator-prefix-snapshot-values";
 import type {
 	PrefixSnapshotBackend,
+	PrefixSnapshotControl,
 	PrefixSnapshotOperation,
 	PrefixSnapshotRequest,
 } from "./narrator-prefix-snapshots-worker";
@@ -182,11 +184,19 @@ async function createPrefixWorker(
 	}
 	let invalid = false;
 	let first = true;
+	let closing: Promise<void> | undefined;
 	return {
 		get closed() {
 			return invalid || handle.closed;
 		},
-		close: () => handle.close(),
+		close() {
+			invalid = true;
+			// This thread retires after every idle spell and has the main database attached.
+			closing ??= closeConnectionBeforeExit(worker, handle, {
+				action: "close",
+			} satisfies PrefixSnapshotControl).then(() => handle.close());
+			return closing;
+		},
 		run({ operation, value }, task) {
 			const deadline =
 				first && context.requestId === task.requestId ? firstDeadline : Date.now() + timeoutMs;

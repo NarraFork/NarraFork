@@ -323,6 +323,46 @@ export const projects = sqliteTable(
 	],
 );
 
+/**
+ * Search index of a project's `knowledge/` files (`services/project-knowledge.ts`). The files are
+ * the source: every row can be dropped and is rebuilt from disk, so neither table is exported.
+ */
+export const projectKnowledgeFiles = sqliteTable(
+	"project_knowledge_files",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references(() => projects.id, { onDelete: "cascade" }),
+		/** From the repository root, `/`-separated: `knowledge/git/index.md`. */
+		path: text("path").notNull(),
+		kind: text("kind", { enum: ["text", "html", "canvas"] }).notNull(),
+		title: text("title").notNull(),
+		summary: text("summary").notNull(),
+		/** Text of an `.md` without its header; empty for pages. */
+		body: text("body").notNull(),
+		/** Size and modification time the row was read at; a file is read again when it differs. */
+		stamp: text("stamp").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.projectId, table.path] })],
+);
+
+/** What an indexed file points at: another `knowledge/` file, or the code it describes. */
+export const projectKnowledgeLinks = sqliteTable(
+	"project_knowledge_links",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references(() => projects.id, { onDelete: "cascade" }),
+		fromPath: text("from_path").notNull(),
+		kind: text("kind", { enum: ["link", "code"] }).notNull(),
+		toPath: text("to_path").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.projectId, table.fromPath, table.kind, table.toPath] }),
+		index("idx_project_knowledge_links_to").on(table.projectId, table.toPath),
+	],
+);
+
 // === skill_directory_caches ===
 export const skillDirectoryCaches = sqliteTable(
 	"skill_directory_caches",

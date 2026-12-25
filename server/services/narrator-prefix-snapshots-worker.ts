@@ -8,6 +8,7 @@ import { SQL } from "bun";
 import { assertNotRealDatabaseInTests, openDatabase } from "../db/connection";
 import { PREFIX_SNAPSHOT_STORE_DDL } from "../db/prefix-snapshot-store";
 import { logger } from "../lib/logger";
+import type { ConnectionClosedMessage } from "../lib/worker-runtime/close-connection";
 import {
 	PrefixSnapshotCollector,
 	type PrefixSnapshotGcOptions,
@@ -40,6 +41,11 @@ export interface PrefixSnapshotRequest {
 	operation: PrefixSnapshotOperation;
 	value: unknown;
 	deadline: number;
+}
+
+/** `close`: finish the running task, close the connection and answer, then expect termination. */
+export interface PrefixSnapshotControl {
+	action: "ping" | "close";
 }
 
 const port = parentPort;
@@ -480,11 +486,30 @@ async function execute(request: PrefixSnapshotRequest): Promise<unknown> {
 // The actor admits one task at a time. Reject a broken client rather than interleave PG awaits
 // or run two collector slices against the same scratch tables.
 let busy = false;
-port?.on("message", async (request: PrefixSnapshotRequest | { action: "ping" }) => {
+let closeRequested = false;
+
+/** See lib/worker-runtime/close-connection.ts: ending with it open would lock the main database. */
+function closeConnection(): void {
+	try {
+		sqlite?.close();
+	} catch (error) {
+		logger.warn("Prefix snapshot connection did not close", { error: String(error) });
+	}
+	sqlite = undefined;
+	port?.postMessage({ closed: true } satisfies ConnectionClosedMessage);
+}
+
+port?.on("message", async (request: PrefixSnapshotRequest | PrefixSnapshotControl) => {
 	if (request?.action === "ping") {
 		port.postMessage({ ready: true });
 		return;
 	}
+	if (request?.action === "close") {
+		closeRequested = true;
+		if (!busy) closeConnection();
+		return;
+	}
+	if (closeRequested) return;
 	if (!request || request.action !== "task" || typeof request.requestId !== "string") return;
 	if (busy) {
 		port.postMessage({ requestId: request.requestId, error: "Prefix snapshot actor is busy" });
@@ -504,5 +529,6 @@ port?.on("message", async (request: PrefixSnapshotRequest | { action: "ping" }) 
 		});
 	} finally {
 		busy = false;
+		if (closeRequested) closeConnection();
 	}
 });

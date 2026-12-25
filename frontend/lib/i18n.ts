@@ -147,6 +147,9 @@ function getRouteNamespaces(path: string): Namespace[] {
 	if (path === "/") return ["common", "nav", "dashboard"];
 	if (path === "/artifacts") return ["artifacts"];
 	if (path === "/projects") return ["common", "nav", "projects"];
+	if (/^\/projects\/[^/]+\/knowledge$/.test(path)) {
+		return ["common", "nav", "projects", "narrator", "artifacts"];
+	}
 	if (path.startsWith("/projects/")) {
 		return ["common", "nav", "projects", "narrator", "settings", "terminal", "git", "chat"];
 	}
