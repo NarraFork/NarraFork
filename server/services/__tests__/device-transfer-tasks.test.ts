@@ -640,7 +640,8 @@ describe("directory resume checkpoints", () => {
 			mtimeMs: 1000,
 			localMtimeMs: 2000,
 		});
-		expect(existsSync(checkpointPath(task.id))).toBe(false);
+		// Checkpoint deletion runs right after store.complete commits the completed row.
+		await waitFor(() => !existsSync(checkpointPath(task.id)));
 	});
 
 	test("cancelling a paused directory task discards its checkpoint with no live run", async () => {
@@ -683,12 +684,22 @@ describe("directory resume checkpoints", () => {
 		const finish = new Promise<void>((resolve) => {
 			allowFinish = resolve;
 		});
+		let markRecorded!: () => void;
+		const recorded = new Promise<void>((resolve) => {
+			markRecorded = resolve;
+		});
+		let allowReturn!: () => void;
+		const canReturn = new Promise<void>((resolve) => {
+			allowReturn = resolve;
+		});
 		const manager = directoryManager(async (args) => {
 			inFlight();
 			await finish;
 			// Simulates a final file finishing its record() append right after cancel()
 			// cleared the checkpoint file, before the directory transfer resolves cleanly.
 			await args.resume?.record("last.bin", { size: 4, mtimeMs: 1, localMtimeMs: 1 });
+			markRecorded();
+			await canReturn;
 			return { filesTransferred: 1, bytesTransferred: 4 };
 		});
 		const task = await manager.start({
@@ -701,10 +712,10 @@ describe("directory resume checkpoints", () => {
 		await started;
 		expect((await manager.cancel(deviceId, task.id))?.status).toBe("cancelled");
 		allowFinish();
+		await recorded;
+		expect(existsSync(checkpointPath(task.id))).toBe(true);
+		allowReturn();
 		await waitFor(() => !existsSync(checkpointPath(task.id)));
-		// Give the runner a turn to finish after writing + clearing so the file stays gone.
-		await Bun.sleep(20);
-		expect(existsSync(checkpointPath(task.id))).toBe(false);
 	});
 });
 
