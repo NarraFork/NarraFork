@@ -370,6 +370,7 @@ function KnowledgeContent({
 				...(await api.getProjectKnowledgeCanvas(projectId, path, signal)),
 			}),
 			download: () => Promise.reject(new Error("A canvas has no file to download")),
+			stream: () => Promise.reject(new Error("A canvas has no file to download")),
 		}),
 		[projectId, path],
 	);

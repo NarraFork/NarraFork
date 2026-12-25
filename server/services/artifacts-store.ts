@@ -28,6 +28,14 @@ import { and, desc, eq, exists, gte, isNotNull, isNull, lt, lte, or, sql } from 
 import { aliasedTable as alias } from "drizzle-orm/alias";
 import { artifactReads } from "./artifacts-admission";
 import { artifactCodec } from "./artifacts-codec";
+import {
+	adoptStagedFile,
+	isLargeArtifactFile,
+	readLargeFile,
+	removeLargeFile,
+	type StagedFile,
+	sweepLargeFiles,
+} from "./artifacts-files";
 import { KIT_STORAGE_ID } from "./artifacts-payload";
 import { canvasResourceKey, markupResourceKey } from "./gen-ui/canvas-identity";
 import { visibleCanvasCall } from "./gen-ui/receipt";
@@ -446,7 +454,13 @@ export async function readDelivery(
 }
 const kinds = ["content", "download", "sources"] as const;
 type Kind = (typeof kinds)[number];
-export type Publication = { content: object; download?: Uint8Array; sources?: object };
+export type Publication = {
+	content: object;
+	download?: Uint8Array;
+	sources?: object;
+	/** Bytes too big for chunks, already on disk; staging takes the file over. */
+	file?: StagedFile;
+};
 const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 function chunkKey(snapshot: Snapshot, kind: Kind) {
 	return and(
@@ -463,6 +477,27 @@ const unpinned = sql<boolean>`not exists (select 1 from artifacts a
 	where s.artifact_id = ${chunks.artifactId} and s.revision = ${chunks.revision})
 	and (${chunks.artifactId} <> ${KIT_STORAGE_ID} or not exists (
 		select 1 from artifacts a where a.kit_hash = ${chunks.revision}))`;
+function isPinned({ artifactId, revision }: Snapshot) {
+	return Boolean(
+		db
+			.select({ id: artifacts.id })
+			.from(artifacts)
+			.where(and(eq(artifacts.id, artifactId), eq(artifacts.revision, revision)))
+			.limit(1)
+			.get() ??
+		db
+			.select({ id: shares.id })
+			.from(shares)
+			.where(and(eq(shares.artifactId, artifactId), eq(shares.revision, revision)))
+			.limit(1)
+			.get(),
+	);
+}
+/** A revision nothing points at can never be pinned again: every publication makes a new one. */
+async function releaseLargeFile(snapshot: Snapshot) {
+	if (snapshot.artifactId !== KIT_STORAGE_ID && !isPinned(snapshot))
+		await removeLargeFile(snapshot);
+}
 let releasing = 0;
 export function releaseSnapshot(snapshot: Snapshot) {
 	// The incremental sweep also covers interrupted, sparse or overloaded immediate releases.
@@ -488,6 +523,7 @@ export function releaseSnapshot(snapshot: Snapshot) {
 					if (count < 4) break;
 				}
 			}
+			await releaseLargeFile(snapshot);
 		} catch (error) {
 			logger.warn("Could not reclaim artifact revision", { ...snapshot, error });
 		} finally {
@@ -537,6 +573,7 @@ export async function reclaimArtifactOrphans(
 		db.delete(chunks)
 			.where(and(chunkKey(key, key.kind), eq(chunks.part, key.part), stale, unpinned))
 			.run();
+		if (key.kind === "content" && key.part === 0) await releaseLargeFile(key);
 		await yieldTurn();
 	}
 	return keys[SWEEP_PAGE - 1];
@@ -552,6 +589,9 @@ function scheduleSweep() {
 				sweepCursor = next;
 			})
 			.catch((error) => logger.warn("Could not reclaim orphan artifact chunks", { error })),
+		sweepLargeFiles(isPinned).catch((error) =>
+			logger.warn("Could not reclaim orphan artifact files", { error }),
+		),
 		import("./artifacts-retention")
 			.then(({ sweepExpiredArtifacts }) => sweepExpiredArtifacts())
 			.catch((error) => logger.warn("Could not expire temporary artifacts", { error })),
@@ -599,6 +639,7 @@ export async function stageSnapshot(
 	const snapshot = { artifactId, revision };
 	let kitHash: string | null = null;
 	try {
+		if (body.file) await adoptStagedFile(body.file, snapshot);
 		for (const kind of kinds) {
 			if (body[kind] === undefined) continue;
 			if (kind === "download") {
@@ -641,6 +682,17 @@ export async function stageSnapshot(
 	}
 }
 
+/** The downloadable bytes of a file delivery, wherever this size is stored. */
+export function readFileRange(
+	snapshot: Snapshot,
+	bytes: number,
+	signal: AbortSignal,
+	range: { offset: number; length: number },
+) {
+	return isLargeArtifactFile(bytes)
+		? readLargeFile(snapshot, bytes, range)
+		: readSnapshot(snapshot, "download", signal, range);
+}
 export function readSnapshot(
 	snapshot: Snapshot,
 	kind: Kind,

@@ -16,6 +16,7 @@ export function PrivatePreview({
 		() => ({
 			content: (signal: AbortSignal) => api.getArtifactContent(id, signal),
 			download: (signal: AbortSignal, budget?: number) => api.downloadArtifact(id, signal, budget),
+			stream: (signal: AbortSignal) => api.openArtifactStream(id, signal),
 		}),
 		[id],
 	);

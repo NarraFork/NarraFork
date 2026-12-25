@@ -11,6 +11,8 @@ anchors:
   - server/services/artifacts-handoff.ts
   - server/services/artifacts-sharing.ts
   - server/services/artifacts-store.ts
+  - server/services/artifacts-files.ts
+  - server/services/artifacts-files.test.ts
   - server/services/artifacts-publication.test.ts
   - server/services/artifacts-admission.ts
   - server/services/artifacts-admission.test.ts
@@ -100,7 +102,7 @@ keywords:
   - 分享链接
   - preview-info
 status: draft
-verified_at: b115d283c
+verified_at: 71ff79239
 ---
 # 分享
 
@@ -110,7 +112,10 @@ verified_at: b115d283c
 - 会话内展示的 Canvas 通过 `recordCanvasArtifact` 收录。文件型按 ACL 根、设备、工作区和目录去重；内嵌型按根、来源会话和工具调用去重。列表与发布触发低频短批次回收：`temporary` 超过 30 天未更新才有资格，长期、已分享、活跃交接及有待答的画布均保留；删除前复核版本、权限关联和历史绑定。
 - `artifacts-admission.ts` 对读取和发布分别按账号或已验证链接限额，保留全局内存上限；最多并发 4 个，每主体同时 2 个，队满前可取消地等待最多 3 秒。同资源编译按入队顺序执行，指针事务重新校验来源、执行权限与原版本。写入失败时已授权的实时预览仍可返回，`publicationPending` 不缓存为 304，不能当作已发布。
 - `artifacts-publication.test.ts` 覆盖两个并发交接争用同一版本、暂存期间撤权和私有包独立导出。Worker 按完整组件包字节摘要去重，`:kit` 是内部块标识，引用通过 `kit_hash` 固定，不随共享读取下发。子进程导出时恢复内联包，不导出本地引用。
-- 普通文件要显式标记或手动添加（`addFileArtifact`）：agent 用 [Artifact 工具](../agent/tools/interaction.md)的 `save`，人用产物页的「添加文件」。只收录来源工作区内读策略允许、非敏感的常规文件，拒绝链接别名，单文件上限 16 MiB。实际读取绑定已授权的规范路径，收录后下载不再访问原路径。
+- 普通文件要显式标记或手动添加（`addFileArtifact`）：agent 用 [Artifact 工具](../agent/tools/interaction.md)的 `save`，人用产物页的「添加文件」。只收录来源工作区内读策略允许、非敏感的常规文件，拒绝链接别名，单文件上限 500 MiB。实际读取绑定已授权的规范路径，收录后下载不再访问原路径。
+- 16 MiB 以内的文件拆块存进数据库，更大的存成磁盘文件 `<home>/artifacts/<产物 ID>/<版本>`（`artifacts-files.ts`）。放在哪只由字节数决定（`isLargeArtifactFile`），所以没有额外的列或标记。大文件先按 4 MiB 一页从工作区设备复制到 `.staging`，不占用 30 秒的发布名额；复制完重新授权、核对大小，再以硬链接交给新版本，数据库重试时原来的暂存文件还在。
+- 磁盘文件的归属只看数据库：当前版本和固定分享都不再引用时才删，时机和对应的数据块一样（替换、撤销、到期、孤儿回收）。崩溃或清空数据库留下的文件由 `sweepLargeFiles` 清理，每小时最多一次，由列出或发布产物触发，启动时不跑，一小时内的新文件不动。
+- 大文件不进页面内存。`POST /api/artifacts/:id/stream`（公开分享是 `/api/public/artifacts/:shareId/stream`）换一个 12 小时的票据，浏览器用 `/api/public/artifact-files/:ticket` 边下边放或下载，支持 Range。媒体元素带不了登录头，所以票据就是凭据，但每次请求都按当初那位读者现在的权限重新核对：退出登录、撤销分享或发布新版本后立即失效，只改标题不影响播放。远程访问页连不上这个地址，只显示说明。
 - `/api/artifacts` 在 SQL 中先过滤权限和筛选项，再按更新时间与 ID 游标取一页。私有来源走会话写权限，子代理按根判断；项目可见或只读会话本身不授予产物访问权。Agent 修改元数据还必须在同一会话树。创建分享、撤销和交接限管理者。
 - 管理权跟随 ACL 根的当前所有者，包括逻辑删除后的墓碑。根无主时仅管理员能管理，不能回退到初始所有者或把收录者变成所有者。物理删除根之前分批固化最后的所有者（含空值），断根后才使用该值。逻辑删除后不再返回会话或工具入口，保留产物及分享。
 - `stageSnapshot` 异步将 `artifact_chunks` 按 192 KiB 分块暂存；`deliver` 在同步短事务内重新校验权限和版本并切换指针，失败仅释放本次新暂存的块。交付内容、文件字节与私有编辑源码分开保存；[编解码线程](../platform/workers.md)负责 JSON 编解码与交付投影。私有预览可刷新当前版本，公开访问不会触发编译。被替代的非固定快照分批回收；列表与发布按主键游标顺带检查一小页，清理超过五分钟且不再被当前版本或固定授权引用的遗留块，删除时复核引用。

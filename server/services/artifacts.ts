@@ -12,6 +12,7 @@ import {
 	type AddFileArtifact,
 	type Artifact,
 	ARTIFACT_FILE_BYTES,
+	ARTIFACT_LARGE_FILE_BYTES,
 	type ArtifactFormat,
 	type ArtifactPatch,
 } from "@shared/artifacts";
@@ -22,6 +23,12 @@ import { classifySharePreview } from "@shared/share-preview";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { and, eq, or, sql } from "drizzle-orm";
 import { artifactPublications } from "./artifacts-admission";
+import {
+	discardStagedFile,
+	isLargeArtifactFile,
+	type StagedFile,
+	stageLargeFile,
+} from "./artifacts-files";
 import { assertArtifactHandoff } from "./artifacts-handoff";
 import {
 	accessArtifact,
@@ -589,6 +596,23 @@ export async function addFileArtifact(
 			generatedImages?: boolean;
 		},
 ): Promise<Artifact> {
+	const first = await publishFile(input);
+	if (!("copy" in first)) return first;
+	// Copying can take minutes and a publication slot lasts 30 seconds, so copy in between.
+	// Everything is authorized again on the second pass.
+	const staged = await stageLargeFile(first.copy, `user:${input.userId}`, input.signal);
+	try {
+		const result = await publishFile(input, staged);
+		if ("copy" in result) throw changed();
+		return result;
+	} finally {
+		await discardStagedFile(staged);
+	}
+}
+function publishFile(
+	input: Parameters<typeof addFileArtifact>[0],
+	staged?: StagedFile,
+): Promise<Artifact | { copy: { backend: ExecutionBackend; path: string; bytes: number } }> {
 	return publishFor(input.userId, undefined, input.signal, async (signal) => {
 		const { narratorId, userId } = input;
 		const source = sourceFor(narratorId, principalFor(userId));
@@ -607,19 +631,25 @@ export async function addFileArtifact(
 		const previous = targetFor(input, key, format);
 		const stat = await backend.statFile(path, { signal, timeoutMs: 10_000 });
 		if (!stat?.isFile) throw unavailable();
-		if (stat.size > ARTIFACT_FILE_BYTES)
-			throw new AppError("File exceeds 16 MiB", 413, "ARTIFACT_TOO_LARGE");
-		const file = await backend.readFileBytes(path, {
-			signal,
-			timeoutMs: 15_000,
-			expectedResolvedPath: path,
-			maxBytes: ARTIFACT_FILE_BYTES,
-		});
+		const bytes = stat.size;
+		if (bytes > ARTIFACT_LARGE_FILE_BYTES)
+			throw new AppError("File exceeds 500 MiB", 413, "ARTIFACT_TOO_LARGE");
+		if (staged && staged.bytes !== bytes) throw changed();
+		if (!staged && isLargeArtifactFile(bytes)) return { copy: { backend, path, bytes } };
+		const file = staged
+			? undefined
+			: await backend.readFileBytes(path, {
+					signal,
+					timeoutMs: 15_000,
+					expectedResolvedPath: path,
+					maxBytes: ARTIFACT_FILE_BYTES,
+				});
 		if (
-			file.truncated ||
-			!file.resolvedPath ||
-			!paths.equals(path, file.resolvedPath) ||
-			file.bytes.byteLength !== stat.size
+			file &&
+			(file.truncated ||
+				!file.resolvedPath ||
+				!paths.equals(path, file.resolvedPath) ||
+				file.bytes.byteLength !== bytes)
 		)
 			throw changed();
 		await authorize(signal);
@@ -637,8 +667,9 @@ export async function addFileArtifact(
 			format,
 			defaultTitle: name,
 			body: () => ({
-				content: { kind: "file", name, mime, bytes: file.bytes.byteLength },
-				download: file.bytes,
+				content: { kind: "file", name, mime, bytes },
+				download: file?.bytes,
+				file: staged,
 			}),
 		});
 	});
