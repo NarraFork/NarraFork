@@ -180,7 +180,8 @@ function createdId() {
 function childRow(id: string) {
 	return db.select().from(narrators).where(eq(narrators.id, id)).get();
 }
-function expectNoDelivery(id: string) {
+/** The child's result never reaches the parent; only the system's word on a dead task may. */
+function expectNoDelivery(id: string, undelivered = false) {
 	expect(db.select().from(backgroundTasks).where(eq(backgroundTasks.id, id)).get()).toBeUndefined();
 	expect(
 		db.select().from(runtimePublicationOutbox).where(eq(runtimePublicationOutbox.taskId, id)).all(),
@@ -190,8 +191,9 @@ function expectNoDelivery(id: string) {
 			.select()
 			.from(narratorBufferedMessages)
 			.where(eq(narratorBufferedMessages.narratorId, parentId))
-			.all(),
-	).toEqual([]);
+			.all()
+			.map((row) => row.sourceKey?.split(":")[0]),
+	).toEqual(undelivered ? ["dispatch-undelivered"] : []);
 	expect(
 		broadcasts.filter(
 			({ event }) => (event as { type: string }).type === "background_task_started",
@@ -328,7 +330,7 @@ describe("independent Agent admission", () => {
 					toolUseId: req.toolUseId,
 				},
 			]);
-			expectNoDelivery(id);
+			expectNoDelivery(id, outcome !== "success");
 			expect(
 				db
 					.select()

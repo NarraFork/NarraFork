@@ -279,6 +279,7 @@ import { trackCommunicationWork } from "./async-work";
 import { autoForcedSwitchTarget, MAX_AUTO_SWITCHES_PER_RUN } from "./auto-forced-switch";
 import { type CheckpointStop, isCheckpointStop } from "./checkpoint-stop";
 import { createRuntimeEventContext, createRuntimeMessageWriters } from "./context";
+import { remindOfOpenDispatches } from "./dispatch-receipts";
 import { createRuntimeFinalizationReads } from "./finalization-reads";
 import { buildRuntimeHistory, questionModelReceipts } from "./history";
 import { createRuntimeRunState, type RuntimeRunOutcome } from "./input";
@@ -3583,6 +3584,15 @@ export async function runAgentLoopUnlocked(
 
 			// No buffered messages — now transition to idle/unread (triggers notifications)
 			if (!runState.hadError) {
+				// A dispatch this session received and never answered: one reminder, taken up by the
+				// drain below like any other notice.
+				if (!runState.wasInterrupted && !active.abortController.signal.aborted)
+					await remindOfOpenDispatches(
+						narratorId,
+						locale,
+						async () => (await narratorService.getColumns(narratorId, { traits: true })).traits,
+					);
+
 				// A long outline turn that left a task in progress without touching any task ends
 				// with one line for the next turn. A queued injection continuing this run drops it.
 				const turnEndNote = await decideOutlineTurnEndNote(active, {

@@ -2690,6 +2690,8 @@
 			"knowledge_base_hint": "Knowledge base hint",
 			"bg_agent": "Background agent",
 			"bg_bash": "Background command",
+			"dispatch_reminder": "Task without a receipt",
+			"dispatch_undelivered": "Task not delivered",
 			"team_message": "Team message",
 			"buffered_user": "Buffered user message",
 			"group_message": "Group message",

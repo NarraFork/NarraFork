@@ -1,3 +1,4 @@
+import type { AgentDispatchNoticeSource } from "@shared/agent-message-tasks";
 import { watchCommandTargetType } from "@shared/watch-command";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -32,6 +33,7 @@ export type PendingInjection = (
 	| { kind: "bg_agent"; task: CompletedBgSubagentNotification }
 	| { kind: "bg_bash"; task: CompletedNotification }
 	| { kind: "subagent_message"; message: ParentInboundMessage }
+	| { kind: "dispatch_notice"; source: AgentDispatchNoticeSource; text: string }
 ) & { mailboxClaim?: MailboxClaim; recipientMessageId?: string };
 export type PendingInjectionKind = PendingInjection["kind"];
 
@@ -48,7 +50,7 @@ const legacyCompletions = hotSafe("narrafork:parent-injection-legacy-completions
 	for (const [recipientId, pending] of legacyQueue) {
 		const snapshots: Array<{ entry: PendingInjection; admission: LegacyCompletionAdmission }> = [];
 		for (const entry of pending) {
-			if (entry.kind === "subagent_message") continue;
+			if (entry.kind === "subagent_message" || entry.kind === "dispatch_notice") continue;
 			const eventKind = entry.task.status === "timeout" ? "timed_out" : entry.task.status;
 			if (
 				eventKind !== "completed" &&
@@ -81,7 +83,12 @@ setLegacyCompletionAdmissionReader((source) => {
 				admission.taskId === source.taskId &&
 				legacyQueue.get(source.recipientId)?.includes(entry),
 		);
-	if (!captured || captured.entry.kind === "subagent_message") return undefined;
+	if (
+		!captured ||
+		captured.entry.kind === "subagent_message" ||
+		captured.entry.kind === "dispatch_notice"
+	)
+		return undefined;
 	const currentEvent =
 		captured.entry.task.status === "timeout" ? "timed_out" : captured.entry.task.status;
 	if (
@@ -174,7 +181,11 @@ export function projectPendingInjection(
 			eventKind: string;
 			resultRef?: string;
 			userId?: string | null;
+			dispatchSource?: AgentDispatchNoticeSource;
 		}>(row);
+		// The system's own word about a dispatch without a receipt (agent-runtime/dispatch-receipts.ts).
+		if (metadata.eventKind === "dispatch_notice" && metadata.dispatchSource)
+			return { kind: "dispatch_notice", source: metadata.dispatchSource, text: row.text };
 		if (!metadata.taskId || !metadata.eventKind) throw new Error("Invalid task notice metadata");
 		const task = db
 			.select({
@@ -271,6 +282,7 @@ function peekTaskNoticeUser(taskId: string): string | null {
 
 /** Keep unattributed legacy/system entries null rather than charging the parent user. */
 export function pendingInjectionUserId(entry: PendingInjection): string | null {
+	if (entry.kind === "dispatch_notice") return null;
 	if (entry.kind === "subagent_message") return entry.message.userId ?? null;
 	const task = entry.task as { userId?: string | null; id: string };
 	return task.userId ?? peekTaskNoticeUser(task.id);

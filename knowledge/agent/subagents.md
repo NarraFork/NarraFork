@@ -13,6 +13,7 @@ anchors:
   - frontend/lib/api/narrators.ts
   - frontend/components/narrator/header/AgentCapabilitiesModal.tsx
   - server/services/agent-message-task-view.ts
+  - server/services/agent-runtime/dispatch-receipts.ts
   - shared/agent-message-tasks.ts
   - server/services/subagent-runner.ts
   - server/services/subagent-launch-admission.ts
@@ -105,6 +106,12 @@ verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 - 资源回收（`subagent-resources.ts`）：子代理被归档或删除时，关闭它创建的所有运行中终端和启动的浏览器会话；一次运行结束且没有待处理工作（helper 仍在工作、或已排队的输入）时，关闭此刻打开的浏览器会话，终端保留（dev server、REPL 可跨轮使用）。主叙述者不受影响，所有函数尽力而为、不抛错；单次最多关闭 50 个终端。
 - `subagent-lifecycle.ts:interruptAndArchiveSubagent`：先取消运行再标记归档，不抛错，保证删除历史不会因副作用失败。
 - 与子代理通信用 Send；它的最终回复只留在自己的会话。收到任务的会话要主动发回单。单独的 Agent 启动回执只返回标识和会话链接，不能用 Watch 等它的结果。
+- 派单没有回单时的提醒和兜底（`agent-runtime/dispatch-receipts.ts`，测试 `dispatch-receipts.test.ts`）：
+  - 收到派单的会话自然结束一轮时，如果还有没回单的派单，`remindOfOpenDispatches` 在空闲前那次排空之前放一条提醒，会话因此多跑一轮。每个派单只提醒一次。
+  - 自己还在等的不提醒：派给别人的单可能还会回、后台任务在跑、有人要回答的问题没答、收件箱里有输入、计划模式。
+  - 运行结束后仍没有回单，`run.ts:reportDispatchesAtRunEnd` 让 `reportUndeliveredDispatches` 给派活的会话发一条「没有交付」并唤醒它。出错和超时没有提醒过也发。人为停止的只留一条被动通知，不唤醒。被插入的消息打断不算结束。
+  - 派单本身不关闭，之后仍可回单。超过 7 天的派单和已归档会话派的单不管。
+  - 两种消息都是收件箱里的 `task_notice`，去重键（`dispatch-reminder:` / `dispatch-undelivered:` / `dispatch-stopped:` 加派单 ID）就是「处理过」的唯一记录，没有新表，启动时也不扫描。`noticeKind` 用 `bash`，因为启动恢复会作废残留的 `agent` 通知。
 - 消息任务读取（`agent-message-task-view.ts`，`GET /api/narrators/:id/message-tasks`）：`agent_message_tasks` 里本会话发出或收到的 `Send({task})`，新到旧、每页 20 条游标分页。列表只给 1024 字预览，`textTruncated` 标出被截断的条目；给模型的上下文另走 `buildAgentMessageTaskContext`（180 字、16 条），不带这个字段。界面见[会话外框](../frontend/narrator-ui/session-chrome.md)的后台任务面板。
 - `workdir` 是团队里一个还没有工作者的工作项的 worktree 时（符号链接、Windows/macOS 上大小写不同但指向同一目录的写法也算，`workItemAtWorktree` 用 dev/inode 核对），子代理成为它的工作者，并在记录的 worktree 路径里跑；这一项的依赖（`dependsOn`）没合并也照样开始（依赖只是提醒）。子代理建好后在 `runSubagent` 的 `onCreated` 钩子里记为工作者；钩子抛错（别的工作者先记上）时这次调用失败，子代理在运行前被归档，见[工作项](../collaboration/teams/work-items.md)。
 - 普通 Send 的可达性单独由通讯森林和精确 peer 决定：同一通讯根下的主代理、子代理和二级助手可互发；不同组只有两个精确端点的 peer 可达，不沿 peer 传递。每次重连分配新关系 ID，断连按此身份且以任一实际可管理端点发起，不另维护固定代际。名单和投影有展示上限，精确 ID 的授权不依赖截断名单；名称、别名和 ID 前缀在同一授权通讯查询中先匹配再限量，不从截断展示目录或旧任务别名旁路解析。Watch、Stop、TeamStatus 的原控制/读取范围不因此扩大。ContextBrief 的每个目标（含 `parent`/`main` 与祖先）都要过同一可达性加读权限检查（`narrator-communication/access.ts:assertCommunicationReadAuthorizedTx`、`postgres.ts:assertCommunicationReadAuthorizedPg`，策略上限按 ContextBrief/ContextAsk 判），所以拆组后的子代理读不到原父会话，见[上下文与压缩](../narrator/context.md)。

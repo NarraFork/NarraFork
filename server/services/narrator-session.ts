@@ -2971,6 +2971,18 @@ export async function deliverPendingInjection(
 			return turnText ?? content;
 		}
 
+		if (kind === "dispatch_notice") {
+			const { turnText } = await deliverInjection(narratorId, {
+				...placement,
+				content: entry.text,
+				body: { kind: "prose", text: entry.text },
+				source: entry.source,
+				schedule,
+				locale,
+			});
+			return turnText ?? entry.text;
+		}
+
 		// Progress reports a child subagent sent with Send({ id: "parent" }). The queue
 		// caps itself at 20 messages per kind / 8000 chars per message, so no truncation
 		// is needed here.
