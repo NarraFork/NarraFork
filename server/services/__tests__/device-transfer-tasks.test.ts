@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import * as schema from "../../db/schema";
 import * as workerRead from "../../db/worker-read";
+import { getNarraforkPath } from "../../lib/narrafork-home";
 import { createDeviceTransferTaskManager } from "../device-transfer-service";
 import { DeviceTransferTaskStore } from "../device-transfer-task-store";
 import { closeFileWorkerDatabase, openFileWorkerDatabase } from "./file-worker-database";
@@ -570,6 +571,192 @@ describe("narrator-facing projection hooks", () => {
 			return status === "completed" || status === "failed";
 		});
 		expect((await manager.get(deviceId, task.id))?.status).toBe("completed");
+	});
+});
+
+describe("directory resume checkpoints", () => {
+	function checkpointPath(taskId: string): string {
+		return getNarraforkPath("device-transfer-checkpoints", `${taskId}.ndjson`);
+	}
+
+	type DirectoryArgs = Parameters<typeof import("../device-transfer-service").downloadDirectory>[0];
+
+	function directoryManager(
+		downloadDirectory: (
+			args: DirectoryArgs,
+		) => Promise<{ filesTransferred: number; bytesTransferred: number }>,
+	) {
+		return createDeviceTransferTaskManager(store, {
+			statRemote: async () => ({ exists: false, isDirectory: false, size: 0, mtimeMs: 0 }),
+			downloadFile: async () => ({ transferId: "unused", bytes: 0 }),
+			uploadFile: async () => ({ transferId: "unused", bytes: 0 }),
+			downloadDirectory,
+			uploadDirectory: async () => ({ filesTransferred: 0, bytesTransferred: 0 }),
+			statLocal: stat,
+		});
+	}
+
+	test("a paused directory task resumes from the files its earlier generation completed", async () => {
+		let firstStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			firstStarted = resolve;
+		});
+		const seen: Map<string, unknown>[] = [];
+		const manager = directoryManager(async (args) => {
+			seen.push(new Map(args.resume?.completed ?? []));
+			if (seen.length === 1) {
+				await args.resume?.record("one.bin", { size: 10, mtimeMs: 1000, localMtimeMs: 2000 });
+				firstStarted();
+				await new Promise<void>((_resolve, reject) => {
+					const abort = () => reject(new Error("paused"));
+					if (args.signal?.aborted) abort();
+					else args.signal?.addEventListener("abort", abort, { once: true });
+				});
+			}
+			await args.resume?.record("two.bin", { size: 5, mtimeMs: 1500, localMtimeMs: 2500 });
+			return { filesTransferred: 2, bytesTransferred: 15 };
+		});
+		const task = await manager.start({
+			deviceId,
+			direction: "download",
+			remotePath: "/remote/directory",
+			localPath: join(fileRoot, "directory-target"),
+			recursive: true,
+		});
+		await started;
+		expect(existsSync(checkpointPath(task.id))).toBe(true);
+		await manager.pause(deviceId, task.id);
+		await waitFor(async () => (await manager.get(deviceId, task.id))?.status === "paused");
+
+		// Pausing keeps the file: the resumed generation reads what the first wrote.
+		expect(existsSync(checkpointPath(task.id))).toBe(true);
+		await manager.resume(deviceId, task.id);
+		await waitFor(async () => (await manager.get(deviceId, task.id))?.status === "completed");
+
+		expect(seen).toHaveLength(2);
+		expect(seen[0].size).toBe(0);
+		expect(seen[1].get("one.bin")).toEqual({
+			size: 10,
+			mtimeMs: 1000,
+			localMtimeMs: 2000,
+		});
+		// Checkpoint deletion runs right after store.complete commits the completed row.
+		await waitFor(() => !existsSync(checkpointPath(task.id)));
+	});
+
+	test("cancelling a paused directory task discards its checkpoint with no live run", async () => {
+		let firstStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			firstStarted = resolve;
+		});
+		const manager = directoryManager(async (args) => {
+			await args.resume?.record("kept.bin", { size: 1, mtimeMs: 1, localMtimeMs: 1 });
+			firstStarted();
+			await new Promise<void>((_resolve, reject) => {
+				const abort = () => reject(new Error("paused"));
+				if (args.signal?.aborted) abort();
+				else args.signal?.addEventListener("abort", abort, { once: true });
+			});
+			return { filesTransferred: 1, bytesTransferred: 1 };
+		});
+		const task = await manager.start({
+			deviceId,
+			direction: "download",
+			remotePath: "/remote/discard",
+			localPath: join(fileRoot, "discard-target"),
+			recursive: true,
+		});
+		await started;
+		await manager.pause(deviceId, task.id);
+		await waitFor(async () => (await manager.get(deviceId, task.id))?.status === "paused");
+		expect(existsSync(checkpointPath(task.id))).toBe(true);
+
+		expect((await manager.cancelById(task.id))?.status).toBe("cancelled");
+		expect(existsSync(checkpointPath(task.id))).toBe(false);
+	});
+
+	test("cancelling a finishing directory task removes its checkpoint", async () => {
+		let inFlight!: () => void;
+		const started = new Promise<void>((resolve) => {
+			inFlight = resolve;
+		});
+		let allowFinish!: () => void;
+		const finish = new Promise<void>((resolve) => {
+			allowFinish = resolve;
+		});
+		let markRecorded!: () => void;
+		const recorded = new Promise<void>((resolve) => {
+			markRecorded = resolve;
+		});
+		let allowReturn!: () => void;
+		const canReturn = new Promise<void>((resolve) => {
+			allowReturn = resolve;
+		});
+		const manager = directoryManager(async (args) => {
+			inFlight();
+			await finish;
+			// Simulates a final file finishing its record() append right after cancel()
+			// cleared the checkpoint file, before the directory transfer resolves cleanly.
+			await args.resume?.record("last.bin", { size: 4, mtimeMs: 1, localMtimeMs: 1 });
+			markRecorded();
+			await canReturn;
+			return { filesTransferred: 1, bytesTransferred: 4 };
+		});
+		const task = await manager.start({
+			deviceId,
+			direction: "download",
+			remotePath: "/remote/cancel-race",
+			localPath: join(fileRoot, "cancel-race-target"),
+			recursive: true,
+		});
+		await started;
+		expect((await manager.cancel(deviceId, task.id))?.status).toBe("cancelled");
+		allowFinish();
+		await recorded;
+		expect(existsSync(checkpointPath(task.id))).toBe(true);
+		allowReturn();
+		await waitFor(() => !existsSync(checkpointPath(task.id)));
+	});
+});
+
+describe("task upload resume binding", () => {
+	test("task uploads are resumable so receivers keep their resume checkpoints", async () => {
+		const fileUploads: { resumable?: boolean }[] = [];
+		const directoryUploads: { resumable?: boolean }[] = [];
+		const manager = createDeviceTransferTaskManager(store, {
+			statRemote: async () => ({ exists: false, isDirectory: false, size: 0, mtimeMs: 0 }),
+			downloadFile: async () => ({ transferId: "unused", bytes: 0 }),
+			uploadFile: async (args) => {
+				fileUploads.push({ resumable: args.resumable });
+				return { transferId: "upload", bytes: 1 };
+			},
+			downloadDirectory: async () => ({ filesTransferred: 0, bytesTransferred: 0 }),
+			uploadDirectory: async (args) => {
+				directoryUploads.push({ resumable: args.resumable });
+				return { filesTransferred: 0, bytesTransferred: 0 };
+			},
+			statLocal: stat,
+		});
+		const source = join(fileRoot, "resumable-upload.bin");
+		await Bun.write(source, "x");
+		const single = await manager.start({
+			deviceId,
+			direction: "upload",
+			remotePath: "/remote/resumable.bin",
+			localPath: source,
+		});
+		await waitFor(async () => (await manager.get(deviceId, single.id))?.status === "completed");
+		const directory = await manager.start({
+			deviceId,
+			direction: "upload",
+			remotePath: "/remote/resumable-dir",
+			localPath: fileRoot,
+			recursive: true,
+		});
+		await waitFor(async () => (await manager.get(deviceId, directory.id))?.status === "completed");
+
+		expect(fileUploads).toEqual([{ resumable: true }]);
+		expect(directoryUploads).toEqual([{ resumable: true }]);
 	});
 });
 

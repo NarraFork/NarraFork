@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,8 +17,11 @@ import (
 	"github.com/narrafork/executor/internal/wire"
 )
 
-// crc32cTable is the Castagnoli table, matching the server's crc32c.ts.
-var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
+// downloadAckWindow is how many chunks a download sender may keep in flight
+// without a receiver ack. NarraFork acks every 16 chunks (or every 200ms), so a
+// window of 32 leaves one batch of slack while bounding how much freshly
+// received data the receiver can have unwritten in memory.
+const downloadAckWindow = 32
 
 // A fixed upload checkpoint belongs to one live receiver across all connections.
 // This admission protects only the .nfpart lifetime, not ordinary target writes.
@@ -78,6 +80,58 @@ type transferSession struct {
 	received                map[int]bool
 	recvMu                  sync.Mutex
 	releaseUploadCheckpoint func()
+
+	// Sender (download) flow-control state: chunks sent and chunks the receiver
+	// confirmed it wrote. `ackSignal` is closed and replaced on every new ack so
+	// a sender waiting for window can wake without polling.
+	ackMu     sync.Mutex
+	sent      int
+	acked     map[int]bool
+	ackSignal chan struct{}
+}
+
+// markChunkSent records one frame handed to the transport.
+func (sess *transferSession) markChunkSent() {
+	sess.ackMu.Lock()
+	sess.sent++
+	sess.ackMu.Unlock()
+}
+
+// noteAcks records receiver-confirmed chunks and wakes a waiting sender.
+func (sess *transferSession) noteAcks(indices []int) {
+	sess.ackMu.Lock()
+	changed := false
+	for _, idx := range indices {
+		if idx < 0 || idx >= sess.totalChunks || sess.acked[idx] {
+			continue
+		}
+		sess.acked[idx] = true
+		changed = true
+	}
+	if changed {
+		close(sess.ackSignal)
+		sess.ackSignal = make(chan struct{})
+	}
+	sess.ackMu.Unlock()
+}
+
+// waitForAckWindow blocks until fewer than `window` sent chunks are unacked.
+// Returns false when ctx is cancelled first.
+func (sess *transferSession) waitForAckWindow(ctx context.Context, window int) bool {
+	for {
+		sess.ackMu.Lock()
+		inFlight := sess.sent - len(sess.acked)
+		signal := sess.ackSignal
+		sess.ackMu.Unlock()
+		if inFlight < window {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-signal:
+		}
+	}
 }
 
 func (sess *transferSession) releaseCheckpoint() {
@@ -92,11 +146,32 @@ type Transfers struct {
 	h        *Handlers
 	sender   BinarySender
 	ctx      context.Context
+	cancel   context.CancelFunc
 	mu       sync.Mutex
 	sessions map[string]*transferSession
 	closed   bool
 	// backpressure high-water mark in bytes.
 	highWater int
+	// Inbound upload chunks are written by one worker on this queue. Bounded, so
+	// a full queue blocks the connection read loop and slows the sender down
+	// instead of buffering an unbounded stream in memory.
+	chunkQueue      chan chunkWriteJob
+	chunkStop       chan struct{}
+	chunkWriterDone chan struct{}
+}
+
+// chunkWriteQueueDepth is how many received chunk frames may wait for their disk
+// write. A chunk is ~1 MiB on NarraFork, so this caps queued upload data at
+// 8 MiB beyond the write in progress.
+const chunkWriteQueueDepth = 8
+
+type chunkWriteJob struct {
+	transferId string
+	chunkIndex int
+	payload    []byte
+	// done is set on a barrier job (no chunk): the worker closes it once every
+	// job queued ahead of it has been written.
+	done chan struct{}
 }
 
 func NewTransfers(h *Handlers, sender BinarySender) *Transfers {
@@ -107,13 +182,20 @@ func NewTransfers(h *Handlers, sender BinarySender) *Transfers {
 // connection. Cancelling ctx stops download senders; Close persists upload
 // checkpoints and releases all session resources.
 func NewTransfersWithContext(ctx context.Context, h *Handlers, sender BinarySender) *Transfers {
-	return &Transfers{
-		h:         h,
-		sender:    sender,
-		ctx:       ctx,
-		sessions:  map[string]*transferSession{},
-		highWater: 8 * 1024 * 1024,
+	workerCtx, cancel := context.WithCancel(ctx)
+	t := &Transfers{
+		h:               h,
+		sender:          sender,
+		ctx:             workerCtx,
+		cancel:          cancel,
+		sessions:        map[string]*transferSession{},
+		highWater:       8 * 1024 * 1024,
+		chunkQueue:      make(chan chunkWriteJob, chunkWriteQueueDepth),
+		chunkStop:       make(chan struct{}),
+		chunkWriterDone: make(chan struct{}),
 	}
+	go t.runChunkWriter()
+	return t
 }
 
 func requiredAbsoluteTransferPath(key, raw string) (string, error) {
@@ -276,6 +358,8 @@ func (t *Transfers) Begin(ctx context.Context, params map[string]any) (any, erro
 		ctx:             sessCtx,
 		cancel:          sessCancel,
 		received:        map[int]bool{},
+		acked:           map[int]bool{},
+		ackSignal:       make(chan struct{}),
 	}
 
 	completed := []int{}
@@ -442,13 +526,26 @@ func (t *Transfers) Close() {
 		return
 	}
 	t.closed = true
+	t.mu.Unlock()
+
+	// Chunk frames already read from the wire belong to the checkpoint saved
+	// below: let their writes land while the sessions are still resolvable, then
+	// stop the writer. The barrier ignores the connection context, which is
+	// usually already cancelled by the time a connection closes.
+	barrier := make(chan struct{})
+	t.chunkQueue <- chunkWriteJob{done: barrier}
+	<-barrier
+	close(t.chunkStop)
+	<-t.chunkWriterDone
+	t.cancel()
+
+	t.mu.Lock()
 	sessions := make([]*transferSession, 0, len(t.sessions))
 	for id, sess := range t.sessions {
 		sessions = append(sessions, sess)
 		delete(t.sessions, id)
 	}
 	t.mu.Unlock()
-
 	for _, sess := range sessions {
 		sess.cancel()
 		if sess.direction != "upload" {
@@ -493,6 +590,9 @@ func (t *Transfers) sendFile(ctx context.Context, sess *transferSession) {
 		if sess.received[i] {
 			continue
 		}
+		if !sess.waitForAckWindow(ctx, downloadAckWindow) {
+			return
+		}
 		offset := int64(i) * sess.chunkSize
 		length := sess.chunkSize
 		if remaining := sess.fileSize - offset; remaining < length {
@@ -501,10 +601,18 @@ func (t *Transfers) sendFile(ctx context.Context, sess *transferSession) {
 		if length <= 0 {
 			return
 		}
-		buf := make([]byte, length)
+		// Read the chunk straight into the frame's payload region: the read is the
+		// only copy of the bytes.
+		frame, payload, frameErr := wire.PrepareChunkFrame(
+			wire.ChunkFrameHeader{TransferID: sess.transferId, ChunkIndex: i},
+			int(length),
+		)
+		if frameErr != nil {
+			return
+		}
 		// ReadAt must fill the entire advertised chunk, including the smaller
 		// final chunk. A source truncated mid-transfer must never send its tail.
-		if n, readErr := f.ReadAt(buf, offset); readErr != nil || n != len(buf) {
+		if n, readErr := f.ReadAt(payload, offset); readErr != nil || n != len(payload) {
 			return
 		}
 		// Backpressure: wait for the send buffer to drain.
@@ -515,21 +623,64 @@ func (t *Transfers) sendFile(ctx context.Context, sess *transferSession) {
 			case <-time.After(5 * time.Millisecond):
 			}
 		}
-		frame, frameErr := wire.EncodeChunkFrame(
-			wire.ChunkFrameHeader{TransferID: sess.transferId, ChunkIndex: i},
-			buf,
-		)
-		if frameErr != nil {
-			return
-		}
 		if sendErr := t.sender.SendBinary(frame); sendErr != nil {
 			return
+		}
+		sess.markChunkSent()
+	}
+}
+
+// WriteChunk queues an inbound chunk frame (upload direction). The disk write runs
+// on the manager's chunk writer instead of the connection read loop, so a slow
+// receiver cannot head-of-line block JSON RPCs that arrive behind the chunk
+// stream. A full queue blocks the read loop, which turns a slow disk into TCP
+// backpressure for the sender.
+func (t *Transfers) WriteChunk(transferId string, chunkIndex int, payload []byte) {
+	select {
+	case t.chunkQueue <- chunkWriteJob{transferId: transferId, chunkIndex: chunkIndex, payload: payload}:
+	case <-t.ctx.Done():
+	}
+}
+
+func (t *Transfers) runChunkWriter() {
+	defer close(t.chunkWriterDone)
+	for {
+		select {
+		case <-t.chunkStop:
+			return
+		case job := <-t.chunkQueue:
+			if job.done != nil {
+				close(job.done)
+				continue
+			}
+			t.writeChunk(job.transferId, job.chunkIndex, job.payload)
 		}
 	}
 }
 
-// WriteChunk handles an inbound chunk frame (upload direction).
-func (t *Transfers) WriteChunk(transferId string, chunkIndex int, payload []byte) {
+// drainChunkWrites blocks until every chunk frame already queued has been
+// written. Complete and Abort call it so a finalize request that arrives behind
+// the last chunk cannot overtake that chunk's queued write.
+func (t *Transfers) drainChunkWrites(ctx context.Context) bool {
+	done := make(chan struct{})
+	select {
+	case t.chunkQueue <- chunkWriteJob{done: done}:
+	case <-ctx.Done():
+		return false
+	case <-t.ctx.Done():
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-t.ctx.Done():
+		return false
+	}
+}
+
+func (t *Transfers) writeChunk(transferId string, chunkIndex int, payload []byte) {
 	sess := t.get(transferId)
 	if sess == nil || chunkIndex < 0 || chunkIndex >= sess.totalChunks {
 		return
@@ -571,10 +722,15 @@ func (t *Transfers) WriteChunk(transferId string, chunkIndex int, payload []byte
 	}
 }
 
-// Ack (download direction): the server confirms received chunks with crc32c.
-// The executor could re-send on mismatch; for now we trust WS integrity and
-// treat acks as progress only.
-func (t *Transfers) Ack(_ map[string]any) (any, error) {
+// Ack (download direction): the receiver confirms the chunks it wrote to disk.
+// Acks advance the sender's flow-control window; a session that already ended
+// has nothing waiting, so an ack after Complete/Abort is simply dropped.
+func (t *Transfers) Ack(params map[string]any) (any, error) {
+	var p protocol.TransferAckParams
+	decodeParams(params, &p)
+	if sess := t.get(p.TransferID); sess != nil {
+		sess.noteAcks(p.ChunkIndices)
+	}
 	return map[string]any{}, nil
 }
 
@@ -584,6 +740,14 @@ func (t *Transfers) Ack(_ map[string]any) (any, error) {
 func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// The finalize request travels behind the chunk stream, so every chunk it
+	// depends on is already queued: wait for those writes before taking the session.
+	if !t.drainChunkWrites(ctx) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("transfer manager is closed")
 	}
 	var p protocol.TransferCompleteParams
 	decodeParams(params, &p)
@@ -677,6 +841,11 @@ func (t *Transfers) Abort(params map[string]any) (any, error) {
 	decodeParams(params, &p)
 	transferId := p.TransferID
 	preserve := p.PreservePartial
+	if sess := t.get(transferId); sess != nil && sess.direction == "upload" {
+		// An abort travels behind the chunk stream like a complete does: writes queued
+		// before it belong to the checkpoint being saved or discarded.
+		t.drainChunkWrites(t.ctx)
+	}
 	sess := t.take(transferId)
 	if sess == nil {
 		return map[string]any{}, nil

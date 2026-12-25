@@ -9,7 +9,7 @@
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -125,6 +125,15 @@ describe("pausing a download", () => {
 
 		expect(existsSync(`${destination}.nfpart`)).toBe(true);
 		expect(existsSync(`${destination}.nfmeta`)).toBe(true);
+		// The manifest is written atomically, so only the real file exists and it
+		// parses as a complete checkpoint.
+		expect(existsSync(`${destination}.nfmeta.tmp`)).toBe(false);
+		expect(JSON.parse(readFileSync(`${destination}.nfmeta`, "utf8"))).toMatchObject({
+			chunkSize: 1024 * 1024,
+			fileSize: 2 * 1024 * 1024,
+			mtimeMs: 1_700_000_000_000,
+			completedChunks: [],
+		});
 		expect(abortRpc?.params.preservePartial).toBe(true);
 	});
 });

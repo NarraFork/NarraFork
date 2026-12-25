@@ -559,7 +559,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "number",
 	},
 	"devices.transferVerify": {
-		desc: '文件传输的整文件校验策略。"sha256" 仅在上传方向（服务器→设备）做端到端强校验；下载方向（设备→服务器）依赖传输层可靠性 + 精确字节数校验（crc32c 为逐块尽力校验，不触发重传）。',
+		desc: '文件传输的整文件校验策略。"sha256" 仅在上传方向（服务器→设备）做端到端强校验；下载方向（设备→服务器）依赖传输层可靠性 + 精确字节数校验。',
 		type: "string",
 		valid: '"crc32c" | "sha256" | "none"',
 	},

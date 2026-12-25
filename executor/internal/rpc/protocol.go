@@ -96,6 +96,7 @@ func EncodeChunkFrame(header ChunkFrameHeader, payload []byte) ([]byte, error) {
 func IsChunkFrame(b []byte) bool { return wire.IsChunkFrame(b) }
 
 // DecodeChunkFrame parses a binary chunk frame. Returns ok=false when invalid.
+// The returned payload aliases b without copying.
 func DecodeChunkFrame(b []byte) (ChunkFrameHeader, []byte, bool) {
 	return wire.DecodeChunkFrame(b)
 }

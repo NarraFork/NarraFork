@@ -56,6 +56,9 @@ func TestFileMutationTransferCheckpointSingleReceiverAcrossConnections(t *testin
 		t.Fatal(err)
 	}
 	first.WriteChunk("first", 0, []byte("AAAA"))
+	if !first.drainChunkWrites(context.Background()) {
+		t.Fatal("queued chunk write did not land")
+	}
 	requireCheckpointBusy(t, second, filepath.Join(alias, "file"), "competing")
 	if data, err := os.ReadFile(path + ".nfpart"); err != nil || string(data) != "AAAA" {
 		t.Fatalf("competing receiver changed checkpoint: %q, %v", data, err)

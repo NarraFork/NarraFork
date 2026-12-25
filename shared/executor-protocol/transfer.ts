@@ -107,11 +107,15 @@ export const TransferAckParams = protocolType(
 	"TransferAckParams",
 	z.object({
 		transferId,
-		chunkIndices: z.array(chunkIndex).describe("Chunks the receiver has durably written."),
+		chunkIndices: z
+			.array(chunkIndex)
+			.describe(
+				"Chunks the receiver has durably written; also the download sender's flow-control window.",
+			),
 		crc32c: z
 			.array(z.number().int())
 			.optional()
-			.describe("CRC-32C of each chunk, parallel to chunkIndices."),
+			.describe("Legacy: accepted but ignored. Acks drive flow control only."),
 	}),
 );
 
