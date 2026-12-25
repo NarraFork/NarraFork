@@ -771,6 +771,13 @@
 			"when": 1797995115089,
 			"tag": "0109_summary-bump-owner",
 			"breakpoints": true
+		},
+		{
+			"idx": 110,
+			"version": "7",
+			"when": 1798169397011,
+			"tag": "0110_project_knowledge_index",
+			"breakpoints": true
 		}
   ]
 }

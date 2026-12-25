@@ -34,6 +34,12 @@ import {
 	scheduleProjectIndexRebuild,
 } from "../services/project-index";
 import {
+	buildKnowledgeCanvas,
+	listKnowledge,
+	readKnowledgePage,
+	searchKnowledge,
+} from "../services/project-knowledge";
+import {
 	countProjectMembers,
 	getProjectAccess,
 	removeProjectMember,
@@ -452,6 +458,44 @@ projectRoutes.get("/:id/sessions", async (c) => {
 			parsed.data,
 			c.req.raw.signal,
 		),
+	);
+});
+
+/**
+ * The project's `knowledge/` files, read-only: the list, search, one page with its backlinks, and
+ * a canvas built for display. Members only, like starting a session in the project's directory
+ * (`services/project-knowledge.ts`). SQLite only (503 on PG).
+ */
+projectRoutes.get("/:id/knowledge", async (c) => {
+	requireSqliteProjectMutation("Project knowledge");
+	c.header("Cache-Control", "no-store");
+	return c.json(await listKnowledge(c.req.param("id"), projectPrincipalOf(c), c.req.raw.signal));
+});
+
+projectRoutes.get("/:id/knowledge/search", async (c) => {
+	requireSqliteProjectMutation("Project knowledge");
+	const query = (c.req.query("q") ?? "").slice(0, 200);
+	c.header("Cache-Control", "no-store");
+	return c.json(
+		await searchKnowledge(c.req.param("id"), projectPrincipalOf(c), query, c.req.raw.signal),
+	);
+});
+
+projectRoutes.get("/:id/knowledge/page", async (c) => {
+	requireSqliteProjectMutation("Project knowledge");
+	const path = c.req.query("path") ?? "";
+	c.header("Cache-Control", "no-store");
+	return c.json(
+		await readKnowledgePage(c.req.param("id"), projectPrincipalOf(c), path, c.req.raw.signal),
+	);
+});
+
+projectRoutes.get("/:id/knowledge/canvas", async (c) => {
+	requireSqliteProjectMutation("Project knowledge");
+	const path = c.req.query("path") ?? "";
+	c.header("Cache-Control", "no-store");
+	return c.json(
+		await buildKnowledgeCanvas(c.req.param("id"), projectPrincipalOf(c), path, c.req.raw.signal),
 	);
 });
 

@@ -3,8 +3,8 @@
  * waits for me, and where new work starts.
  *
  *  - the header (`ProjectHeader`): name, path tail, default branch, 「N 位成员」 (a count; opens
- *    the settings page at 成员与可见性), pin, 「新团队」, 「新会话」 and the 「…」 menu (项目设置 →
- *    `/projects/$projectId/settings`);
+ *    the settings page at 成员与可见性), pin, 「新团队」, 「新会话」 and the 「…」 menu (知识文件 →
+ *    `/projects/$projectId/knowledge`, members only; 项目设置 → `/projects/$projectId/settings`);
  *  - 「等你处理」 (`ProjectAttention`, members only, hidden when empty);
  *  - 团队 (`ProjectTeamCards`) and 会话 (`ProjectSessions`);
  *  - with the outline on, the 「…」 menu opens the outline and switches the body to the project's
@@ -108,6 +108,11 @@ function ProjectPage() {
 				onNewTeam={() => setCreating("team")}
 				onOpenSettings={() =>
 					void navigate({ to: "/projects/$projectId/settings", params: { projectId } })
+				}
+				onOpenKnowledge={
+					canWrite
+						? () => void navigate({ to: "/projects/$projectId/knowledge", params: { projectId } })
+						: undefined
 				}
 				memberCount={memberCount.data ?? null}
 				onOpenMembers={() =>
