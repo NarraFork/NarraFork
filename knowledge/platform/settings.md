@@ -10,7 +10,10 @@ anchors:
   - frontend/components/DataDirectorySecurityAlert.tsx
   - frontend/components/settings/AboutSection.tsx
   - frontend/components/common/DraftNumberInput.tsx
-  - frontend/components/settings/ServerSystemSection.tsx
+  - frontend/components/settings/AddressSection.tsx
+  - frontend/components/settings/GeneralSection.tsx
+  - frontend/components/settings/SettingsCard.tsx
+  - frontend/components/settings/UpdateSection.tsx
   - frontend/components/settings/SettingsLeaveGuard.tsx
   - frontend/components/settings/SetupAssistantAuthorizationModal.tsx
   - frontend/components/settings/SetupWizard.tsx
@@ -44,8 +47,10 @@ anchors:
   - frontend/routes/settings/agent.tsx
   - frontend/routes/settings/index.tsx
   - frontend/routes/settings/runtime.tsx
-  - frontend/routes/settings/server.tsx
-  - frontend/routes/settings/workspace.tsx
+  - frontend/routes/settings/address.tsx
+  - frontend/routes/settings/environment.tsx
+  - frontend/routes/settings/general.tsx
+  - frontend/routes/settings/maintenance.tsx
   - server/lib/data-directory-security.ts
   - server/lib/installation-id.ts
   - server/lib/settings-address-watcher.ts
@@ -158,12 +163,13 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 - 数据目录安全检查：`inspectApplicationDataDirectory` 沿祖先链（≤128 层）检查权限与属主，预算 5 秒；超预算报 `unknown` 而不是权限错误；`GET /api/settings/data-directory-security`（管理员得完整路径，其他人得精简视图）；`POST /api/settings/data-directory-security/repair` 仅管理员、要求 `{ confirmed: true }`、不接受路径参数、请求体 ≤1KB，且每次都按数据库里的当前角色重新授权；非 Windows 且仅叶子目录权限问题才可自动修复（`lib/data-directory-security.ts`、`routes/data-directory-security.ts`）。同一检查也用于写入准入（`requireApplicationDataDirectory`）。
 - 内置 HTTPS：证书和 CA 放在 `tls/`；`reissueBuiltinTlsOnStartup` 在绑定 HTTPS 之前执行，只处理内置证书（路径、CA 签发关系都吻合、无口令），在 SAN 变化、有效期超过 825 天或剩余不足 30 天时重签叶子证书且保留 CA；外部证书和 CA 绝不动（`lib/tls.ts`）。自定义 SAN 最多 `MAX_CUSTOM_SANS = 50`。管理接口在 `/api/settings/tls`（状态、SAN、生成、重建 CA、下载 `ca.pem`，`routes/tls.ts`），前端 `TlsSection`。生成接口会同时打开 HTTPS 并重新监听，所以签发前先确认：HTTPS 没开时按钮和确认写明会启用它，已开时按重新签发说明；已保存的证书文件不是内置的、或有别的未保存修改时，确认里另外说明。
 - `installationId`/`claudeDeviceId` 存在 settings 的 `clientFingerprint` 下，首次访问时惰性生成，`regenerateInstallationId` 可轮换（`lib/installation-id.ts`）。
-- 前端设置页：`/settings` 布局（`routes/settings.tsx`）里 `useInstanceSettings` 持有整份实例设置草稿并经 Context 分发给各子页（`settings/agent|server|…`），保存走 `settingsApi.updateSettings`（`lib/api/settings.ts`）；右下角的保存条在有未保存的实例设置时出现，供应商页有自己的保存条，实例的那条叠在它上方；`/admin` 与 `/admin/runtime` 只是重定向到 `/settings/providers`、`/settings/runtime`；非管理员访问管理员页面被重定向到 `/settings/profile`。桌面侧栏吸顶在 `var(--nf-wco-strip-height, 0px)`，高度同样减去它：WCO 下停在外壳的标题栏条下面而不是被盖住。
+- 前端设置页：`/settings` 布局（`routes/settings.tsx`）里 `useInstanceSettings` 持有整份实例设置草稿并经 Context 分发给各子页（`settings/agent|address|general|environment|…`），保存走 `settingsApi.updateSettings`（`lib/api/settings.ts`）；右下角的保存条在有未保存的实例设置时出现，供应商页有自己的保存条，实例的那条叠在它上方；`/admin` 与 `/admin/runtime` 只是重定向到 `/settings/providers`、`/settings/runtime`；非管理员访问管理员页面被重定向到 `/settings/account`。桌面侧栏吸顶在 `var(--nf-wco-strip-height, 0px)`，高度同样减去它：WCO 下停在外壳的标题栏条下面而不是被盖住。
+- 设置页一组一张卡（`SettingsCard`，`id` 是锚点）；子项自己已是卡片的用 `SettingsGroup`，不再套边框。端口、监听地址和 HTTPS 在「访问地址与 HTTPS」（`AddressSection`），实例名、默认项目目录和凭据加密在「常规」（`GeneralSection`），更新来源在「关于与更新」（`UpdateSection`，仅管理员），关机、数据库检查、性能诊断和请求录制在「维护与诊断」。智能体行为页不常用的项收在「高级」折叠里。
 - 提供商密钥不落在 settings.json：保存时由 `withoutProviderKeys` 剥离，存入独立密钥库并在加载时回灌（`provider-keys-projection.ts`、`syncProviderKeys`/`hydrateProviderKeys`）；搜索头部密钥同理（`search-header-secrets.ts`）。
 - 会话级三态覆盖（inherit/on/off）存在 `narrators` 行上，由 `provider.ts` 的 `resolve*` 合并实例默认值；例如 `compactUsePrimaryModelOverride` 经 `resolveCompactUsePrimaryModel` 覆盖 `agent.compactUsePrimaryModel`（也在 runtime 白名单里），经 `PATCH /api/narrators/:id/reflection-overrides` 修改，从父会话派生（分叉、子代理提取为主会话）时沿用来源会话的值。
 - 热重载：`reloadSettings` 全有或全无——文件无效时保留运行中配置并记错误；`reloadSettingsIfChanged` 用上次读写的文本比较，跳过自己刚写的内容。
 - 只有服务主线程写 settings.json：Worker 线程里文件缺失不创建、加载迁移不回写，`saveSettings` 直接抛错；每小时的模型目录检查 `startModelCatalogDailyCheck` 也只在主线程启动（`node:worker_threads` 的 `isMainThread`，测试 `__tests__/worker-thread.test.ts`）。Worker 入口本就不该加载设置模块（见 [Worker 隔离](workers.md)），这是兜底。
-- `diagnostics.mainThreadProfiler`（`enabled`、`stallThresholdMs`）缺省即关闭：`main.ts` 启动时和每次设置变更时把它交给 `mainThreadProfiler.configure`；设置 > 服务器的 `MainThreadProfilerCard` 直接 PATCH 这两个键，不经 `useInstanceSettings` 草稿（[主线程阻塞分析](main-thread-profiler.md)）。
+- `diagnostics.mainThreadProfiler`（`enabled`、`stallThresholdMs`）缺省即关闭：`main.ts` 启动时和每次设置变更时把它交给 `mainThreadProfiler.configure`；设置 > 维护与诊断的 `MainThreadProfilerCard` 直接 PATCH 这两个键，不经 `useInstanceSettings` 草稿（[主线程阻塞分析](main-thread-profiler.md)）。
 - 设置模块加载时把实时的 `settings.diskSafety` 绑给 `disk-safety.ts:bindDiskSafetySettings`；`disk-safety.ts` 自己不 import 设置，Worker 绑定父线程传来的副本。
 - 密钥文件是否加密跟随 `secrets.encrypt`，变更时重写（`settings/index.ts` 监听器）。
 

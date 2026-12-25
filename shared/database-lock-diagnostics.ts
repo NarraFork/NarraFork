@@ -1,5 +1,5 @@
 /**
- * What Settings > Storage shows and copies about SQLite lock contention
+ * What Settings > Maintenance & diagnostics shows and copies about SQLite lock contention
  * (`GET /api/storage/database/lock-diagnostics`, `server/services/database-lock-diagnostics.ts`).
  *
  * It is meant to be pasted into a bug report, so it holds internal operation names, timings,

@@ -138,7 +138,7 @@ describe("session details Git identity", () => {
 	it("disables an empty list and explains where to configure identities", async () => {
 		const { container } = await mount({ identities: [], selectedId: null });
 		expect(container.querySelector("select")?.hasAttribute("disabled")).toBe(true);
-		expect(container.textContent).toContain("Settings → Profile");
+		expect(container.textContent).toContain("Settings → Sessions & input");
 	});
 
 	it("integrates in searchable session settings and behind the display switches, not both tab menus", () => {

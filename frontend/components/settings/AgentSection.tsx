@@ -1,10 +1,10 @@
 import {
+	Accordion,
 	ActionIcon,
 	Alert,
 	Badge,
 	Button,
 	Group,
-	Modal,
 	NumberInput,
 	Paper,
 	SegmentedControl,
@@ -18,10 +18,6 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import { normalizeCompactRetryLimit } from "@shared/compact-settings";
 import type { CustomDangerRule } from "@shared/custom-danger-rules";
-import {
-	REQUEST_EVIDENCE_AUTO_PIN_VALUES,
-	type RequestEvidenceAutoPin,
-} from "@shared/request-recording";
 import { stripErrorDisplayPrefix } from "@shared/retry-rule-keyword";
 import {
 	IconAlertTriangle,
@@ -56,26 +52,13 @@ import { reminderInterval } from "../../lib/draft-number";
 import { DraftNumberInput } from "../common/DraftNumberInput";
 import { PermissionRuleEditor } from "../permissions/PermissionRuleEditor";
 import { CustomDangerRulesModal } from "./CustomDangerRulesModal";
+import { SettingsCard } from "./SettingsCard";
 
 export interface AgentSectionProps {
 	permissionMode: string;
 	setPermissionMode: (v: string) => void;
 	maxTurns: number;
 	setMaxTurns: (v: number) => void;
-	legacyEncoding: boolean;
-	setLegacyEncoding: (v: boolean) => void;
-	freshShellEnv: boolean;
-	setFreshShellEnv: (v: boolean) => void;
-	translateReasoning: boolean;
-	setTranslateReasoning: (v: boolean) => void;
-	ringEnabled: boolean;
-	setRingEnabled: (v: boolean) => void;
-	ringRequestBytes: number;
-	setRingRequestBytes: (v: number) => void;
-	ringResponseBytes: number;
-	setRingResponseBytes: (v: number) => void;
-	autoPin: RequestEvidenceAutoPin;
-	setAutoPin: (v: RequestEvidenceAutoPin) => void;
 	defaultNarratorVisibility: DefaultNarratorVisibility;
 	setDefaultNarratorVisibility: (v: DefaultNarratorVisibility) => void;
 	defaultNarratorWriteAudience: DefaultNarratorWriteAudience;
@@ -176,10 +159,6 @@ export interface AgentSectionProps {
 	setGlobalCommandBlacklist: (v: CommandBlacklistRuleInput[]) => void;
 }
 
-function isRequestEvidenceAutoPin(value: string | null): value is RequestEvidenceAutoPin {
-	return (REQUEST_EVIDENCE_AUTO_PIN_VALUES as readonly (string | null)[]).includes(value);
-}
-
 export function AgentSection(props: AgentSectionProps) {
 	const { t } = useTranslation("settings");
 	const { t: tn } = useTranslation("narrator");
@@ -192,639 +171,566 @@ export function AgentSection(props: AgentSectionProps) {
 		queryFn: api.listDevices,
 		staleTime: 30_000,
 	});
-	const [dumpWarningOpen, setDumpWarningOpen] = useState(false);
-
-	// Pinning every request can fill the disk quickly; confirm before switching to it.
-	const handleAutoPinChange = (value: string | null) => {
-		if (!isRequestEvidenceAutoPin(value)) return;
-		if (value === "all" && props.autoPin !== "all") {
-			setDumpWarningOpen(true);
-			return;
-		}
-		props.setAutoPin(value);
-	};
-
-	const confirmAutoPinAll = () => {
-		props.setAutoPin("all");
-		setDumpWarningOpen(false);
-	};
-
 	return (
 		<Stack>
-			{/* Behavior */}
-			<Select
-				label={t("permissionMode")}
-				data={[
-					{ value: "default", label: tn("perm_default") },
-					{ value: "acceptEdits", label: tn("perm_acceptEdits") },
-					{ value: "bypassPermissions", label: tn("perm_bypassPermissions") },
-					{ value: "readOnly", label: tn("perm_readOnly") },
-					{ value: "dontAsk", label: tn("perm_dontAsk") },
-				]}
-				leftSection={
-					props.permissionMode === "default" ? (
-						<IconShield size={14} />
-					) : props.permissionMode === "acceptEdits" ? (
-						<IconPencilCheck size={14} />
-					) : props.permissionMode === "bypassPermissions" ? (
-						<IconShieldOff size={14} />
-					) : props.permissionMode === "readOnly" ? (
-						<IconEye size={14} />
-					) : props.permissionMode === "dontAsk" ? (
-						<IconHandStop size={14} />
-					) : (
-						<IconShield size={14} />
-					)
-				}
-				renderOption={({ option, checked }) => {
-					const icons: Record<string, React.ReactNode> = {
-						default: <IconShield size={14} />,
-						acceptEdits: <IconPencilCheck size={14} />,
-						bypassPermissions: <IconShieldOff size={14} />,
-						readOnly: <IconEye size={14} />,
-						dontAsk: <IconHandStop size={14} />,
-					};
-					return (
-						<Group gap="xs" wrap="nowrap">
-							{icons[option.value] ?? <IconShield size={14} />}
-							<Text size="sm" fw={checked ? 600 : 400}>
-								{option.label}
-							</Text>
-						</Group>
-					);
-				}}
-				value={props.permissionMode}
-				allowDeselect={false}
-				onChange={(v) => props.setPermissionMode(v ?? "default")}
-			/>
-			<DraftNumberInput
-				label={t("maxTurns")}
-				description={t("maxTurnsDesc")}
-				value={props.maxTurns}
-				onCommit={props.setMaxTurns}
-				min={1}
-				max={1000}
-				allowDecimal={false}
-			/>
-			<Switch
-				label={t("legacyEncoding")}
-				description={t("legacyEncodingDesc")}
-				checked={props.legacyEncoding}
-				onChange={(e) => props.setLegacyEncoding(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("freshShellEnv")}
-				description={t("freshShellEnvDesc")}
-				checked={props.freshShellEnv}
-				onChange={(e) => props.setFreshShellEnv(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("translateReasoning")}
-				description={t("translateReasoningDesc")}
-				checked={props.translateReasoning}
-				onChange={(e) => props.setTranslateReasoning(e.currentTarget.checked)}
-			/>
-			<Stack id="request-evidence" gap={4}>
-				<Switch
-					label={t("requestEvidenceRingEnabled")}
-					description={t("requestEvidenceRingEnabledDesc")}
-					checked={props.ringEnabled}
-					onChange={(e) => props.setRingEnabled(e.currentTarget.checked)}
-				/>
-				<Group grow>
-					<DraftNumberInput
-						label={t("requestEvidenceRequestCapacity")}
-						description={t("requestEvidenceCapacityDesc")}
-						value={props.ringRequestBytes / (1024 * 1024)}
-						min={0}
-						max={512}
-						suffix=" MiB"
-						decimalScale={2}
-						onCommit={(v) => props.setRingRequestBytes(Math.round(v * 1024 * 1024))}
-					/>
-					<DraftNumberInput
-						label={t("requestEvidenceResponseCapacity")}
-						description={t("requestEvidenceCapacityDesc")}
-						value={props.ringResponseBytes / (1024 * 1024)}
-						min={0}
-						max={2048}
-						suffix=" MiB"
-						decimalScale={2}
-						onCommit={(v) => props.setRingResponseBytes(Math.round(v * 1024 * 1024))}
-					/>
-				</Group>
+			<SettingsCard title={t("agentNewChatCard")} description={t("agentNewChatCardDesc")}>
 				<Select
-					label={t("requestEvidenceAutoPin")}
-					description={t("requestEvidenceAutoPinDesc")}
-					data={REQUEST_EVIDENCE_AUTO_PIN_VALUES.map((value) => ({
-						value,
-						label: t(`requestEvidenceAutoPin_${value}`),
-					}))}
-					value={props.autoPin}
+					label={t("permissionMode")}
+					data={[
+						{ value: "default", label: tn("perm_default") },
+						{ value: "acceptEdits", label: tn("perm_acceptEdits") },
+						{ value: "bypassPermissions", label: tn("perm_bypassPermissions") },
+						{ value: "readOnly", label: tn("perm_readOnly") },
+						{ value: "dontAsk", label: tn("perm_dontAsk") },
+					]}
+					leftSection={
+						props.permissionMode === "default" ? (
+							<IconShield size={14} />
+						) : props.permissionMode === "acceptEdits" ? (
+							<IconPencilCheck size={14} />
+						) : props.permissionMode === "bypassPermissions" ? (
+							<IconShieldOff size={14} />
+						) : props.permissionMode === "readOnly" ? (
+							<IconEye size={14} />
+						) : props.permissionMode === "dontAsk" ? (
+							<IconHandStop size={14} />
+						) : (
+							<IconShield size={14} />
+						)
+					}
+					renderOption={({ option, checked }) => {
+						const icons: Record<string, React.ReactNode> = {
+							default: <IconShield size={14} />,
+							acceptEdits: <IconPencilCheck size={14} />,
+							bypassPermissions: <IconShieldOff size={14} />,
+							readOnly: <IconEye size={14} />,
+							dontAsk: <IconHandStop size={14} />,
+						};
+						return (
+							<Group gap="xs" wrap="nowrap">
+								{icons[option.value] ?? <IconShield size={14} />}
+								<Text size="sm" fw={checked ? 600 : 400}>
+									{option.label}
+								</Text>
+							</Group>
+						);
+					}}
+					value={props.permissionMode}
 					allowDeselect={false}
-					onChange={handleAutoPinChange}
+					onChange={(v) => props.setPermissionMode(v ?? "default")}
 				/>
-				<Modal
-					opened={dumpWarningOpen}
-					onClose={() => setDumpWarningOpen(false)}
-					title={t("requestEvidenceWarningTitle")}
-					centered
-				>
-					<Stack>
-						<Alert color="orange" icon={<IconAlertTriangle size={16} />} variant="light">
-							<Text size="sm">{t("requestEvidenceWarningBody")}</Text>
-						</Alert>
-						<Group justify="flex-end">
-							<Button variant="default" onClick={() => setDumpWarningOpen(false)}>
-								{t("requestEvidenceWarningCancel")}
-							</Button>
-							<Button color="orange" onClick={confirmAutoPinAll}>
-								{t("requestEvidenceWarningConfirm")}
-							</Button>
-						</Group>
-					</Stack>
-				</Modal>
-			</Stack>
-			<Select
-				label={t("defaultNarratorVisibility")}
-				description={t("defaultNarratorVisibilityDesc")}
-				data={[
-					{ value: "auto", label: t("defaultNarratorVisibilityAuto") },
-					{ value: "private", label: t("defaultNarratorVisibilityPrivate") },
-					{ value: "public", label: t("defaultNarratorVisibilityPublic") },
-				]}
-				value={props.defaultNarratorVisibility}
-				allowDeselect={false}
-				onChange={(v) =>
-					props.setDefaultNarratorVisibility(v === "private" || v === "public" ? v : "auto")
-				}
-			/>
-			<Select
-				label={t("defaultNarratorWriteAudience")}
-				description={t("defaultNarratorWriteAudienceDesc")}
-				data={[
-					{ value: "auto", label: t("defaultNarratorWriteAudienceAuto") },
-					{ value: "owner", label: t("defaultNarratorWriteAudienceOwner") },
-					{ value: "project", label: t("defaultNarratorWriteAudienceProject") },
-					{ value: "public", label: t("defaultNarratorWriteAudiencePublic") },
-				]}
-				value={props.defaultNarratorWriteAudience}
-				allowDeselect={false}
-				onChange={(v) =>
-					props.setDefaultNarratorWriteAudience(
-						v === "owner" || v === "project" || v === "public" ? v : "auto",
-					)
-				}
-			/>
-			<Title order={5} mt="sm">
-				{t("planAndApprovalSettings")}
-			</Title>
-			<Switch
-				label={t("defaultStartInPlanMode")}
-				description={t("defaultStartInPlanModeDesc")}
-				checked={props.defaultStartInPlanMode}
-				onChange={(e) => props.setDefaultStartInPlanMode(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("defaultRelaxedPlan")}
-				description={t("defaultRelaxedPlanDesc")}
-				checked={props.defaultRelaxedPlan}
-				onChange={(e) => props.setDefaultRelaxedPlan(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("planModeAllowInlinePlan")}
-				description={t("planModeAllowInlinePlanDesc")}
-				checked={props.planModeAllowInlinePlan}
-				onChange={(e) => props.setPlanModeAllowInlinePlan(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("planReflectionAutoApprove")}
-				description={t("planReflectionAutoApproveDesc")}
-				checked={props.planReflectionAutoApprove}
-				onChange={(e) => props.setPlanReflectionAutoApprove(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("planReflectionAllowAutoCompact")}
-				description={t("planReflectionAllowAutoCompactDesc")}
-				checked={props.planReflectionAllowAutoCompact}
-				disabled={!props.planReflectionAutoApprove}
-				onChange={(e) => props.setPlanReflectionAllowAutoCompact(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("questionReflectionEnabled")}
-				description={t("questionReflectionEnabledDesc")}
-				checked={props.questionReflectionEnabled}
-				onChange={(e) => props.setQuestionReflectionEnabled(e.currentTarget.checked)}
-			/>
-			<DraftNumberInput
-				label={t("questionReflectionTimeout")}
-				description={t("questionReflectionTimeoutDesc")}
-				value={props.questionReflectionTimeoutMs / 1000}
-				onCommit={(v) => props.setQuestionReflectionTimeoutMs(Math.round(v * 1000))}
-				min={10}
-				max={3600}
-				step={10}
-				decimalScale={0}
-				suffix="s"
-			/>
-			<Title order={5} mt="sm">
-				{t("safetyGuardSettings")}
-			</Title>
-			<Switch
-				label={t("permissionRuleAutoApprove")}
-				description={t("permissionRuleAutoApproveDesc")}
-				checked={props.permissionRuleAutoApprove}
-				disabled={!props.isAdmin}
-				onChange={(e) => props.setPermissionRuleAutoApprove(e.currentTarget.checked)}
-			/>
-			<Select
-				label={t("dangerReflectionLevel")}
-				description={t("dangerReflectionLevelDesc")}
-				value={props.dangerReflectionLevel}
-				allowDeselect={false}
-				onChange={(value) => {
-					const level = (value ?? "standard") as DangerReflectionLevel;
-					props.setDangerReflectionLevel(level);
-				}}
-				data={[
-					{ value: "off", label: t("dangerReflectionLevel_off") },
-					{ value: "light", label: t("dangerReflectionLevel_light") },
-					{ value: "standard", label: t("dangerReflectionLevel_standard") },
-					{ value: "strict", label: t("dangerReflectionLevel_strict") },
-				]}
-			/>
-			<Switch
-				label={t("dangerSkipReadOnlyConfirmations")}
-				description={t("dangerSkipReadOnlyConfirmationsDesc")}
-				checked={props.dangerSkipReadOnlyConfirmations}
-				onChange={(e) => props.setDangerSkipReadOnlyConfirmations(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("computerUseEnabled")}
-				description={t("computerUseEnabledDesc")}
-				checked={props.computerUseEnabled}
-				disabled={!props.isAdmin}
-				onChange={(e) => props.setComputerUseEnabled(e.currentTarget.checked)}
-			/>
-			{props.computerUseEnabled && (
-				<TextInput
-					label={t("computerUseBinaryPath")}
-					description={t("computerUseBinaryPathDesc")}
-					value={props.computerUseBinaryPath}
-					disabled={!props.isAdmin}
-					onChange={(e) => props.setComputerUseBinaryPath(e.currentTarget.value)}
-				/>
-			)}
-			<Group>
-				<Button
-					variant="light"
-					size="compact-sm"
-					leftSection={<IconListDetails size={14} />}
-					onClick={dangerRulesHandlers.open}
-				>
-					{t("dangerReflectionRulesOpen", { count: props.dangerReflectionRules.length })}
-				</Button>
-			</Group>
-			<CustomDangerRulesModal
-				opened={dangerRulesOpened}
-				onClose={dangerRulesHandlers.close}
-				rules={props.dangerReflectionRules}
-				onChange={props.setDangerReflectionRules}
-			/>
-			<Switch
-				label={t("outlineReplacesSpec")}
-				description={t("outlineReplacesSpecDesc")}
-				checked={props.outlineReplacesSpec}
-				onChange={(e) => props.setOutlineReplacesSpec(e.currentTarget.checked)}
-			/>
-			<Select
-				label={t("autoContinuationMode")}
-				description={t("autoContinuationModeDesc")}
-				value={props.autoContinuationMode}
-				allowDeselect={false}
-				onChange={(value) => {
-					props.setAutoContinuationMode((value ?? "protectedOnly") as AutoContinuationMode);
-				}}
-				data={[
-					{ value: "always", label: t("autoContinuationMode_always") },
-					{ value: "blockStop", label: t("autoContinuationMode_blockStop") },
-					{ value: "protectedOnly", label: t("autoContinuationMode_protectedOnly") },
-					{ value: "off", label: t("autoContinuationMode_off") },
-				]}
-			/>
-			<DraftNumberInput
-				label={t("maxTransientRetries")}
-				description={t("maxTransientRetriesDesc")}
-				value={props.maxTransientRetries}
-				onCommit={props.setMaxTransientRetries}
-				min={-1}
-				max={100}
-				allowDecimal={false}
-			/>
-			<DraftNumberInput
-				label={t("compactMaxRetries")}
-				description={t("compactMaxRetriesDesc")}
-				value={props.compactMaxRetries}
-				onCommit={(v) => props.setCompactMaxRetries(normalizeCompactRetryLimit(v))}
-				min={-1}
-				max={Number.MAX_SAFE_INTEGER}
-				allowDecimal={false}
-			/>
-			<DraftNumberInput
-				label={t("maxToolCallsPerResponse")}
-				description={t("maxToolCallsPerResponseDesc")}
-				value={props.maxToolCallsPerResponse}
-				onCommit={props.setMaxToolCallsPerResponse}
-				min={1}
-				max={128}
-				step={1}
-				decimalScale={0}
-				allowDecimal={false}
-			/>
-			<DraftNumberInput
-				label={t("silentToolCallThreshold")}
-				description={t("silentToolCallThresholdDesc")}
-				value={props.silentToolCallThreshold}
-				onCommit={props.setSilentToolCallThreshold}
-				min={-1}
-				max={1000}
-				step={1}
-				decimalScale={0}
-			/>
-			<DraftNumberInput
-				label={t("pipelineUnusedToolCallThreshold")}
-				description={t("pipelineUnusedToolCallThresholdDesc")}
-				value={props.pipelineUnusedToolCallThreshold}
-				onCommit={(v) => props.setPipelineUnusedToolCallThreshold(v === 0 ? 1 : v)}
-				min={-1}
-				max={1000}
-				step={1}
-				decimalScale={0}
-			/>
-			<DraftNumberInput
-				label={t("behaviorFenceInterval")}
-				description={t("behaviorFenceIntervalDesc")}
-				value={props.behaviorFenceInterval}
-				onCommit={(v) =>
-					props.setBehaviorFenceInterval(reminderInterval(v, props.behaviorFenceInterval))
-				}
-				min={-1}
-				max={1000}
-				step={1}
-				decimalScale={0}
-			/>
-			<DraftNumberInput
-				label={t("tasksReminderInterval")}
-				description={t("tasksReminderIntervalDesc")}
-				value={props.tasksReminderInterval}
-				onCommit={(v) =>
-					props.setTasksReminderInterval(reminderInterval(v, props.tasksReminderInterval))
-				}
-				min={-1}
-				max={1000}
-				step={1}
-				decimalScale={0}
-			/>
-			<Switch
-				label={t("behaviorFenceAttachTasks")}
-				description={t("behaviorFenceAttachTasksDesc")}
-				checked={props.behaviorFenceAttachTasks}
-				onChange={(e) => props.setBehaviorFenceAttachTasks(e.currentTarget.checked)}
-			/>
-			<DraftNumberInput
-				label={t("retryBackoffCeil")}
-				description={t("retryBackoffCeilDesc")}
-				value={props.retryBackoffCeilMs / 1000}
-				onCommit={(v) => props.setRetryBackoffCeilMs(Math.round(v * 1000))}
-				min={1}
-				max={300}
-				step={1}
-				decimalScale={0}
-				suffix="s"
-			/>
-			<DraftNumberInput
-				label={t("firstTokenTimeout")}
-				description={t("firstTokenTimeoutDesc")}
-				value={props.firstTokenTimeoutMs / 1000}
-				onCommit={(v) => props.setFirstTokenTimeoutMs(Math.round(v * 1000))}
-				min={0}
-				max={600}
-				step={1}
-				decimalScale={0}
-				suffix="s"
-			/>
-			{/* Custom Retry Rules */}
-			<Title order={5} mt="sm">
-				{t("customRetryRules")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("customRetryRulesDesc")}
-			</Text>
-			{settingsFeatureCapability.retryRules ? (
-				<RetryRuleEditor rules={props.customRetryRules} onChange={props.setCustomRetryRules} />
-			) : (
-				<Alert color="yellow" icon={<IconAlertTriangle size={16} />} variant="light" py={6}>
-					{t("customRetryRulesUnsupported")}
-				</Alert>
-			)}
-			{/* Context Thresholds */}
-			<Title order={5} mt="sm" id="contextThresholds">
-				{t("contextThresholds")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("contextThresholdsDesc")}
-			</Text>
-			<Group grow>
 				<DraftNumberInput
-					label={t("autoCompactKeepPairs")}
-					description={t("autoCompactKeepPairsDesc")}
-					value={props.autoCompactKeepPairs}
-					onCommit={props.setAutoCompactKeepPairs}
+					label={t("maxTurns")}
+					description={t("maxTurnsDesc")}
+					value={props.maxTurns}
+					onCommit={props.setMaxTurns}
 					min={1}
-					max={25}
+					max={1000}
 					allowDecimal={false}
 				/>
-			</Group>
-			<Switch
-				label={t("compactUsePrimaryModel")}
-				description={t("compactUsePrimaryModelDesc")}
-				checked={props.compactUsePrimaryModel}
-				onChange={(e) => props.setCompactUsePrimaryModel(e.currentTarget.checked)}
-			/>
-			<Switch
-				label={t("queueDuringCompaction")}
-				description={t("queueDuringCompactionDesc")}
-				checked={props.queueDuringCompaction}
-				onChange={(e) => props.setQueueDuringCompaction(e.currentTarget.checked)}
-			/>
-			<Text size="sm" fw={500} mt={4}>
-				{t("contextThresholdsStandard")}
-			</Text>
-			<Group grow>
-				<DraftNumberInput
-					label={t("compactStart")}
-					description={t("compactStartDesc")}
-					value={props.contextThresholds.standard.compactStart}
-					onCommit={(compactStart) =>
-						props.setContextThresholds({
-							...props.contextThresholds,
-							standard: { ...props.contextThresholds.standard, compactStart },
-						})
+				<Select
+					label={t("defaultNarratorVisibility")}
+					description={t("defaultNarratorVisibilityDesc")}
+					data={[
+						{ value: "auto", label: t("defaultNarratorVisibilityAuto") },
+						{ value: "private", label: t("defaultNarratorVisibilityPrivate") },
+						{ value: "public", label: t("defaultNarratorVisibilityPublic") },
+					]}
+					value={props.defaultNarratorVisibility}
+					allowDeselect={false}
+					onChange={(v) =>
+						props.setDefaultNarratorVisibility(v === "private" || v === "public" ? v : "auto")
 					}
-					min={50}
-					max={100}
-					suffix="%"
 				/>
-			</Group>
-			<Text size="sm" fw={500} mt={4}>
-				{t("contextThresholdsLarge")}
-			</Text>
-			<Group grow>
-				<DraftNumberInput
-					label={t("compactStart")}
-					description={t("compactStartDesc")}
-					value={props.contextThresholds.large.compactStart}
-					onCommit={(compactStart) =>
-						props.setContextThresholds({
-							...props.contextThresholds,
-							large: { ...props.contextThresholds.large, compactStart },
-						})
+				<Select
+					label={t("defaultNarratorWriteAudience")}
+					description={t("defaultNarratorWriteAudienceDesc")}
+					data={[
+						{ value: "auto", label: t("defaultNarratorWriteAudienceAuto") },
+						{ value: "owner", label: t("defaultNarratorWriteAudienceOwner") },
+						{ value: "project", label: t("defaultNarratorWriteAudienceProject") },
+						{ value: "public", label: t("defaultNarratorWriteAudiencePublic") },
+					]}
+					value={props.defaultNarratorWriteAudience}
+					allowDeselect={false}
+					onChange={(v) =>
+						props.setDefaultNarratorWriteAudience(
+							v === "owner" || v === "project" || v === "public" ? v : "auto",
+						)
 					}
+				/>
+				<Switch
+					label={t("defaultStartInPlanMode")}
+					description={t("defaultStartInPlanModeDesc")}
+					checked={props.defaultStartInPlanMode}
+					onChange={(e) => props.setDefaultStartInPlanMode(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("defaultRelaxedPlan")}
+					description={t("defaultRelaxedPlanDesc")}
+					checked={props.defaultRelaxedPlan}
+					onChange={(e) => props.setDefaultRelaxedPlan(e.currentTarget.checked)}
+				/>
+			</SettingsCard>
+			<SettingsCard title={t("agentSafetyCard")}>
+				<Select
+					label={t("dangerReflectionLevel")}
+					description={t("dangerReflectionLevelDesc")}
+					value={props.dangerReflectionLevel}
+					allowDeselect={false}
+					onChange={(value) => {
+						const level = (value ?? "standard") as DangerReflectionLevel;
+						props.setDangerReflectionLevel(level);
+					}}
+					data={[
+						{ value: "off", label: t("dangerReflectionLevel_off") },
+						{ value: "light", label: t("dangerReflectionLevel_light") },
+						{ value: "standard", label: t("dangerReflectionLevel_standard") },
+						{ value: "strict", label: t("dangerReflectionLevel_strict") },
+					]}
+				/>
+				<Group>
+					<Button
+						variant="light"
+						size="compact-sm"
+						leftSection={<IconListDetails size={14} />}
+						onClick={dangerRulesHandlers.open}
+					>
+						{t("dangerReflectionRulesOpen", { count: props.dangerReflectionRules.length })}
+					</Button>
+				</Group>
+				<CustomDangerRulesModal
+					opened={dangerRulesOpened}
+					onClose={dangerRulesHandlers.close}
+					rules={props.dangerReflectionRules}
+					onChange={props.setDangerReflectionRules}
+				/>
+				<Switch
+					label={t("dangerSkipReadOnlyConfirmations")}
+					description={t("dangerSkipReadOnlyConfirmationsDesc")}
+					checked={props.dangerSkipReadOnlyConfirmations}
+					onChange={(e) => props.setDangerSkipReadOnlyConfirmations(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("permissionRuleAutoApprove")}
+					description={t("permissionRuleAutoApproveDesc")}
+					checked={props.permissionRuleAutoApprove}
+					disabled={!props.isAdmin}
+					onChange={(e) => props.setPermissionRuleAutoApprove(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("computerUseEnabled")}
+					description={t("computerUseEnabledDesc")}
+					checked={props.computerUseEnabled}
+					disabled={!props.isAdmin}
+					onChange={(e) => props.setComputerUseEnabled(e.currentTarget.checked)}
+				/>
+				{props.computerUseEnabled && (
+					<TextInput
+						label={t("computerUseBinaryPath")}
+						description={t("computerUseBinaryPathDesc")}
+						value={props.computerUseBinaryPath}
+						disabled={!props.isAdmin}
+						onChange={(e) => props.setComputerUseBinaryPath(e.currentTarget.value)}
+					/>
+				)}
+			</SettingsCard>
+			<SettingsCard title={t("agentAccessCard")} description={t("agentAccessCardDesc")}>
+				{/* Directory Access Control */}
+				<Title order={5} mt="sm">
+					{t("globalWhitelistDirs")}
+				</Title>
+				<Text size="xs" c="dimmed">
+					{t("globalWhitelistDirsDesc")}
+				</Text>
+				<PermissionRuleEditor
+					rules={props.globalWhitelistDirs}
+					kind="directoryWhitelist"
+					devices={permissionDevices}
+					serverPathFlavor={serverPathFlavor}
+					emptyLabel={t("dirListEmpty")}
+					placeholder={t("dirListPlaceholder")}
+					onCreate={(rule) =>
+						props.setGlobalWhitelistDirs([
+							...props.globalWhitelistDirs,
+							rule as DirectoryWhitelistRuleInput,
+						])
+					}
+					onUpdate={(index, rule) =>
+						props.setGlobalWhitelistDirs(
+							props.globalWhitelistDirs.map((item, itemIndex) =>
+								itemIndex === index ? (rule as DirectoryWhitelistRuleInput) : item,
+							),
+						)
+					}
+					onDelete={(index) =>
+						props.setGlobalWhitelistDirs(
+							props.globalWhitelistDirs.filter((_, itemIndex) => itemIndex !== index),
+						)
+					}
+				/>
+				<Title order={5} mt="sm">
+					{t("globalBlacklistDirs")}
+				</Title>
+				<Text size="xs" c="dimmed">
+					{t("globalBlacklistDirsDesc")}
+				</Text>
+				<PermissionRuleEditor
+					rules={props.globalBlacklistDirs}
+					kind="directoryBlacklist"
+					devices={permissionDevices}
+					serverPathFlavor={serverPathFlavor}
+					emptyLabel={t("dirListEmpty")}
+					placeholder={t("dirListPlaceholder")}
+					onCreate={(rule) =>
+						props.setGlobalBlacklistDirs([
+							...props.globalBlacklistDirs,
+							rule as DirectoryBlacklistRuleInput,
+						])
+					}
+					onUpdate={(index, rule) =>
+						props.setGlobalBlacklistDirs(
+							props.globalBlacklistDirs.map((item, itemIndex) =>
+								itemIndex === index ? (rule as DirectoryBlacklistRuleInput) : item,
+							),
+						)
+					}
+					onDelete={(index) =>
+						props.setGlobalBlacklistDirs(
+							props.globalBlacklistDirs.filter((_, itemIndex) => itemIndex !== index),
+						)
+					}
+				/>
+				{/* Command Access Control */}
+				<Title order={5} mt="sm">
+					{t("globalCommandWhitelist")}
+				</Title>
+				<Text size="xs" c="dimmed">
+					{t("globalCommandWhitelistDesc")}
+				</Text>
+				<PermissionRuleEditor
+					rules={props.globalCommandWhitelist}
+					kind="commandWhitelist"
+					devices={permissionDevices}
+					serverPathFlavor={serverPathFlavor}
+					emptyLabel={t("cmdListEmpty")}
+					placeholder={t("cmdListPlaceholder")}
+					onCreate={(rule) =>
+						props.setGlobalCommandWhitelist([
+							...props.globalCommandWhitelist,
+							rule as CommandWhitelistRuleInput,
+						])
+					}
+					onUpdate={(index, rule) =>
+						props.setGlobalCommandWhitelist(
+							props.globalCommandWhitelist.map((item, itemIndex) =>
+								itemIndex === index ? (rule as CommandWhitelistRuleInput) : item,
+							),
+						)
+					}
+					onDelete={(index) =>
+						props.setGlobalCommandWhitelist(
+							props.globalCommandWhitelist.filter((_, itemIndex) => itemIndex !== index),
+						)
+					}
+				/>
+				<Title order={5} mt="sm">
+					{t("globalCommandBlacklist")}
+				</Title>
+				<Text size="xs" c="dimmed">
+					{t("globalCommandBlacklistDesc")}
+				</Text>
+				<PermissionRuleEditor
+					rules={props.globalCommandBlacklist}
+					kind="commandBlacklist"
+					devices={permissionDevices}
+					serverPathFlavor={serverPathFlavor}
+					emptyLabel={t("cmdListEmpty")}
+					placeholder={t("cmdListPlaceholder")}
+					onCreate={(rule) =>
+						props.setGlobalCommandBlacklist([
+							...props.globalCommandBlacklist,
+							rule as CommandBlacklistRuleInput,
+						])
+					}
+					onUpdate={(index, rule) =>
+						props.setGlobalCommandBlacklist(
+							props.globalCommandBlacklist.map((item, itemIndex) =>
+								itemIndex === index ? (rule as CommandBlacklistRuleInput) : item,
+							),
+						)
+					}
+					onDelete={(index) =>
+						props.setGlobalCommandBlacklist(
+							props.globalCommandBlacklist.filter((_, itemIndex) => itemIndex !== index),
+						)
+					}
+				/>
+			</SettingsCard>
+			<SettingsCard title={t("agentPlanCard")}>
+				<Switch
+					label={t("planModeAllowInlinePlan")}
+					description={t("planModeAllowInlinePlanDesc")}
+					checked={props.planModeAllowInlinePlan}
+					onChange={(e) => props.setPlanModeAllowInlinePlan(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("planReflectionAutoApprove")}
+					description={t("planReflectionAutoApproveDesc")}
+					checked={props.planReflectionAutoApprove}
+					onChange={(e) => props.setPlanReflectionAutoApprove(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("planReflectionAllowAutoCompact")}
+					description={t("planReflectionAllowAutoCompactDesc")}
+					checked={props.planReflectionAllowAutoCompact}
+					disabled={!props.planReflectionAutoApprove}
+					onChange={(e) => props.setPlanReflectionAllowAutoCompact(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("questionReflectionEnabled")}
+					description={t("questionReflectionEnabledDesc")}
+					checked={props.questionReflectionEnabled}
+					onChange={(e) => props.setQuestionReflectionEnabled(e.currentTarget.checked)}
+				/>
+				<DraftNumberInput
+					label={t("questionReflectionTimeout")}
+					description={t("questionReflectionTimeoutDesc")}
+					value={props.questionReflectionTimeoutMs / 1000}
+					onCommit={(v) => props.setQuestionReflectionTimeoutMs(Math.round(v * 1000))}
 					min={10}
-					max={100}
-					suffix="%"
+					max={3600}
+					step={10}
+					decimalScale={0}
+					suffix="s"
 				/>
-			</Group>
-			{/* Directory Access Control */}
-			<Title order={5} mt="sm">
-				{t("globalWhitelistDirs")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("globalWhitelistDirsDesc")}
-			</Text>
-			<PermissionRuleEditor
-				rules={props.globalWhitelistDirs}
-				kind="directoryWhitelist"
-				devices={permissionDevices}
-				serverPathFlavor={serverPathFlavor}
-				emptyLabel={t("dirListEmpty")}
-				placeholder={t("dirListPlaceholder")}
-				onCreate={(rule) =>
-					props.setGlobalWhitelistDirs([
-						...props.globalWhitelistDirs,
-						rule as DirectoryWhitelistRuleInput,
-					])
-				}
-				onUpdate={(index, rule) =>
-					props.setGlobalWhitelistDirs(
-						props.globalWhitelistDirs.map((item, itemIndex) =>
-							itemIndex === index ? (rule as DirectoryWhitelistRuleInput) : item,
-						),
-					)
-				}
-				onDelete={(index) =>
-					props.setGlobalWhitelistDirs(
-						props.globalWhitelistDirs.filter((_, itemIndex) => itemIndex !== index),
-					)
-				}
-			/>
-			<Title order={5} mt="sm">
-				{t("globalBlacklistDirs")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("globalBlacklistDirsDesc")}
-			</Text>
-			<PermissionRuleEditor
-				rules={props.globalBlacklistDirs}
-				kind="directoryBlacklist"
-				devices={permissionDevices}
-				serverPathFlavor={serverPathFlavor}
-				emptyLabel={t("dirListEmpty")}
-				placeholder={t("dirListPlaceholder")}
-				onCreate={(rule) =>
-					props.setGlobalBlacklistDirs([
-						...props.globalBlacklistDirs,
-						rule as DirectoryBlacklistRuleInput,
-					])
-				}
-				onUpdate={(index, rule) =>
-					props.setGlobalBlacklistDirs(
-						props.globalBlacklistDirs.map((item, itemIndex) =>
-							itemIndex === index ? (rule as DirectoryBlacklistRuleInput) : item,
-						),
-					)
-				}
-				onDelete={(index) =>
-					props.setGlobalBlacklistDirs(
-						props.globalBlacklistDirs.filter((_, itemIndex) => itemIndex !== index),
-					)
-				}
-			/>
-			{/* Command Access Control */}
-			<Title order={5} mt="sm">
-				{t("globalCommandWhitelist")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("globalCommandWhitelistDesc")}
-			</Text>
-			<PermissionRuleEditor
-				rules={props.globalCommandWhitelist}
-				kind="commandWhitelist"
-				devices={permissionDevices}
-				serverPathFlavor={serverPathFlavor}
-				emptyLabel={t("cmdListEmpty")}
-				placeholder={t("cmdListPlaceholder")}
-				onCreate={(rule) =>
-					props.setGlobalCommandWhitelist([
-						...props.globalCommandWhitelist,
-						rule as CommandWhitelistRuleInput,
-					])
-				}
-				onUpdate={(index, rule) =>
-					props.setGlobalCommandWhitelist(
-						props.globalCommandWhitelist.map((item, itemIndex) =>
-							itemIndex === index ? (rule as CommandWhitelistRuleInput) : item,
-						),
-					)
-				}
-				onDelete={(index) =>
-					props.setGlobalCommandWhitelist(
-						props.globalCommandWhitelist.filter((_, itemIndex) => itemIndex !== index),
-					)
-				}
-			/>
-			<Title order={5} mt="sm">
-				{t("globalCommandBlacklist")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("globalCommandBlacklistDesc")}
-			</Text>
-			<PermissionRuleEditor
-				rules={props.globalCommandBlacklist}
-				kind="commandBlacklist"
-				devices={permissionDevices}
-				serverPathFlavor={serverPathFlavor}
-				emptyLabel={t("cmdListEmpty")}
-				placeholder={t("cmdListPlaceholder")}
-				onCreate={(rule) =>
-					props.setGlobalCommandBlacklist([
-						...props.globalCommandBlacklist,
-						rule as CommandBlacklistRuleInput,
-					])
-				}
-				onUpdate={(index, rule) =>
-					props.setGlobalCommandBlacklist(
-						props.globalCommandBlacklist.map((item, itemIndex) =>
-							itemIndex === index ? (rule as CommandBlacklistRuleInput) : item,
-						),
-					)
-				}
-				onDelete={(index) =>
-					props.setGlobalCommandBlacklist(
-						props.globalCommandBlacklist.filter((_, itemIndex) => itemIndex !== index),
-					)
-				}
-			/>
+			</SettingsCard>
+			<SettingsCard title={t("agentTaskCard")}>
+				<Switch
+					label={t("outlineReplacesSpec")}
+					description={t("outlineReplacesSpecDesc")}
+					checked={props.outlineReplacesSpec}
+					onChange={(e) => props.setOutlineReplacesSpec(e.currentTarget.checked)}
+				/>
+				<Select
+					label={t("autoContinuationMode")}
+					description={t("autoContinuationModeDesc")}
+					value={props.autoContinuationMode}
+					allowDeselect={false}
+					onChange={(value) => {
+						props.setAutoContinuationMode((value ?? "protectedOnly") as AutoContinuationMode);
+					}}
+					data={[
+						{ value: "always", label: t("autoContinuationMode_always") },
+						{ value: "blockStop", label: t("autoContinuationMode_blockStop") },
+						{ value: "protectedOnly", label: t("autoContinuationMode_protectedOnly") },
+						{ value: "off", label: t("autoContinuationMode_off") },
+					]}
+				/>
+			</SettingsCard>
+			<SettingsCard
+				id="contextThresholds"
+				title={t("agentCompactCard")}
+				description={t("contextThresholdsDesc")}
+			>
+				<Text size="sm" fw={500} mt={4}>
+					{t("contextThresholdsStandard")}
+				</Text>
+				<Group grow>
+					<DraftNumberInput
+						label={t("compactStart")}
+						description={t("compactStartDesc")}
+						value={props.contextThresholds.standard.compactStart}
+						onCommit={(compactStart) =>
+							props.setContextThresholds({
+								...props.contextThresholds,
+								standard: { ...props.contextThresholds.standard, compactStart },
+							})
+						}
+						min={50}
+						max={100}
+						suffix="%"
+					/>
+				</Group>
+				<Text size="sm" fw={500} mt={4}>
+					{t("contextThresholdsLarge")}
+				</Text>
+				<Group grow>
+					<DraftNumberInput
+						label={t("compactStart")}
+						description={t("compactStartDesc")}
+						value={props.contextThresholds.large.compactStart}
+						onCommit={(compactStart) =>
+							props.setContextThresholds({
+								...props.contextThresholds,
+								large: { ...props.contextThresholds.large, compactStart },
+							})
+						}
+						min={10}
+						max={100}
+						suffix="%"
+					/>
+				</Group>
+				<Group grow>
+					<DraftNumberInput
+						label={t("autoCompactKeepPairs")}
+						description={t("autoCompactKeepPairsDesc")}
+						value={props.autoCompactKeepPairs}
+						onCommit={props.setAutoCompactKeepPairs}
+						min={1}
+						max={25}
+						allowDecimal={false}
+					/>
+				</Group>
+				<Switch
+					label={t("compactUsePrimaryModel")}
+					description={t("compactUsePrimaryModelDesc")}
+					checked={props.compactUsePrimaryModel}
+					onChange={(e) => props.setCompactUsePrimaryModel(e.currentTarget.checked)}
+				/>
+				<Switch
+					label={t("queueDuringCompaction")}
+					description={t("queueDuringCompactionDesc")}
+					checked={props.queueDuringCompaction}
+					onChange={(e) => props.setQueueDuringCompaction(e.currentTarget.checked)}
+				/>
+				<DraftNumberInput
+					label={t("compactMaxRetries")}
+					description={t("compactMaxRetriesDesc")}
+					value={props.compactMaxRetries}
+					onCommit={(v) => props.setCompactMaxRetries(normalizeCompactRetryLimit(v))}
+					min={-1}
+					max={Number.MAX_SAFE_INTEGER}
+					allowDecimal={false}
+				/>
+			</SettingsCard>
+			<Accordion variant="contained" radius="md" keepMounted={false}>
+				<Accordion.Item value="advanced">
+					<Accordion.Control>
+						<Text fw={600}>{t("agentAdvanced")}</Text>
+						<Text size="xs" c="dimmed">
+							{t("agentAdvancedDesc")}
+						</Text>
+					</Accordion.Control>
+					<Accordion.Panel>
+						<Stack>
+							<Title order={5}>{t("agentRetryTitle")}</Title>
+							<DraftNumberInput
+								label={t("maxTransientRetries")}
+								description={t("maxTransientRetriesDesc")}
+								value={props.maxTransientRetries}
+								onCommit={props.setMaxTransientRetries}
+								min={-1}
+								max={100}
+								allowDecimal={false}
+							/>
+							<DraftNumberInput
+								label={t("retryBackoffCeil")}
+								description={t("retryBackoffCeilDesc")}
+								value={props.retryBackoffCeilMs / 1000}
+								onCommit={(v) => props.setRetryBackoffCeilMs(Math.round(v * 1000))}
+								min={1}
+								max={300}
+								step={1}
+								decimalScale={0}
+								suffix="s"
+							/>
+							<DraftNumberInput
+								label={t("firstTokenTimeout")}
+								description={t("firstTokenTimeoutDesc")}
+								value={props.firstTokenTimeoutMs / 1000}
+								onCommit={(v) => props.setFirstTokenTimeoutMs(Math.round(v * 1000))}
+								min={0}
+								max={600}
+								step={1}
+								decimalScale={0}
+								suffix="s"
+							/>
+							{/* Custom Retry Rules */}
+							<Title order={5} mt="sm">
+								{t("customRetryRules")}
+							</Title>
+							<Text size="xs" c="dimmed">
+								{t("customRetryRulesDesc")}
+							</Text>
+							{settingsFeatureCapability.retryRules ? (
+								<RetryRuleEditor
+									rules={props.customRetryRules}
+									onChange={props.setCustomRetryRules}
+								/>
+							) : (
+								<Alert color="yellow" icon={<IconAlertTriangle size={16} />} variant="light" py={6}>
+									{t("customRetryRulesUnsupported")}
+								</Alert>
+							)}
+							<Title order={5} mt="sm">
+								{t("agentRemindersTitle")}
+							</Title>
+							<DraftNumberInput
+								label={t("maxToolCallsPerResponse")}
+								description={t("maxToolCallsPerResponseDesc")}
+								value={props.maxToolCallsPerResponse}
+								onCommit={props.setMaxToolCallsPerResponse}
+								min={1}
+								max={128}
+								step={1}
+								decimalScale={0}
+								allowDecimal={false}
+							/>
+							<DraftNumberInput
+								label={t("silentToolCallThreshold")}
+								description={t("silentToolCallThresholdDesc")}
+								value={props.silentToolCallThreshold}
+								onCommit={props.setSilentToolCallThreshold}
+								min={-1}
+								max={1000}
+								step={1}
+								decimalScale={0}
+							/>
+							<DraftNumberInput
+								label={t("pipelineUnusedToolCallThreshold")}
+								description={t("pipelineUnusedToolCallThresholdDesc")}
+								value={props.pipelineUnusedToolCallThreshold}
+								onCommit={(v) => props.setPipelineUnusedToolCallThreshold(v === 0 ? 1 : v)}
+								min={-1}
+								max={1000}
+								step={1}
+								decimalScale={0}
+							/>
+							<DraftNumberInput
+								label={t("behaviorFenceInterval")}
+								description={t("behaviorFenceIntervalDesc")}
+								value={props.behaviorFenceInterval}
+								onCommit={(v) =>
+									props.setBehaviorFenceInterval(reminderInterval(v, props.behaviorFenceInterval))
+								}
+								min={-1}
+								max={1000}
+								step={1}
+								decimalScale={0}
+							/>
+							<DraftNumberInput
+								label={t("tasksReminderInterval")}
+								description={t("tasksReminderIntervalDesc")}
+								value={props.tasksReminderInterval}
+								onCommit={(v) =>
+									props.setTasksReminderInterval(reminderInterval(v, props.tasksReminderInterval))
+								}
+								min={-1}
+								max={1000}
+								step={1}
+								decimalScale={0}
+							/>
+							<Switch
+								label={t("behaviorFenceAttachTasks")}
+								description={t("behaviorFenceAttachTasksDesc")}
+								checked={props.behaviorFenceAttachTasks}
+								onChange={(e) => props.setBehaviorFenceAttachTasks(e.currentTarget.checked)}
+							/>
+						</Stack>
+					</Accordion.Panel>
+				</Accordion.Item>
+			</Accordion>
 		</Stack>
 	);
 }

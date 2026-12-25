@@ -2241,7 +2241,7 @@
 	"details.gitIdentityFollowDefaultPlain": "Follow default identity",
 	"details.gitIdentityFollowFolder": "Follow the folder ({{name}})",
 	"details.gitIdentityFollowParent": "Follow the parent session ({{name}})",
-	"details.gitIdentityUnconfigured": "No Git identities configured. Add one in Settings → Profile; until then, commits use the execution environment's Git configuration.",
+	"details.gitIdentityUnconfigured": "No Git identities configured. Add one in Settings → Sessions & input; until then, commits use the execution environment's Git configuration.",
 	"details.gitIdentityLoadFailed": "Could not load Git identities. Please reopen session details to try again.",
 	"details.relationships": "Relationships",
 	"details.activity": "Activity",

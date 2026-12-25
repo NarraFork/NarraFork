@@ -31,7 +31,6 @@ for (const [language, locale] of Object.entries({ en, "zh-CN": zh })) {
 				</I18nextProvider>,
 			);
 			const { document } = parseHTML(`<html><body>${html}</body></html>`);
-			expect(document.body.textContent).toContain(locale.containersSubSection);
 			expect(document.querySelector("button")?.textContent).toBe(locale.podmanManage);
 			expect(document.body.textContent).toContain("5.0");
 			expect(document.querySelector('[role="switch"]')).toBeNull();

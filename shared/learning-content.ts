@@ -92,7 +92,7 @@ const categories: Record<string, LocalizedText & { description: LocalizedText }>
 		"zh-CN": "运行资源",
 		description: {
 			en: "Terminals, containers, files, snapshots, sharing, and storage.",
-			"zh-CN": "终端、容器、文件、快照、分享与储存空间。",
+			"zh-CN": "终端、容器、文件、快照、分享与存储空间。",
 		},
 	},
 	admin: {
@@ -343,10 +343,10 @@ const docs: LearningDocSource[] = [
 		],
 		actions: [
 			{
-				label: { en: "Agent settings", "zh-CN": "AI 代理" },
+				label: { en: "Agent behavior", "zh-CN": "智能体行为" },
 				description: {
 					en: "Adjust agent behavior and prompts.",
-					"zh-CN": "调整 AI 代理行为与提示词。",
+					"zh-CN": "调整智能体的默认值、权限和提示词。",
 				},
 				href: "/settings/agent",
 			},
@@ -775,7 +775,7 @@ const docs: LearningDocSource[] = [
 			},
 			{
 				en: "Use storage settings to inspect large database or file growth.",
-				"zh-CN": "通过储存空间设置检查数据库或文件体积增长。",
+				"zh-CN": "通过存储空间设置检查数据库或文件体积增长。",
 			},
 		],
 		bestPractices: [
@@ -803,10 +803,10 @@ const docs: LearningDocSource[] = [
 		],
 		actions: [
 			{
-				label: { en: "Storage", "zh-CN": "储存空间" },
+				label: { en: "Storage", "zh-CN": "存储空间" },
 				description: {
 					en: "Inspect storage usage and cleanup options.",
-					"zh-CN": "查看储存空间占用与清理选项。",
+					"zh-CN": "查看存储空间占用与清理选项。",
 				},
 				href: "/settings/storage",
 			},
@@ -1111,7 +1111,7 @@ const docs: LearningDocSource[] = [
 		summary: {
 			en: "Settings cover personal preferences and instance administration: users, runtime, storage, updates, appearance, server details, and profile data.",
 			"zh-CN":
-				"设置同时覆盖个人偏好和实例管理：用户、运行资源、储存空间、更新、外观、服务器信息和个人资料。",
+				"设置同时覆盖个人偏好和实例管理：用户、运行资源、存储空间、更新、外观、服务器信息和个人资料。",
 		},
 		sections: [
 			{
@@ -1125,7 +1125,7 @@ const docs: LearningDocSource[] = [
 				title: { en: "Instance settings", "zh-CN": "实例设置" },
 				body: {
 					en: "Admins can manage providers, users, runtime, storage, terminal settings, server status, and update information.",
-					"zh-CN": "管理员可管理供应商、用户、运行资源、储存空间、终端设置、服务器状态和更新信息。",
+					"zh-CN": "管理员可管理供应商、用户、运行资源、存储空间、终端设置、服务器状态和更新信息。",
 				},
 			},
 		],
@@ -1136,7 +1136,7 @@ const docs: LearningDocSource[] = [
 			},
 			{
 				en: "Admins should configure providers, runtime, storage, and users after first login.",
-				"zh-CN": "管理员首次登录后应配置供应商、运行资源、储存空间和用户。",
+				"zh-CN": "管理员首次登录后应配置供应商、运行资源、存储空间和用户。",
 			},
 			{
 				en: "Check changelogs and update status before planning maintenance windows.",
@@ -1150,7 +1150,7 @@ const docs: LearningDocSource[] = [
 			},
 			{
 				en: "Use storage diagnostics before deleting data; user data may be difficult to recover.",
-				"zh-CN": "删除数据前先使用储存空间诊断；用户数据可能难以恢复。",
+				"zh-CN": "删除数据前先使用存储空间诊断；用户数据可能难以恢复。",
 			},
 			{
 				en: "Read release notes before updating production-like instances.",

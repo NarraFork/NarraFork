@@ -51,7 +51,7 @@ function Rows({ head, rows }: { head: readonly string[]; rows: readonly (readonl
 }
 
 /**
- * Settings > Server: measure where the server's memory is on request, and copy the report.
+ * Settings > Maintenance & diagnostics: measure where the server's memory is on request, and copy the report.
  * Nothing is read until a button is pressed: counting objects pauses the server briefly.
  */
 export function MemoryDiagnosticsCard() {

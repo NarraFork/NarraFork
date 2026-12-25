@@ -65,8 +65,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 测试：`server/gateway/__tests__/`（重载、飞书与 Discord 适配器、stream-consumer 中止、worker 准入、微信媒体等）、`server/routes/__tests__/gateway-routes.test.ts`。
 
 ## 前端
-- `frontend/routes/settings/gateway.tsx` + `components/settings/GatewaySection.tsx`：网关设置页（平台开关、凭据、重载、微信扫码），在「实例管理」分组、只给管理员。读写当前管理员偏好里的网关配置（`PATCH /api/user-preferences` 的 `gatewayConfig` 只接受管理员）；当前管理员不是 `configOwner` 时提示并停用保存。没保存过的权限模式只显示成「逐项询问」，不写进配置（`frontend/lib/gateway-config.ts`）。
-- `frontend/routes/settings/integrations.tsx` 与 `frontend/lib/api/integrations.ts` 是"集成"汇总页（OAuth 应用、插件、设备），其中没有网关内容，不属于本节点。
+- `frontend/routes/settings/gateway.tsx` + `components/settings/GatewaySection.tsx`：网关设置页（平台开关、凭据、重载、微信扫码），在「账号与应用」分组、只给管理员。读写当前管理员偏好里的网关配置（`PATCH /api/user-preferences` 的 `gatewayConfig` 只接受管理员）；当前管理员不是 `configOwner` 时提示并停用保存。没保存过的权限模式只显示成「逐项询问」，不写进配置（`frontend/lib/gateway-config.ts`）。
 
 ## 改它时
 - 加一个 IM 平台：`server/gateway/types.ts` 的 `GATEWAY_PLATFORMS` 与配置类型、`config.ts` 的环境变量读取、`gateway.ts` 里 `createAdapter` 的 `switch` 与 `REQUIRED_CREDENTIALS`、`platforms/` 下继承 `BaseAdapter` 的适配器（`connect` 失败时把原因写进 `lastError`，`disconnect` 要能收拾连到一半的状态）、前端 `gatewayProxyScope_*` 文案；`routes/gateway.ts` 的 reload 用 `GATEWAY_PLATFORMS` 过滤平台名。

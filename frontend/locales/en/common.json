@@ -69,7 +69,7 @@
 	},
 	"dockTabs": {
 		"gitIdentity": "Git commit identity",
-		"gitIdentityUnconfigured": "No git identity configured — add one in Settings → Profile",
+		"gitIdentityUnconfigured": "No git identity configured — add one in Settings → Sessions & input",
 		"gitIdentityFollowDefault": "Follow the default identity ({{name}})",
 		"gitIdentityFollowDefaultPlain": "Follow the default identity",
 		"gitIdentityFollowFolder": "Follow the folder ({{name}})",
@@ -558,7 +558,6 @@
 	"adminDashboard": "Admin Panel",
 	"adminDashboardDesc": "System overview and quick management",
 	"adminUsers": "Users",
-	"adminUsersDesc": "User management and registration settings",
 	"adminContainers": "Containers",
 	"adminContainersDesc": "Container environment checks and status",
 	"adminProviders": "Providers",

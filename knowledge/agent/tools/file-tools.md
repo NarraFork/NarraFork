@@ -4,7 +4,7 @@ title: 文件工具
 summary: Read / Write / Edit / Glob / Grep / 结构化编辑。
 anchors:
   - shared/streaming-edit-origin.ts
-  - frontend/routes/settings/grammars.tsx
+  - frontend/routes/settings/environment.tsx
   - frontend/lib/api/grammars.ts
   - server/lib/agent/tools/read.ts
   - server/lib/agent/tools/write.ts

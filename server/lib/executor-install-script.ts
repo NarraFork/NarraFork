@@ -1441,7 +1441,7 @@ function buildUnixScript(input: ResolvedInput): string {
 		"",
 		'"$BINARY" --version || true',
 		'echo ""',
-		'echo "Done. Open NarraFork → Settings → Remote devices and use \\"Test connection\\"."',
+		'echo "Done. Open NarraFork → Settings → My devices and use \\"Test connection\\"."',
 		"",
 	].join("\n");
 }

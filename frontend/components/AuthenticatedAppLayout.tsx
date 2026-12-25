@@ -310,7 +310,7 @@ export function AuthenticatedLayout() {
 	}
 
 	const openRequestEvidenceSetting = () => {
-		navigate({ to: "/settings/agent", hash: "request-evidence" });
+		navigate({ to: "/settings/maintenance", hash: "request-evidence" });
 	};
 
 	// The Navbar's gutter for the three sides that are not the bottom edge. The bottom
@@ -488,7 +488,7 @@ export function AuthenticatedLayout() {
 					{/*
 					 * No data-directory permission probe here: it ran on every login and turned an
 					 * inconclusive check (slow filesystem, timeout) into a permission warning.
-					 * The check lives in Settings > Storage, where an operator asks for it.
+					 * The check lives in Settings > Maintenance & diagnostics, where an operator asks for it.
 					 */}
 					<GitMissingAlert />
 					<StartupRecoveryAlert />
