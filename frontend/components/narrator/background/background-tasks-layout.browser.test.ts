@@ -77,6 +77,7 @@ const stubs: Record<string, string> = {
 				f.reads.push(cursor);
 				return cursor ? {tasks:f.older.map((t)=>({...t})),nextCursor:null} : {tasks:f.latest.map((t)=>({...t})),nextCursor:f.older.length ? 'older' : null};
 			},
+			listAgentSteps: async () => ({agents:[]}),
 			createBackgroundTask: (id, data) => create('task', id, data),
 			createBrowserSession: (id, data) => create('browser', id, data),
 			listBrowserSessions: async () => { window.backgroundTaskFixture.browserReads++; return []; },
