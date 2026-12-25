@@ -87,15 +87,12 @@ function renderDoc(doc: LearningDoc, lang: string): string {
 export const learningGuideTool: ToolDefinition = {
 	name: "LearningGuide",
 	description:
-		"Look up NarraFork's built-in learning documentation. Use this when you need to understand NarraFork features, recommended workflows, best practices, or routes the user can jump to. The same knowledge base powers the /learn page.",
+		"Look up how to use NarraFork in its own documentation: features, recommended workflows, best practices and pages the user can open. The /learn page shows the same content.",
 	parameters: z.object({
-		mode: z
-			.enum(["list", "search", "get"])
-			.default("search")
-			.describe("list all learning documents, search by query, or get one document by id"),
-		query: z.string().optional().describe("Search query when mode is search"),
-		id: z.string().optional().describe("Learning document id when mode is get"),
-		lang: z.string().optional().describe("Preferred language, e.g. zh-CN or en"),
+		mode: z.enum(["list", "search", "get"]).default("search"),
+		query: z.string().optional().describe("search"),
+		id: z.string().optional().describe("get"),
+		lang: z.string().optional().describe("e.g. zh-CN or en"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const mode = typeof args.mode === "string" ? args.mode : "search";

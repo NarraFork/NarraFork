@@ -245,38 +245,17 @@ async function assertRecordingShareSource(fullPath: string, deadline: AbortSigna
 export const shareFileTool: ToolDefinition = {
 	name: "ShareFile",
 	description:
-		"Share a file or directory by generating a temporary download link. " +
-		"Directories are automatically compressed into a .tar.gz archive. " +
-		"Files can optionally be compressed with gzip. " +
-		"Multiple files/directories can be packaged into a single .zip archive by passing an array of paths. " +
-		"The link expires after a configurable period (default 24 hours) and is accessible to anyone with the URL. " +
-		"For a finished file the user will want to keep, use the Artifact tool instead.",
+		"Create a temporary download link for a file or directory. Anyone with the URL can open it until it expires (24 hours unless the settings say otherwise). A directory becomes a .tar.gz. For a finished file the user will want to keep, use Artifact.",
 	parameters: z.object({
 		path: z
 			.union([z.string(), z.array(z.string())])
-			.describe(
-				"Path to the file or directory to share. Can be relative to cwd or absolute. " +
-					"Pass an array of paths to package multiple files/directories into a single .zip archive.",
-			),
-		compress: z
-			.boolean()
-			.optional()
-			.describe(
-				"Whether to gzip-compress the file before sharing. " +
-					"Directories are always compressed as .tar.gz regardless of this flag. " +
-					"Ignored when path is an array (always creates .zip). " +
-					"Default: false for files.",
-			),
+			.describe("Absolute or relative to the working directory. An array makes one .zip"),
+		compress: z.boolean().optional().describe("gzip a single file. Default false"),
 		preview: z
 			.boolean()
 			.optional()
 			.describe(
-				"Whether to enable inline preview in the frontend card. " +
-					"When true, the shared file will be rendered directly in the chat " +
-					"(supports images, browser-playable video/audio, PDFs, sanitized HTML, and UTF-8 text/code/JSON/Markdown). Unsupported types return an explicit preview notice; media is streamed without transcoding. " +
-					"Ignored for compressed archives and multi-file shares. " +
-					"Default: true for a single uncompressed image, false for everything else; " +
-					"pass false to share an image without a preview.",
+				"Show the file in the chat: images, video, audio, PDF, HTML or text. Default true for a single image, else false. Not for archives",
 			),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {

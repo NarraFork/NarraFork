@@ -3,13 +3,14 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "@babel/parser";
 import { resolveToolJsonSchema, toolRegistry } from "../../tool-registry";
-import { OPTIONAL_TOOLS } from "../index";
+import "../index";
 
 /**
  * Core tool definitions are sent with every request of every session, so their text is a fixed
- * cost. Limits are characters of the JSON the model receives (English runs about 4.5 per token).
- * Raise one on purpose when a tool gains a capability; first check whether the new text repeats
- * a parameter description or a system prompt section.
+ * cost. Optional ones cost the same from the moment they are loaded, and subagents start with
+ * Browser and Terminal. Limits are characters of the JSON the model receives (English runs about
+ * 4.5 per token). Raise one on purpose when a tool gains a capability; first check whether the
+ * new text repeats a parameter description or a system prompt section.
  */
 const DEFAULT_LIMIT = 1500;
 const LIMITS: Record<string, number> = {
@@ -20,18 +21,41 @@ const LIMITS: Record<string, number> = {
 	AskUserQuestion: 3000,
 	Send: 2100,
 	Grep: 1900,
+	// On demand.
+	Browser: 6900,
+	ComputerUse: 6000,
+	KnowledgeAdmin: 3700,
+	KnowledgeEdit: 3400,
+	ModelRouting: 3400,
+	Recall: 2700,
+	ScheduledTask: 2600,
+	KnowledgeReview: 1800,
+	Terminal: 1800,
+	McpAdmin: 1700,
 	// Team coordinators and outline sessions only.
-	Team: 8300,
+	Team: 5600,
 	Ask: 4000,
 	OutlineRead: 2700,
 	// Superseded by the agent worktree tools; kept for its explicit users.
 	Worktree: 2400,
 };
 
-const coreTools = toolRegistry.all().filter((tool) => !OPTIONAL_TOOLS.has(tool.name));
+/** Being reworked or on the way in; give each a limit once its shape is settled. */
+const UNLIMITED = new Set([
+	"Artifact",
+	"Canvas",
+	"Eval",
+	"GenUI",
+	"OutlineEdit",
+	"OutlineSearch",
+	"Script",
+	"Steps",
+	"TeamStatus",
+]);
 
-describe("core tool definition size", () => {
-	for (const tool of coreTools) {
+describe("tool definition size", () => {
+	for (const tool of toolRegistry.all()) {
+		if (UNLIMITED.has(tool.name)) continue;
 		test(`${tool.name} stays within its budget`, () => {
 			const size = JSON.stringify({
 				name: tool.name,
@@ -73,22 +97,51 @@ function readPropertyNames(paths: string[]): Set<string> {
 	return names;
 }
 
-/** Where each tool reads its arguments: files, or a folder of files. */
+/**
+ * Where each tool reads its arguments: files, or a folder of files. Left out: ComputerUse,
+ * HookAdmin, Notification and Team, which look some fields up by name or pass their input on whole.
+ */
 const ARGUMENT_READERS: Record<string, string | string[]> = {
 	AskUserQuestion: "ask-user-question.ts",
+	Browser: "browser.ts",
 	Bash: ["bash.ts", "../../../../shared/tool-parallel-groups.ts"],
+	ContextBrief: "context-ask.ts",
 	Edit: "edit.ts",
+	ExtractPipeline: "pipeline.ts",
+	ForkNarrator: "fork-narrator.ts",
 	Glob: "glob.ts",
 	Grep: "grep.ts",
+	ImageGen: "image-gen.ts",
+	KnowledgeAdmin: "knowledge-admin.ts",
+	KnowledgeCreate: "knowledge-edit.ts",
+	KnowledgeEdit: "knowledge-edit.ts",
 	KnowledgeLibrary: "knowledge.ts",
 	KnowledgeRead: "knowledge.ts",
+	KnowledgeReview: "knowledge-review.ts",
 	KnowledgeSearch: "knowledge.ts",
+	LearningGuide: "learning-guide.ts",
+	McpAdmin: "mcp-admin.ts",
+	ModelRouting: "model-routing.ts",
+	NarraForkAdmin: "narrafork-admin.ts",
+	PackActivate: "pack.ts",
+	PackDeactivate: "pack.ts",
+	PackList: "pack.ts",
+	PluginInstall: "plugin-install.ts",
+	Question: "question.ts",
 	Read: "read.ts",
+	ScheduledTask: "scheduled-task.ts",
 	Send: "send.ts",
+	ShareFile: "share-file.ts",
 	Skill: "skill.ts",
+	StartPipeline: "pipeline.ts",
+	Stop: "stop.ts",
 	StructSed: "struct-sed",
 	StructView: "struct-view",
+	SwitchDevice: "switch-device.ts",
+	Terminal: "terminal.ts",
+	TransferFile: "transfer-file.ts",
 	Watch: "watch.ts",
+	WebFetch: "web-fetch.ts",
 	WebSearch: "web-search.ts",
 	Write: "write.ts",
 };

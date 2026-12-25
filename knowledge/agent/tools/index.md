@@ -32,7 +32,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: 71ff79239
+verified_at: 073ede5ce611953b153c4e4acc524f2f6526c108
 ---
 # 工具体系
 
@@ -46,7 +46,7 @@ verified_at: 71ff79239
 - 三种加载模式 `manual` / `auto` / `resident`（`shared/routine-modes.ts`）：manual 只有 `/load` 才进会话；resident 新会话预加载；auto 不预加载，但能被 ToolSearch 发现并按组加载。ToolSearch 只检索已授权的 auto 工具；MCP 命中只加载该工具，内置命中加载其 routine 组；`limit` 1–5，默认 3，query 1–512 字符，整体 10s 超时；排序用有界 BM25（`tool-search-index.ts`）。
 - 定时运行可按当前模式收到 Recall 提示（`getScheduledRecallHint`）：`auto` 通过已可用的 ToolSearch 发现，`resident` 只有 Recall 可调用才提示。提示不预装工具，也不放宽能力限制或审批。
 - 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。加载/卸载通知由 `narrator-epochs.ts:reconcileEpoch` 在请求准备时按漂移补写；MCP 服务器或会话设备正在重连（重启后 2 分钟宽限，见 [MCP 集成](../mcp.md)、[设备与远程执行](../../remote/devices.md)）时，它的工具不写卸载通知、仍列在可用工具里，回来了也不写加载通知；宽限过后仍不在才写卸载通知。
-- 工具定义的体量：core 工具的名称、描述和参数说明随每次请求发出，`tools/__tests__/tool-definition-budget.test.ts` 给每个工具设了字符上限，并检查告诉模型的参数都有代码读取。参数怎么用只写一处：有 `rawJsonSchema` 的工具写在那里，zod 一侧只管校验。退役的参数（如 Bash 的 `strict_serial`、Send 的 `resume`）留在 zod 里照收，从 `rawJsonSchema` 去掉，名单在 `tools.test.ts` 的 `ACCEPTED_BUT_NOT_ADVERTISED`。
+- 工具定义的体量：core 工具的名称、描述和参数说明随每次请求发出，可选工具从加载起也一样（子代理一开始就带 Browser 和 Terminal）；`tools/__tests__/tool-definition-budget.test.ts` 给每个工具设了字符上限（正在重做的几个除外），并检查告诉模型的参数都有代码读取。可选工具的描述还是 ToolSearch 的检索文本，改短时要留住人会用来找它的词。参数怎么用只写一处：有 `rawJsonSchema` 的工具写在那里，zod 一侧只管校验。退役的参数（如 Bash 的 `strict_serial`、Send 的 `resume`）留在 zod 里照收，从 `rawJsonSchema` 去掉（没有手写 schema 的工具用 `tool-registry.ts:advertisedJsonSchema`），core 工具的名单在 `tools.test.ts` 的 `ACCEPTED_BUT_NOT_ADVERTISED`。
 - 并行与串行：Read/Grep/WebFetch/Watch/Send 等只读类工具可并行，Stop、Pipeline、计划模式、设备/目录切换、Worktree、Team 等是串行屏障（`shared/tool-parallel-groups.ts`）。
 - 知识库管理员类会话（Knowledge Steward）会在 toolFilter 中拒绝 WebSearch/WebFetch（`KNOWLEDGE_KIND_DENY_CORE`）。
 

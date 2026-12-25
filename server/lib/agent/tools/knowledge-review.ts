@@ -39,42 +39,30 @@ function jsonOut(title: string, value: unknown): ToolResult {
 
 export const knowledgeReviewTool: ToolDefinition = {
 	name: "KnowledgeReview",
-	description:
-		"Review publish requests (submissions) into the shared knowledge base — for admins and " +
-		"users with review/write authority. " +
-		"Read actions (no approval): list_submissions, get_submission. " +
-		"A null diff means the comparison is unavailable, not that the proposal is unchanged. " +
-		"Write actions (require approval): approve (publish the proposal into the global base), " +
-		"request_changes (bounce back for another round — the author may resubmit), " +
-		"reject (refuse for good; TERMINAL, not resubmittable — use request_changes if the author " +
-		"should try again), comment (leave findings without changing the request's state), " +
-		"resolve_conflict (supply merged content for a conflicted publish). " +
-		"Authority is enforced per request: for an edit to an existing entry you must hold its review " +
-		"tags; for a brand-new entry you must be able to write its target collection. " +
-		"Authoring and maintaining knowledge is done with KnowledgeCreate / KnowledgeEdit, not here.",
+	description: `Review publish requests to the shared knowledge base. For admins and users with review or write rights: an edit needs the entry's review tags, a new entry needs write access to its collection. To write knowledge use KnowledgeCreate or KnowledgeEdit.
+
+Without approval: list_submissions, get_submission (a null diff means no comparison is available, not that nothing changed). With approval:
+- approve: publish the proposal.
+- request_changes: send it back; the author can resubmit.
+- reject: refuse it for good; it cannot be resubmitted.
+- comment: leave findings without changing its state.
+- resolve_conflict: supply the merged content of a conflicted request.`,
 	parameters: z.object({
-		action: z
-			.enum([
-				"list_submissions",
-				"get_submission",
-				"approve",
-				"request_changes",
-				"reject",
-				"comment",
-				"resolve_conflict",
-			])
-			.describe("The review action to perform"),
-		submissionId: z
-			.string()
-			.optional()
-			.describe(
-				"Submission id for get_submission / approve / request_changes / comment / resolve_conflict",
-			),
-		entryId: z.string().optional().describe("Entry id filter for list_submissions"),
+		action: z.enum([
+			"list_submissions",
+			"get_submission",
+			"approve",
+			"request_changes",
+			"reject",
+			"comment",
+			"resolve_conflict",
+		]),
+		submissionId: z.string().optional().describe("Required except for list_submissions"),
+		entryId: z.string().optional().describe("list_submissions: filter"),
 		status: z
 			.enum(["pending", "approved", "rejected", "changes_requested", "conflict"])
 			.optional()
-			.describe("list_submissions: filter by submission status"),
+			.describe("list_submissions: filter"),
 		findings: z
 			.array(
 				z.object({
@@ -84,12 +72,9 @@ export const knowledgeReviewTool: ToolDefinition = {
 				}),
 			)
 			.optional()
-			.describe("Review findings for approve / request_changes / comment"),
-		resolvedContent: z
-			.string()
-			.optional()
-			.describe("resolve_conflict: the final merged content to commit to main"),
-		changeNote: z.string().optional().describe("Change note for resolve_conflict"),
+			.describe("approve, request_changes, reject, comment"),
+		resolvedContent: z.string().optional().describe("resolve_conflict: the final content"),
+		changeNote: z.string().optional().describe("resolve_conflict"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const a = args as Record<string, unknown>;

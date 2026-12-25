@@ -21,42 +21,26 @@ const taskActionSchema = z.enum([
 ]);
 
 const taskFieldsSchema = {
-	name: z.string().min(1).max(200).optional().describe("Task display name"),
-	cronExpr: z
-		.string()
-		.min(1)
-		.max(200)
-		.optional()
-		.describe("Cron expression, e.g. '0 9 * * *' (5 or 6 fields)"),
+	name: z.string().min(1).max(200).optional(),
+	cronExpr: z.string().min(1).max(200).optional().describe("5 or 6 fields, e.g. '0 9 * * *'"),
 	timezone: z
 		.string()
 		.max(100)
 		.nullable()
 		.optional()
-		.describe("IANA timezone, e.g. 'Asia/Shanghai' (defaults to server timezone)"),
-	prompt: z.string().min(1).max(50000).optional().describe("Prompt injected into the narrator run"),
-	systemPrompt: z
-		.string()
-		.max(10000)
-		.nullable()
-		.optional()
-		.describe("Optional override system prompt"),
-	model: z.string().max(200).nullable().optional().describe("Optional narrator model"),
-	permissionMode: z
-		.string()
-		.optional()
-		.describe("Narrator permission mode (e.g. bypassPermissions)"),
+		.describe("IANA name, e.g. 'Asia/Shanghai'. Default: the server's"),
+	prompt: z.string().min(1).max(50000).optional(),
+	systemPrompt: z.string().max(10000).nullable().optional(),
+	model: z.string().max(200).nullable().optional(),
+	permissionMode: z.string().optional().describe("e.g. bypassPermissions"),
 	runContext: z
 		.enum(["standalone", "project"])
 		.optional()
-		.describe("Run context (default standalone)"),
-	cwd: z.string().max(4096).nullable().optional().describe("Working directory for the narrator"),
-	projectId: z.string().max(100).nullable().optional().describe("Project id (project runContext)"),
-	narratorMode: z
-		.enum(["new", "reuse"])
-		.optional()
-		.describe("new = spawn narrator, reuse = reuse existing"),
-	enabled: z.boolean().optional().describe("Whether the task is enabled"),
+		.describe("Default standalone; project needs projectId"),
+	cwd: z.string().max(4096).nullable().optional(),
+	projectId: z.string().max(100).nullable().optional(),
+	narratorMode: z.enum(["new", "reuse"]).optional().describe("new session per run, or keep one"),
+	enabled: z.boolean().optional(),
 };
 
 export interface ScheduledTaskAdminToolDeps {
@@ -86,27 +70,12 @@ export function createScheduledTaskAdminTool(
 	return {
 		name: "ScheduledTaskAdmin",
 		description:
-			"Manage scheduled narrator tasks (admin only, mutating actions require approval). action=list/get/runs read tasks and run history; action=create schedules a cron task that launches a narrator with a prompt; action=update modifies one; action=toggle enables/disables; action=run triggers an immediate run; action=delete removes one.",
+			"Manage all scheduled tasks as an admin: cron tasks that start a session with a prompt. Actions that change, run or delete a task need approval. toggle enables or disables a task; run starts it now.",
 		parameters: z.object({
-			action: taskActionSchema.describe("The scheduled task action to perform."),
-			id: z
-				.string()
-				.min(1)
-				.max(100)
-				.optional()
-				.describe("Task id (get/update/toggle/run/delete/runs)."),
-			limit: z
-				.number()
-				.int()
-				.min(1)
-				.max(200)
-				.optional()
-				.describe("Max run-history rows (runs, default 50)"),
-			cursor: z
-				.string()
-				.max(200)
-				.optional()
-				.describe("Run-history pagination cursor from a previous runs result"),
+			action: taskActionSchema,
+			id: z.string().min(1).max(100).optional().describe("Required except for list and create"),
+			limit: z.number().int().min(1).max(200).optional().describe("runs: default 50"),
+			cursor: z.string().max(200).optional().describe("runs: nextCursor of the previous page"),
 			...taskFieldsSchema,
 		}),
 		async execute(args, ctx): Promise<ToolResult> {

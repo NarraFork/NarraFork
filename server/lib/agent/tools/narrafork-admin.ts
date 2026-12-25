@@ -320,40 +320,29 @@ function summarizeMemoryReport(report: MemoryReport, file: string): string {
 
 export const narraforkAdminTool: ToolDefinition = {
 	name: "NarraForkAdmin",
-	description:
-		"Manage NarraFork server settings (admin only). Use ModelRouting instead for automatic model source priorities. " +
-		"Actions: get_settings (all settings with docs), " +
-		"get_setting (single key by dot-path), " +
-		"update_settings (partial merge, requires approval), " +
-		"reset_setting (revert to default, requires approval), " +
-		"memory_report (measure where the server process's memory is: threads, caches, sessions, " +
-		"SQLite, allocator; returns a summary and writes the full structured data to a temporary " +
-		"JSON file on the NarraFork host). " +
-		`Credentials are returned as ${MASK}; writing ${MASK} back keeps the stored value.`,
+	description: `Manage NarraFork server settings. Admin only. For automatic model sources use ModelRouting.
+
+- get_settings (all, with docs), get_setting (one path).
+- update_settings (deep merge), reset_setting (back to default): need approval. Credentials read as ***MASKED***; writing that back keeps the stored value.
+- memory_report: where the server process's memory is (threads, caches, sessions, SQLite, allocator). Returns a summary and writes the full data to a temporary JSON file on the NarraFork host.`,
 	parameters: z.object({
-		action: z
-			.enum(["get_settings", "get_setting", "update_settings", "reset_setting", "memory_report"])
-			.describe("The action to perform"),
-		path: z
-			.string()
-			.optional()
-			.describe(
-				"Dot-separated path to a setting key (e.g. 'agent.defaultModel', 'workspace.localExecutor'). " +
-					"Required for 'get_setting' and 'reset_setting'.",
-			),
+		action: z.enum([
+			"get_settings",
+			"get_setting",
+			"update_settings",
+			"reset_setting",
+			"memory_report",
+		]),
+		path: z.string().optional().describe("get_setting, reset_setting: e.g. 'agent.defaultModel'"),
 		value: z
 			.record(z.string(), z.unknown())
 			.optional()
-			.describe(
-				"Settings object to merge (for 'update_settings'). " +
-					"Supports partial updates via deep merge. Example: { agent: { maxTurns: 300 } }",
-			),
+			.describe("update_settings: e.g. { agent: { maxTurns: 300 } }"),
 		gc: z
 			.boolean()
 			.optional()
 			.describe(
-				"For 'memory_report': collect garbage on the server's main thread first and report " +
-					"before and after. Pauses the server briefly.",
+				"memory_report: collect garbage first and report before and after. Pauses the server briefly",
 			),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {

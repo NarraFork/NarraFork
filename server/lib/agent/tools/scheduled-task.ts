@@ -56,53 +56,40 @@ const narratorModeEnum = z.enum(["new", "reuse"]);
  * the service write an unbounded row.
  */
 const taskFieldsSchema = z.object({
-	name: z.string().min(1).max(200).optional().describe("Human-readable task name."),
+	name: z.string().min(1).max(200).optional(),
 	cronExpr: z
 		.string()
 		.min(1)
 		.max(200)
 		.optional()
-		.describe(
-			'Cron expression, e.g. "0 9 * * *" for 09:00 daily. Seconds field is optional (croner syntax).',
-		),
+		.describe('e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional'),
 	timezone: z
 		.string()
 		.max(100)
 		.nullable()
 		.optional()
-		.describe('IANA timezone for the cron expression, e.g. "Asia/Shanghai". Null = server local.'),
-	prompt: z
-		.string()
-		.min(1)
-		.max(50000)
-		.optional()
-		.describe("The prompt injected into the narrator on each run."),
+		.describe('IANA name, e.g. "Asia/Shanghai". null is the server\'s'),
+	prompt: z.string().min(1).max(50000).optional().describe("Sent to the session on each run"),
 	systemPrompt: z
 		.string()
 		.max(10000)
 		.nullable()
 		.optional()
-		.describe("Extra system prompt for narrators this task creates."),
-	model: z.string().max(200).nullable().optional().describe("Model override for the run."),
+		.describe("Added to sessions this task creates"),
+	model: z.string().max(200).nullable().optional(),
 	permissionMode: z
 		.enum(PERMISSION_MODES)
 		.optional()
-		.describe(
-			'Permission mode for the spawned narrator. Defaults to "bypassPermissions" because a scheduled run has nobody to answer prompts.',
-		),
-	locale: z.enum(SUPPORTED_LOCALES).optional().describe("Locale of the injected message."),
-	runContext: runContextEnum
-		.optional()
-		.describe(
-			'"standalone" runs in its own session at `cwd`; "project" runs as a session of the project (at `cwd`, else the project directory) and requires projectId.',
-		),
+		.describe("Default bypassPermissions, because nobody is there to answer"),
+	locale: z.enum(SUPPORTED_LOCALES).optional(),
+	runContext: runContextEnum.optional().describe("project needs projectId"),
 	cwd: z
 		.string()
 		.max(4096)
 		.nullable()
 		.optional()
 		.describe(
-			"Working directory for the run. Defaults to the project directory for project runs, else the home directory. When `deviceId` names another machine this must be an absolute path on THAT machine, and it is required.",
+			"Default: the project directory, or home when standalone. With deviceId, required: an absolute path on that device",
 		),
 	deviceId: z
 		.string()
@@ -110,15 +97,11 @@ const taskFieldsSchema = z.object({
 		.nullable()
 		.optional()
 		.describe(
-			"Execution device id the run happens on (see the session's available devices). Null/omitted = this server. A remote device requires `cwd` to be an absolute directory on that machine; the device must be online and visible to the task creator.",
+			"Device to run on; it must be online and visible to the task's creator. Omit or null for this server",
 		),
-	projectId: z.string().max(100).nullable().optional().describe("Required for project runContext."),
-	narratorMode: narratorModeEnum
-		.optional()
-		.describe(
-			'"new" creates a fresh narrator per run, "reuse" keeps appending to the same session.',
-		),
-	enabled: z.boolean().optional().describe("Whether the schedule is armed."),
+	projectId: z.string().max(100).nullable().optional(),
+	narratorMode: narratorModeEnum.optional().describe("new session per run, or keep adding to one"),
+	enabled: z.boolean().optional(),
 });
 
 type TaskFields = z.infer<typeof taskFieldsSchema>;
@@ -126,34 +109,13 @@ type TaskFields = z.infer<typeof taskFieldsSchema>;
 const parametersSchema = z.object({
 	action: z
 		.enum(SCHEDULED_TASK_ACTIONS)
-		.describe(
-			"list (all tasks) | get (one task) | create | update | enable | disable | delete | " +
-				"run_now (trigger immediately without disturbing the cron cadence) | runs (run history).",
-		),
-	id: z
-		.string()
-		.min(1)
-		.max(100)
-		.optional()
-		.describe("Task id. Required for every action except list and create."),
+		.describe("run_now does not change the schedule; runs is the run history"),
+	id: z.string().min(1).max(100).optional().describe("Required except for list and create"),
 	task: taskFieldsSchema
 		.optional()
-		.describe(
-			"Task fields. For create, `name`, `cronExpr` and `prompt` are required. " +
-				"For update, only the fields you pass are changed.",
-		),
-	limit: z
-		.number()
-		.int()
-		.min(1)
-		.max(RUNS_LIMIT_MAX)
-		.optional()
-		.describe(`Max run-history rows for the runs action (default ${RUNS_LIMIT_DEFAULT}).`),
-	cursor: z
-		.string()
-		.max(100)
-		.optional()
-		.describe("Pagination cursor from a previous runs call (`nextCursor`)."),
+		.describe("create needs name, cronExpr and prompt. update changes only the fields you pass"),
+	limit: z.number().int().min(1).max(RUNS_LIMIT_MAX).optional().describe("runs: default 10"),
+	cursor: z.string().max(100).optional().describe("runs: nextCursor of the previous page"),
 });
 
 /**
@@ -254,12 +216,7 @@ function validateProjectContext(
 export const scheduledTaskTool: ToolDefinition = {
 	name: "ScheduledTask",
 	description:
-		"Manage NarraFork scheduled tasks (cron-driven prompts that launch a narrator unattended). " +
-		"Actions: list, get, create, update, enable, disable, delete, run_now (trigger immediately), " +
-		"runs (run history). A task runs on a cron schedule and injects its prompt into a new or " +
-		"reused narrator, either standalone or as a project session, on this server or on an " +
-		"execution device. Mutating actions require " +
-		"user approval because a scheduled task keeps executing after this session ends.",
+		"Manage scheduled tasks: a cron schedule that starts a session with a prompt and nobody watching, on this server or another device. Each run uses a new session or keeps one, standalone or in a project. Actions that change or start a task need the user's approval, because it keeps running after this session ends.",
 	parameters: parametersSchema,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parametersSchema.safeParse(args);

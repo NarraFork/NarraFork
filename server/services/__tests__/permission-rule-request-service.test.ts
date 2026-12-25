@@ -1057,7 +1057,8 @@ describe("permission request tool schema compatibility", () => {
 			type: "string",
 			enum: ["directoryWhitelist", "directoryBlacklist", "commandWhitelist", "commandBlacklist"],
 		});
-		expect(properties.scope).toMatchObject({ enum: ["narrator"] });
+		// Only "narrator" is accepted, so the choice is not offered.
+		expect(properties).not.toHaveProperty("scope");
 		expect(original.anyOf).toHaveLength(4);
 		expect(requestPermissionRuleTool.parameters).toBe(service.requestPermissionRuleSchema);
 	});

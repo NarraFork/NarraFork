@@ -16,44 +16,34 @@ import { isModelRoutingReadAction, MODEL_ROUTING_ACTIONS } from "./model-routing
 
 const parameters = z.strictObject({
 	action: z.enum(MODEL_ROUTING_ACTIONS),
-	query: z.string().trim().max(100).optional().describe("list: words in the model name or id."),
+	query: z.string().trim().max(100).optional().describe("list: words in the model name or id"),
 	cursor: z
 		.string()
 		.min(1)
 		.max(2048)
 		.optional()
-		.describe("list or history: nextCursor with the same filters."),
+		.describe("list, history: nextCursor, with the same filters"),
 	from: z.iso
 		.datetime({ offset: true })
 		.optional()
-		.describe("history: inclusive ISO start of recorded time, with timezone."),
+		.describe("history: from this ISO time, with timezone"),
 	to: z.iso
 		.datetime({ offset: true })
 		.optional()
-		.describe("history: exclusive ISO end of recorded time, with timezone."),
-	limit: z
-		.number()
-		.int()
-		.min(1)
-		.max(50)
-		.optional()
-		.describe("history: 1–50 records per page, default 20."),
+		.describe("history: before this ISO time, with timezone"),
+	limit: z.number().int().min(1).max(50).optional().describe("history: default 20"),
 	modelId: routingSaveSchema.shape.modelId.describe(
-		"Catalog id from list (without auto:). Required for model scope; optional example for global preview.",
+		"From list, without auto:. Required for scope model",
 	),
 	scope: routingSaveSchema.shape.scope
 		.optional()
-		.describe("Required for preview, set, reset and undo."),
+		.describe("Required for preview, set, reset, undo"),
 	rule: routingSaveSchema.shape.rule
 		.optional()
-		.describe(
-			"Required for set and preview. Pass null only to preview a reset. Use exact source values from get.",
-		),
+		.describe("Required for preview and set. null previews a reset. Copy source values from get"),
 	revision: routingSaveSchema.shape.revision
 		.optional()
-		.describe(
-			"Required for set, reset and undo. Copy the current revision from get or preview; never guess.",
-		),
+		.describe("Required for set, reset, undo: from the latest get or preview"),
 });
 
 function invalidInput(error: z.ZodError): string {
@@ -140,18 +130,20 @@ function publicView(view: RoutingView) {
 
 export const modelRoutingTool: ToolDefinition = {
 	name: "ModelRouting",
-	description:
-		"Admin only. Manage source priority for auto:<model> across sessions. Never changes a manually pinned provider, credentials or permissions. " +
-		"'Why did this session use that provider?' → {action:'explain'}: report only the recorded observation; missing observed or reason means unknown. " +
-		"'Which providers handled recent requests?' → {action:'history',limit:10} for this session. Optional ISO from/to filter recordedAt, not startedAt. Only reply proves a saved reply; completed does not. Never infer missing route reasons. " +
-		"Find ids with {action:'list',query:'opus'}. get returns the global rule and exceptions; add modelId for base candidates and the projected decision, NOT a past observation. " +
-		"The decision gives the winner and deciding factor. An unavailable result may retain a binding, not promise service. Model exceptions override global rules. " +
-		"Preview first. 'Prefer subscriptions, then lower reference price' → {action:'preview',scope:'global',rule:{mode:'smart',factors:['subscription','price']}}. " +
-		"Smart factors are enabled in priority order (sticky keeps the current provider; [] disables all). " +
-		"'Try B before A for m' → {action:'preview',scope:'model',modelId:'m',rule:{mode:'ordered',sources:['B:m','A:m']}}. Unlisted sources follow; availability still matters. " +
-		"Only on explicit request, repeat with action:'set' and revision. reset with scope and revision restores the global default or removes one model exception. " +
-		"To undo, get the latest undoTarget, tell the user its scope, then pass that exact scope and modelId (if any) with revision. On conflict, read again; never retry blindly. " +
-		"Writes need one-time approval unless the acting administrator personally enabled them in Settings for their interactive primary sessions. Tools cannot grant this permission. It never extends to delegated, automated or external runs.",
+	description: `Admin only. Set which provider serves auto:<model>, and explain past choices. It never changes a pinned provider, credentials or permissions.
+
+Reading
+- explain: which provider this session used and why, as recorded. A missing observed or reason means unknown; do not infer one.
+- history: which providers handled this session's recent requests. from and to filter recordedAt, not startedAt. Only reply proves a saved reply; completed does not.
+- list: find model ids, e.g. { action: "list", query: "opus" }.
+- get: the global rule and its exceptions; with modelId also that model's candidates and the decision expected now, which is not a past observation. An unavailable result may keep a binding but promises no service.
+
+Changing: only when the user explicitly asks. preview first, then the same call with action "set" and the revision.
+- Prefer subscriptions, then lower price: { action: "preview", scope: "global", rule: { mode: "smart", factors: ["subscription", "price"] } }. Factors count in order; "sticky" keeps the current provider; [] turns all off.
+- Try B before A for m: { action: "preview", scope: "model", modelId: "m", rule: { mode: "ordered", sources: ["B:m", "A:m"] } }. Unlisted sources follow, and availability still counts. A model rule overrides the global one.
+- reset (scope, revision) restores the global default or removes one model's rule.
+- undo: get the latest undoTarget, tell the user its scope, then pass exactly that scope and modelId with the revision.
+On a conflict read again; never retry blindly. Each write needs approval, unless the administrator turned that off in Settings for their own interactive sessions. No tool can grant that.`,
 	parameters,
 	formatValidationError: invalidInput,
 	async execute(args, ctx): Promise<ToolResult> {
