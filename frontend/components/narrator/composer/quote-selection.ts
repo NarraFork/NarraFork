@@ -1,4 +1,5 @@
 import { collectSelectionTextPreview } from "@frontend/lib/dom-text";
+import { buildSelectionCopyText } from "../content/selection-copy-text";
 import {
 	type ComposerQuote,
 	fileQuoteName,
@@ -102,6 +103,20 @@ function quoteAnchor(element: Element | null): string | undefined {
 	return messageId ? `m:${messageId}` : undefined;
 }
 
+/**
+ * The selected text, as a copy of the same selection would give it. Only the message list's
+ * rows can be rebuilt exactly; any other message surface falls back to its DOM text.
+ */
+function selectedText(selection: Selection): string {
+	const range = selection.getRangeAt(0);
+	const root = elementOf(range.commonAncestorContainer);
+	const text = root && buildSelectionCopyText(range, root);
+	return (
+		text?.slice(0, MAX_COMPOSER_QUOTE_CHARS + 1) ??
+		collectSelectionTextPreview(selection, MAX_COMPOSER_QUOTE_CHARS + 1)
+	);
+}
+
 /** Resolve a document selection inside `panel`'s message list into a quote candidate. */
 export function readPanelQuoteSelection(
 	panel: Element,
@@ -118,7 +133,7 @@ export function readPanelQuoteSelection(
 	// boundary, so the jump has to open that block.
 	const startElement = elementOf(selection.getRangeAt(0).startContainer);
 	if (!startElement || !sourceBlock(startElement, panel)) return null;
-	const text = collectSelectionTextPreview(selection, MAX_COMPOSER_QUOTE_CHARS + 1);
+	const text = selectedText(selection);
 	if (!text.trim()) return null;
 	const fileName = quotedFileName(toolContext(startElement));
 	const quoted = fileName && !text.startsWith(fileName) ? `${fileName}\n${text}` : text;

@@ -25,6 +25,7 @@ import { Box, Button, Group, Paper, Stack, Text, TextInput } from "@mantine/core
 import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
 import { IconArrowRight, IconMessageQuestion } from "@tabler/icons-react";
 import { Fragment, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from "react";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import {
 	PENDING_BORDER,
 	PENDING_CARD_HEIGHT,
@@ -268,17 +269,21 @@ function ResolvedCard({
 	const block = measured.blocks[0] as PreparedInlineBlock | undefined;
 	const questionLines = useMemo(() => {
 		if (!block || block.kind !== "inline") return [];
-		const out: Array<Array<{ text: string; font: string; gapBefore: number }>> = [];
+		const out: Array<{
+			fragments: Array<{ text: string; font: string; gapBefore: number }>;
+			join: string | undefined;
+		}> = [];
 		walkRichInlineLineRanges(block.flow, measured.contentWidth, (range) => {
 			if (out.length >= QUESTION_MAX_LINES) return;
 			const line = materializeRichInlineLineRange(block.flow, range);
-			out.push(
-				line.fragments.map((f) => ({
+			out.push({
+				join: richLineJoin(block.flow, range.end),
+				fragments: line.fragments.map((f) => ({
 					text: f.text,
 					font: block.fonts[f.itemIndex] ?? typographyMetrics().font.bodyMedium,
 					gapBefore: f.gapBefore,
 				})),
-			);
+			});
 		});
 		return out;
 	}, [block, measured.contentWidth]);
@@ -351,10 +356,11 @@ function ResolvedCard({
 							height: questionLines.length * lineHeight,
 						}}
 					>
-						{questionLines.map((frags, lineIndex) => (
+						{questionLines.map((line, lineIndex) => (
 							<div
 								// question lines are a stable ordered list
 								key={lineIndex}
+								{...lineJoinProps(line.join)}
 								style={{
 									position: "absolute",
 									left: 0,
@@ -366,7 +372,7 @@ function ResolvedCard({
 								}}
 							>
 								<LineFragments>
-									{frags.map((frag, fi) => (
+									{line.fragments.map((frag, fi) => (
 										<Fragment
 											// fragments are a stable ordered list
 											key={fi}

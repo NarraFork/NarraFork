@@ -116,6 +116,7 @@ import { TranscriptPermissionTypography } from "../../permission/permission-text
 import { ProjectedQuestion, ProjectedReceipt } from "../../question/ProjectedQuestion";
 import { QuestionLayoutContext } from "../../question/transcript-question-layout";
 import { AutoFollowScroll } from "../../scroll/AutoFollowScroll";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import { OPTION_CONTROL_SIZE } from "../measure/measure-permission";
 import {
 	CARD_HEADER_INNER_ICON,
@@ -348,17 +349,25 @@ function cssColor(color: string, shade: number): string {
 // ─────────────────────────────────────────────────────────────────────────────
 interface RenderedLine {
 	fragments: Array<{ text: string; font: string; className: string; gapBefore: number }>;
+	/** Source up to the next line (see line-join.ts). */
+	join: string | undefined;
 }
 
 function useInlineLines(block: PreparedInlineBlock, availableWidth: number): RenderedLine[] {
 	return useMemo(() => {
 		const lineWidth = Math.max(1, availableWidth - block.contentLeft);
+		// Question text is painted without the space a wrap leaves at the end of a line; the
+		// join carries it instead.
+		const trimmed = block.data?.role?.toString().startsWith("ask-") === true;
 		const out: RenderedLine[] = [];
 		walkRichInlineLineRanges(block.flow, lineWidth, (range) => {
 			const line = materializeRichInlineLineRange(block.flow, range);
+			const join = richLineJoin(block.flow, range.end);
+			const tail = trimmed ? (line.fragments.at(-1)?.text.match(/\s+$/u)?.[0] ?? "") : "";
 			out.push({
+				join: join === undefined ? undefined : tail + join,
 				fragments: line.fragments.map((f) => ({
-					text: f.text,
+					text: trimmed ? f.text.trimEnd() : f.text,
 					font: block.fonts[f.itemIndex] ?? "",
 					className: block.classNames[f.itemIndex] ?? "",
 					gapBefore: f.gapBefore,
@@ -470,6 +479,7 @@ function InlineLines({
 				<div
 					// lines are a stable ordered list
 					key={lineIndex}
+					{...lineJoinProps(line.join)}
 					style={{
 						position: "absolute",
 						left: block.contentLeft,
@@ -498,9 +508,7 @@ function InlineLines({
 										color,
 									}}
 								>
-									{block.data?.role?.toString().startsWith("ask-")
-										? frag.text.trimEnd()
-										: frag.text}
+									{frag.text}
 								</span>
 							</Fragment>
 						))}

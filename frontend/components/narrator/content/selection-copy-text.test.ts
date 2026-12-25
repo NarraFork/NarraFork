@@ -1,5 +1,5 @@
 /**
- * vlist-copy-text.test.ts — the copied text must be the SOURCE text, not the
+ * selection-copy-text.test.ts — the copied text must be the SOURCE text, not the
  * browser's reading of the absolute-positioned layout — and it must be ALL of it.
  *
  * Three symptoms this pins down. The first two came from a real paste and were
@@ -88,7 +88,7 @@ function mount(html: string): Element {
 
 /** Select everything in `root` and rebuild the copy text. */
 async function copyAll(root: Element): Promise<string | null> {
-	const { buildSelectionCopyText } = await import("./vlist-copy-text");
+	const { buildSelectionCopyText } = await import("./selection-copy-text");
 	const range = doc.createRange();
 	range.selectNodeContents(root as unknown as Node);
 	return buildSelectionCopyText(range as unknown as Range, root);
@@ -106,7 +106,7 @@ async function copyPartial(
 	start: { node: Node; offset: number },
 	end: { node: Node; offset: number },
 ): Promise<string | null> {
-	const { buildSelectionCopyText } = await import("./vlist-copy-text");
+	const { buildSelectionCopyText } = await import("./selection-copy-text");
 	const range = {
 		startContainer: start.node,
 		startOffset: start.offset,
@@ -430,5 +430,74 @@ describe("a partial selection copies only what was highlighted", () => {
 		expect(
 			await copyPartial(root, { node: bubbleText, offset: 1 }, { node: markdownText, offset: 4 }),
 		).toBe("户第二行\n助手段落");
+	});
+});
+
+describe("a painted line says what the source holds before the next one", () => {
+	const joined = (text: string, join: string) =>
+		`<div data-vlist-line-join="${join}" style="white-space:pre">${text}</div>`;
+
+	it("joins a wrapped plain body with nothing and keeps its real newline", async () => {
+		const root = mount(
+			row(
+				`<div>${joined("stty raw; sleep ", "")}${rawLine("1; wait")}${rawLine("next line")}</div>`,
+			),
+		);
+		expect(await copyAll(root)).toBe("stty raw; sleep 1; wait\nnext line");
+	});
+
+	it("puts back a space the wrap swallowed between two inline runs", async () => {
+		const root = mount(
+			row(
+				block([
+					`<div data-vlist-line data-vlist-line-join=" "><span>plain</span></div>`,
+					line(["bold"]),
+				]),
+			),
+		);
+		expect(await copyAll(root)).toBe("plain bold");
+	});
+
+	it("does not join the last line of a clamped body to what follows the body", async () => {
+		const root = mount(row(`<div>${joined("cut", "")}</div>${rawLine("next body")}`));
+		expect(await copyAll(root)).toBe("cut\nnext body");
+	});
+
+	it("joins the selected parts of two lines", async () => {
+		const root = mount(row(`<div>${joined("first half", "")}${rawLine("second half")}</div>`));
+		expect(
+			await copyPartial(
+				root,
+				{ node: rawTextNode(root, 0), offset: 6 },
+				{ node: rawTextNode(root, 1), offset: 6 },
+			),
+		).toBe("halfsecond");
+	});
+
+	it("keeps a zero-width space the author typed", async () => {
+		const root = mount(row(rawLine("a\u200bb") + filler));
+		expect(await copyAll(root)).toBe("a\u200bb");
+	});
+});
+
+describe("diffs and tables", () => {
+	it("keeps the blank lines of a diff and joins its wrapped lines", async () => {
+		// diff/DiffContent.tsx: one row per source line, one inline span per visual line.
+		const diffRow = (...lines: string[]) =>
+			`<div data-diff-row="added"><span style="user-select:none">+</span>${lines
+				.map((text) => `<span style="white-space:pre"><span>${text}</span></span>`)
+				.join("")}</div>`;
+		const root = mount(row(diffRow("const a = ", "1;") + diffRow("") + diffRow("const b = 2;")));
+		expect(await copyAll(root)).toBe("const a = 1;\n\nconst b = 2;");
+	});
+
+	it("separates cells with tabs, keeps empty cells and joins a wrapped cell", async () => {
+		const cell = (...lines: string[]) =>
+			`<div data-vlist-table-cell>${lines.map((text) => line([text])).join("")}</div>`;
+		const tr = (...cells: string[]) => `<div data-vlist-table-row>${cells.join("")}</div>`;
+		const root = mount(
+			row(tr(cell("a"), cell(), cell("c")) + tr(cell("1"), cell("2 ", "3"), cell())),
+		);
+		expect(await copyAll(root)).toBe("a\t\tc\n1\t2 3\t");
 	});
 });

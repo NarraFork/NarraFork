@@ -92,6 +92,8 @@ export function RenderTextPreview({
 						font: metrics.font.xs,
 						lineHeight: `${metrics.line.xs}px`,
 						cursor: "pointer",
+						// A control, not message text: a copy across it leaves the label out.
+						userSelect: "none",
 					}}
 				>
 					{preview.expanded
