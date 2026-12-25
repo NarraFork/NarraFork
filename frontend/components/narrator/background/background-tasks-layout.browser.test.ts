@@ -50,7 +50,7 @@ const stubs: Record<string, string> = {
 	usePlatform: `export const useNarratorSubagentsCapability=()=>({supported:true,background:true}); export const useNarratorBrowserSessionsCapability=()=>({supported:true});`,
 	useTerminals: `export const useCanOpenTerminals=id=>id && window.backgroundTaskFixture.canCreate;`,
 	useMobileDrawerHistory: `export const useMobileDrawerHistory=()=>{};`,
-	"narrator-ws-manager": `export const narratorWSManager={addListener:(options,listener)=>{window.messageTaskListener=listener;return {_id:1};},removeListener:()=>{window.messageTaskListener=null;},onConnectionChange:()=>()=>{},onControlPlaneRecovery:()=>()=>{}};`,
+	"narrator-ws-manager": `const listeners=new Map(); window.messageTaskListener=()=>{for(const listener of [...listeners.values()])listener();}; export const narratorWSManager={addListener:(options,listener)=>{const handle={};listeners.set(handle,listener);return handle;},removeListener:(handle)=>{listeners.delete(handle);},onConnectionChange:()=>()=>{},onControlPlaneRecovery:()=>()=>{}};`,
 	useNarratorActivity: `export const useNarratorActivity=ids=>new Map(ids.map(id=>[id,{tools:window.backgroundTaskFixture.activity[id]??[]}]));`,
 	NarratorDockContext: `export const useNarratorDockContext=()=>({openSubagentPanel:id=>window.backgroundTaskFixture.opened.push(id)});`,
 	"react-router": `export const useNavigate=()=>()=>{throw new Error('Unexpected routing outside dock')};`,
