@@ -410,7 +410,7 @@ describe("legacy Git worktree compatibility", () => {
 		target.backend = Object.assign(new LocalBackend(), {
 			paths: {
 				...paths,
-				resolve: (...parts: string[]) => {
+				resolve: (...parts: Parameters<typeof paths.resolve>) => {
 					if (listed && parts.at(-1) === "worktrees") {
 						cancelledInVerification = true;
 						controller.abort(new Error("Registration verification cancelled"));
