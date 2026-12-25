@@ -1,7 +1,7 @@
 import { generateShortId } from "@server/lib/id";
 import { notifyHumanAttentionChanged } from "@server/services/human-attention-events";
 import type { GenUiKitRequest } from "@shared/gen-ui-kit";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAME } from "@shared/gen-ui-tool-policy";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { workspaceKey } from "./files";
@@ -107,7 +107,7 @@ export async function getSessionKitAttention(
 		kind: "permission",
 		source: "permission",
 		requestId: entry.id,
-		toolName: GEN_UI_TOOL_NAME,
+		toolName: CANVAS_TOOL_NAME,
 		toolCallId: entry.toolCallId ?? "",
 		toolUseId: entry.toolUseId,
 		narratorId,

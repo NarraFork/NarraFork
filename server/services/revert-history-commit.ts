@@ -12,6 +12,7 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { setTimeout as yieldToEventLoop } from "node:timers/promises";
 import { FILE_CHANGE_LIMITS, type FileChangeRevertSelector } from "@shared/file-change-protocol";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { getTableColumns } from "drizzle-orm";
 import { type BunSQLiteDatabase, SQLiteBunTransaction } from "drizzle-orm/bun-sqlite";
 import { narratorBufferedMessages, narratorMessages, narratorToolCalls } from "../db/schema";
@@ -1336,7 +1337,7 @@ export class RevertHistoryCommitService {
 				const removed = whole || removedBlocks.get(message.id)?.has(tool.tool_use_id);
 				const physical = Number(deletedTools.has(tool.id));
 				if (
-					tool.tool_name === "GenUI" &&
+					isCanvasToolName(tool.tool_name) &&
 					(physical ||
 						(tool.narrator_id === message.narratorId &&
 							(removed || message.action === "copy_on_write")))

@@ -1,3 +1,4 @@
+import { CANVAS_TOOL_NAMES_SQL } from "../../shared/gen-ui-tool-policy";
 /** No database imports: retention readers also run on SQLite workers. The caller supplies
  * canvas_shows(tool_id). Seek both partial open indexes, never scan question snapshots.
  * Once bound to a resource, the original show is provenance, not the current display. */
@@ -12,7 +13,7 @@ export const OPEN_CANVAS_QUESTIONS_SQL = `SELECT q.id, s.tool_id
 
 /** Preserve the display receipt and the assignment's own creation evidence until decided. */
 export function retainedCanvasToolSql(tool: string) {
-	return `(${tool}.tool_name='GenUI' AND (EXISTS (
+	return `(${tool}.tool_name IN ${CANVAS_TOOL_NAMES_SQL} AND (EXISTS (
 		SELECT 1 FROM narrator_questions assignment WHERE assignment.tool_call_id=${tool}.id
 		AND assignment.status='open' AND assignment.origin='input_request'
 	) OR EXISTS (WITH canvas_shows(tool_id) AS (VALUES (${tool}.id)) ${OPEN_CANVAS_QUESTIONS_SQL})))`;

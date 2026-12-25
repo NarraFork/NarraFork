@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
-import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAME, GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
 import {
 	MEDIA_MIME_TO_EXT,
 	type MediaContentBlock,
@@ -262,7 +262,7 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	// call is not rendered as an empty question.
 	AskUserQuestion: { short: ["async", "withdraw"], large: [] },
 	// `source` is UI markup the chat renders while it streams.
-	GenUI: {
+	[CANVAS_TOOL_NAME]: {
 		short: [...GEN_UI_STREAM_FIELDS.short],
 		large: [...GEN_UI_STREAM_FIELDS.large],
 	},

@@ -3,7 +3,7 @@ import { getAuthSnapshot } from "@frontend/lib/api/client";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { isCanvasId, isCanvasRef } from "@shared/canvas";
 import { readGenUiFileReference, readGenUiShow } from "@shared/gen-ui-files";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { useEffect } from "react";
 import type { CanvasHost } from "./canvas-navigation";
 import { isCanvasOpen } from "./preview-updates";
@@ -11,7 +11,7 @@ import { isCanvasOpen } from "./preview-updates";
 /** A receipt may refresh an existing binding. Only an explicit panel show can create one. */
 export function canvasReceipt(frame: Record<string, unknown>) {
 	if (
-		frame.toolName !== GEN_UI_TOOL_NAME ||
+		!isCanvasToolName(frame.toolName) ||
 		frame.status !== "success" ||
 		frame.parentToolUseId ||
 		(frame.subagentNarratorId && frame.subagentNarratorId !== frame.narratorId)

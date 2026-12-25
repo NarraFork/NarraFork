@@ -1,3 +1,4 @@
+import { CANVAS_TOOL_NAMES } from "../../../shared/gen-ui-tool-policy";
 import type { RecallCursor, RecallPagination } from "../recall-contract";
 import type { RecallQuery, RecallQueryRows } from "./recall-effective-refs";
 import type { RecallConversationInput } from "./recall-reader";
@@ -5,7 +6,7 @@ import { recallDialogueTextSql } from "./recall-sender";
 
 // Count raw refs, not matches: even a conversation consisting entirely of tools is pageable.
 const SCAN_PER_DIRECTION = 512;
-export const DIALOGUE_TOOLS = "'AskUserQuestion', 'GenUI', 'ExitPlanMode'";
+export const DIALOGUE_TOOLS = `'AskUserQuestion', ${CANVAS_TOOL_NAMES.map((name) => `'${name}'`).join(", ")}, 'ExitPlanMode'`;
 
 /** Keep the common, materialized case on (narrator_id, message_id), including reverse links. */
 export function dialogueRefScope(ownOnly: boolean) {

@@ -16,7 +16,11 @@ import { withFileWrite } from "@server/services/file-write-queue";
 import { canvasHref, type CanvasLocator, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
-import { GEN_UI_KIT_GUIDANCE, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import {
+	CANVAS_TOOL_NAME,
+	GEN_UI_KIT_GUIDANCE,
+	isGenUiReadAction,
+} from "@shared/gen-ui-tool-policy";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import { checkedIdentity, uiError, validateDirectory, workspaceKey, workspaceRoot } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
@@ -363,7 +367,7 @@ export async function executeGenUiTool(
 		)
 			throw uiError("UI creation target differs from its frozen workspace", 409);
 		// Validate the real persisted tool attempt before even allocating directories.
-		await deps.admitCreate({ ctx, backend, toolName: "GenUI", filePath: base });
+		await deps.admitCreate({ ctx, backend, toolName: CANVAS_TOOL_NAME, filePath: base });
 		for (const parent of [backend.paths.dirname(base), base]) {
 			await checkedIdentity(backend, parent, ctx.signal);
 			await deps.authorizeWrite(ctx, backend, parent);
@@ -399,7 +403,7 @@ export async function executeGenUiTool(
 		const recorded = await deps.change({
 			ctx,
 			backend,
-			toolName: "GenUI",
+			toolName: CANVAS_TOOL_NAME,
 			filePath: entry,
 			exclusiveCreate: true,
 			input,

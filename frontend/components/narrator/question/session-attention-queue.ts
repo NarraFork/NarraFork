@@ -7,6 +7,7 @@ import {
 } from "@frontend/hooks/useHumanAttention";
 import { useCachedWorkspaceScope } from "@frontend/hooks/useWorkspaceContext";
 import { ApiError } from "@frontend/lib/api/client";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import type { HumanAttentionItem, HumanAttentionPage } from "@shared/human-attention";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
@@ -132,7 +133,7 @@ export function useSessionAttentionQueue(narratorId: string, enabled: boolean) {
 			rejected
 				? []
 				: sessionDecisions(query.data?.pages ?? [], narratorId, (item) =>
-						item.source === "question" && item.toolName === "GenUI"
+						item.source === "question" && isCanvasToolName(item.toolName)
 							? hasRequestDraft(item)
 							: hasQuestionDraft(item, client),
 					),

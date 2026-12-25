@@ -1,4 +1,4 @@
-import { GEN_UI_TOOL_NAME } from "../../../shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "../../../shared/gen-ui-tool-policy";
 import { legacyClearedToolOutputSql } from "../../../shared/narrator-blocks/retention";
 import {
 	TOOL_IO_BUDGETS,
@@ -137,8 +137,8 @@ function preview(
 			return { _text: value.text, _omitted: leaf() };
 		return { _text: leaf(value?.text) };
 	}
-	// Never turn incomplete GenUI source/path into a runnable card.
-	if (toolName === GEN_UI_TOOL_NAME || !start.startsWith("{")) return leaf();
+	// Never turn incomplete Canvas source/path into a runnable card.
+	if (isCanvasToolName(toolName) || !start.startsWith("{")) return leaf();
 	const fields: Record<string, unknown> = {};
 	let rest = start.slice(1).trimStart();
 	// Only flat top-level fields, in storage order. Stop at any unrecognized grammar;

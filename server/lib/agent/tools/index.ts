@@ -15,7 +15,7 @@ import {
 	planReviewTool,
 } from "./exit-plan-reflection";
 import { forkNarratorTool } from "./fork-narrator";
-import { genUiTool } from "./gen-ui";
+import { canvasTool } from "./gen-ui";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
 import { hookAdminTool } from "./hook-admin";
@@ -69,7 +69,7 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"Eval",
 	"Terminal",
 	"ShareFile",
-	"GenUI",
+	"Canvas",
 	"ImageGen",
 	"Notification",
 	"Recall",
@@ -115,7 +115,7 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["Eval", evalTool],
 		["Terminal", terminalTool],
 		["ShareFile", shareFileTool],
-		["GenUI", genUiTool],
+		["Canvas", canvasTool],
 		["ImageGen", imageGenTool],
 		["Notification", notificationTool],
 		["Recall", recallTool],

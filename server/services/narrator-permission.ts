@@ -6,7 +6,13 @@ import { isDeepStrictEqual } from "node:util";
 import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import { givenSendText, isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
-import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import {
+	CANVAS_TOOL_NAME,
+	CANVAS_TOOL_NAMES,
+	isCanvasToolName,
+	isGenUiReadAction,
+	LEGACY_CANVAS_TOOL_NAME,
+} from "@shared/gen-ui-tool-policy";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import type { ProgressSnapshot } from "@shared/progress-phase";
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
@@ -369,7 +375,8 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 			return typeof input.destinationPath === "string" ? [input.destinationPath] : [];
 		case "RemoveWorktree":
 		case "ShareFile":
-		case "GenUI":
+		case CANVAS_TOOL_NAME:
+		case LEGACY_CANVAS_TOOL_NAME:
 			return typeof input.path === "string" ? [input.path] : [];
 		case "Glob":
 		case "Grep":
@@ -1290,7 +1297,10 @@ export function resolvePermissionDecision(
 
 	// A display is still a read here. Carry the same restriction through final admission
 	// so a preview cannot implicitly publish, even in relaxed plan mode.
-	if (toolName === "GenUI" && (effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)) {
+	if (
+		isCanvasToolName(toolName) &&
+		(effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)
+	) {
 		if (!isGenUiReadAction(input)) {
 			if (meta)
 				meta.blacklistReason = "Creating or changing a Canvas requires an implementation session.";
@@ -1670,7 +1680,7 @@ const ACCEPT_EDITS_AUTO_ALLOW = [
 	"Glob",
 	"Grep",
 	"StructView",
-	"GenUI",
+	...CANVAS_TOOL_NAMES,
 ];
 
 /** Tools that don't modify the project worktree — safe to auto-allow in readOnly mode. */
@@ -1715,7 +1725,7 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
 	if (toolName === "Notification") return input.action === "list_channels";
 	if (toolName === "ModelRouting") return isModelRoutingReadAction(input.action);
-	if (toolName === "GenUI") return isGenUiReadAction(input);
+	if (isCanvasToolName(toolName)) return isGenUiReadAction(input);
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
@@ -6229,7 +6239,7 @@ export async function recheckFinalToolExecutionPermission(
 					analysis.dangerousPatterns.length > 0 ||
 					analysis.hasEnvInjection)) ||
 			([
-				"GenUI",
+				...CANVAS_TOOL_NAMES,
 				"ModelRouting",
 				"Notification",
 				"ScheduledTask",
@@ -9407,7 +9417,7 @@ export function reprocessPendingAgentPermissions(
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
 				(toolName === COMPUTER_USE_TOOL && !isReadOnlyCall(toolName, input)) ||
-				(toolName === "GenUI" && !isGenUiReadAction(input)));
+				(isCanvasToolName(toolName) && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}
 	// Bound the number of simultaneous status writes. A person or abort may have won

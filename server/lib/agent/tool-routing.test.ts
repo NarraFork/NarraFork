@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { resolvePermissionDecision } from "@server/services/narrator-permission";
-import { genUiParameters, genUiTool } from "./tools/gen-ui";
+import { canvasTool, genUiParameters } from "./tools/gen-ui";
 import type { AgentConfig } from "./types";
 
 const cwd = "/project";
 const path = `${cwd}/.narrafork/gen_ui/demo-abc123/App.tsx`;
 
 function resolveTarget(input: Record<string, unknown>, overrides: Partial<AgentConfig> = {}) {
-	const routing = genUiTool.executionRouting;
+	const routing = canvasTool.executionRouting;
 	if (routing?.kind !== "single") throw new Error("GenUI must use ordinary file routing");
 	return routing.resolve(input, { cwd, ...overrides } as AgentConfig);
 }

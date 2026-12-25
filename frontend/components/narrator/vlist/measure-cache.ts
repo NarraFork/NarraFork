@@ -31,6 +31,7 @@
  */
 
 import { normalizeFileReferenceContext } from "@shared/file-reference-context";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import type { ModelTraceResultBlock } from "@shared/modeltrace-result";
 import { type PlanTreeView, planTreeViewSignature } from "@shared/outline-plan-tree";
 import { prepareModelTraceResult } from "./measure/measure-modeltrace-result";
@@ -354,7 +355,7 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 		if (typeof d[key] === "string") rev += `|${key}:${textSignature(d[key])}`;
 	}
 	// A GenUI action may arrive after the first argument chunk, before it has a body.
-	if (d.toolName === "GenUI") rev += `|ui:${textSignature(String(d.summary ?? ""))}`;
+	if (isCanvasToolName(d.toolName)) rev += `|ui:${textSignature(String(d.summary ?? ""))}`;
 	if (d.contentRole === "auxiliary") {
 		rev += `|aux:${String(d.sourceStatus ?? "")}:${textSignature(String(d.toolName ?? ""))}:${textSignature(String(d.summary ?? ""))}:${String(d.category ?? "")}`;
 		rev += `|at:${JSON.stringify(d.target ?? null)}`;

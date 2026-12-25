@@ -1,10 +1,11 @@
+import { CANVAS_TOOL_NAMES_SQL } from "@shared/gen-ui-tool-policy";
 import { normalizeNativeInjectionBlock } from "@shared/native-injection";
 import { sql } from "drizzle-orm";
 import { toolOutputBytesSql, toolOutputSql } from "../../lib/tool-output-sql";
 
 /** Match only a visible original tool, never a shared message's historical copy. This
  * predicate is also safe in attention lists: no input or result payload is read. */
-export const visibleCanvasCall = sql`narrator_tool_calls.tool_name = 'GenUI'
+export const visibleCanvasCall = sql`narrator_tool_calls.tool_name in ${sql.raw(CANVAS_TOOL_NAMES_SQL)}
 	and narrator_tool_calls.status = 'success' and not narrator_tool_calls.output_cleared
 	and not narrator_tool_calls.is_internal and not narrator_tool_calls.is_file_history_checkpoint
 	and narrator_tool_calls.execution_origin_tool_call_id is null
@@ -34,7 +35,7 @@ export const genUiReceiptSql = sql`CASE WHEN narrator_messages.role = 'user' THE
 /** Only the small, successful creation receipt is evidence. Never inspect the form input. */
 export function genUiRequestIdSql(ledger: string) {
 	const output = toolOutputSql(ledger);
-	return `CASE WHEN ${ledger}.tool_name = 'GenUI' AND ${ledger}.status = 'success'
+	return `CASE WHEN ${ledger}.tool_name IN ${CANVAS_TOOL_NAMES_SQL} AND ${ledger}.status = 'success'
 		AND NOT ${ledger}.output_cleared AND ${toolOutputBytesSql(ledger)} <= 8192
 		THEN CASE WHEN json_valid(${output}) THEN
 			CASE WHEN json_extract(${output}, '$._metadata.genUiRequest.version') = 1

@@ -111,7 +111,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		type: "tool",
 		category: "tools",
 		tool: {
-			toolName: "GenUI",
+			toolName: "Canvas",
 			descriptionEn:
 				"Create a Canvas for interactive prototypes, charts, or forms. Ask for a decision separately when you need one.",
 			descriptionZh: "创建画布，展示交互原型、图表或表单。需要用户做决定时，再单独提问。",
