@@ -10,11 +10,13 @@ import type { MessageOriginOptions } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { foldHandle } from "@shared/narrator-handle";
 import { toolDisplayName } from "@shared/tool-display-name";
+import type { WorkspaceContext } from "@shared/workspace-context";
 import {
 	inferWorkspacePathFlavor,
 	isAbsoluteForFlavor,
 	normalizeWorkspacePathFlavor,
 	parseWorkspaceDirectoryMap,
+	recordedDeviceDirectory,
 	withDeviceDirectory,
 	type WorkspaceDirectoryMap,
 	type WorkspacePathFlavor,
@@ -57,6 +59,8 @@ import {
 	workspaces,
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import type { ExecutionBackend } from "../lib/agent/execution/backend";
+import { bindSessionWorkspaceCwd } from "../lib/agent/execution/path-resolve";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
 import { resolveBackend } from "../lib/agent/execution/registry";
 import {
@@ -1025,6 +1029,29 @@ export function interruptManualBash(narratorId: string): boolean {
 	return true;
 }
 
+function sessionWorkspaceContextForDevice(
+	narrator: Awaited<ReturnType<typeof narratorService.getById>>,
+	deviceId: string,
+): WorkspaceContext | undefined {
+	if (
+		narrator.workspaceContext?.revision === narrator.workspaceRevision &&
+		narrator.workspaceContext.deviceId === deviceId
+	)
+		return narrator.workspaceContext;
+	const recorded = recordedDeviceDirectory(narrator, deviceId, () =>
+		inferWorkspacePathFlavor(narrator.cwd ?? ""),
+	);
+	if (!recorded) return undefined;
+	return {
+		revision: narrator.workspaceRevision ?? 0,
+		deviceId,
+		cwd: recorded.cwd,
+		pathFlavor: recorded.pathFlavor,
+		contextKey: "",
+		capabilities: { switchDirectory: true },
+	};
+}
+
 export async function handleBashCommand(
 	narratorId: string,
 	command: string,
@@ -1033,6 +1060,9 @@ export async function handleBashCommand(
 	options?: { skipUserMessage?: boolean; signal?: AbortSignal },
 ): Promise<{ type: "bash"; id: string; output: string; isError: boolean }> {
 	const narrator = await narratorService.getById(narratorId);
+	const active = activeNarrators.get(narratorId);
+	const defaultDeviceId = active?._defaultDeviceId ?? narrator.defaultDeviceId ?? null;
+	const remoteDeviceId = defaultDeviceId && defaultDeviceId !== "local" ? defaultDeviceId : null;
 	const cwd = narrator.cwd ?? process.cwd();
 
 	// 1. Persist and broadcast the user-visible /bash command immediately.
@@ -1179,6 +1209,12 @@ export async function handleBashCommand(
 			toolUseId,
 			executionStartedAt,
 		});
+		let sessionBackend: ExecutionBackend | undefined;
+		if (remoteDeviceId)
+			sessionBackend = bindSessionWorkspaceCwd(
+				resolveBackend({ requested: remoteDeviceId }),
+				sessionWorkspaceContextForDevice(narrator, remoteDeviceId),
+			);
 		result = await bashTool.execute(toolInput, {
 			narratorId,
 			cwd,
@@ -1186,6 +1222,11 @@ export async function handleBashCommand(
 			locale: "en",
 			requestPermission: async () => ({ behavior: "allow" as const }),
 			currentToolUseId: toolUseId,
+			defaultDeviceId: remoteDeviceId,
+			resolveBackend: (device?: string) =>
+				sessionBackend && (!device || device === remoteDeviceId)
+					? sessionBackend
+					: resolveBackend({ requested: device, sessionDefault: remoteDeviceId }),
 			emitOutput: (output) => {
 				broadcastToNarrator(narratorId, {
 					type: "tool_output",
