@@ -52,8 +52,12 @@ async function workerFixture(body: string) {
 test("a clean preview returns its Worker for the next path; a failed one retires it", async () => {
 	const first = await page("a.html", "<p>one<script>alert(1)</script></p>");
 	const second = await page("b.html", "<b>two</b>");
-	expect(await renderShareHtml(first, new AbortController().signal)).toBe("<p>one</p>");
-	expect(await renderShareHtml(second, new AbortController().signal)).toBe("<b>two</b>");
+	expect(await renderShareHtml(first, new AbortController().signal)).toMatchObject({
+		html: "<p>one</p>",
+	});
+	expect(await renderShareHtml(second, new AbortController().signal)).toMatchObject({
+		html: "<b>two</b>",
+	});
 	expect(spawns).toHaveBeenCalledTimes(1);
 	expect(sharePreviewHtmlWorkerStats()).toMatchObject({ workers: 1, idle: 1, reused: 1 });
 	const large = await page("large.html", "x".repeat(SHARE_HTML_MAX_BYTES + 1));
@@ -62,7 +66,9 @@ test("a clean preview returns its Worker for the next path; a failed one retires
 	});
 	expect(typeof (await handles[0]?.exited)).toBe("number");
 	expect(sharePreviewHtmlWorkerStats()).toMatchObject({ workers: 0 });
-	expect(await renderShareHtml(second, new AbortController().signal)).toBe("<b>two</b>");
+	expect(await renderShareHtml(second, new AbortController().signal)).toMatchObject({
+		html: "<b>two</b>",
+	});
 	expect(spawns).toHaveBeenCalledTimes(2);
 });
 
@@ -90,7 +96,9 @@ test("a Worker that dies mid-preview is retired and never answered locally", asy
 
 test("cancelling a running preview terminates the reused Worker", async () => {
 	const path = await page("a.html", "<p>one</p>");
-	expect(await renderShareHtml(path, new AbortController().signal)).toBe("<p>one</p>");
+	expect(await renderShareHtml(path, new AbortController().signal)).toMatchObject({
+		html: "<p>one</p>",
+	});
 	const warm = handles[0];
 	const stalled = join(directory, "stalled.html");
 	await writeFile(stalled, "<p>stalled</p>");

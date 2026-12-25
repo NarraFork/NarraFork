@@ -96,7 +96,7 @@ keywords:
   - 分享链接
   - preview-info
 status: draft
-verified_at: 567af687c
+verified_at: b115d283c
 ---
 # 分享
 
@@ -133,6 +133,8 @@ verified_at: 567af687c
 - `server/lib/shares.ts` 的分享登记在进程内存中，带过期定时器，不跨重启保留；服务启动时 `cleanupStaleShares` 清空整个分享目录（该文件内的注释与这一行为一致）。默认过期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；截图预览分享用 7 天。
 - 创建时拒绝私有请求录制路径（`isPrivateRequestRecordingPath`）。创建方有 `share-file`、浏览器与 WebFetch 等工具。
 - `/api/shares/:shareId`（下载）、`/preview-info`、`/preview` 公开挂载，"分享 ID 本身就是密钥"；预览响应带 sandbox CSP、`nosniff`、`no-store`；文本预览源头限流（512KB）、HTML 预览有 1MB 输入上限与超时，渲染在 worker 中（`share-preview-html.ts`，池复用、空闲 30 秒，失败或取消的线程退役；`sharePreviewHtmlWorkerStats` 暴露计数）。
+- HTML 预览保留内嵌样式表、全部行内样式、内嵌 SVG、按钮，以及样式要选中的 `class`、`id`、`data-*` 等属性（`share-preview-worker.ts`）。CSS 不过滤，靠两层挡住脚本和外部请求：无脚本的 sandbox 和 `SHARE_HTML_CSP`；卡片和放大弹窗把 CSP 写进 `srcDoc`，直接打开预览地址时由响应头给出。CSP 管不到点击链接，所以清洗时只留 `#` 开头的页内链接。
+- 源文件含可执行 `<script>` 时响应带 `X-Preview-Scripts-Removed: true`，`ShareFilePreview` 在预留高度内显示一行提示和下载链接，卡片高度不变。表单控件（按钮除外）、SVG 动画、外链图片和字体不显示。
 
 ## 前端
 - `frontend/routes/artifacts.tsx` → `ArtifactsPage`：按当前登录代际隔离查询，`useArtifacts` 每页 30 条。可访问的原会话 Canvas 优先打开面板，管理菜单另有已保存版本入口；站内分享和已无来源的产物走独立预览。
@@ -153,7 +155,7 @@ verified_at: 567af687c
 - 改访客可见的事件/工具来源：`public-narrator-share-gen-ui.ts` 的白名单与 `public-narrator-share-gen-ui.test.ts`；`narrator-ws-public-share.test.ts` 覆盖 WS 面；`public-narrator-share-readthrough.test.ts` 覆盖读穿透。
 - 改令牌格式：`createPublicShare` 只存 SHA-256；`Authorization: Share` 的长度校验（令牌 43 位、shareId 21 位）与前端 `public-share-api.ts` 要一起改。
 - 改 `narrator_public_shares`：SQLite 与 PG schema 两边；叙述者删除级联。
-- 文件分享：新增预览类型要同时改 `shared/share-preview.ts`（类型/上限）与 `server/routes/shares.ts`、`share-preview-html.ts`/`share-preview-worker.ts`（HTML 在 worker 渲染，失败不得回退主线程；`server/lib/compiled-worker.guard.test.ts` 登记了 `share-preview-worker.ts`）；分享登记在内存，截图分享有效期见 `screenshot-share-expiry.test.ts`。
+- 文件分享：新增预览类型要同时改 `shared/share-preview.ts`（类型/上限）与 `server/routes/shares.ts`、`share-preview-html.ts`/`share-preview-worker.ts`（HTML 在 worker 渲染，失败不得回退主线程；放宽标签、属性或 CSP 时跑 `tests/frontend/share-preview.browser.test.ts`，它用真实 Chromium 确认没有外部请求和脚本执行；`server/lib/compiled-worker.guard.test.ts` 登记了 `share-preview-worker.ts`）；分享登记在内存，截图分享有效期见 `screenshot-share-expiry.test.ts`。
 
 ## 相关
 - [聊天与站内消息](chat.md)
