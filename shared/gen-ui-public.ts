@@ -1,17 +1,14 @@
+import { CANVAS_TOOL_NAME } from "./gen-ui-tool-policy";
+
 /**
- * GenUI tool cards are static in public transcripts and portable exports:
+ * Canvas tool cards are static in public transcripts and portable exports:
  * preview references never grant access to live resources. UI source read/written
  * through ordinary Read/Write/Edit tools follows the same rules as other file history;
  * this boundary does not make those files or their historical contents private.
  */
-export const GEN_UI_TOOL_NAME = "GenUI";
 export const GEN_UI_PUBLIC_SUMMARY_CODE = "GEN_UI_PRIVATE";
 export const GEN_UI_PUBLIC_SUMMARY =
 	"Interactive previews are unavailable in this shared transcript.";
-
-export function isGenUiToolName(name: unknown): boolean {
-	return name === GEN_UI_TOOL_NAME;
-}
 
 /**
  * Rebuild rather than delete known sensitive fields: new output/preview/capability fields
@@ -56,8 +53,8 @@ export function publicGenUiSummary(value: Record<string, unknown>): Record<strin
 	}
 	if (typeof value.type === "string" && /^tool_(use|started|completed)$/.test(value.type))
 		result.type = value.type;
-	if (value.type === "tool_use") result.name = GEN_UI_TOOL_NAME;
-	else result.toolName = GEN_UI_TOOL_NAME;
+	if (value.type === "tool_use") result.name = CANVAS_TOOL_NAME;
+	else result.toolName = CANVAS_TOOL_NAME;
 	result.input = {};
 	result.inputJson = {};
 	result.outputJson = { text: GEN_UI_PUBLIC_SUMMARY };

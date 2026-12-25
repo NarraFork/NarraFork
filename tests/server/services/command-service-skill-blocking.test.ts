@@ -39,12 +39,12 @@ describe("Canvas command compatibility", () => {
 		const unload = `/unload ${id}`;
 		expect(await resolveCommand(load, NARRATOR, USER)).toEqual({
 			resolved: true,
-			loadTool: "GenUI",
+			loadTool: "Canvas",
 			rawCommand: load,
 		});
 		expect(await resolveCommand(unload, NARRATOR, USER)).toEqual({
 			resolved: true,
-			unloadTool: "GenUI",
+			unloadTool: "Canvas",
 			rawCommand: unload,
 		});
 	});

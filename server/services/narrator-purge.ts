@@ -23,6 +23,7 @@
 
 import { existsSync, rmSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { eq, inArray, sql } from "drizzle-orm";
 import * as database from "../db";
 import {
@@ -279,7 +280,7 @@ async function purgeNarrator(
 					)
 					.all(narratorId, cursor, SHARD_ROWS);
 				const shows = new Set(
-					calls.filter((row) => row.tool_name === "GenUI").map((row) => row.id),
+					calls.filter((row) => isCanvasToolName(row.tool_name)).map((row) => row.id),
 				);
 				return {
 					more: calls.length === SHARD_ROWS,

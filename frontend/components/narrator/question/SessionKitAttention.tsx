@@ -1,6 +1,6 @@
 import { KitNoticeBar } from "@frontend/components/gen-ui/KitNoticeBar";
 import { humanAttentionListKey } from "@frontend/hooks/useHumanAttention";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -25,7 +25,7 @@ export function SessionKitAttention({
 		item.id !== `kit:${item.requestId}` ||
 		item.source !== "permission" ||
 		item.kind !== "permission" ||
-		item.toolName !== GEN_UI_TOOL_NAME
+		!isCanvasToolName(item.toolName)
 	)
 		return null;
 	return (

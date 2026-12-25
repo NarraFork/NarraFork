@@ -571,7 +571,7 @@ if (isProd) {
 				throw new Error("Embedded frontend index is unavailable in this build");
 			}
 			// Local backend-only launches use Vite for navigation, but still serve
-			// their frozen brand/GenUI assets. Never borrow a checkout's dist.
+			// their frozen brand/Canvas assets. Never borrow a checkout's dist.
 			logger.info("Serving frontend from embedded assets", { hasIndex: !!indexPath });
 
 			// Serve exact-match embedded files

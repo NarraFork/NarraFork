@@ -10,9 +10,9 @@ import { GEN_UI_DIRECTORY } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import {
+	CANVAS_TOOL_NAME,
 	GEN_UI_ACTIONS,
 	GEN_UI_KIT_GUIDANCE,
-	GEN_UI_TOOL_NAME,
 	isGenUiReadAction,
 } from "@shared/gen-ui-tool-policy";
 import { QUESTION_CONTEXT_MAX_BYTES } from "@shared/question-protocol";
@@ -202,8 +202,8 @@ export type GenUiInput =
 	| { action: "kit_status" }
 	| { action: "kit_build"; skip_build?: boolean };
 
-export const genUiTool: ToolDefinition = {
-	name: GEN_UI_TOOL_NAME,
+export const canvasTool: ToolDefinition = {
+	name: CANVAS_TOOL_NAME,
 	description: `Create and show canvases. Call this feature Canvas (画布) when speaking to users.
 ${GEN_UI_KIT_GUIDANCE}
 
@@ -268,7 +268,7 @@ Never put secrets in UI.`,
 			const parsed = genUiArguments.safeParse(args);
 			if (!parsed.success) {
 				return {
-					output: genUiTool.formatValidationError?.(parsed.error, args) ?? "Invalid UI input",
+					output: canvasTool.formatValidationError?.(parsed.error, args) ?? "Invalid UI input",
 					isError: true,
 				};
 			}

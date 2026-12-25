@@ -80,7 +80,7 @@ export class ToolRegistry {
 		const tools = this.ensureMaterialized();
 		const exact = tools.get(name);
 		if (exact) return exact;
-		// Legacy alias fallback (currently only "Shell" → "Bash"). Exact matches win,
+		// Legacy alias fallback ("Shell" → "Bash", "GenUI" → "Canvas"). Exact matches win,
 		// so a plugin/MCP tool that genuinely owns a legacy name is never shadowed.
 		const canonical = canonicalizeToolName(name);
 		return canonical === name ? undefined : tools.get(canonical);

@@ -100,11 +100,11 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 同步 `AskUserQuestion` 和 `ExitPlanMode` 走[审批流程](../security/tool-permissions/flow.md)。同步提问由权限闸挂起，回答后工具以 `answers` 返回 “User answered: …”；异步提问和只撤回问题的调用不等审批。选择问卷答案不等于授权执行受保护操作。
 - 工具说明要求题干写进问题 `description`，背景放顶层 `context`，`header` 只写短标题，含义明确时可省去选项说明。简单选择用 `AskUserQuestion`。需要交互预览或表单再用[画布](../agent/tools/interaction.md)。一次 1–4 个问题，每题选项 0–4 个（0 为自由输入），“Other” 由界面自动提供；单选题才支持 `preview`（schema 描述）。
 - 异步提问：`async: true` 且必须带非空 `context`（上限 2KiB，`QUESTION_CONTEXT_MAX_BYTES`）；先落一行 `narrator_questions`（状态 open / answered / dismissed / withdrawn，来源 `agent_async` 或 `user_deferred`），`tool_call_id` 唯一索引保证重放不产生第二行（`narrator-question-service.ts:createAsyncQuestion`）。
-- `origin=input_request` 是 [GenUI](../agent/tools/interaction.md) 的内置表单或画布待答，沿用同一套状态、事件和消息投递。只指派给工具的真实执行用户，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收这类请求；`Question` 与待唤醒检查仍包含它们。答复和明确结束的 `asyncQuestionAnswers` 展示体标明 `origin: input_request`，供分享和导出遮蔽；普通问卷不附此标记。
+- `origin=input_request` 是 [Canvas](../agent/tools/interaction.md) 的内置表单或画布待答，沿用同一套状态、事件和消息投递。只指派给工具的真实执行用户，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收这类请求；`Question` 与待唤醒检查仍包含它们。答复和明确结束的 `asyncQuestionAnswers` 展示体标明 `origin: input_request`，供分享和导出遮蔽；普通问卷不附此标记。
 - 答案回流：答案/驳回在一个同步事务内完成“条件更新状态 + 写消息 + 写历史引用”，失败则问题仍保持 open 可重试；撤回同样以 `status='open'` 为条件，先到者生效（返回 `stale`）。答案作为 `role: "user"` 的消息行经 `deliverInjection` 投递，因为模型每次请求都重放完整历史，改旧工具输出不会让正在运行的循环看到（见 [提示词与注入](prompts.md)）。
-- 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 或 `GenUI` 调用（按 origin、会话、主键和 toolUseId 核对，拒绝历史副本）及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
+- 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 或 `Canvas` 调用（按 origin、会话、主键和 toolUseId 核对，拒绝历史副本）及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
 - 启动恢复与旧会话升级：按索引合并已回答与已跳过两类未结案记录。已结案不再唤醒；未结案只凭同一答复的历史引用或当前收件版本上的持久采用标记判断已消费，后续助手文字或工具调用不算。无采用证据但具备受信主体的已保存答复，按原答复消息 ID 幂等恢复，不新增答案历史。旧记录没有受信主体时不自动唤醒。
-- `commitQuestionDecision` 将状态、提交标识、答复事件与历史消息引用一起提交。提交前仍可随 HTTP 取消，提交后调度使用已核实的执行主体和原正文，不继承已经结束的客户端请求。历史撤销导致 GenUI 请求重开时清除旧提交标识并递增责任代次。新表单只支持 SQLite 且不使用独立消息引用后端，不跨库投递。
+- `commitQuestionDecision` 将状态、提交标识、答复事件与历史消息引用一起提交。提交前仍可随 HTTP 取消，提交后调度使用已核实的执行主体和原正文，不继承已经结束的客户端请求。历史撤销导致 Canvas 请求重开时清除旧提交标识并递增责任代次。新表单只支持 SQLite 且不使用独立消息引用后端，不跨库投递。
 - 运行时采纳答案：`narrator-session.ts:deliverPendingInjectionsInOrder` 采纳已落库的答案回执、不另建消息；回执的历史引用先在读 Worker 上查到，再在收件箱 `materialize` 的事务里按同一 ref id 复核，引用已不存在则抛 `RuntimeReadConflictError`，不把回执绑到失效引用上。
 - 数量与大小：每个叙述者未答问题软上限 `ASYNC_QUESTION_SOFT_LIMIT = 20`（超出仍创建，只是提示 Agent 别再延后）；快照 64KiB、答案 16KiB、回执 80KiB、备注 2KiB（`shared/question-protocol.ts`）。`Question` 工具的 get/list/resolve/withdraw 用于压缩之后找回历史问题。
 - 限制：outline 任务后端的根会话不允许 `async: true`（改用 `Ask`，子代理仍可用 async）；bot 等运行时上限拒绝提问（`assertRuntimeCanAskQuestion`，见 [Bot](bot.md)）。

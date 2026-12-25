@@ -1,3 +1,4 @@
+import { canonicalizeToolNames } from "@server/lib/agent/tool-name";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import { resolveEffectiveToolRoutineMode, type RoutineModeConfig } from "@shared/routine-modes";
 import { toolDisplayName } from "@shared/tool-display-name";
@@ -393,8 +394,10 @@ async function normalizePersistedToolState(
 	const persisted = Array.isArray(catalog.narrator.enabledTools)
 		? catalog.narrator.enabledTools.filter((name): name is string => typeof name === "string")
 		: [];
-	const current = new Set(persisted.filter((name) => !name.startsWith("mcp__")));
-	if (current.size !== persisted.length) {
+	const current = new Set(
+		canonicalizeToolNames(persisted).filter((name) => !name.startsWith("mcp__")),
+	);
+	if (current.size !== persisted.length || persisted.some((name) => !current.has(name))) {
 		context?.signal.throwIfAborted();
 		context?.assertFinalExecutionPermission?.();
 		await db

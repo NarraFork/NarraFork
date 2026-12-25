@@ -954,10 +954,10 @@ test("Canvas discovery loads only the original permitted routine", async () => {
 	expect(JSON.parse(result.output).results).toEqual([{ group: "canvas", status: "loaded" }]);
 	const [notice] = await notices(id);
 	expect(notice?.contentText).toContain("Canvas");
-	expect(notice?.contentJson).toMatchObject([{ toolName: "gen_ui", toolNames: ["GenUI"] }]);
+	expect(notice?.contentJson).toMatchObject([{ toolName: "gen_ui", toolNames: ["Canvas"] }]);
 	expect(
 		(await db.query.narrators.findFirst({ where: eq(narrators.id, id) }))?.enabledTools,
-	).toEqual(["GenUI"]);
+	).toEqual(["Canvas"]);
 });
 
 test("remote device tools stay out of discovery and loading without an online remote device", async () => {

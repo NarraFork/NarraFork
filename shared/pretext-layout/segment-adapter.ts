@@ -31,6 +31,7 @@ import {
 	fileReferenceDisplay,
 } from "../file-reference";
 import { normalizeFileReferenceContext } from "../file-reference-context";
+import { isCanvasToolName } from "../gen-ui-tool-policy";
 import { ACTIVITY_VISIBLE_SUFFIX } from "../history-display";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
@@ -512,7 +513,7 @@ function compactSummaryPrefix(value: unknown, max = 160): string {
 
 function toolSummary(tc: AdapterToolItem["tc"], ctx: AdapterContext): string {
 	if (toolPayloadCleared(tc)) return sysLabel(ctx, "toolDetailsCleared");
-	if (tc.toolName === "GenUI") {
+	if (isCanvasToolName(tc.toolName)) {
 		// Headers and quotes are outside the authorized preview. Never derive them
 		// from the request title, markup, workspace path or model-facing receipt.
 		if (resolveToolRowStatusMark(tc.status) === "failed") return sysLabel(ctx, "genUiFailed");
@@ -4202,7 +4203,7 @@ export function isStreamingToolItem(item: AdapterToolItem): boolean {
 	// A completion can arrive before the full arguments replace a chunk. A stale
 	// marker must neither pin the receipt nor suppress the live questionnaire frame.
 	if (
-		(item.tc.toolName === "GenUI" || item.tc.toolName === "AskUserQuestion") &&
+		(isCanvasToolName(item.tc.toolName) || item.tc.toolName === "AskUserQuestion") &&
 		TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "")
 	)
 		return false;
@@ -4968,7 +4969,7 @@ export type ProjectedToolDetail = DisplayToolDetail & {
 };
 
 /** Some specialized cards have no text viewer at all for an omitted input
- * (e.g. GenUI). Keep the real sections and a separate disclosure, never a
+ * (e.g. Canvas). Keep the real sections and a separate disclosure, never a
  * fabricated JSON body or executable prefix. */
 function displayToolDetail(
 	input: ClassifyToolDetailInput,
@@ -5816,7 +5817,7 @@ function toolTraceItem(
 		(isCommunicationTool(item.tc) || name === "AskUserQuestion" || name === "ExitPlanMode");
 	const fallbackTitle = titleDetail ? `${name} · ${titleDetail}` : name;
 	const rawTitle =
-		cleared || compactTitle || item.tc.toolName === "GenUI"
+		cleared || compactTitle || isCanvasToolName(item.tc.toolName)
 			? fallbackTitle
 			: (ctx.resolveToolTitle?.(item.tc) ?? fallbackTitle);
 	// Only a real, identifiable tool call can be drilled into: the card's detail

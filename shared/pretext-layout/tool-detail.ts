@@ -26,7 +26,11 @@ import {
 } from "../gen-ui-files";
 import { type GenUiKitNotice, readGenUiKitNotice } from "../gen-ui-kit";
 import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "../gen-ui-public";
-import { GEN_UI_INLINE_HEIGHTS, readGenUiInlineSize } from "../gen-ui-tool-policy";
+import {
+	GEN_UI_INLINE_HEIGHTS,
+	isCanvasToolName,
+	readGenUiInlineSize,
+} from "../gen-ui-tool-policy";
 import { outlineAddressPath } from "../outline-links";
 import { isOutlinePlanInput } from "../outline-plan-submission";
 import {
@@ -1015,7 +1019,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 			: input.inputJson;
 	const output = toolOutputValue(input.outputJson, metadata);
 	if (
-		toolName === "GenUI" &&
+		isCanvasToolName(toolName) &&
 		(input.publicSummary === GEN_UI_PUBLIC_SUMMARY_CODE ||
 			output === GEN_UI_PUBLIC_SUMMARY ||
 			asObject(output)?.text === GEN_UI_PUBLIC_SUMMARY)
@@ -1027,12 +1031,12 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 		});
 	}
 	// Only host-owned metadata is a file reference; never promote tool input or output text.
-	const uiRef = toolName === "GenUI" ? metadata?.genUi : null;
+	const uiRef = isCanvasToolName(toolName) ? metadata?.genUi : null;
 	const uiFile = readGenUiFileReference(uiRef);
-	const uiInput = toolName === "GenUI" ? asObject(fields) : undefined;
+	const uiInput = isCanvasToolName(toolName) ? asObject(fields) : undefined;
 	// Older previews and kit_status receipts could carry an unsolicited build prompt.
 	const uiKit = uiInput?.action === "kit_build" ? readGenUiKitNotice(metadata?.genUiKit) : null;
-	const uiInlineMetadata = toolName === "GenUI" ? asObject(metadata?.genUiInline) : undefined;
+	const uiInlineMetadata = isCanvasToolName(toolName) ? asObject(metadata?.genUiInline) : undefined;
 	const uiDrawnWith = uiInlineMetadata?.kit;
 	const canvasId =
 		uiFile?.canvasId ??
@@ -1042,7 +1046,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	const visibleFile =
 		uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile;
 	const uiRuntime: "builtin" | "project" | undefined =
-		toolName === "GenUI" && (uiDrawnWith === "builtin" || uiDrawnWith === "project")
+		isCanvasToolName(toolName) && (uiDrawnWith === "builtin" || uiDrawnWith === "project")
 			? uiDrawnWith
 			: undefined;
 	const uiKitFields = {
@@ -1055,10 +1059,10 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 				}
 			: {}),
 	};
-	const uiShow = toolName === "GenUI" ? readGenUiShow(metadata?.genUiShow) : null;
+	const uiShow = isCanvasToolName(toolName) ? readGenUiShow(metadata?.genUiShow) : null;
 	// A call that failed, was refused or was stopped drew nothing the reader should take
 	// for an answer: its status and error text are the body instead.
-	const uiMark = toolName === "GenUI" ? resolveToolRowStatusMark(status) : null;
+	const uiMark = isCanvasToolName(toolName) ? resolveToolRowStatusMark(status) : null;
 	const uiUnusable = uiMark === "failed" || uiMark === "cancelled" || status === "interrupted";
 	// `render` carries its UI in its own input, so the card exists from the first streamed
 	// chunk.
@@ -1066,7 +1070,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	// exist before the result, because the call is what waits for the reader.
 	const ui = uiInput ?? {};
 	const request = asObject(metadata?.genUiRequest);
-	if (toolName === "GenUI" && (ui.action === "request" || request != null)) {
+	if (isCanvasToolName(toolName) && (ui.action === "request" || request != null)) {
 		// Streaming arguments, errors and malformed receipts must never mount as chat actions.
 		if (
 			ui.action === "request" &&
@@ -1102,7 +1106,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	}
 	const renderPath = ui.action === "render" && typeof ui.path === "string" ? ui.path : undefined;
 	const formEnded =
-		toolName === "GenUI" &&
+		isCanvasToolName(toolName) &&
 		(metadata?.genUiForm != null ||
 			// Invalid arguments can include wait:true without ever starting a form.
 			// Its diagnostic must not be replaced by a spurious 'form ended' notice.
@@ -1181,7 +1185,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	const base = withErrorSection(
 		toolName === "ImageGen"
 			? classifyToolImages(output)
-			: toolName === "GenUI"
+			: isCanvasToolName(toolName)
 				? uiInput?.action === "inspect"
 					? classifyToolImages(output)
 					: (uiDetail ?? sections([textSection("output.main", output, "output")]))

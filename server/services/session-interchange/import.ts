@@ -27,7 +27,8 @@
  * yielded between them, and the whole import is bounded by the caller's input limit.
  */
 
-import { GEN_UI_PUBLIC_SUMMARY, isGenUiToolName } from "@shared/gen-ui-public";
+import { GEN_UI_PUBLIC_SUMMARY } from "@shared/gen-ui-public";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import {
 	type InterchangeAssistantMessage,
@@ -257,11 +258,11 @@ async function buildRows(messages: InterchangeMessage[], ctx: BuildContext): Pro
 			results.set(message.toolUseId, message);
 		} else if (message.role === "assistant") {
 			// A foreign transcript can reuse an id or place the result before the call.
-			// Never attach a GenUI receipt to another call. Codex also restores tagged names.
+			// Never attach a Canvas receipt to another call. Codex also restores tagged names.
 			for (const block of message.blocks) {
 				if (
 					block.type === "tool_use" &&
-					(isGenUiToolName(block.name) || isGenUiToolName(block.input[ORIGINAL_TOOL_NAME_KEY]))
+					(isCanvasToolName(block.name) || isCanvasToolName(block.input[ORIGINAL_TOOL_NAME_KEY]))
 				) {
 					results.set(block.id, "private-ui");
 				}

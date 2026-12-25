@@ -68,6 +68,7 @@
 
 import { measureLineStats, prepareWithSegments } from "@chenglou/pretext";
 import { prepareRichInline, type RichInlineItem } from "@chenglou/pretext/rich-inline";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { prefersOpenToolCategory } from "@shared/prefer-open-tool";
 import {
 	type DiffDocument,
@@ -2169,7 +2170,7 @@ export function measureToolCall(
 	// Only a classified GenUI surface is for the reader. Its fallback output is
 	// model-facing usage, diagnostics or a receipt, not another preview. Keep the
 	// original viewer one click away even at L5 and for a recent failed tool.
-	const uiBody = data.toolName === "GenUI" ? data.detail?.sections[0]?.body : undefined;
+	const uiBody = isCanvasToolName(data.toolName) ? data.detail?.sections[0]?.body : undefined;
 	const onDemand = uiBody != null && uiBody.kind !== "gen-ui";
 	const opened =
 		opts.opened ??

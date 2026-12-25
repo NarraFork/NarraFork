@@ -6,7 +6,7 @@ import {
 	KNOWLEDGE_DIRECTORY,
 	readGenUiFileReference,
 } from "@shared/gen-ui-files";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 
 type PreviewFile = Pick<
 	GenUiFileReference,
@@ -194,7 +194,7 @@ export function watchPreviewUpdates(
 				case "tool_completed": {
 					if (frame.parentToolUseId || frame.status !== "success") return;
 					const metadata = frame.metadata as Record<string, unknown> | undefined;
-					if (frame.toolName === GEN_UI_TOOL_NAME) {
+					if (isCanvasToolName(frame.toolName)) {
 						const next = readGenUiFileReference(metadata?.genUi);
 						if (!next || next.toolCallId === file.toolCallId || !sameCanvas(file, next)) return;
 					} else if (

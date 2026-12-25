@@ -895,6 +895,16 @@ describe("epochs", () => {
 		expect(toolLoadingDrift(messages, consistent)).toEqual({ loads: [], unloads: [] });
 	});
 
+	test("a tool renamed since the epoch was frozen is neither unloaded nor loaded again", () => {
+		const managed = new Set(["Canvas"]);
+		const base = { toolNames: ["GenUI"], baseToolNames: ["Read", "GenUI"] };
+		const read = [{ ...READ }];
+		const kept = deriveToolLoadingState([], managed, ["Canvas"], base, read);
+		expect(toolLoadingDrift([], kept)).toEqual({ loads: [], unloads: [] });
+		const unloaded = deriveToolLoadingState([], managed, [], base, read);
+		expect(toolLoadingDrift([], unloaded)).toEqual({ loads: [], unloads: ["Canvas"] });
+	});
+
 	test("the marker row never reaches the model", async () => {
 		captureFetch();
 		const provider = new AnthropicProvider({
