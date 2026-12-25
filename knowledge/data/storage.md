@@ -9,6 +9,7 @@ anchors:
   - server/services/storage/
   - server/services/database-cleanup-service.ts
   - server/services/database-cleanup-utils.ts
+  - server/lib/db-worker/storage-cleanup-plan-query.ts
   - server/services/storage-history-service.ts
   - server/db/backend/sqlite-maintenance.ts
   - frontend/components/settings/BlockBackfillCard.tsx
@@ -53,7 +54,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: 6e80823229d1c99d331312caa3d855353cd97c3f
 ---
 # 存储管理与清理
 
@@ -67,6 +68,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - SQLite 的 `database` 类别总量是整组文件：主库及其 `-wal`/`-shm`，加上主库旁前缀快照库 `narrafork-prefix-snapshots.db` 的三个文件（`storage/sqlite-database-storage.ts`）。快照库只用异步 `stat` 量大小，放在明细的 `prefixSnapshotStore` 里，不做 dbstat，也不计入 `categories`/`objectBytes`/`freelistBytes`（那些只描述主库）（`database-cleanup-service.ts:scanDatabaseBreakdown`）。前端在类别卡片的文件行后加「前缀快照 …」，并在内容分布里单列一行（`StorageSection.tsx`）。清理前后的体积对比仍只算主库。
 - 数据库清理目标只有三种：`archivedSessions`、`staleSessions`（默认 90 天）、`toolCallPayloads`（默认 180 天）。`/database/preview` 先预览，`/database/cleanup` 才执行（`database-cleanup-service.ts`）。
 - 会话清理有阻断原因：运行中的终端、后台任务、非归档/非陈旧状态、近期活动、团队仍有活跃工作项（`database-cleanup-utils.ts:DatabaseCleanupBlockedReasonCode`）。
+- 会话清理的预览和存储统计里的可清理数量，都在读 Worker 里读全部未删除会话并算出计划（`lib/db-worker/storage-cleanup-plan-query.ts`），只把完整的计数、会话 ID 和最多 10 条样本传回主线程，所以不随会话总数设上限。要删的会话（含后代）加样本超过 10,000 个 ID 时，预览的占用大小和消息等数量显示为 0 并带 `statisticsUnavailable`，会话数仍准确、仍可清理。执行清理时在主连接上重新算计划，删每个会话前再复核一次。
 - `toolCallPayloads` 走 `storage-history-service`：预览缓存 5 分钟（`PREVIEW_TTL_MS`），执行是异步作业（`/database/cleanup` 返回 202 与 job），而不是在请求里同步删。
 - `POST /api/storage/database/vacuum` 是显式的服务级维护窗口：同步执行，期间普通 HTTP/WS/Agent 活动可能暂停。`vacuumDatabase` 在进程内维护锁下先暂停 token 重算与 model-history worker、排空读 worker 池、暂停 WAL 检查点线程，截断式 checkpoint，再 VACUUM，之后恢复。后端不支持回收时抛 501 `DATABASE_VACUUM_UNSUPPORTED`。
 - 变更类操作之后调用 `storageService.invalidateStorageCache()`。

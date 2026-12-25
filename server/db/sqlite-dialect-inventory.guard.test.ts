@@ -642,7 +642,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// because the admin operation is still exposed from here (through the port), and the chain-
 	// end test below depends on that remaining true.
 	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum", "rowid"],
-	"server/lib/db-worker/storage-cleanup-context-query.ts": ["driver"],
+	"server/lib/db-worker/storage-cleanup-plan-query.ts": ["driver"],
 	"server/lib/db-worker/file-revert-selection-body-query.ts": ["driver"],
 	"server/services/execution-log-service.ts": ["json1"],
 	"server/lib/db-worker/execution-policy-query.ts": ["driver", "json1"],

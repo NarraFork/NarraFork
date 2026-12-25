@@ -47,6 +47,9 @@ const APPROVED_WORKER_MODULES = new Set([
 	"server/services/agent-runtime/publication-reader.ts",
 	"server/lib/runtime-target.ts",
 	"server/services/storage-scan-queries.ts",
+	// Import-free: cleanup planning runs beside the rows it plans over.
+	"server/services/database-cleanup-utils.ts",
+	"shared/project-teams.ts",
 	"server/lib/narrator-bodies.ts",
 	"shared/file-change-protocol.ts",
 	"server/lib/agent/recall-tool-summary.ts",

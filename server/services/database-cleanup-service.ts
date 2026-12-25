@@ -19,6 +19,8 @@ import {
 } from "@server/lib/db-worker/pool";
 import {
 	assertSessionPreviewBudget,
+	type DatabaseCleanupPlanParams,
+	type DatabaseCleanupPlanResult,
 	SESSION_PREVIEW_MAX_SAMPLES,
 	SessionPreviewBudgetError,
 	type StorageScanCleanupSummariesParams,
@@ -27,10 +29,9 @@ import {
 	type StorageScanSessionPreviewResult,
 } from "@server/lib/db-worker/protocol";
 import {
-	CLEANUP_CONTEXT_BUDGET_EXCEEDED,
-	type CleanupContextRow,
 	NARRATOR_CLEANUP_COLUMNS,
-} from "@server/lib/db-worker/storage-cleanup-context-query";
+	normalizeNarratorCleanupRecord,
+} from "@server/lib/db-worker/storage-cleanup-plan-query";
 import {
 	type ParallelScanOutcome,
 	runParallelObjectStorageScan,
@@ -47,10 +48,13 @@ import {
 	buildNarratorCleanupPlan,
 	type CleanupPlanBlockedRoot,
 	type CleanupPlanRoot,
+	type CleanupPlanSummary,
 	type DatabaseCleanupBlockedReasonCode,
 	type DatabaseCleanupTarget,
 	type NarratorCleanupPlan,
 	type NarratorCleanupRecord,
+	type SessionCleanupTarget,
+	summarizeCleanupPlan,
 } from "./database-cleanup-utils";
 // Storage-scan query primitives live in a DB-singleton-free module so the read worker can import
 // them without re-bootstrapping the database. See storage-scan-queries.ts for why that matters.
@@ -280,25 +284,15 @@ interface CleanupNarratorContext {
 	liveTeamIds: Set<string>;
 }
 
-interface SessionPreviewData {
-	preview: DatabaseCleanupPreviewResult;
-	safeRoots: CleanupPlanRoot[];
-}
-
-interface SessionCleanupPlan {
-	target: Extract<DatabaseCleanupTarget, "archivedSessions" | "staleSessions">;
+/** What a session cleanup selects, before looking at any session. */
+interface SessionCleanupSelection {
+	target: SessionCleanupTarget;
 	normalizedDays: number | undefined;
 	staleCutoffIso: string | undefined;
-	plan: NarratorCleanupPlan;
 }
 
-function minIso(values: Array<string | null | undefined>): string | null {
-	let current: string | null = null;
-	for (const value of values) {
-		if (!value) continue;
-		if (!current || value < current) current = value;
-	}
-	return current;
+interface SessionCleanupPlan extends SessionCleanupSelection {
+	plan: NarratorCleanupPlan;
 }
 
 function getDefaultOlderThanDays(target: DatabaseCleanupTarget): number | undefined {
@@ -355,33 +349,6 @@ function totalDatabaseBytes(sizes: DatabaseFileSizes): number {
 // The query primitives are connection-agnostic (so the read worker can reuse them). These thin
 // wrappers bind them to this process' shared read-write connection.
 
-function normalizeNarratorCleanupRecord(row: Record<string, unknown>): NarratorCleanupRecord {
-	let traits: string[] | null = null;
-	if (row.traits != null) {
-		try {
-			const parsed = typeof row.traits === "string" ? JSON.parse(row.traits) : row.traits;
-			traits = Array.isArray(parsed) ? parsed : null;
-		} catch {
-			traits = null;
-		}
-	}
-	return {
-		id: String(row.id ?? ""),
-		parentNarratorId: row.parentNarratorId ? String(row.parentNarratorId) : null,
-		type: String(row.type ?? "primary"),
-		variant: String(row.variant ?? "primary"),
-		traits,
-		title: row.title ? String(row.title) : null,
-		status: String(row.status ?? "idle"),
-		messageCount: numberFromRow(row.messageCount),
-		createdAt: String(row.createdAt ?? ""),
-		updatedAt: String(row.updatedAt ?? ""),
-		lastMessageAt: row.lastMessageAt ? String(row.lastMessageAt) : null,
-		isBackground: numberFromRow(row.isBackground) === 1,
-		backgroundStatus: row.backgroundStatus ? String(row.backgroundStatus) : null,
-	};
-}
-
 /** Team coordinators among the loaded rows: the only candidates for `teamLiveWork`. */
 function coordinatorIdsOf(rows: NarratorCleanupRecord[]): string[] {
 	return rows.filter((row) => row.traits?.includes(TEAM_TRAIT)).map((row) => row.id);
@@ -403,26 +370,6 @@ function loadCleanupNarratorContextForExecution(): CleanupNarratorContext {
 	return {
 		narrators,
 		runningTerminalIds: new Set(terminalRows.map((row) => row.narratorId)),
-		liveTeamIds: listTeamsWithLiveWork(coordinatorIdsOf(narrators)),
-	};
-}
-
-async function readCleanupNarratorContext(
-	signal?: AbortSignal,
-	deadlineAt = Date.now() + 30_000,
-): Promise<CleanupNarratorContext> {
-	const rows = await runCleanupReadTask<CleanupContextRow[]>(
-		{ kind: "databaseCleanupContext" },
-		signal,
-		deadlineAt,
-	);
-	signal?.throwIfAborted();
-	const narrators = rows.map(normalizeNarratorCleanupRecord);
-	return {
-		narrators,
-		runningTerminalIds: new Set(
-			rows.filter((row) => row.hasRunningTerminal === 1).map((row) => row.id),
-		),
 		liveTeamIds: listTeamsWithLiveWork(coordinatorIdsOf(narrators)),
 	};
 }
@@ -479,9 +426,7 @@ function isCleanupRootStillEligible(
 /** Never scan payload columns on the HTTP/agent thread, even when both worker paths fail. */
 async function runCleanupReadTask<T>(
 	params:
-		| StorageScanCleanupSummariesParams
-		| StorageScanSessionPreviewParams
-		| { kind: "databaseCleanupContext" },
+		StorageScanCleanupSummariesParams | StorageScanSessionPreviewParams | DatabaseCleanupPlanParams,
 	signal?: AbortSignal,
 	deadlineAt?: number,
 ): Promise<T> {
@@ -513,9 +458,6 @@ async function runCleanupReadTask<T>(
 	} catch (err) {
 		if (signal?.aborted) throw err;
 		if (err instanceof WorkersUnavailableError && err.reason === "pool_shutdown") throw err;
-		if (err instanceof Error && "code" in err && err.code === CLEANUP_CONTEXT_BUDGET_EXCEEDED) {
-			throw new AppError(err.message, 413, CLEANUP_CONTEXT_BUDGET_EXCEEDED);
-		}
 		logger.warn("Database cleanup read workers unavailable", {
 			task: params.kind,
 			reason: err instanceof Error ? err.message : String(err),
@@ -528,20 +470,14 @@ async function runCleanupReadTask<T>(
 	}
 }
 
-function planSessionCleanup(
-	target: SessionCleanupPlan["target"],
+function selectSessionCleanup(
+	target: SessionCleanupTarget,
 	olderThanDays: number | undefined,
-	context: CleanupNarratorContext,
-): SessionCleanupPlan {
+): SessionCleanupSelection {
 	const normalizedDays = normalizePreviewDays(target, olderThanDays);
 	const staleCutoffIso =
 		target === "staleSessions" && normalizedDays ? getCutoffIso(normalizedDays) : undefined;
-	const plan = buildNarratorCleanupPlan(target, context.narrators, {
-		staleCutoffIso,
-		runningTerminalIds: context.runningTerminalIds,
-		liveTeamIds: context.liveTeamIds,
-	});
-	return { target, normalizedDays, staleCutoffIso, plan };
+	return { target, normalizedDays, staleCutoffIso };
 }
 
 /** Failures that only cost the byte/row statistics; the plan itself is still exact. */
@@ -554,22 +490,18 @@ function isStatisticsOnlyFailure(err: unknown): boolean {
 }
 
 async function buildSessionPreview(
-	sessionPlan: SessionCleanupPlan,
-	sampleLimit = DEFAULT_PREVIEW_SAMPLE_LIMIT,
+	{ target, normalizedDays }: SessionCleanupSelection,
+	plan: CleanupPlanSummary,
 	signal?: AbortSignal,
 	deadlineAt?: number,
-): Promise<SessionPreviewData> {
-	const { target, normalizedDays, plan } = sessionPlan;
-	const allNarratorIds = [...new Set(plan.safeRoots.flatMap((root) => root.deletedNarratorIds))];
-	const limit = Math.min(SESSION_PREVIEW_MAX_SAMPLES, Math.max(0, sampleLimit));
-	const limitedRoots = plan.safeRoots.slice(0, limit);
+): Promise<DatabaseCleanupPreviewResult> {
 	let measured: StorageScanSessionPreviewResult | null = null;
 	try {
 		measured = await runCleanupReadTask<StorageScanSessionPreviewResult>(
 			{
 				kind: "storageScanSessionPreview",
-				narratorIds: allNarratorIds,
-				sampleNarratorIds: limitedRoots.map((root) => root.deletedNarratorIds),
+				narratorIds: plan.narratorIds,
+				sampleNarratorIds: plan.samples.map((root) => root.deletedNarratorIds),
 				relations: SESSION_OWNED_TABLES,
 			},
 			signal,
@@ -580,20 +512,20 @@ async function buildSessionPreview(
 		logger.warn("Session cleanup statistics unavailable; plan counts only", {
 			target,
 			code: (err as AppError).code,
-			narrators: allNarratorIds.length,
+			narrators: plan.narratorIds.length,
 		});
 	}
 	const aggregate = measured?.aggregate ?? {
-		narrators: allNarratorIds.length,
+		narrators: plan.narratorIds.length,
 		messages: 0,
 		toolCalls: 0,
 		apiRequests: 0,
 		approxBytes: 0,
 	};
 	const warningCodes: DatabaseCleanupWarningCode[] = [];
-	if (plan.safeRoots.length > 0) warningCodes.push("deletesUsageHistory");
+	if (plan.sessionCount > 0) warningCodes.push("deletesUsageHistory");
 	if (!measured) warningCodes.push("statisticsUnavailable");
-	const samples: DatabaseCleanupNarratorSample[] = limitedRoots.map((root, index) => ({
+	const samples: DatabaseCleanupNarratorSample[] = plan.samples.map((root, index) => ({
 		type: "narrator",
 		id: root.rootNarratorId,
 		title: root.rootTitle,
@@ -604,25 +536,22 @@ async function buildSessionPreview(
 		approxBytes: measured?.sampleBytes[index] ?? 0,
 	}));
 	return {
-		preview: {
-			target,
-			olderThanDays: normalizedDays,
-			approxBytes: aggregate.approxBytes,
-			oldestAt: minIso(plan.safeRoots.map((root) => root.lastActivityAt)),
-			counts: {
-				sessions: plan.safeRoots.length,
-				narrators: aggregate.narrators,
-				descendantNarrators: Math.max(0, aggregate.narrators - plan.safeRoots.length),
-				messages: aggregate.messages,
-				toolCalls: aggregate.toolCalls,
-				apiRequests: aggregate.apiRequests,
-			},
-			blockedCount: plan.blockedRoots.length,
-			warningCodes,
-			samples,
-			blocked: plan.blockedRoots.slice(0, limit).map(toBlockedItem),
+		target,
+		olderThanDays: normalizedDays,
+		approxBytes: aggregate.approxBytes,
+		oldestAt: plan.oldestAt,
+		counts: {
+			sessions: plan.sessionCount,
+			narrators: aggregate.narrators,
+			descendantNarrators: Math.max(0, aggregate.narrators - plan.sessionCount),
+			messages: aggregate.messages,
+			toolCalls: aggregate.toolCalls,
+			apiRequests: aggregate.apiRequests,
 		},
-		safeRoots: plan.safeRoots,
+		blockedCount: plan.blockedCount,
+		warningCodes,
+		samples,
+		blocked: plan.blocked.map(toBlockedItem),
 	};
 }
 
@@ -826,82 +755,37 @@ function compactDatabaseIfNeeded(changed: boolean): boolean {
 	}
 }
 
-function cleanupCandidateFromPlan(
-	plan: { safeRoots: CleanupPlanRoot[]; blockedRoots: CleanupPlanBlockedRoot[] },
-	approxBytes: number,
-	retentionDays?: number,
-): DatabaseCleanupCandidateSummary {
-	return {
-		count: plan.safeRoots.length,
-		approxBytes,
-		blockedCount: plan.blockedRoots.length,
-		oldestAt: minIso(plan.safeRoots.map((root) => root.lastActivityAt)),
-		...(retentionDays != null ? { retentionDays } : {}),
-	};
-}
-
-function cleanupSummariesFromAggregates(
-	archivedPlan: { safeRoots: CleanupPlanRoot[]; blockedRoots: CleanupPlanBlockedRoot[] },
-	stalePlan: { safeRoots: CleanupPlanRoot[]; blockedRoots: CleanupPlanBlockedRoot[] },
-	aggregates: StorageScanCleanupSummariesResult,
-): DatabaseStorageBreakdown["cleanupCandidates"] {
-	return {
-		archivedSessions: cleanupCandidateFromPlan(archivedPlan, aggregates.archivedApproxBytes),
-		staleSessions: cleanupCandidateFromPlan(
-			stalePlan,
-			aggregates.staleApproxBytes,
-			DEFAULT_STALE_SESSION_DAYS,
-		),
-		toolCallPayloads: {
-			count: aggregates.toolCalls.count,
-			approxBytes: aggregates.toolCalls.approxBytes,
-			blockedCount: 0,
-			oldestAt: aggregates.toolCalls.oldestAt,
-			retentionDays: DEFAULT_TOOL_CALL_PAYLOAD_DAYS,
-		},
-	};
-}
-
 /**
- * Cleanup-candidate byte totals.
+ * Cleanup candidates for the storage breakdown.
  *
- * The plan (which sessions are eligible) is pure data and stays on the main thread. The
- * COUNT/SUM(length) aggregates run on a read worker. If neither worker path can run, fail
- * explicitly instead of blocking the main thread or reporting an unknown total as zero.
+ * Planning and the COUNT/SUM(length) aggregates run in one read-worker task. If neither worker
+ * path can run, fail explicitly instead of blocking the main thread or reporting an unknown total
+ * as zero.
  */
 async function measureCleanupCandidatesOffThread(
 	signal?: AbortSignal,
 	deadlineAt?: number,
 ): Promise<DatabaseStorageBreakdown["cleanupCandidates"]> {
-	const cleanupContext = await readCleanupNarratorContext(signal, deadlineAt);
-	const archivedPlan = buildNarratorCleanupPlan("archivedSessions", cleanupContext.narrators, {
-		runningTerminalIds: cleanupContext.runningTerminalIds,
-		liveTeamIds: cleanupContext.liveTeamIds,
-	});
-	const stalePlan = buildNarratorCleanupPlan("staleSessions", cleanupContext.narrators, {
-		staleCutoffIso: getCutoffIso(DEFAULT_STALE_SESSION_DAYS),
-		runningTerminalIds: cleanupContext.runningTerminalIds,
-		liveTeamIds: cleanupContext.liveTeamIds,
-	});
-	const archivedNarratorIds = [
-		...new Set(archivedPlan.safeRoots.flatMap((root) => root.deletedNarratorIds)),
-	];
-	const staleNarratorIds = [
-		...new Set(stalePlan.safeRoots.flatMap((root) => root.deletedNarratorIds)),
-	];
-	const params = {
-		kind: "storageScanCleanupSummaries" as const,
-		archivedNarratorIds,
-		staleNarratorIds,
-		relations: SESSION_OWNED_TABLES,
-		toolCallCutoffIso: getCutoffIso(DEFAULT_TOOL_CALL_PAYLOAD_DAYS),
+	const { archivedSessions, staleSessions, toolCalls } =
+		await runCleanupReadTask<StorageScanCleanupSummariesResult>(
+			{
+				kind: "storageScanCleanupSummaries",
+				staleCutoffIso: getCutoffIso(DEFAULT_STALE_SESSION_DAYS),
+				relations: SESSION_OWNED_TABLES,
+				toolCallCutoffIso: getCutoffIso(DEFAULT_TOOL_CALL_PAYLOAD_DAYS),
+			},
+			signal,
+			deadlineAt,
+		);
+	return {
+		archivedSessions,
+		staleSessions: { ...staleSessions, retentionDays: DEFAULT_STALE_SESSION_DAYS },
+		toolCallPayloads: {
+			...toolCalls,
+			blockedCount: 0,
+			retentionDays: DEFAULT_TOOL_CALL_PAYLOAD_DAYS,
+		},
 	};
-	const aggregates = await runCleanupReadTask<StorageScanCleanupSummariesResult>(
-		params,
-		signal,
-		deadlineAt,
-	);
-	return cleanupSummariesFromAggregates(archivedPlan, stalePlan, aggregates);
 }
 
 export const databaseCleanupService = {
@@ -983,15 +867,18 @@ export const databaseCleanupService = {
 				);
 			}
 			const deadlineAt = Date.now() + 30_000;
-			const context = await readCleanupNarratorContext(options.signal, deadlineAt);
-			const sessionPlan = planSessionCleanup(target, options.olderThanDays, context);
-			const { preview } = await buildSessionPreview(
-				sessionPlan,
-				sampleLimit,
+			const selection = selectSessionCleanup(target, options.olderThanDays);
+			const plan = await runCleanupReadTask<DatabaseCleanupPlanResult>(
+				{
+					kind: "databaseCleanupPlan",
+					target,
+					staleCutoffIso: selection.staleCutoffIso,
+					sampleLimit: Math.min(SESSION_PREVIEW_MAX_SAMPLES, Math.max(0, sampleLimit)),
+				},
 				options.signal,
 				deadlineAt,
 			);
-			return preview;
+			return await buildSessionPreview(selection, plan, options.signal, deadlineAt);
 		} finally {
 			logSlowDatabaseStep("previewCleanup", startedAt, { target });
 		}
@@ -1026,13 +913,18 @@ export const databaseCleanupService = {
 						changed = cleared.count > 0;
 					}
 				} else {
-					const sessionPlan = planSessionCleanup(
-						target,
-						options.olderThanDays,
-						loadCleanupNarratorContextForExecution(),
-					);
+					const selection = selectSessionCleanup(target, options.olderThanDays);
+					const context = loadCleanupNarratorContextForExecution();
+					const sessionPlan: SessionCleanupPlan = {
+						...selection,
+						plan: buildNarratorCleanupPlan(target, context.narrators, {
+							staleCutoffIso: selection.staleCutoffIso,
+							runningTerminalIds: context.runningTerminalIds,
+							liveTeamIds: context.liveTeamIds,
+						}),
+					};
 					// Statistics are best effort here: deleting never depends on a read worker.
-					preview = (await buildSessionPreview(sessionPlan, 0)).preview;
+					preview = await buildSessionPreview(selection, summarizeCleanupPlan(sessionPlan.plan, 0));
 					for (const root of sessionPlan.plan.safeRoots) {
 						if (!isCleanupRootStillEligible(sessionPlan, root)) {
 							skippedSessions++;
