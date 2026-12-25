@@ -76,6 +76,7 @@
 		"revealInExplorer": "Show in File Manager",
 		"revealInFinder": "Reveal in Finder",
 		"revealFailed": "Could not open the file manager",
+		"revealInFinderFailed": "Could not open Finder",
 		"openInWindow": "Open in window",
 		"all": "Close all (keep main narrators)",
 		"left": "Close tabs to the left",

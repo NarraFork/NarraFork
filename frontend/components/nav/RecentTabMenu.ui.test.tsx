@@ -24,6 +24,7 @@ import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 import { appearanceStore } from "../../lib/appearance-preference-store";
 import commonEn from "../../locales/en/common.json";
 import navEn from "../../locales/en/nav.json";
+import navZh from "../../locales/zh-CN/nav.json";
 import { createRecentTabHoverStore, RECENT_TAB_HOVER_SHOW_DELAY_MS } from "./recent-tab-hover";
 import {
 	type RecentTabCardActions,
@@ -41,7 +42,7 @@ await i18n.init({
 	fallbackLng: "en",
 	initImmediate: false,
 	interpolation: { escapeValue: false },
-	resources: { en: { common: commonEn, nav: navEn } },
+	resources: { en: { common: commonEn, nav: navEn }, "zh-CN": { nav: navZh } },
 });
 
 const DOM_KEYS = [
@@ -400,27 +401,6 @@ describe("touch access to the details a row no longer shows", () => {
 		expect(container?.ownerDocument.querySelector("[data-recent-tab-details]")).toBeNull();
 	});
 
-	test.each([
-		["macos", navEn.revealInFinder],
-		["windows", navEn.revealInExplorer],
-	] as const)("uses the correct file manager label on %s", async (platform, label) => {
-		client.setQueryData(["health"], { platform });
-		await render(
-			<TabContextMenu
-				{...menuProps({
-					canReveal: true,
-					t: (key) =>
-						key === "revealInFinder"
-							? navEn.revealInFinder
-							: key === "revealInExplorer"
-								? navEn.revealInExplorer
-								: key,
-				})}
-			/>,
-		);
-		expect(container?.textContent).toContain(label);
-	});
-
 	test("the clear button is always shown on touch", async () => {
 		await render(
 			<RecentTabPinDivider clearable onClear={() => {}} onNew={() => {}} touch t={(key) => key} />,
@@ -655,4 +635,25 @@ describe("move to folder entry", () => {
 		await render(<TabContextMenu {...menuProps({ onMoveToFolder: null })} />);
 		expect(container?.ownerDocument.body.textContent ?? "").not.toContain("moveToFolder");
 	});
+});
+
+describe("file reveal entry", () => {
+	test.each([
+		["macos", "en", navEn.revealInFinder, navEn.revealInExplorer],
+		["macos", "zh-CN", navZh.revealInFinder, navZh.revealInExplorer],
+		["windows", "en", navEn.revealInExplorer, navEn.revealInFinder],
+		["windows", "zh-CN", navZh.revealInExplorer, navZh.revealInFinder],
+		["linux", "en", navEn.revealInExplorer, navEn.revealInFinder],
+		["linux", "zh-CN", navZh.revealInExplorer, navZh.revealInFinder],
+	] as const)(
+		"uses the platform-appropriate reveal label on %s (%s)",
+		async (platform, lng, expected, unexpected) => {
+			client.setQueryData(["health"], { platform });
+			const tNav = i18n.getFixedT(lng, "nav");
+			await render(<TabContextMenu {...menuProps({ canReveal: true, t: (key) => tNav(key) })} />);
+			const text = container?.textContent ?? "";
+			expect(text).toContain(expected);
+			expect(text).not.toContain(unexpected);
+		},
+	);
 });

@@ -14,6 +14,7 @@ import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { fileReferenceApi } from "../../../lib/api/file-references";
 import { appearanceStore } from "../../../lib/appearance-preference-store";
 import en from "../../../locales/en/narrator.json";
+import zhCN from "../../../locales/zh-CN/narrator.json";
 import { EditorRecoveryBoundary } from "../file-editor/EditorRecoveryBoundary";
 import { filePanelLoadPolicy, filePanelSizeLabel, LargeFileGate } from "./LargeFileGate";
 
@@ -65,9 +66,10 @@ beforeEach(async () => {
 	if (!i18n.isInitialized)
 		await i18n.init({
 			lng: "en",
-			resources: { en: { narrator: en } },
+			resources: { en: { narrator: en }, "zh-CN": { narrator: zhCN } },
 			react: { useSuspense: false },
 		});
+	else if (i18n.language !== "en") await i18n.changeLanguage("en");
 	confirm.mockClear();
 	storage.clear();
 	storage.set("narrafork_token", fixtureToken);
@@ -308,13 +310,44 @@ test("the size prompt copies the path and reveals local files only when access i
 	}
 });
 
-test("uses Finder wording for local large files on macOS", async () => {
-	client.setQueryData(["health"], { platform: "macos" });
-	client.setQueryData(preferencesKey(), { treatAsLocalAccess: true });
-	await render({ filePath: "/Users/me/large.txt" });
-	expect(host.textContent).toContain("Reveal in Finder");
-	expect(host.textContent).not.toContain("Show in File Manager");
-});
+test.each([
+	[
+		"en",
+		en.largeFile.revealInFinder,
+		en.largeFile.revealInExplorer,
+		en.largeFile.revealInFinderFailed,
+	],
+	[
+		"zh-CN",
+		zhCN.largeFile.revealInFinder,
+		zhCN.largeFile.revealInExplorer,
+		zhCN.largeFile.revealInFinderFailed,
+	],
+] as const)(
+	"uses Finder wording for local large files on macOS (%s)",
+	async (lng, finderLabel, explorerLabel, finderFailedTitle) => {
+		await i18n.changeLanguage(lng);
+		const reveal = spyOn(api, "fsReveal").mockRejectedValue(new Error("Finder failed"));
+		const { notifications } = await import("@mantine/notifications");
+		const notify = spyOn(notifications, "show").mockImplementation(() => "notice");
+		try {
+			client.setQueryData(["health"], { platform: "macos" });
+			client.setQueryData(preferencesKey(), { treatAsLocalAccess: true });
+			await render({ filePath: "/Users/me/large.txt" });
+			expect(host.textContent).toContain(finderLabel);
+			expect(host.textContent).not.toContain(explorerLabel);
+			await click(finderLabel);
+			expect(notify).toHaveBeenCalledWith({
+				color: "red",
+				title: finderFailedTitle,
+				message: "Finder failed",
+			});
+		} finally {
+			reveal.mockRestore();
+			notify.mockRestore();
+		}
+	},
+);
 
 test("over 1 GiB prompt still offers the file path", async () => {
 	info.mockResolvedValue({

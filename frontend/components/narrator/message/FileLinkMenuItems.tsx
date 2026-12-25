@@ -72,7 +72,11 @@ export function FileLinkMenuItems({
 		} catch (error) {
 			notifications.show({
 				color: "red",
-				title: tNarrator("contextMenu_revealFileFailed"),
+				title: tNarrator(
+					platform === "macos"
+						? "contextMenu_revealFileInFinderFailed"
+						: "contextMenu_revealFileFailed",
+				),
 				message: error instanceof Error ? error.message : String(error),
 			});
 		}
@@ -134,7 +138,9 @@ export function FileLinkMenuItems({
 						void revealFile();
 					}}
 				>
-					{tNarrator("contextMenu_revealFile")}
+					{tNarrator(
+						platform === "macos" ? "contextMenu_revealFileInFinder" : "contextMenu_revealFile",
+					)}
 				</Menu.Item>
 			)}
 			{localBrowser && (

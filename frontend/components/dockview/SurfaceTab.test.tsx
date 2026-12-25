@@ -14,6 +14,7 @@ import { api } from "../../lib/api";
 import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 import { appearanceStore } from "../../lib/appearance-preference-store";
 import commonLocale from "../../locales/en/common.json";
+import commonZhLocale from "../../locales/zh-CN/common.json";
 import {
 	type PluginUiSessionContext,
 	PluginUiSurfaceProvider,
@@ -120,6 +121,7 @@ afterEach(async () => {
 async function mountTab(
 	options: {
 		platform?: string;
+		lng?: "en" | "zh-CN";
 		hostname?: string;
 		params?: Record<string, unknown>;
 		treatAsLocalAccess?: boolean;
@@ -176,7 +178,11 @@ async function mountTab(
 	});
 	client = testClient;
 	const i18n = i18next.createInstance();
-	await i18n.init({ lng: "en", resources: { en: { common: commonLocale } }, initImmediate: false });
+	await i18n.init({
+		lng: options.lng ?? "en",
+		resources: { en: { common: commonLocale }, "zh-CN": { common: commonZhLocale } },
+		initImmediate: false,
+	});
 	const container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -321,14 +327,42 @@ describe("file tab context menu", () => {
 		expect(revealItem()).toBeUndefined();
 	});
 
-	it("uses Finder wording on macOS", async () => {
-		await mountTab({
-			platform: "macos",
-			params: { panelType: "file", filePath: "/Users/me/工作目录/file name.ts" },
-		});
-		expect(revealItem(commonLocale.dockTabs.revealInFinder)).toBeDefined();
-		expect(revealItem()).toBeUndefined();
-	});
+	it.each([
+		[
+			"en",
+			commonLocale.dockTabs.revealInFinder,
+			commonLocale.dockTabs.revealInExplorer,
+			commonLocale.dockTabs.revealInFinderFailed,
+		],
+		[
+			"zh-CN",
+			commonZhLocale.dockTabs.revealInFinder,
+			commonZhLocale.dockTabs.revealInExplorer,
+			commonZhLocale.dockTabs.revealInFinderFailed,
+		],
+	] as const)(
+		"uses Finder wording and failure title on macOS (%s)",
+		async (lng, finderLabel, explorerLabel, finderFailedTitle) => {
+			revealSpy = spyOn(api, "fsReveal").mockRejectedValue(new Error("Finder failed"));
+			notifySpy = spyOn(notifications, "show").mockImplementation(() => "notice");
+			await mountTab({
+				platform: "macos",
+				lng,
+				params: { panelType: "file", filePath: "/Users/me/工作目录/file name.ts" },
+			});
+			const item = revealItem(finderLabel);
+			expect(item).toBeDefined();
+			expect(revealItem(explorerLabel)).toBeUndefined();
+			await act(async () => {
+				item?.dispatchEvent(new window.Event("click", { bubbles: true }));
+			});
+			expect(notifySpy).toHaveBeenCalledWith({
+				color: "red",
+				title: finderFailedTitle,
+				message: "Finder failed",
+			});
+		},
+	);
 
 	it("shows the action on Linux and sends the containing directory", async () => {
 		revealSpy = spyOn(api, "fsReveal").mockResolvedValue({ ok: true });
