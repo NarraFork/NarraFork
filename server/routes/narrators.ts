@@ -593,7 +593,11 @@ import {
 	resolveSubagentModelForRun,
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
-import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
+import {
+	resolveTaskBackend,
+	type TaskBackend,
+	taskSourceForNarrator,
+} from "../services/task-source";
 import {
 	assertCanDriveTeamCoordinator,
 	canDriveTeamCoordinator,
@@ -3126,7 +3130,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// Set when a busy `/goal` falls through to the buffer path, so the buffered
 		// response can prompt the UI to show a "queued protected task" toast.
 		let specGoalQueued = false;
-		let specGoalOutline = false;
+		let specGoalBackend: TaskBackend = "spec";
 		let specGoalObjective = "";
 		const cmdResult =
 			canvasAdmission || queuedNewCommand || mixedDocument
@@ -3374,7 +3378,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 										address: outcome.outline.address,
 										locked: outcome.outline.locked,
 									}
-								: {}),
+								: goalBackend === "steps"
+									? { taskBackend: "steps" as const }
+									: {}),
 						},
 						200,
 					);
@@ -3431,7 +3437,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 							bufferedAt: result.accepted.bufferedAt,
 							specGoalQueued: true,
 							objective,
-							...(goalBackend === "outline" ? { taskBackend: "outline" as const } : {}),
+							...(goalBackend === "spec" ? {} : { taskBackend: goalBackend }),
 						},
 						202,
 					);
@@ -3444,7 +3450,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			commandText = rawCommand;
 			specGoalQueued = true;
 			specGoalObjective = objective;
-			specGoalOutline = goalBackend === "outline";
+			specGoalBackend = goalBackend;
 		}
 		let prePromptBashCommand: string | undefined;
 		if (cmdResult.resolved && "expandedPrompt" in cmdResult) {
@@ -3601,7 +3607,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 						? {
 								specGoalQueued: true,
 								objective: specGoalObjective,
-								...(specGoalOutline ? { taskBackend: "outline" as const } : {}),
+								...(specGoalBackend === "spec" ? {} : { taskBackend: specGoalBackend }),
 							}
 						: {}),
 				},

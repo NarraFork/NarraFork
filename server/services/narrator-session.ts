@@ -1039,12 +1039,21 @@ async function persistGoalAddedNoticeUnlocked(
 		]);
 		return;
 	}
-	const text = added
-		? `Dynamic Spec: protected task added — ${objective}`
-		: `Dynamic Spec: protected task already exists — ${objective}`;
+	const steps = (await resolveTaskBackend(narratorId)) === "steps";
+	const text = steps
+		? `${added ? "Goal added" : "Goal already open"} — ${objective}`
+		: added
+			? `Dynamic Spec: protected task added — ${objective}`
+			: `Dynamic Spec: protected task already exists — ${objective}`;
 	// persistDisplayMessage broadcasts a `message` event itself.
 	await narratorService.persistDisplayMessage(narratorId, text, [
-		{ type: "spec_goal_added", task: objective, added, protected: true },
+		{
+			type: "spec_goal_added",
+			task: objective,
+			added,
+			protected: true,
+			...(steps ? { taskBackend: "steps" } : {}),
+		},
 	]);
 }
 

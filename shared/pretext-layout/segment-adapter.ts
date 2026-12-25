@@ -4141,6 +4141,8 @@ function adaptSystemTextData(
 			// A goal added to the outline (outline P2 PR 5): a person's task, locked; the same
 			// layout (two badges, one button) with its own words, and the button opens the board.
 			const outline = block.taskBackend === "outline";
+			const steps = block.taskBackend === "steps";
+			const words = outline ? "outlineGoal" : steps ? "stepsGoal" : "specGoal";
 			return {
 				kind: "spec_goal_added",
 				// chunk: goalBlock.task ?? message.contentText
@@ -4154,18 +4156,11 @@ function adaptSystemTextData(
 							? block.locked === false
 								? "outlineGoalBadge"
 								: "outlineGoalLockedBadge"
-							: "specProtectedBadge",
+							: steps
+								? "stepsGoalBadge"
+								: "specProtectedBadge",
 					),
-					sysLabel(
-						ctx,
-						added
-							? outline
-								? "outlineGoalAddedBadge"
-								: "specGoalAddedBadge"
-							: outline
-								? "outlineGoalExistsBadge"
-								: "specGoalExistsBadge",
-					),
+					sysLabel(ctx, added ? `${words}AddedBadge` : `${words}ExistsBadge`),
 				],
 				buttons: [sysLabel(ctx, outline ? "outlineGoalViewBoard" : "specGoalViewTasks")],
 			};

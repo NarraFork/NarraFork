@@ -20,6 +20,7 @@ import {
 	type AgentStepStatus,
 } from "@shared/agent-steps";
 import { eq, sql } from "drizzle-orm";
+import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { activeDatabaseBackend, db, postgresRuntime } from "../db";
 import { narratorSteps as pgNarratorSteps } from "../db/postgres-schema";
 import { narratorSteps } from "../db/schema";
@@ -192,24 +193,38 @@ async function update(
 		);
 	const pg = postgresRuntime?.client.db;
 	if (!pg) throw new Error("PostgreSQL is unavailable");
-	return await pg.transaction(async (tx) => {
-		// The session's own row serializes its writers, also before it has a row here.
-		await tx.execute(sql`SELECT 1 FROM narrators WHERE id = ${narratorId} FOR NO KEY UPDATE`);
-		const [current] = await tx
-			.select()
-			.from(pgNarratorSteps)
-			.where(eq(pgNarratorSteps.narratorId, narratorId))
-			.limit(1);
-		const next = change(parse(current));
-		if (!next) return null;
-		const set = valuesOf(next);
-		await tx
-			.insert(pgNarratorSteps)
-			.values({ narratorId, ...set })
-			.onConflictDoUpdate({ target: pgNarratorSteps.narratorId, set });
-		return next;
+	return await updatePostgres(pg, narratorId, (row) => {
+		const next = change(parse(row));
+		return next && { work: next, set: valuesOf(next) };
 	});
 }
+
+type PgRow = typeof pgNarratorSteps.$inferSelect;
+type PgChange = (row: PgRow | undefined) => {
+	work: SessionWork;
+	set: Pick<PgRow, "goalsJson" | "stepsJson" | "updatedAt">;
+} | null;
+type PgTx = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
+
+async function updatePostgresSection(tx: PgTx, narratorId: string, change: PgChange) {
+	// The session's own row serializes its writers, also before it has a row here.
+	await tx.execute(sql`SELECT 1 FROM narrators WHERE id = ${narratorId} FOR NO KEY UPDATE`);
+	const [current] = await tx
+		.select()
+		.from(pgNarratorSteps)
+		.where(eq(pgNarratorSteps.narratorId, narratorId))
+		.limit(1);
+	const next = change(current);
+	if (!next) return null;
+	await tx
+		.insert(pgNarratorSteps)
+		.values({ narratorId, ...next.set })
+		.onConflictDoUpdate({ target: pgNarratorSteps.narratorId, set: next.set });
+	return next.work;
+}
+
+const updatePostgres = (database: BunSQLDatabase, narratorId: string, change: PgChange) =>
+	database.transaction((tx) => updatePostgresSection(tx, narratorId, change));
 
 const goalId = () => generateId().slice(0, 6);
 
