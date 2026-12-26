@@ -9,6 +9,7 @@ import { z } from "zod/v4";
 import { specVfsService } from "../../../services/spec-vfs-service";
 import { isSecretPlatformPath, SECRET_PATH_TOOL_REFUSAL } from "../../fs-secret-paths";
 import { deleteUploadedMedia, saveUploadedMedia, validateMediaBytes } from "../../media-uploads";
+import { settings } from "../../settings";
 import { toolSpecPathError } from "../../spec-uri";
 import { imageBytesToBase64, imageToBase64, sanitizeParsedDimensions } from "../../uploads";
 import type { ExecutionBackend, FileStat } from "../execution/backend";
@@ -406,31 +407,51 @@ export const readTool: ToolDefinition = {
 			// The non-streaming path is only taken for files within the streaming
 			// threshold (local backend) or for remote reads; cap at the same
 			// threshold so local behaviour matches the previous whole-file read.
-			const { bytes, truncated } = await backend.readFileBytes(ioPath, {
-				maxBytes: FULL_READ_STREAM_THRESHOLD_BYTES,
-				expectedResolvedPath: canonicalPath,
-				signal: ctx.signal,
-			});
-			// Trust the read, not the earlier size: the file may have grown in between.
-			if (ctx.fromScript && truncated)
-				return {
-					output: `${file_path} is larger than 5 MB, the most a script can read from a device at once.`,
-					isError: true,
-				};
-			const { text } = decodeFileBytes(bytes);
-			const lines = text.split("\n");
 			const start = Math.max(0, (offset ?? 1) - 1);
-			const end = limit && !readAll ? start + limit : lines.length;
-			const slice = lines.slice(start, end);
-			const numbered = formatNumberedLines(slice, start + 1);
+			const end = limit && !readAll ? start + limit : undefined;
+			const scriptTooLarge = {
+				output: `${file_path} is larger than 5 MB, the most a script can read from a device at once.`,
+				isError: true,
+			};
+			const textRead =
+				backend.readTextFile && backend.supportsFsReadText && !settings.agent.legacyEncoding
+					? await backend.readTextFile(ioPath, {
+							offsetLine: start + 1,
+							...(end !== undefined ? { limit: end - start } : {}),
+							maxBytes: FULL_READ_STREAM_THRESHOLD_BYTES,
+							expectedResolvedPath: canonicalPath,
+							signal: ctx.signal,
+						})
+					: undefined;
+			let lines: string[];
+			let totalLines: number;
+			if (textRead && !textRead.encodingUnsupported) {
+				// Trust the read, not the earlier size: the file may have grown in between.
+				if (ctx.fromScript && textRead.truncated) return scriptTooLarge;
+				lines = textRead.lines;
+				totalLines = textRead.totalLines;
+			} else {
+				const { bytes, truncated } = await backend.readFileBytes(ioPath, {
+					maxBytes: FULL_READ_STREAM_THRESHOLD_BYTES,
+					expectedResolvedPath: canonicalPath,
+					signal: ctx.signal,
+				});
+				// Trust the read, not the earlier size: the file may have grown in between.
+				if (ctx.fromScript && truncated) return scriptTooLarge;
+				const { text } = decodeFileBytes(bytes);
+				const allLines = text.split("\n");
+				totalLines = allLines.length;
+				lines = allLines.slice(start, end);
+			}
+			const numbered = formatNumberedLines(lines, start + 1);
 
 			return {
 				output: numbered || "(empty file)",
-				...(ctx.fromScript && { scriptValue: slice.join("\n") }),
+				...(ctx.fromScript && { scriptValue: lines.join("\n") }),
 				title: file_path,
 				metadata: {
-					totalLines: lines.length,
-					readLines: slice.length,
+					totalLines,
+					readLines: lines.length,
 					readAll,
 				},
 			};

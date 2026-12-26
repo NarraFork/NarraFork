@@ -32,6 +32,8 @@ import type {
 	PathIdentity,
 	ReadBytesOptions,
 	ReadBytesResult,
+	ReadTextOptions,
+	ReadTextResult,
 	WriteBytesOptions,
 } from "../lib/agent/execution/backend";
 import {
@@ -58,6 +60,7 @@ import type {
 	FsExistsResult,
 	FsListResult,
 	FsReadResult,
+	FsReadTextResult,
 	FsStatResult,
 	GitDiffResult,
 	GitStatusResult,
@@ -73,6 +76,7 @@ import {
 	FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FEATURE_FS_READ_BOUNDED_V1,
 	FEATURE_FS_READ_OFFSET_V1,
+	FEATURE_FS_READ_TEXT_V1,
 	FEATURE_GLOB_BOUNDED_V1,
 	FS_READ_ATOMIC_RESOLVED_PATH_FEATURE,
 	FS_STAT_RESOLVED_PATH_FEATURE,
@@ -418,6 +422,10 @@ export class ExecutorBackend implements ExecutionBackend {
 		return hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_BOUNDED_V1);
 	}
 
+	get supportsFsReadText(): boolean {
+		return hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_TEXT_V1);
+	}
+
 	private get maxBytes(): number {
 		return settings.devices?.maxRpcBytes ?? 10 * 1024 * 1024;
 	}
@@ -535,6 +543,50 @@ export class ExecutorBackend implements ExecutionBackend {
 			bytes: fromBase64(res.dataB64),
 			truncated: res.truncated,
 			totalSize: res.totalSize,
+			resolvedPath: res.resolvedPath,
+		};
+	}
+
+	async readTextFile(path: string, opts?: ReadTextOptions): Promise<ReadTextResult> {
+		const expectedResolvedPath = opts?.expectedResolvedPath;
+		const res = (await this.rpc(
+			"fs.readText",
+			{
+				path,
+				maxBytes: opts?.maxBytes ?? this.maxBytes,
+				...(opts?.offsetLine !== undefined ? { offsetLine: opts.offsetLine } : {}),
+				...(opts?.limit !== undefined ? { limit: opts.limit } : {}),
+				timeoutMs: opts?.timeoutMs,
+				...(expectedResolvedPath ? { expectedResolvedPath } : {}),
+			},
+			{
+				signal: opts?.signal,
+				timeoutMs: opts?.timeoutMs,
+				requiredFeatures: [
+					FEATURE_FS_READ_TEXT_V1,
+					...(expectedResolvedPath ? [FS_READ_ATOMIC_RESOLVED_PATH_FEATURE] : []),
+					...(opts?.timeoutMs !== undefined ? [FEATURE_FS_READ_BOUNDED_V1] : []),
+				],
+			},
+		)) as FsReadTextResult;
+		if (expectedResolvedPath) {
+			if (!res.resolvedPath) {
+				throw new Error(
+					`Remote device ${this.deviceId} fs.readText omitted the verified resolvedPath`,
+				);
+			}
+			if (!remotePathsEqual(res.resolvedPath, expectedResolvedPath, this.platform)) {
+				throw new Error(
+					`Remote fs.readText resolved path mismatch: expected ${expectedResolvedPath}, ` +
+						`got ${res.resolvedPath}`,
+				);
+			}
+		}
+		return {
+			lines: res.lines,
+			totalLines: res.totalLines,
+			truncated: res.truncated,
+			encodingUnsupported: res.encodingUnsupported === true,
 			resolvedPath: res.resolvedPath,
 		};
 	}
