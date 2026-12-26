@@ -39,7 +39,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
+verified_at: 99a93604e22d567a8a76b3410c32d644a720d0b4
 ---
 # 表结构与 Drizzle
 
@@ -49,7 +49,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - 主键是文本：多数表 `id: text("id").primaryKey()`，值来自 `server/lib/id.ts:generateId`（nanoid，默认 21 字符）；`generateShortId` 默认 8 字符。部分关联表用复合主键（`primaryKey({ columns: [...] })`）。
 - `narrator_questions` 按 origin 区分普通问卷与 `input_request`。新表单有 `assigned_user_id`、`assignment_version`（默认 1）、`submission_id`，原工具调用唯一索引仍负责防重放。[管理员 ZIP](portability.md) 只对本次新增的本人普通会话按已核实的待答定义重建责任关系，不复制执行凭据，也不凭历史工具 ID 恢复。清理调用时按外键级联。
 - FTS5 虚拟表不在 Drizzle schema 里，由 `fts.ts` 单独管理；`drizzle.config.ts` 用 `tablesFilter: ["!*_fts*"]` 把它们排除出迁移生成。
-- 可写主库连接只能经 `connection.ts:openDatabase` 打开：设置 WAL、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=250`（刻意很短，锁冲突交给应用层重试）、`wal_autocheckpoint=1000`、`journal_size_limit=64 MiB`（生产主连接随后由 WAL 检查点线程改成 0，见[主线程性能规则](../platform/main-thread.md)），并在测试进程里拒绝打开真实 `~/.narrafork` 库（主库和旁边的前缀快照文件都算，`assertNotRealDatabaseInTests`）。
+- 可写主库连接只能经 `connection.ts:openDatabase` 打开：设置 WAL、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=250`（刻意很短，锁冲突交给应用层重试）、`wal_autocheckpoint=1000`、`journal_size_limit=64 MiB`（生产主连接随后由 WAL 检查点线程改成 0，见[主线程性能规则](../platform/main-thread.md)），并在测试进程里拒绝打开真实 `~/.narrafork` 库（主库和旁边的前缀快照、搜索索引文件都算，`assertNotRealDatabaseInTests`）。
 - 服务进程之外写主库的运维工具（`db/migrate.ts`、`server/scripts/repair-plugin-authority.ts`）经 `db/offline-connection.ts:openOfflineDatabase` 打开：先拿数据目录的实例锁（`lib/instance-lock.ts:acquireInstanceLock`，与服务启动时同一把），活着的服务持锁时抛 `LiveServiceHoldsDatabaseError` 拒绝写，写的期间服务也起不来，进程退出时释放；陈旧锁照服务启动的规则清掉，`NARRAFORK_FORCE_UNLOCK=1` 可强行接管。`server/scripts/approve-all.ts` 是运行中服务的 HTTP 客户端，不拿锁，它每轮只经 `openDatabase` 写一条短期 `auth_sessions` 行并立即关闭连接。
 - 主库写事务默认 `BEGIN IMMEDIATE`（`immediate-transactions.ts`）：`openDatabase` 给原生连接装上，`index.ts:createMainDb` 给 Drizzle 句柄装上。原因是延迟事务先读后写时，只要别的连接在中间提交过，第一次写就直接报 `SQLITE_BUSY_SNAPSHOT`，`busy_timeout` 管不到；IMMEDIATE 在 BEGIN 时拿写锁，冲突在那里走 busy handler。只读又想要普通快照的事务可显式用 `.deferred()` 或 `{ behavior: "deferred" }`；嵌套事务照旧是 SAVEPOINT。默认调用（原生 `conn.transaction(fn)()`、Drizzle `db.transaction`）抛出的锁错误不在 `withDbRetry` 尝试里时会被计数并记限流日志（`lib/db-busy.ts:recordDbLockError`，见[主线程性能规则](../platform/main-thread.md)），然后原样抛出。
 - `ensure-columns.ts:ensureColumns` 在迁移后按 schema 补缺失列，兜底迁移历史与实际库分叉的情况。补列时只写默认值；某列的迁移若还要为旧行推导数据，就把同一条语句登记进 `BACKFILL_ON_ADD`，补列后紧接着执行一次（目前是 `narrator_tool_calls.output_cleared` 的 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL`），失败只记日志不阻塞启动。

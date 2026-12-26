@@ -36,9 +36,7 @@ import type {
 } from "../../services/database-cleanup-utils";
 import type {
 	BlockBackfillSliceParams,
-	BlockIndexQueueSliceParams,
 	BlockProjectionSliceParams,
-	BlockReindexSliceParams,
 	BlockVerifySliceParams,
 } from "./block-backfill-query";
 import type { RecallConversationParams } from "./recall-conversation-query";
@@ -75,8 +73,6 @@ export type DbReadTaskName =
 	| "displayPageMessagesPostgres"
 	| "blockBackfillSlice"
 	| "blockVerifySlice"
-	| "blockReindexSlice"
-	| "blockIndexQueueSlice"
 	| "blockProjectionSlice"
 	| "recallToolCall"
 	| "recallConversation"
@@ -99,6 +95,8 @@ export interface SelectRowsParams {
 	sql: string;
 	params: Array<string | number | null>;
 	maxRows: number;
+	/** The search index file `sql` reads as `search_index` (db/search-index-store.ts). */
+	searchIndexPath?: string;
 }
 
 /** Rows in selection order; `columns` are the SQL result names (possibly duplicated). */
@@ -369,8 +367,6 @@ export type DbReadTaskParams =
 	  }
 	| BlockBackfillSliceParams
 	| BlockVerifySliceParams
-	| BlockReindexSliceParams
-	| BlockIndexQueueSliceParams
 	| BlockProjectionSliceParams
 	| StorageScanContextParams
 	| StorageScanTablesParams

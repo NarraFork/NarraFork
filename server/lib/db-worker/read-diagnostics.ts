@@ -44,8 +44,6 @@ const taskKinds = {
 	displayPageMessagesPostgres: true,
 	blockBackfillSlice: true,
 	blockVerifySlice: true,
-	blockReindexSlice: true,
-	blockIndexQueueSlice: true,
 	blockProjectionSlice: true,
 	storageHistoryRead: true,
 	storageHistoryBody: true,

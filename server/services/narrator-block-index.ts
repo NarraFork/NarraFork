@@ -1,107 +1,198 @@
 /**
- * narrator-block-index.ts — the block search index text the sync owes, written off the
- * writer's transaction (docs/BLOCK_STORAGE-DESIGN.md §4.6).
+ * narrator-block-index.ts — the server's side of the block search index
+ * (docs/BLOCK_STORAGE-DESIGN.md §4.6). The index is a file of its own
+ * (`db/search-index-store.ts`) that only the index worker writes (`block-index-worker.ts`), so
+ * neither its writes nor the merges FTS5 does at a commit run on this thread or hold the main
+ * database's write lock.
  *
- * Tokenizing a block's text into the trigram index costs time in proportion to it (tens of
- * milliseconds for a large tool result), so the sync does not write it: it queues the block
- * (`narrator_block_index_queue`) and this job writes it.
- *   - A db-worker computes the queued blocks' text from a read-only connection, exactly as
- *     the sync would (`runBlockIndexQueueSlice`); the main thread only writes it.
- *   - Writes go in short transactions, sized by how long the last one took, each followed by
- *     a pause in proportion to it, like the block jobs (narrator-block-backfill.ts).
- *   - A queue entry's `version` moves on every re-queue; text read before the last one is
- *     never written. An envelope queued for its sync is left until the sync has run.
+ *   - A write that changes what a block is found by records the block in
+ *     `narrator_block_index_changes`, in its own transaction ({@link queueBlockIndex}). A trigger
+ *     records deleted blocks.
+ *   - This job has the worker take the changes over a little later, slice by slice: writes nearby
+ *     coalesce. Search therefore trails a write by a few hundred milliseconds when idle.
+ *   - The first time, the worker also fills the file from every envelope. Search reads the main
+ *     database's own index until then, which the worker keeps current too, so nothing is missing
+ *     meanwhile. Search then switches over and the old index is cleared in small steps.
  *
- * Search therefore trails a write by the job's delay (a few hundred milliseconds when idle).
+ * A worker that cannot start or fails is tried again later; its work never runs here instead. The
+ * change rows wait, and a file that no longer fits the database is filled again.
+ *
  * SQLite only, like the rest of block storage.
  */
 
+import type { Worker } from "node:worker_threads";
 import * as database from "../db";
 import { getDbPath } from "../db/connection";
-import { replaceBlockIndexRow } from "../db/fts";
-import type {
-	BlockIndexQueueSliceParams,
-	BlockIndexQueueSliceResult,
-	IndexQueueEntry,
-} from "../lib/db-worker/block-backfill-query";
-import { runReadTask } from "../lib/db-worker/pool";
+import { hasBlockIndex, retireBlockIndex } from "../db/fts";
+import {
+	isBlockIndexInFile,
+	readSearchIndexLink,
+	searchIndexStorePath,
+	setBlockIndexInFile,
+	setSearchIndexChecked,
+	writeSearchIndexLink,
+} from "../db/search-index-store";
+import { trackDbWriter } from "../db/write-lock-probe";
+import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
+import { closeConnectionBeforeExit } from "../lib/worker-runtime/close-connection";
+import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
+import { TaskQueue } from "../lib/worker-runtime/queue";
+import type { BlockIndexSteps, BlockIndexWorkerResponse, OpenResult } from "./block-index-worker";
+import { SEARCH_QUERY_TIMEOUT_MS } from "./search/sqlite-worker-runner";
 
-/** Wait after a queued block before the job starts: writes nearby coalesce into one slice. */
+/** Wait after a change before the job starts: writes nearby coalesce into one slice. */
 const START_DELAY_MS = 250;
 /** After a failure, the next attempt. */
 const RETRY_DELAY_MS = 30_000;
-/** Entries the last slice could not write (their envelope waits on its sync) wait this long. */
+/** Changes the last pass could not take over (their envelope waits on its sync) wait this long. */
 const BLOCKED_DELAY_MS = 2_000;
-const SLICE_BLOCKS = 200;
-const SLICE_INDEX_CHARS = 256 * 1024;
-const SLICE_BUDGET_MS = 1_000;
-const WORKER_TIMEOUT_MS = 30_000;
-/** A write transaction should stay under this, commit included. */
-const APPLY_TARGET_MS = 50;
-/** After a write transaction of T ms the next waits this many times T (a quarter of the time). */
-const APPLY_PACE_FACTOR = 3;
-const MAX_PACE_MS = 30_000;
-/** Index text one transaction writes, sized by how long the last one took (FTS5 cost). */
-const TX_CHARS = { initial: 32 * 1024, min: 4 * 1024, max: 256 * 1024 };
-const SLOW_LOG_INTERVAL_MS = 60_000;
+/** Without the disk space to fill the file, search stays on the old index; looked at again then. */
+const DISK_RETRY_MS = 10 * 60_000;
+/** The worker is closed once there was nothing to do for this long. */
+const IDLE_CLOSE_MS = 60_000;
+/** A step past this is treated as a hung worker (one is a slice, or two seconds of clearing). */
+const STEP_TIMEOUT_MS = 120_000;
+/** Queries already sent to the old index must have ended before it goes. */
+const RETIRE_GRACE_MS = SEARCH_QUERY_TIMEOUT_MS + 5_000;
 
-let queueTable: boolean | undefined;
+let changesTable: boolean | undefined;
 
-/** Whether this database has the index queue (SQLite with block storage). */
-function hasIndexQueue(): boolean {
+/** Whether this database records block index changes (SQLite with block storage). */
+function hasChanges(): boolean {
 	if (database.activeDatabaseBackend !== "sqlite") return false;
-	queueTable ??= !!database.sqlite
+	changesTable ??= !!database.sqlite
 		.prepare(
-			"SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'narrator_block_index_queue'",
+			"SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'narrator_block_index_changes'",
 		)
 		.get();
-	return queueTable;
+	return changesTable;
 }
 
-/** Owe a sealed block's index text; inside the caller's transaction. */
-export function queueBlockIndex(blockId: string): void {
-	if (!hasIndexQueue()) return;
+function recordChange(blockId: string, hidden: boolean): void {
+	if (!hasChanges()) return;
 	database.sqlite
 		.query(
-			`INSERT INTO narrator_block_index_queue (block_id) VALUES (?)
-			 ON CONFLICT (block_id) DO UPDATE SET version = version + 1`,
+			`INSERT INTO narrator_block_index_changes (block_rowid, hidden)
+			 SELECT rowid, ? FROM narrator_blocks WHERE id = ?`,
 		)
-		.run(blockId);
+		.run(hidden ? 1 : 0, blockId);
 	scheduleBlockIndex();
 }
 
-/** Drop what a block was owed (it is streaming again, so it has no text). */
-export function unqueueBlockIndex(blockId: string): void {
-	if (!hasIndexQueue()) return;
-	database.sqlite.query("DELETE FROM narrator_block_index_queue WHERE block_id = ?").run(blockId);
+/** A block's index text changed; inside the caller's transaction. */
+export function queueBlockIndex(blockId: string): void {
+	recordChange(blockId, false);
 }
 
-/** Production slices use a db-worker; unit tests may explicitly inject a reader. */
-export type IndexQueueReader = (
-	params: BlockIndexQueueSliceParams,
-) => Promise<BlockIndexQueueSliceResult>;
+/** The same, and it must not be found by its old text meanwhile: it reopened, or was cleared. */
+export function hideBlockIndex(blockId: string): void {
+	recordChange(blockId, true);
+}
 
-const workerReader: IndexQueueReader = (params) =>
-	runReadTask<BlockIndexQueueSliceResult>(getDbPath(), params, {
-		timeoutMs: WORKER_TIMEOUT_MS,
+// ─── The worker ──────────────────────────────────────────────────────────────
+
+interface IndexWorker {
+	call<Action extends keyof BlockIndexSteps>(
+		action: Action,
+		request: BlockIndexSteps[Action]["request"],
+	): Promise<BlockIndexSteps[Action]["result"]>;
+	close(): Promise<void>;
+}
+
+async function connectWorker(): Promise<IndexWorker> {
+	const connected = await connectCompiledWorker(
+		compiledWorkerSpecifiers(
+			"services/block-index-worker.ts",
+			"./block-index-worker.ts",
+			import.meta.url,
+		),
+	);
+	const worker: Worker = connected.worker;
+	const handle: WorkerHandle<Worker> = connected.handle;
+	worker.unref();
+	const queue = new TaskQueue({ concurrency: 1, maxQueued: 1, timeoutMs: STEP_TIMEOUT_MS });
+	let sequence = 0;
+	let pending: { id: number; settle(error: Error | null, result?: unknown): void } | undefined;
+	worker.on("message", (message: BlockIndexWorkerResponse) => {
+		if (!pending || !message || typeof message !== "object" || message.id !== pending.id) return;
+		if ("error" in message) pending.settle(new Error(message.error));
+		else pending.settle(null, message.result);
 	});
+	worker.on("error", (error) => pending?.settle(new Error(String(error))));
+	worker.on("exit", () => pending?.settle(new Error("Search index worker exited")));
+	let closing: Promise<void> | undefined;
+	return {
+		call: (action, request) =>
+			queue.run(
+				() =>
+					new Promise((resolve, reject) => {
+						const id = ++sequence;
+						const timer = setTimeout(
+							() => pending?.settle(new Error(`Search index step timed out: ${action}`)),
+							STEP_TIMEOUT_MS,
+						);
+						timer.unref?.();
+						pending = {
+							id,
+							settle(error, result) {
+								pending = undefined;
+								clearTimeout(timer);
+								if (error) reject(error);
+								else resolve(result as never);
+							},
+						};
+						if (handle.closed) pending.settle(new Error("Search index worker is not running"));
+						else worker.postMessage({ ...request, action, id });
+					}),
+				{ deadlineAt: Date.now() + STEP_TIMEOUT_MS },
+			),
+		close() {
+			// Lets a running step end, and closes the connections: the thread would otherwise
+			// checkpoint the main database under its write lock on the way out.
+			closing ??= closeConnectionBeforeExit(worker, handle, { action: "stop" })
+				.then(() => handle.close())
+				.then(() => queue.close());
+			return closing;
+		},
+	};
+}
 
-const runner = hotSafe("narrator-block-index:runner", () => ({
-	/** Tests write the queue themselves (`drainBlockIndexQueue`), when they choose. */
+// ─── The job ─────────────────────────────────────────────────────────────────
+
+const runner = hotSafe("narrator-block-index:worker-runner", () => ({
+	/** Tests drive the steps themselves (`services/block-index-core.ts`), when they choose. */
 	autoRun: process.env.NODE_ENV !== "test",
-	running: false,
+	stopped: false,
+	pauses: 0,
 	timer: undefined as ReturnType<typeof setTimeout> | undefined,
-	notBefore: 0,
-	txChars: TX_CHARS.initial,
-	slowAt: 0,
-	slowSuppressed: 0,
+	timerAt: 0,
+	idle: undefined as ReturnType<typeof setTimeout> | undefined,
+	running: undefined as Promise<void> | undefined,
+	worker: undefined as IndexWorker | undefined,
+	/** Every envelope's blocks are in the file; undefined until the worker has opened it. */
+	filled: undefined as boolean | undefined,
+	fillStarted: 0,
+	/** Envelopes this thread synced for the fill. */
+	fillResynced: 0,
+	retireAt: 0,
+	noSpaceLoggedAt: 0,
+	onFilled: undefined as (() => void) | undefined,
+	/** Replaceable in tests. */
+	connect: undefined as (() => Promise<IndexWorker>) | undefined,
+	retireGraceMs: RETIRE_GRACE_MS,
 }));
 
-/** Start the job after `delayMs`, unless it runs or is due already. */
+/** Start the job after `delayMs`, unless it runs or is due before. */
 export function scheduleBlockIndex(delayMs = START_DELAY_MS): void {
-	if (!runner.autoRun || runner.running || runner.timer) return;
+	if (!runner.autoRun || runner.stopped || runner.running) return;
+	const at = Date.now() + delayMs;
+	if (runner.timer) {
+		if (runner.timerAt <= at) return;
+		clearTimeout(runner.timer);
+	}
+	runner.timerAt = at;
 	runner.timer = setTimeout(() => {
 		runner.timer = undefined;
 		void runBlockIndex();
@@ -109,197 +200,292 @@ export function scheduleBlockIndex(delayMs = START_DELAY_MS): void {
 	runner.timer.unref?.();
 }
 
-/** Stop the job (process shutdown, tests); queued entries stay for the next start. */
+/** Stop starting the job (process shutdown, tests); recorded changes stay for the next start. */
 export function stopBlockIndex(): void {
 	if (runner.timer) clearTimeout(runner.timer);
 	runner.timer = undefined;
 }
 
-/** Startup: write what an earlier process left owed. */
+/**
+ * Startup: open the file, take over what an earlier process left recorded, and go on filling.
+ * Search waits for the file to be checked, should it have to be started over.
+ */
 export function recoverBlockIndex(): void {
-	if (!hasIndexQueue()) return;
-	if (database.sqlite.query("SELECT 1 FROM narrator_block_index_queue LIMIT 1").get())
-		scheduleBlockIndex();
+	if (!hasChanges() || !runner.autoRun) return;
+	if (isBlockIndexInFile() && runner.filled === undefined)
+		setSearchIndexChecked(
+			openWorker().then(
+				() => {},
+				() => {},
+			),
+		);
+	scheduleBlockIndex();
 }
 
-/** Run slices until the queue is empty; a failure retries later. Exported for tests. */
-export async function runBlockIndex(reader: IndexQueueReader = workerReader): Promise<void> {
-	if (runner.running || !hasIndexQueue()) return;
-	runner.running = true;
-	let last = { more: false, written: 0 };
-	try {
-		do last = await indexSlice(reader);
-		while (last.more && last.written > 0);
-	} catch (error) {
-		const closed = /closed/i.test(String(error));
-		if (!closed) {
-			logger.warn("Block index job failed; it retries", { error: String(error) });
-			runner.running = false;
-			scheduleBlockIndex(RETRY_DELAY_MS);
+/** Whether the file has every block, so that no index is owed to what was written before it. */
+export function isBlockIndexFilled(): boolean {
+	return runner.filled === true;
+}
+
+/** Called each time the file is found, or becomes, complete. */
+export function onBlockIndexFilled(callback: () => void): void {
+	runner.onFilled = callback;
+}
+
+let opening: Promise<IndexWorker> | undefined;
+
+function openWorker(): Promise<IndexWorker> {
+	if (runner.worker) return Promise.resolve(runner.worker);
+	opening ??= (async () => {
+		const worker = await (runner.connect ?? connectWorker)();
+		try {
+			const dbPath = getDbPath();
+			const opened = await worker.call("open", { dbPath, filePath: searchIndexStorePath(dbPath) });
+			if (runner.stopped) throw new Error("Search index job stopped");
+			runner.worker = worker;
+			noteOpened(opened);
+			return worker;
+		} catch (error) {
+			await worker.close();
+			throw error;
 		}
-		return;
-	} finally {
-		runner.running = false;
-	}
-	// Entries queued while the last slice was being written, or ones it could not write yet
-	// (their envelope queued for its sync): those wait a little, not a busy loop.
-	if (database.sqlite.query("SELECT 1 FROM narrator_block_index_queue LIMIT 1").get())
-		scheduleBlockIndex(last.written > 0 ? START_DELAY_MS : BLOCKED_DELAY_MS);
-}
-
-/** One slice: read the next queued blocks' text, write it in paced transactions. */
-async function indexSlice(reader: IndexQueueReader): Promise<{ more: boolean; written: number }> {
-	const slice = await reader({
-		kind: "blockIndexQueueSlice",
-		maxBlocks: SLICE_BLOCKS,
-		maxIndexChars: SLICE_INDEX_CHARS,
-		budgetMs: SLICE_BUDGET_MS,
+	})().finally(() => {
+		opening = undefined;
 	});
-	// FTS5 flushes its pending terms whenever a write goes back to a lower rowid.
-	const entries = [...slice.entries].sort((a, b) => a.rowid - b.rowid);
-	let at = 0;
-	let written = 0;
-	while (at < entries.length) {
-		await applyTurn();
-		const budget = runner.txChars;
-		const started = performance.now();
-		let callbackStarted = started;
-		let callbackFinished = started;
-		const done = database.sqlite.transaction(() => {
-			callbackStarted = performance.now();
-			const result = writeEntries(entries, at, started, budget);
-			callbackFinished = performance.now();
-			return result;
-		})();
-		at = done.next;
-		written += done.written;
-		const finished = performance.now();
-		const elapsedMs = finished - started;
-		runner.notBefore = performance.now() + Math.min(MAX_PACE_MS, elapsedMs * APPLY_PACE_FACTOR);
-		if (elapsedMs > APPLY_TARGET_MS) {
-			runner.txChars = Math.max(TX_CHARS.min, Math.floor(budget / 2));
-			if (elapsedMs > 2 * APPLY_TARGET_MS)
-				noteSlow(elapsedMs, done.chars, done.written, {
-					// Boundaries include wrapper overhead; they do not identify SQLite's internal work.
-					beginOrAcquireMs: callbackStarted - started,
-					callbackMs: callbackFinished - callbackStarted,
-					finishMs: finished - callbackFinished,
-				});
-		} else if (elapsedMs < APPLY_TARGET_MS / 2 && done.chars >= budget)
-			runner.txChars = Math.min(TX_CHARS.max, Math.ceil(budget * 1.25));
-	}
-	return { more: slice.more, written };
+	return opening;
 }
 
-async function applyTurn(): Promise<void> {
-	const wait = runner.notBefore - performance.now();
-	if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-}
-
-/**
- * Write a slice's text from `at` on, inside the caller's transaction, until done, at
- * `maxChars`, or past `APPLY_TARGET_MS` (at least one entry). An entry re-queued since the
- * read, whose block moved, or whose envelope waits on its sync is skipped: it stays queued.
- */
-function writeEntries(
-	entries: readonly IndexQueueEntry[],
-	at: number,
-	started: number,
-	maxChars: number,
-): { next: number; written: number; chars: number } {
-	const version = database.sqlite.prepare(
-		"SELECT version FROM narrator_block_index_queue WHERE block_id = ?",
-	);
-	const syncQueued = database.sqlite.prepare(
-		"SELECT 1 FROM narrator_block_sync_queue WHERE message_id = ?",
-	);
-	const block = database.sqlite.prepare("SELECT rowid FROM narrator_blocks WHERE id = ?");
-	const done = database.sqlite.prepare("DELETE FROM narrator_block_index_queue WHERE block_id = ?");
-	let next = at;
-	let written = 0;
-	let chars = 0;
-	while (next < entries.length) {
-		if (next > at && (chars >= maxChars || performance.now() - started > APPLY_TARGET_MS)) break;
-		const entry = entries[next++];
-		const queued = version.get(entry.blockId) as { version: number } | null;
-		if (queued?.version !== entry.version) continue;
-		if (syncQueued.get(entry.messageId)) continue;
-		const current = block.get(entry.blockId) as { rowid: number } | null;
-		if (current?.rowid !== entry.rowid) continue;
-		replaceBlockIndexRow(database.sqlite, entry.rowid, entry.text);
-		done.run(entry.blockId);
-		written++;
-		chars += entry.text.length;
-	}
-	return { next, written, chars };
-}
-
-/** At most one line a minute. */
-function noteSlow(
-	elapsedMs: number,
-	chars: number,
-	written: number,
-	timing: { beginOrAcquireMs: number; callbackMs: number; finishMs: number },
-): void {
-	const now = Date.now();
-	if (now - runner.slowAt < SLOW_LOG_INTERVAL_MS) {
-		runner.slowSuppressed++;
-		return;
-	}
-	logger.warn("Slow block index write", {
-		elapsedMs: Math.round(elapsedMs),
-		beginOrAcquireMs: Math.round(timing.beginOrAcquireMs),
-		callbackMs: Math.round(timing.callbackMs),
-		finishMs: Math.round(timing.finishMs),
-		chars,
-		written,
-		nextChars: runner.txChars,
-		suppressed: runner.slowSuppressed,
-	});
-	runner.slowAt = now;
-	runner.slowSuppressed = 0;
-}
-
-/**
- * Test helper: drain fixture entries with an explicitly supplied reader and unpaced writes.
- * There is deliberately no default main-thread reader in the production client.
- */
-export async function drainBlockIndexQueue(reader: IndexQueueReader): Promise<number> {
-	if (!hasIndexQueue()) return 0;
-	let total = 0;
-	for (;;) {
-		const before = total;
-		const slice = await reader({
-			kind: "blockIndexQueueSlice",
-			maxBlocks: SLICE_BLOCKS,
-			maxIndexChars: SLICE_INDEX_CHARS,
-			budgetMs: SLICE_BUDGET_MS,
+function noteOpened(opened: OpenResult): void {
+	const known = runner.filled;
+	runner.filled = opened.filled;
+	if (opened.rebuilt)
+		logger.warn("Search index file is being rebuilt; until then search may miss older messages", {
+			reason: opened.rebuilt,
 		});
-		const entries = [...slice.entries].sort((a, b) => a.rowid - b.rowid);
-		for (let at = 0; at < entries.length;) {
-			const done = database.sqlite.transaction(() =>
-				writeEntries(entries, at, performance.now(), Number.POSITIVE_INFINITY),
-			)();
-			at = done.next;
-			total += done.written;
+	if (opened.filled && !known) runner.onFilled?.();
+}
+
+async function closeWorker(): Promise<void> {
+	if (runner.idle) clearTimeout(runner.idle);
+	runner.idle = undefined;
+	const worker = runner.worker;
+	runner.worker = undefined;
+	await worker?.close();
+}
+
+/** Pausing the block jobs from the storage page pauses filling, not the changes. */
+function fillPaused(): boolean {
+	const row = database.sqlite
+		.query("SELECT paused FROM narrator_block_backfill WHERE job = 'reindex'")
+		.get() as { paused: number } | null;
+	return !!row?.paused;
+}
+
+/** Run steps until there is nothing left to do now; a failure retries later. */
+export function runBlockIndex(): Promise<void> {
+	if (runner.running) return runner.running;
+	if (runner.stopped || runner.pauses > 0 || !hasChanges()) return Promise.resolve();
+	if (runner.idle) clearTimeout(runner.idle);
+	runner.idle = undefined;
+	let next: number | undefined;
+	runner.running = work()
+		.then((delay) => {
+			next = delay;
+		})
+		.catch(async (error) => {
+			// A worker whose step failed may be hung, or hold a broken file: start a new one.
+			await closeWorker().catch(() => {});
+			if (runner.stopped || runner.pauses > 0) return;
+			logger.warn("Search index job failed; it retries", { error: String(error) });
+			next = RETRY_DELAY_MS;
+		})
+		.finally(() => {
+			runner.running = undefined;
+			if (runner.stopped || runner.pauses > 0) return;
+			if (next !== undefined) scheduleBlockIndex(next);
+			else if (runner.worker) {
+				runner.idle = setTimeout(() => {
+					if (!runner.running) void closeWorker().catch(() => {});
+				}, IDLE_CLOSE_MS);
+				runner.idle.unref?.();
+			}
+		});
+	return runner.running;
+}
+
+/** One run of the job. Resolves to when it has to run again, or undefined. */
+async function work(): Promise<number | undefined> {
+	const worker = await openWorker();
+	const going = () => !runner.stopped && runner.pauses === 0;
+	const again: number[] = [];
+	let applied = 0;
+	while (going()) {
+		applied = await takeChanges(worker, going);
+		if (!going()) return undefined;
+		if (!runner.filled) {
+			if (fillPaused()) break;
+			const needsBytes = await fill(worker);
+			if (needsBytes) {
+				noteNoSpace(needsBytes);
+				again.push(DISK_RETRY_MS);
+				break;
+			}
+			continue;
 		}
-		if (!slice.more || total === before) return total;
+		if (hasBlockIndex(database.sqlite)) {
+			const wait = switchOver();
+			if (wait > 0) {
+				again.push(wait);
+				break;
+			}
+		}
+		if (!(await trackedCall(worker, "clear", {}))) break;
+	}
+	// Recorded while the last pass ran, or not ready to be taken over yet: those wait a little.
+	if (database.sqlite.query("SELECT 1 FROM narrator_block_index_changes LIMIT 1").get())
+		again.push(applied > 0 ? START_DELAY_MS : BLOCKED_DELAY_MS);
+	return again.length ? Math.min(...again) : undefined;
+}
+
+/** The worker's own connection writes to the main database: name it to the write-lock probe. */
+async function trackedCall<Action extends keyof BlockIndexSteps>(
+	worker: IndexWorker,
+	action: Action,
+	request: BlockIndexSteps[Action]["request"],
+): Promise<BlockIndexSteps[Action]["result"]> {
+	const done = trackDbWriter("block-index");
+	try {
+		return await worker.call(action, request);
+	} finally {
+		done();
 	}
 }
 
-/** Let the job start itself after writes, in a test that exercises that. */
-export function setBlockIndexAutoRunForTests(enabled: boolean): void {
+/** One pass over the recorded changes. Returns how many it settled. */
+async function takeChanges(worker: IndexWorker, going: () => boolean): Promise<number> {
+	let applied = 0;
+	let afterSeq = 0;
+	while (going()) {
+		const changes = await trackedCall(worker, "changes", {
+			afterSeq,
+			main: hasBlockIndex(database.sqlite),
+		});
+		applied += changes.applied;
+		afterSeq = changes.lastSeq;
+		if (!changes.more) break;
+	}
+	return applied;
+}
+
+/** One slice of filling the file. Returns the disk space it lacks, if it does. */
+async function fill(worker: IndexWorker): Promise<number | undefined> {
+	runner.fillStarted ||= Date.now();
+	const slice = await worker.call("fill", {});
+	if (slice.needsBytes) return slice.needsBytes;
+	if (slice.resync.length) {
+		// Loaded late: the sync imports this module.
+		const { reindexEnvelope } = await import("./narrator-block-sync");
+		for (const id of slice.resync)
+			database.sqlite.transaction(() => {
+				reindexEnvelope(id);
+				runner.fillResynced++;
+			})();
+	}
+	if (slice.filled) {
+		runner.filled = true;
+		logger.info("Search index file filled", {
+			durationMs: Date.now() - runner.fillStarted,
+			resynced: runner.fillResynced,
+		});
+		runner.fillStarted = 0;
+		runner.fillResynced = 0;
+		runner.onFilled?.();
+	}
+	return undefined;
+}
+
+/**
+ * The file is complete: search reads it from here on, and the main database's index goes once no
+ * query can still be on it. Returns how long that takes. Until then the worker keeps both current,
+ * so a restart in between starts from either.
+ */
+function switchOver(): number {
+	if (!isBlockIndexInFile()) {
+		setBlockIndexInFile(true);
+		runner.retireAt = Date.now() + runner.retireGraceMs;
+	}
+	const wait = runner.retireAt - Date.now();
+	if (wait > 0) return wait;
+	database.sqlite.transaction(() => {
+		const link = readSearchIndexLink(database.sqlite);
+		if (!link) throw new Error("search index file is not linked");
+		retireBlockIndex(database.sqlite);
+		writeSearchIndexLink(database.sqlite, { ...link, inFile: true });
+	})();
+	logger.info("Search reads its own index file now; the old index in the database is cleared");
+	return 0;
+}
+
+function noteNoSpace(needsBytes: number): void {
+	if (Date.now() - runner.noSpaceLoggedAt < 6 * 60 * 60_000) return;
+	runner.noSpaceLoggedAt = Date.now();
+	logger.warn(
+		"Not enough disk space to move the search index to its own file; search keeps using the old one",
+		{ missingMiB: Math.ceil(needsBytes / 1024 / 1024) },
+	);
+}
+
+/** Shutdown: the running step ends and the worker closes its connections. */
+export async function stopBlockIndexWorker(): Promise<void> {
+	runner.stopped = true;
+	stopBlockIndex();
+	await opening?.catch(() => {});
+	await closeWorker();
+	await runner.running;
+}
+
+/** Keep the worker off the main database until the returned function is called (VACUUM). */
+export async function pauseBlockIndex(): Promise<() => void> {
+	runner.pauses++;
+	stopBlockIndex();
+	let resumed = false;
+	const resume = () => {
+		if (resumed) return;
+		resumed = true;
+		runner.pauses--;
+		if (runner.pauses === 0 && hasChanges()) scheduleBlockIndex();
+	};
+	try {
+		await runner.running;
+		await closeWorker();
+	} catch (error) {
+		resume();
+		throw error;
+	}
+	return resume;
+}
+
+/** Tests: let the job run by itself, with the real worker or the one `connect` gives. */
+export function setBlockIndexAutoRunForTests(
+	enabled: boolean,
+	options: { connect?: () => Promise<IndexWorker>; retireGraceMs?: number } = {},
+): void {
 	runner.autoRun = enabled;
+	runner.connect = options.connect;
+	runner.retireGraceMs = options.retireGraceMs ?? RETIRE_GRACE_MS;
 	if (!enabled) stopBlockIndex();
 }
 
-/** Reset the job's pacing and sizing, for tests. */
-export function resetBlockIndexForTests(): void {
+/** Tests: forget the worker and what is known of the file, or have it be complete (`filled`). */
+export async function resetBlockIndexForTests(filled?: boolean): Promise<void> {
+	runner.stopped = true;
 	stopBlockIndex();
-	runner.running = false;
-	runner.notBefore = 0;
-	runner.txChars = TX_CHARS.initial;
-	runner.slowAt = 0;
-	runner.slowSuppressed = 0;
-	queueTable = undefined;
+	await closeWorker();
+	await runner.running;
+	runner.stopped = false;
+	runner.filled = filled;
+	runner.retireAt = 0;
+	changesTable = undefined;
 }
+
+export type { IndexWorker };

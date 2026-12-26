@@ -503,6 +503,13 @@ function handleProbeReport(report: IntegrityProbeReport): DatabaseIntegrityState
 	// Only search indexes are broken: rebuild those on the next startup instead of recovering the
 	// whole database. This check is the only one an index gets; startup reads none (fts.ts).
 	const ftsTables = ftsIndexFindings(report.details);
+	if (ftsTables?.length === 0) {
+		logger.info("Only a search index being cleared failed the database check", {
+			mode: report.mode,
+			details: report.details,
+		});
+		return pendingRepair();
+	}
 	if (ftsTables) {
 		logger.warn("Search index corruption detected — rebuild scheduled for next startup", {
 			mode: report.mode,

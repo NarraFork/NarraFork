@@ -57,7 +57,6 @@ import {
 } from "@shared/narrator-blocks/storage";
 import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import * as database from "../db";
-import { removeBlockIndexText } from "../db/fts";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
 import { runAtDbSite } from "../lib/db-busy";
 import { projectionVerdict } from "../lib/db-worker/block-backfill-query";
@@ -69,10 +68,10 @@ import { settings } from "../lib/settings";
 import { toolOutputSql } from "../lib/tool-output-sql";
 import { blockIdForElement, reassignBlockIdForElement } from "./narrator-block-ids";
 import {
+	hideBlockIndex,
 	queueBlockIndex,
 	recoverBlockIndex,
 	stopBlockIndex,
-	unqueueBlockIndex,
 } from "./narrator-block-index";
 import { blockReadsEnabled, noteRowsOnlyEnvelopes } from "./narrator-block-scans";
 import { activeTurnId, runningTurnEnvelopes } from "./narrator-turns";
@@ -246,21 +245,6 @@ export function syncQueuedEnvelopeNow(messageId: string): void {
 	database.sqlite
 		.prepare("DELETE FROM narrator_block_sync_queue WHERE message_id = ?")
 		.run(messageId);
-}
-
-/** The envelopes synced since each open `watchSyncs` began. */
-const syncWatches = hotSafe("narrator-block-sync:watches", () => new Set<Set<string>>());
-
-/**
- * Record every envelope synced from now until `stop`. A reader that computed something from
- * an envelope as it was (the reindex job's worker) checks this before writing it: whatever
- * changes an envelope's rows or ledger reaches a sync, since the store syncs what it writes
- * and triggers queue the rest, so an envelope neither synced since nor queued is as read.
- */
-export function watchSyncs(): { synced: ReadonlySet<string>; stop(): void } {
-	const synced = new Set<string>();
-	syncWatches.add(synced);
-	return { synced, stop: () => syncWatches.delete(synced) };
 }
 
 /**
@@ -491,7 +475,6 @@ export function sealEnvelopeNow(
 		!queued &&
 		!isEnvelopeHistoryProtected(messageId)
 	) {
-		for (const watch of syncWatches) watch.add(messageId);
 		const sealed = database.sqlite
 			.prepare(
 				`UPDATE narrator_blocks SET phase = 'aborted', revision = revision + 1,
@@ -510,10 +493,9 @@ export function sealEnvelopeNow(
 }
 
 /**
- * Rewrite the search index text of every sealed block of one envelope, computed as a sync
- * computes it (the reindex job, §4.6): the block index is contentless, so its text can only
- * be recomputed from the rows and the ledger. The rows themselves change only where they
- * differ from the body, as in any sync.
+ * Sync one envelope and record every sealed block of it as changed for the search index (§4.6):
+ * the index worker does this for an envelope it could not compute itself while filling the
+ * index. The rows change only where they differ from the body, as in any sync.
  */
 export function reindexEnvelope(messageId: string): void {
 	if (!hasBlockSchema()) return;
@@ -972,8 +954,9 @@ function blockWriter(messageId: string, stamp: BlockStamp, reindex: boolean) {
 		if (draft.kind === "tool" && draft.wireId)
 			bindLedger.run(plan.id, messageId, draft.wireId, plan.id);
 		// Searchable once it stops streaming (§4.6): a step's open items are not indexed yet.
-		if (plan.phase === "open") dropBlockIndex(plan.id);
-		else if (derive) queueBlockIndex(plan.id);
+		if (plan.phase !== "open") {
+			if (derive) queueBlockIndex(plan.id);
+		} else if (current && current.phase !== "open") hideBlockIndex(plan.id);
 	};
 }
 
@@ -1040,7 +1023,6 @@ export function syncEnvelope(
 	} = {},
 ): void {
 	const started = performance.now();
-	for (const watch of syncWatches) watch.add(messageId);
 	const row = envelopeRow(messageId);
 	if (!row || row.bodyFormat !== 2) return;
 	// Stale streaming/checkpoint callbacks may still carry a pre-retention body.
@@ -1120,10 +1102,7 @@ export function syncEnvelope(
 
 	const removed = existing.filter((block) => !kept.has(block.id));
 	const deleteBlock = database.sqlite.prepare("DELETE FROM narrator_blocks WHERE id = ?");
-	for (const block of removed) {
-		dropBlockIndex(block.id);
-		deleteBlock.run(block.id);
-	}
+	for (const block of removed) deleteBlock.run(block.id);
 	// Ordinals are unique per envelope: park every moving row before placing any.
 	const park = database.sqlite.prepare("UPDATE narrator_blocks SET ordinal = ? WHERE id = ?");
 	for (const plan of plans)
@@ -1383,7 +1362,6 @@ function dropSyncedProjection(messageId: string, json: string): void {
  */
 function syncLedger(row: EnvelopeRow): boolean {
 	const started = performance.now();
-	for (const watch of syncWatches) watch.add(row.id);
 	const blocks = database.sqlite
 		.prepare(
 			`SELECT id, phase, subtype, wire_id AS wireId, model_chars AS modelChars, revision,
@@ -1486,8 +1464,8 @@ function syncLedger(row: EnvelopeRow): boolean {
 		for (const [assetId, role] of blockAssets(plan.draft, output))
 			addAsset.run(block.id, assetId, role);
 		if (block.wireId) bindLedger.run(block.id, row.id, block.wireId, block.id);
-		if (phase === "open") dropBlockIndex(block.id);
-		else queueBlockIndex(block.id);
+		if (phase !== "open") queueBlockIndex(block.id);
+		else if (block.phase !== "open") hideBlockIndex(block.id);
 	}
 	noteSlowSync(row.id, "ledger", performance.now() - started, moved.length);
 	return true;
@@ -1629,7 +1607,6 @@ export function patchReasoningState(
 						body_bytes = body_bytes + ? WHERE id = ?`,
 				)
 				.run(delta, messageId);
-			for (const watch of syncWatches) watch.add(messageId);
 			blockSyncFastPaths.state++;
 			return true;
 		}
@@ -1838,12 +1815,4 @@ function lineageRows(messageId: string): Array<{
 			 FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal`,
 		)
 		.all(messageId) as ReturnType<typeof lineageRows>;
-}
-
-// === Block search index (§4.6) ===
-
-/** A block that is streaming again has no search text, and owes none. */
-function dropBlockIndex(blockId: string): void {
-	removeBlockIndexText(database.sqlite, blockId);
-	unqueueBlockIndex(blockId);
 }

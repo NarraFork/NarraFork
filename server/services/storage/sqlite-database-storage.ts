@@ -64,19 +64,16 @@ export const sqliteDatabaseStoragePort: DatabaseStoragePort = {
 			});
 		});
 
-		const store = breakdown.prefixSnapshotStore;
+		const files = [breakdown, breakdown.prefixSnapshotStore, breakdown.searchIndexStore];
 		return enforceReportLimits({
 			// The SQLite file set IS the database's footprint, and it is exact even when individual
 			// tables could not be measured — so `incomplete` below never makes this number a lower
 			// bound, it only qualifies the per-table detail. The set includes the prefix snapshot
-			// store beside the main file.
-			sizeBytes:
-				breakdown.mainBytes +
-				breakdown.walBytes +
-				breakdown.shmBytes +
-				store.mainBytes +
-				store.walBytes +
-				store.shmBytes,
+			// store and the search index beside the main file.
+			sizeBytes: files.reduce(
+				(sum, file) => sum + file.mainBytes + file.walBytes + file.shmBytes,
+				0,
+			),
 			details: breakdown as unknown as Record<string, unknown>,
 			incomplete: breakdown.readFailures.tableCount > 0,
 		});

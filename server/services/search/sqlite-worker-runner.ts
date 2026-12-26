@@ -1,4 +1,5 @@
 import { getDbPath } from "../../db/connection";
+import { searchIndexChecked, searchIndexStorePath } from "../../db/search-index-store";
 import { runReadTask } from "../../lib/db-worker/pool";
 import {
 	SELECT_ROWS_MAX_ROWS,
@@ -6,6 +7,7 @@ import {
 	type SelectRowsResult,
 } from "../../lib/db-worker/protocol";
 import { ReadBudgetMeter } from "../../lib/db-worker/read-budget";
+import { SEARCH_INDEX_SCHEMA } from "../../lib/db-worker/search-index-attach";
 import { validateSelectRows } from "../../lib/db-worker/select-rows";
 import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
@@ -87,10 +89,15 @@ export function createSqliteSearchQueryExecutor(
 			controller.signal.addEventListener("abort", rejectCancelled, { once: true });
 		});
 		try {
+			const database = typeof dbPath === "function" ? dbPath() : dbPath;
+			if (sql.includes(`${SEARCH_INDEX_SCHEMA}.`)) {
+				await Promise.race([searchIndexChecked(), cancelled]);
+				query.searchIndexPath = searchIndexStorePath(database);
+			}
 			// The pool observes aborts while queued/running. The race also bounds cold-worker
 			// readiness, which can outlive a caller's deadline before any SQL is dispatched.
 			const result = await Promise.race([
-				runTask(typeof dbPath === "function" ? dbPath() : dbPath, query, {
+				runTask(database, query, {
 					timeoutMs,
 					signal: controller.signal,
 				}),

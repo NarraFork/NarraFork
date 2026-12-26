@@ -6,13 +6,13 @@
  *     envelopes; the main thread only inserts them.
  *   - `blockVerifySlice` checks block-format envelopes' rows against their stored content
  *     and names the ones that differ.
- *   - `blockReindexSlice` computes block-format envelopes' block search index text, as the
- *     sync would write it, for the main thread to write (P3c).
- *   - `blockIndexQueueSlice` computes the index text of the blocks the sync queued
- *     (`narrator_block_index_queue`), for the main thread to write.
  *   - `blockProjectionSlice` serves the projection jobs (P3b): `clear` names the envelopes
  *     whose rows assemble to their `content_json`, so the main thread can drop it; `restore`
  *     assembles rows-only envelopes' projections for it to write back.
+ *
+ * The index worker (services/block-index-worker.ts) runs two more on its own connection: the
+ * search index text of the next envelopes' blocks, as the sync's plan gives it
+ * ({@link readBlockIndexFill}), and of the blocks that changed ({@link readBlockIndexChanges}).
  *
  * Each slice stops at whichever limit comes first: envelope count, source bytes, or time.
  * Like every worker module, this must not import `server/db/index.ts`.
@@ -47,67 +47,30 @@ export interface BlockVerifySliceParams extends BlockSliceLimits {
 	kind: "blockVerifySlice";
 }
 
-export interface BlockReindexSliceParams extends BlockSliceLimits {
-	kind: "blockReindexSlice";
-	/** Index text a slice computes before it stops: what the main thread then writes. */
-	maxIndexChars: number;
-	/**
-	 * Every block's text, not only the entries the index lacks: the rewrite job
-	 * (`BLOCK_INDEX_TEXT_VERSION`) replaces entries an older rule wrote.
-	 */
-	rewrite?: boolean;
-}
-
-/** One envelope's blocks with the search text a sync gives them, as read. */
-export interface ReindexEnvelope {
-	id: string;
+/** What an index entry should hold: a block row's text, empty when it has none to be found by. */
+export interface BlockIndexEntry {
 	rowid: number;
-	/**
-	 * In ordinal order. `text` is what to write for a block the index lacks (empty: it is still
-	 * streaming and has an entry to drop); null leaves a block's entry as it is.
-	 */
-	blocks: Array<{
-		rowid: number;
-		id: string;
-		revision: number;
-		text: string | null;
-		/** Rewrite slices only: the adopted ledger attempt the text was computed from. */
-		ledgerRevision?: string | null;
-	}>;
-	/** Not computed here (queued for its sync, or its rows do not line up with its body):
-	 *  the main thread syncs it itself. */
-	resync: boolean;
-}
-
-export interface BlockIndexQueueSliceParams {
-	kind: "blockIndexQueueSlice";
-	/** Queued blocks a slice reads at most. */
-	maxBlocks: number;
-	/** Index text a slice computes before it stops (at least one envelope's). */
-	maxIndexChars: number;
-	budgetMs: number;
-}
-
-/** A queued block's index text as read: empty when the block has none (still streaming). */
-export interface IndexQueueEntry {
-	blockId: string;
-	messageId: string;
-	rowid: number;
-	/** The queue entry's version when read; text from an older read is never written. */
-	version: number;
 	text: string;
 }
 
-export interface BlockIndexQueueSliceResult {
-	entries: IndexQueueEntry[];
-	/** Whether the queue held more than this slice read. */
-	more: boolean;
+export interface BlockIndexFillSlice {
+	entries: BlockIndexEntry[];
+	/**
+	 * Envelopes not computed here: queued for their sync, or whose rows do not line up with their
+	 * body. The main thread syncs them, which records their blocks as changed.
+	 */
+	resync: string[];
+	lastRowid: number;
+	/** No envelopes are left after `lastRowid`. */
+	done: boolean;
 }
 
-export interface BlockReindexSliceResult {
-	envelopes: ReindexEnvelope[];
-	lastRowid: number;
-	done: boolean;
+export interface BlockIndexChangesSlice {
+	/** `seqs`: the change rows this entry settles. */
+	entries: Array<BlockIndexEntry & { seqs: number[] }>;
+	/** Where the next slice of this pass starts. Changes that wait on a sync are behind it. */
+	lastSeq: number;
+	more: boolean;
 }
 
 export interface BlockProjectionSliceParams extends BlockSliceLimits {
@@ -126,8 +89,6 @@ export interface BackfillBlockRow {
 	state: string | null;
 	modelChars: number;
 	byteSize: number;
-	/** Text for the block search index; null while the block is open (§4.6). */
-	indexText: string | null;
 	assets: Array<[assetId: string, role: string]>;
 }
 
@@ -376,8 +337,6 @@ function planBackfill(db: Database, rowid: number): BackfillEnvelope {
 			state: block.state,
 			modelChars: block.modelChars,
 			byteSize: block.byteSize,
-			indexText:
-				block.draft.phase === "open" ? null : blockIndexText(block.draft.canonical, block.output),
 			assets: blockAssets(block.draft, block.output),
 		})),
 	};
@@ -614,139 +573,113 @@ function plannedTexts(
 }
 
 /**
- * An envelope's blocks with the text the sync's index write gives them, for the blocks whose
- * entry is missing (or, still streaming, should not be there). A block whose entry is owed is
- * queued (`narrator_block_index_queue`) and written by that queue's job, so an entry that
- * exists is right unless queued; what can be missing is a lost index's. An envelope with
- * nothing missing is not read further.
+ * The search index text of the next block-format envelopes' blocks, within the envelope, body
+ * byte, index text and time budgets (at least one envelope).
  */
-function reindexPlan(
+export function readBlockIndexFill(
 	db: Database,
-	rowid: number,
-	wanted: (row: { rowid: number; phase: string }) => boolean,
-): ReindexEnvelope {
-	const { id } = db.query("SELECT id FROM narrator_messages WHERE rowid = ?").get(rowid) as {
-		id: string;
-	};
-	const envelope = { id, rowid, blocks: [] as ReindexEnvelope["blocks"], resync: true };
-	const planned = plannedTexts(db, id, wanted);
-	if (!planned) return envelope;
-	return {
-		...envelope,
-		resync: false,
-		blocks: planned.rows.map((row, ordinal) => ({
-			rowid: row.rowid,
-			id: row.id,
-			revision: row.revision,
-			text: planned.texts[ordinal],
-		})),
-	};
-}
-
-/**
- * `blockIndexQueueSlice`: the index text of the next queued blocks, oldest queued first,
- * computed per envelope as `plannedTexts` computes it. An envelope still queued for its sync
- * is skipped (its blocks stay queued). Stops at `maxIndexChars` or `budgetMs`, after at
- * least one envelope.
- */
-export function runBlockIndexQueueSlice(
-	db: Database,
-	params: BlockIndexQueueSliceParams,
-): BlockIndexQueueSliceResult {
-	const queued = db
-		.query(
-			`SELECT q.block_id AS blockId, q.version, b.message_id AS messageId
-			 FROM narrator_block_index_queue q JOIN narrator_blocks b ON b.id = q.block_id
-			 ORDER BY q.rowid LIMIT ?`,
-		)
-		.all(params.maxBlocks + 1) as Array<{ blockId: string; version: number; messageId: string }>;
-	const more = queued.length > params.maxBlocks;
-	const byMessage = new Map<string, Map<string, number>>();
-	for (const entry of queued.slice(0, params.maxBlocks)) {
-		const versions = byMessage.get(entry.messageId) ?? new Map<string, number>();
-		versions.set(entry.blockId, entry.version);
-		byMessage.set(entry.messageId, versions);
-	}
-	const started = performance.now();
-	const entries: IndexQueueEntry[] = [];
-	let chars = 0;
-	let read = 0;
-	for (const [messageId, versions] of byMessage) {
-		if (
-			read > 0 &&
-			(chars >= params.maxIndexChars || performance.now() - started > params.budgetMs)
-		)
-			return { entries, more: true };
-		read++;
-		const planned = plannedTexts(db, messageId, (row) => versions.has(row.id));
-		if (!planned) continue;
-		planned.rows.forEach((row, ordinal) => {
-			const text = planned.texts[ordinal];
-			const version = versions.get(row.id);
-			if (text === null || version === undefined) return;
-			entries.push({ blockId: row.id, messageId, rowid: row.rowid, version, text });
-			chars += text.length;
-		});
-	}
-	return { entries, more };
-}
-
-/**
- * `reindex`: the next block-format envelopes' missing index text, within the slice's envelope,
- * body byte, index text and time budgets (at least one envelope). Only envelopes whose body
- * was read count their `body_bytes` (which a rows-only envelope's column would not show).
- */
-export function runBlockReindexSlice(
-	db: Database,
-	params: BlockReindexSliceParams,
-): BlockReindexSliceResult {
+	params: BlockSliceLimits & { maxIndexChars: number },
+): BlockIndexFillSlice {
 	const rows = db
 		.query(
-			`SELECT rowid, body_bytes AS bytes FROM narrator_messages
+			`SELECT rowid, body_bytes AS bytes, id FROM narrator_messages
 			 WHERE rowid > ? AND body_format = 2 ORDER BY rowid LIMIT ?`,
 		)
-		.all(params.afterRowid, params.maxEnvelopes) as Candidate[];
-	const index = db
-		.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'narrator_blocks_fts'")
-		.get()
-		? db.query("SELECT 1 FROM narrator_blocks_fts WHERE rowid = ?")
-		: null;
-	// Missing entries (or, still streaming, ones that should not be there); a rewrite takes all.
-	const wanted = params.rewrite
-		? () => true
-		: (row: { rowid: number; phase: string }) => !!index?.get(row.rowid) === (row.phase === "open");
+		.all(params.afterRowid, params.maxEnvelopes) as Array<Candidate & { id: string }>;
 	const started = performance.now();
-	const envelopes: ReindexEnvelope[] = [];
-	let lastRowid = params.afterRowid;
+	const slice: BlockIndexFillSlice = {
+		entries: [],
+		resync: [],
+		lastRowid: params.afterRowid,
+		done: false,
+	};
 	let bytes = 0;
 	let chars = 0;
+	let read = 0;
 	for (const row of rows) {
 		if (
-			envelopes.length > 0 &&
+			read > 0 &&
 			(bytes >= params.maxSourceBytes ||
 				chars >= params.maxIndexChars ||
 				performance.now() - started > params.budgetMs)
 		)
-			return { envelopes, lastRowid, done: false };
-		const envelope = reindexPlan(db, row.rowid, wanted);
-		// A rewrite is written by another connection (block-index-rewrite-core.ts), which checks
-		// the ledger has not moved since: the tool settled meanwhile may have had its text written.
-		if (params.rewrite && !envelope.resync) {
-			const ledgers = new Map(
-				(
-					db
-						.query(
-							"SELECT rowid, ledger_revision AS ledger FROM narrator_blocks WHERE message_id = ?",
-						)
-						.all(envelope.id) as Array<{ rowid: number; ledger: string | null }>
-				).map((block) => [block.rowid, block.ledger]),
-			);
-			for (const block of envelope.blocks) block.ledgerRevision = ledgers.get(block.rowid) ?? null;
-		}
-		envelopes.push(envelope);
-		if (envelope.blocks.some((block) => block.text !== null)) bytes += row.bytes;
-		for (const block of envelope.blocks) chars += block.text?.length ?? 0;
-		lastRowid = row.rowid;
+			return slice;
+		read++;
+		const planned = plannedTexts(db, row.id, () => true);
+		if (!planned) slice.resync.push(row.id);
+		else
+			planned.rows.forEach((block, ordinal) => {
+				const text = planned.texts[ordinal] ?? "";
+				slice.entries.push({ rowid: block.rowid, text });
+				chars += text.length;
+			});
+		bytes += row.bytes;
+		slice.lastRowid = row.rowid;
 	}
-	return { envelopes, lastRowid, done: rows.length < params.maxEnvelopes };
+	slice.done = rows.length < params.maxEnvelopes;
+	return slice;
+}
+
+/**
+ * What the index should hold for the next changed blocks (`narrator_block_index_changes`), from
+ * the rows as they are now: a deleted block's rowid has no text, one reused has its new block's.
+ * A block whose envelope is still queued for its sync is left for a later pass. Stops at
+ * `maxIndexChars` or `budgetMs`, after at least one envelope.
+ */
+export function readBlockIndexChanges(
+	db: Database,
+	params: { afterSeq: number; maxRows: number; maxIndexChars: number; budgetMs: number },
+): BlockIndexChangesSlice {
+	const changes = db
+		.query(
+			`SELECT seq, block_rowid AS rowid FROM narrator_block_index_changes
+			 WHERE seq > ? ORDER BY seq LIMIT ?`,
+		)
+		.all(params.afterSeq, params.maxRows) as Array<{ seq: number; rowid: number }>;
+	const seqs = new Map<number, number[]>();
+	for (const change of changes) {
+		const known = seqs.get(change.rowid);
+		if (known) known.push(change.seq);
+		else seqs.set(change.rowid, [change.seq]);
+	}
+	const entries: BlockIndexChangesSlice["entries"] = [];
+	const add = (rowid: number, text: string) =>
+		entries.push({ rowid, text, seqs: seqs.get(rowid) ?? [] });
+	const message = db.query("SELECT message_id AS id FROM narrator_blocks WHERE rowid = ?");
+	const byMessage = new Map<string, Set<number>>();
+	for (const rowid of seqs.keys()) {
+		const owner = message.get(rowid) as { id: string } | null;
+		if (!owner) add(rowid, "");
+		else {
+			const blocks = byMessage.get(owner.id);
+			if (blocks) blocks.add(rowid);
+			else byMessage.set(owner.id, new Set([rowid]));
+		}
+	}
+	const started = performance.now();
+	let chars = 0;
+	let read = 0;
+	// The first change this slice had no room for: the next slice starts at it.
+	let unread = Number.POSITIVE_INFINITY;
+	for (const [id, blocks] of byMessage) {
+		if (
+			read > 0 &&
+			(chars >= params.maxIndexChars || performance.now() - started > params.budgetMs)
+		) {
+			for (const rowid of blocks) unread = Math.min(unread, seqs.get(rowid)?.[0] ?? unread);
+			continue;
+		}
+		read++;
+		const planned = plannedTexts(db, id, (row) => blocks.has(row.rowid));
+		if (!planned) continue;
+		planned.rows.forEach((row, ordinal) => {
+			const text = planned.texts[ordinal];
+			if (text === null) return;
+			add(row.rowid, text);
+			chars += text.length;
+		});
+	}
+	const lastSeq = changes.at(-1)?.seq ?? params.afterSeq;
+	if (unread !== Number.POSITIVE_INFINITY) return { entries, lastSeq: unread - 1, more: true };
+	return { entries, lastSeq, more: changes.length === params.maxRows };
 }

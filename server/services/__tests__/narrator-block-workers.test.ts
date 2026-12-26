@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { changedBlocks } from "../../../tests/block-index";
 import { cleanDb } from "../../../tests/setup";
 import { sqlite } from "../../db";
 import {
@@ -21,6 +22,7 @@ const previousConcurrency = process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
 afterAll(async () => {
 	blockIndex.setBlockIndexAutoRunForTests(false);
 	blockSync.stopBlockSyncSweep();
+	await blockIndex.stopBlockIndexWorker();
 	await shutdownDbWorkerPool();
 	Object.assign(settings.narratorBlocks, before);
 	if (previousWorker === undefined) delete process.env.NARRAFORK_DB_WORKER;
@@ -54,6 +56,11 @@ test("default production block readers convert, verify, reindex, index, clear an
 	);
 	sqlite.run("DELETE FROM narrator_block_backfill");
 	await finish(() => backfill.runBlockJobSlice());
+	expect(backfill.blockBackfillStatus().reindex?.complete ?? false).toBe(false);
+	// The index worker fills its file; the reindex job waited for that.
+	await blockIndex.runBlockIndex();
+	expect(blockIndex.isBlockIndexFilled()).toBe(true);
+	await finish(() => backfill.runBlockJobSlice());
 	expect(
 		sqlite
 			.query("SELECT body_format AS f FROM narrator_messages WHERE id = 'worker-message'")
@@ -66,11 +73,9 @@ test("default production block readers convert, verify, reindex, index, clear an
 		expect(backfill.blockBackfillStatus()[job]).toMatchObject({ complete: true });
 
 	const input = await narratorStore.appendInput("worker-n", "fresh quince text");
-	expect(
-		sqlite.query("SELECT block_id FROM narrator_block_index_queue").all().length,
-	).toBeGreaterThan(0);
+	expect(changedBlocks(sqlite).length).toBeGreaterThan(0);
 	await blockIndex.runBlockIndex();
-	expect(sqlite.query("SELECT block_id FROM narrator_block_index_queue").all()).toEqual([]);
+	expect(changedBlocks(sqlite)).toEqual([]);
 	expect(
 		sqlite
 			.query("SELECT rowid FROM narrator_blocks_fts WHERE narrator_blocks_fts MATCH 'quince'")

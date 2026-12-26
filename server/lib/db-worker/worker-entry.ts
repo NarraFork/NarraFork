@@ -31,9 +31,7 @@ import { RUNTIME_BUILD_ID } from "../runtime-target";
 import { instrumentSqliteConnection, runInSqlTraceSpan, startSqlTraceSpan } from "../sql-trace";
 import {
 	runBlockBackfillSlice,
-	runBlockIndexQueueSlice,
 	runBlockProjectionSlice,
-	runBlockReindexSlice,
 	runBlockVerifySlice,
 } from "./block-backfill-query";
 import { readCompactSummary } from "./compact-summary-query";
@@ -60,6 +58,7 @@ import { assertSessionPreviewBudget } from "./protocol";
 import { ReadBudgetMeter } from "./read-budget";
 import { readRecallConversation } from "./recall-conversation-query";
 import { readRecallToolCall } from "./recall-tool-call-query";
+import { attachSearchIndex } from "./search-index-attach";
 import { runSelectDigestBatch } from "./select-digest-batch";
 import { runSelectChunks, runSelectValues } from "./select-extended";
 import { runSelectRows } from "./select-rows";
@@ -290,21 +289,18 @@ port.on("message", async (message: DbWorkerInbound) => {
 					case "blockVerifySlice":
 						result = runBlockVerifySlice(connection(), params);
 						break;
-					case "blockReindexSlice":
-						result = runBlockReindexSlice(connection(), params);
-						break;
-					case "blockIndexQueueSlice":
-						result = runBlockIndexQueueSlice(connection(), params);
-						break;
 					case "blockProjectionSlice":
 						result = runBlockProjectionSlice(connection(), params);
 						break;
 					case "displayPageMessages":
 						result = runDisplayPageQuery(connection(), params);
 						break;
-					case "selectRows":
-						result = runSelectRows(connection(), params, meter);
+					case "selectRows": {
+						const db = connection();
+						if (params.searchIndexPath) attachSearchIndex(db, params.searchIndexPath);
+						result = runSelectRows(db, params, meter);
 						break;
+					}
 					case "selectValues":
 						result = runSelectValues(connection(), params, meter);
 						break;

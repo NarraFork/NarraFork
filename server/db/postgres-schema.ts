@@ -1153,6 +1153,12 @@ export const narratorBlockIndexQueue = pgTable("narrator_block_index_queue", {
 	version: integer("version").notNull().default(0),
 });
 
+export const narratorBlockIndexChanges = pgTable("narrator_block_index_changes", {
+	seq: integer("seq").primaryKey().notNull(),
+	blockRowid: integer("block_rowid").notNull(),
+	hidden: boolean("hidden").notNull().default(false),
+});
+
 export const narratorTextSnapshots = pgTable("narrator_text_snapshots", {
 	sha256: text("sha256").primaryKey().notNull(),
 	text: text("text").notNull(),
@@ -5000,8 +5006,8 @@ export const teamWorkEvents = pgTable(
 );
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 164,
-  "columnCount": 2075,
+  "tableCount": 165,
+  "columnCount": 2078,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -11377,6 +11383,48 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "0",
           "defaultExpression": "0"
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorBlockIndexChanges",
+      "name": "narrator_block_index_changes",
+      "columns": [
+        {
+          "property": "seq",
+          "name": "seq",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "blockRowid",
+          "name": "block_rowid",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "hidden",
+          "name": "hidden",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
         }
       ],
       "indexes": [],

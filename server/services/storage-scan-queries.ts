@@ -180,6 +180,7 @@ export function getDatabaseStorageCategory(tableName: string): DatabaseStorageCa
 			"narrator_text_snapshots",
 			"narrator_message_context_stats",
 			"narrator_block_backfill",
+			"narrator_block_index_changes",
 			"narrator_block_index_queue",
 			"narrator_block_sync_queue",
 			"narrator_block_diagnostics",
