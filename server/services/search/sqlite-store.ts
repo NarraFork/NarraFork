@@ -35,6 +35,7 @@
  */
 
 import { isEnvelopeIndexRetired } from "../../db/fts";
+import { isBlockIndexInFile } from "../../db/search-index-store";
 import {
 	guardRecallEffectiveRefsQuery,
 	type RecallEffectiveRefs,
@@ -48,6 +49,7 @@ import {
 	recallDialogueTextSql,
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
+import { SEARCH_INDEX_SCHEMA } from "../../lib/db-worker/search-index-attach";
 import { ValidationError } from "../../lib/errors";
 import { toolOutputSql } from "../../lib/tool-output-sql";
 import { narratorReadableSqlFragment } from "../narrator-acl";
@@ -194,11 +196,21 @@ export function createSqliteSearchStore(
 	execute: SearchQueryExecutor,
 	mode: {
 		blockOnly: () => boolean;
+		/** The block index is in the search index file, not yet in the main database when false. */
+		inFile?: () => boolean;
 		/** Tests shrink scoped Recall's bounds to reach them with small fixtures. */
 		scopedRecallLimits?: Partial<Record<"candidates" | "substringScan" | "rankDocs", number>>;
-	} = { blockOnly: isEnvelopeIndexRetired },
+	} = { blockOnly: isEnvelopeIndexRetired, inFile: isBlockIndexInFile },
 ): SearchStore {
 	const templates = new Map<string, string>();
+	/** The block index, where it is now: its own file, attached by the read worker, or `main`. */
+	const blockIndex = () => `${mode.inFile?.() ? SEARCH_INDEX_SCHEMA : "main"}.narrator_blocks_fts`;
+	/**
+	 * The index trails the blocks a little (`narrator_block_index_changes`). An entry whose block
+	 * was deleted, reopened or cleared since must not be found: its rowid may be another block's.
+	 */
+	const currentEntry = (rowid: string) =>
+		`${rowid} NOT IN (SELECT block_rowid FROM narrator_block_index_changes WHERE hidden = 1)`;
 	const bound = (value: number | undefined, fallback: number) =>
 		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fallback;
 	const SCOPED_CANDIDATES = bound(mode.scopedRecallLimits?.candidates, SCOPED_RECALL_CANDIDATES);
@@ -304,17 +316,17 @@ export function createSqliteSearchStore(
 		scope: MessageSearchScope | undefined,
 		filter: BoundSql,
 	): QueryTemplate {
-		const key = `messages:blocks:${sort ?? "relevance"}:${gated ? "gated" : "all"}:${scopeKey(scope)}:${filter.key}`;
+		const key = `messages:blocks:${blockIndex()}:${sort ?? "relevance"}:${gated ? "gated" : "all"}:${scopeKey(scope)}:${filter.key}`;
 		return cached(key, () => {
 			const gate = `${gated ? `AND ${NARRATOR_GATE_SQL}` : ""} ${blockScopeSql(scope)} ${filter.sql}`;
 			return `SELECT ${MESSAGE_COLUMNS}, b.id as block_id,
 			  rank as rank_score
-			 FROM narrator_blocks_fts
+			 FROM ${blockIndex()}
 			 JOIN narrator_blocks b ON b.rowid = narrator_blocks_fts.rowid
 			 JOIN narrator_messages m ON m.id = b.message_id
 			 JOIN narrators n ON n.id = m.narrator_id
 			 ${PROJECT_JOIN}
-			 WHERE narrator_blocks_fts MATCH ? ${gate}
+			 WHERE narrator_blocks_fts MATCH ? AND ${currentEntry("b.rowid")} ${gate}
 			 ORDER BY ${sort === "time" ? "m.created_at DESC, m.id ASC, b.ordinal ASC" : "rank"} LIMIT ?`;
 		});
 	}
@@ -418,12 +430,12 @@ export function createSqliteSearchStore(
 	/** Block hits in a timeline: each message's first matching block, in timeline order. */
 	function timelineBlockSql(scopeSql: string): string {
 		return `SELECT ${TIMELINE_COLUMNS}, b.id as block_id
-			 FROM narrator_blocks_fts
+			 FROM ${blockIndex()}
 			 JOIN narrator_blocks b ON b.rowid = narrator_blocks_fts.rowid
 			 JOIN narrator_messages m ON m.id = b.message_id
 			 JOIN narrator_message_refs r
 			   ON r.message_id = m.id AND ${scopeSql} AND r.segment_compact_id IS NULL
-			 WHERE narrator_blocks_fts MATCH ?
+			 WHERE narrator_blocks_fts MATCH ? AND ${currentEntry("b.rowid")}
 			 ORDER BY r.seq DESC, b.ordinal ASC
 			 LIMIT ?`;
 	}
@@ -436,7 +448,7 @@ export function createSqliteSearchStore(
 		strategy: "index" | "substring" | "blocks",
 		likes: number,
 	): QueryTemplate {
-		return cached(`timeline:${strategy}:${likes}`, () =>
+		return cached(`timeline:${strategy}:${blockIndex()}:${likes}`, () =>
 			strategy === "index"
 				? timelineIndexSql("r.narrator_id = ? ", likes)
 				: strategy === "blocks"
@@ -724,6 +736,7 @@ export function createSqliteSearchStore(
 		if (useIndex) {
 			const matchExpr = prefixExpr(indexed.join(" "));
 			const fts = blockOnly ? "narrator_blocks_fts" : "narrator_messages_fts";
+			const source = blockOnly ? blockIndex() : fts;
 			const shortPred = foldedContainsAll("m.content_text", short);
 			// bm25 counts every row holding each phrase (its IDF), a full doclist read; for a
 			// phrase in more than SCOPED_RECALL_RANK_DOCS rows that read is skipped (CASE is
@@ -741,7 +754,7 @@ export function createSqliteSearchStore(
 					CROSS JOIN narrator_messages x ON x.id = rr.message_id`;
 			const candidates = blockOnly
 				? `SELECT f.rowid AS pos, b.message_id AS id, b.id AS block_id, ${rank} AS r
-					 FROM narrator_blocks_fts f
+					 FROM ${source} f
 					 CROSS JOIN narrator_blocks b ON b.rowid = f.rowid
 					 CROSS JOIN narrator_messages m ON m.id = b.message_id`
 				: `SELECT f.rowid AS pos, m.id, NULL AS block_id, ${rank} AS r
@@ -757,7 +770,7 @@ export function createSqliteSearchStore(
 				blockOnly && start !== undefined
 					? {
 							sql: ` AND NOT EXISTS (SELECT 1 FROM narrator_blocks sb
-								CROSS JOIN narrator_blocks_fts sf ON sf.rowid = sb.rowid
+								CROSS JOIN ${source} sf ON sf.rowid = sb.rowid
 								WHERE sb.message_id = m.id AND sb.rowid ${direction === "ASC" ? "<" : ">"} ?
 								 AND sf.narrator_blocks_fts MATCH ?)`,
 							values: [start, matchExpr],
@@ -774,14 +787,14 @@ export function createSqliteSearchStore(
 				: "";
 			ctes = `probe AS MATERIALIZED (SELECT
 					(SELECT count(*) FROM (
-						SELECT 1 FROM ${fts} WHERE ${fts} MATCH ? LIMIT ${SCOPED_CANDIDATES})) AS hit,
-					max(${indexed.map(() => `(SELECT count(*) FROM (SELECT 1 FROM ${fts} WHERE ${fts} MATCH ? LIMIT ${SCOPED_RANK_DOCS}))`).join(", ")}, 0) AS n),
+						SELECT 1 FROM ${source} WHERE ${fts} MATCH ? LIMIT ${SCOPED_CANDIDATES})) AS hit,
+					max(${indexed.map(() => `(SELECT count(*) FROM (SELECT 1 FROM ${source} WHERE ${fts} MATCH ? LIMIT ${SCOPED_RANK_DOCS}))`).join(", ")}, 0) AS n),
 				span AS (${span} WHERE probe.hit >= ${SCOPED_CANDIDATES} AND ${sourceRef}),
 				cand AS (${candidates}
 				 WHERE ${fts} MATCH ?
 				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
 				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
-				   AND ${inScope("m.id")}${candidateFilter} AND ${shortPred.sql}${filters.sql}${window.sql}${straddler.sql}
+				   AND ${inScope("m.id")}${blockOnly ? ` AND ${currentEntry("f.rowid")}` : ""}${candidateFilter} AND ${shortPred.sql}${filters.sql}${window.sql}${straddler.sql}
 				 ORDER BY f.rowid ${direction} LIMIT ${SCOPED_CANDIDATES}),
 				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
 				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked,
@@ -1022,11 +1035,11 @@ export function createSqliteSearchStore(
 				? ""
 				: `UNION ALL
 				SELECT m.id, m.narrator_id, m.created_at, narrator_blocks_fts.rank AS r, b.id AS block_id
-				 FROM narrator_blocks_fts
+				 FROM ${blockIndex()}
 				 JOIN narrator_blocks b ON b.rowid = narrator_blocks_fts.rowid
 				 JOIN narrator_messages m ON m.id = b.message_id
 				 JOIN narrators n ON n.id = m.narrator_id
-				 WHERE narrator_blocks_fts MATCH ? ${gate} ${blockScopeSql(query.scope)} ${filter.sql} ${extra.sql}`;
+				 WHERE narrator_blocks_fts MATCH ? AND ${currentEntry("b.rowid")} ${gate} ${blockScopeSql(query.scope)} ${filter.sql} ${extra.sql}`;
 		return {
 			sql: `WITH hits AS (
 				${envelope}
@@ -1101,11 +1114,11 @@ export function createSqliteSearchStore(
 		return {
 			sql: `SELECT id, MIN(r) AS r, block_id FROM (
 				SELECT b.message_id AS id, narrator_blocks_fts.rank AS r, b.id AS block_id
-				 FROM narrator_blocks_fts
+				 FROM ${blockIndex()}
 				 JOIN narrator_blocks b ON b.rowid = narrator_blocks_fts.rowid
 				 JOIN narrator_messages m ON m.id = b.message_id
 				 ${parts.join.sql}
-				 WHERE narrator_blocks_fts MATCH ? ${likeSql("m.content_text", likes.length)} ${parts.blockWhere.sql}
+				 WHERE narrator_blocks_fts MATCH ? AND ${currentEntry("b.rowid")} ${likeSql("m.content_text", likes.length)} ${parts.blockWhere.sql}
 				UNION ALL
 				SELECT m.id, NULL, NULL
 				 FROM narrator_messages m

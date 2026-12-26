@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
+import { drainBlockIndex } from "../../../tests/block-index";
 import { applySqliteDataBackfills } from "../../db/data-backfills";
 import { ensureColumns } from "../../db/ensure-columns";
 import { ensureFts, isEnvelopeIndexRetired } from "../../db/fts";
@@ -142,7 +143,9 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 await import("../narrator-service");
 const blockSync = await import("../narrator-block-sync");
 const backfill = await import("../narrator-block-backfill");
-const { runBlockBackfillSlice, runBlockVerifySlice, runBlockReindexSlice } =
+// As if the index file had every block: the reindex job only waits for that.
+await (await import("../narrator-block-index")).resetBlockIndexForTests(true);
+const { runBlockBackfillSlice, runBlockVerifySlice } =
 	await import("../../lib/db-worker/block-backfill-query");
 const { queryModelHistory, sqliteHistoryQuery } =
 	await import("../agent-runtime/model-history-query");
@@ -162,8 +165,6 @@ const inline = {
 		runBlockBackfillSlice(sqlite, params),
 	verify: async (params: Parameters<typeof runBlockVerifySlice>[1]) =>
 		runBlockVerifySlice(sqlite, params),
-	reindex: async (params: Parameters<typeof runBlockReindexSlice>[1]) =>
-		runBlockReindexSlice(sqlite, params),
 };
 
 /** Each message's body as the model history reads it, serialized to compare bytes. */
@@ -270,6 +271,7 @@ describe("a database from before block storage, upgraded directly", () => {
 	test("the background jobs convert, verify and reindex it without moving what the model reads", async () => {
 		let slices = 0;
 		while (await backfill.runBlockJobSlice(inline)) slices++;
+		await drainBlockIndex(sqlite);
 		expect(slices).toBeGreaterThan(0);
 		const status = backfill.blockBackfillStatus();
 		expect([status.convert?.complete, status.verify?.complete, status.reindex?.complete]).toEqual([

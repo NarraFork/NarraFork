@@ -2073,6 +2073,13 @@
       "when": 1798180314610,
       "tag": "0295_code_mode_override",
       "breakpoints": true
+    },
+    {
+      "idx": 296,
+      "version": "6",
+      "when": 1798265724222,
+      "tag": "0296_block_index_changes",
+      "breakpoints": true
     }
   ]
 }

@@ -7,14 +7,14 @@
  * of that guard is that a stale checkout or a custom bunfig cannot route around it. One
  * such connection is enough for a test run to write fixtures into real user data.
  *
- * Writable handles on the main database (or the prefix snapshot store beside it) that exist
- * today, all from `openDatabase()`:
+ * Writable handles on the main database (or the two stores beside it: prefix snapshots and the
+ * search index) that exist today, all from `openDatabase()`:
  *
  *   - `db/backend/sqlite-lifecycle.ts` — the server's own connection.
  *   - `services/narrator-prefix-snapshots-worker.ts` (the store file, with the main database
  *     attached for its reference scans), `services/token-recalculation-worker.ts` and
- *     `services/block-index-rewrite-worker.ts` — background Worker connections beside the
- *     server's, each with a short busy timeout.
+ *     `services/block-index-worker.ts` (also the search index file's only writer) — background
+ *     Worker connections beside the server's, each with a short busy timeout.
  *   - `db/migrate.ts`, `scripts/repair-plugin-authority.ts` — offline operator tools. They open
  *     through `openOfflineDatabase()` (db/offline-connection.ts), which first takes the data
  *     directory's instance lock: they refuse while a live service holds it.
@@ -57,6 +57,7 @@ import { getNarraforkHome } from "../lib/narrafork-home";
 import { instrumentSqliteConnection } from "../lib/sql-trace";
 import { installImmediateTransactionDefault } from "./immediate-transactions";
 import { prefixSnapshotStorePath } from "./prefix-snapshot-store";
+import { searchIndexStorePath } from "./search-index-store";
 
 export function getDbDir(): string {
 	return getNarraforkHome();
@@ -108,13 +109,11 @@ function realNarraforkHome(): string {
 export function assertNotRealDatabaseInTests(dbPath: string): void {
 	if (process.env.NODE_ENV !== "test") return;
 	const realDbPath = resolve(realNarraforkHome(), "narrafork.db");
-	// The prefix snapshot store beside it is real user data too (db/prefix-snapshot-store.ts).
+	// The stores beside it are real user data too (db/prefix-snapshot-store.ts,
+	// db/search-index-store.ts).
 	const target = canonicalPath(dbPath);
-	if (
-		target !== normalizedPath(realDbPath) &&
-		target !== normalizedPath(prefixSnapshotStorePath(realDbPath))
-	)
-		return;
+	const real = [realDbPath, prefixSnapshotStorePath(realDbPath), searchIndexStorePath(realDbPath)];
+	if (!real.some((path) => target === normalizedPath(path))) return;
 	throw new Error(
 		`Refusing to open the real NarraFork database from a test process: ${realDbPath}. ` +
 			"Tests must run against an isolated NARRAFORK_HOME (see tests/preload.ts).",

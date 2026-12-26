@@ -60,7 +60,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
+verified_at: 99a93604e22d567a8a76b3410c32d644a720d0b4
 ---
 # 存储管理与清理
 
@@ -72,7 +72,7 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 - 页顶的「磁盘空间保护」卡（`DiskSafetyCard.tsx`）改 `settings.diskSafety` 的 `mode`、`warningFreeMb`、`blockFreeMb`，保存只提交改过的字段，立即生效。校验在 `frontend/lib/disk-safety-form.ts:resolveDiskSafetyDraft`：拒绝值不低于 `criticalFreeMb`（更低时服务端照样拒绝），提醒值不低于拒绝值；当前模式用不到的阈值不显示、不校验、不提交。服务端 schema 只管单个字段的范围，不管两者大小。剩余空间来自 `GET /disk-space`：用磁盘保护自己的探针（有缓存和时限的异步 `statfs`）量数据目录所在卷，保护关闭时也能读；读不到返回 `space: null`，不返回 0。探针和拦截规则见[文件写入](../files/write-queue.md)。
 - 扫描按类别独立作业：`database`、`uploads`、`chatAttachments`、`shares`、`worktrees`、`treeSnapshots`、`requestRecordings`、`savedRequestRecordings`、`dormantIgnored`、`containers`（`shared/storage-categories.ts`）。每类有自己的槽和 abort；同类已在跑时返回当前状态而不叠加（`storage-scan-job.ts`）。路由 `/scan/start`、`/scan/status`、`/scan/cancel`。start/cancel 的 `categories` 收名字（`routes/storage.ts:parseStorageScanSelection`）：本服务器没有的类别（旧页面发来的已删类别，如 P5 删掉的 `coordinatorOutputs`）被丢掉，只剩这类名字时什么都不启动也不取消（不会变成「全部」）；格式不对仍 400。
 - 数据库体积测量走 `DatabaseStoragePort`：SQLite 由 worker 执行分片扫描；后端不能测量就拒绝（`DatabaseStorageUnsupportedError`），不返回零值（`storage/database-storage-port.ts`、`storage/store.ts`）。
-- SQLite 的 `database` 类别总量是整组文件：主库及其 `-wal`/`-shm`，加上主库旁前缀快照库 `narrafork-prefix-snapshots.db` 的三个文件（`storage/sqlite-database-storage.ts`）。快照库只用异步 `stat` 量大小，放在明细的 `prefixSnapshotStore` 里，不做 dbstat，也不计入 `categories`/`objectBytes`/`freelistBytes`（那些只描述主库）（`database-cleanup-service.ts:scanDatabaseBreakdown`）。前端在类别卡片的文件行后加「前缀快照 …」，并在内容分布里单列一行（`StorageSection.tsx`）。清理前后的体积对比仍只算主库。
+- SQLite 的 `database` 类别总量是整组文件：主库及其 `-wal`/`-shm`，加上主库旁前缀快照库 `narrafork-prefix-snapshots.db` 和搜索索引库 `narrafork-search-index.db` 各自的三个文件（`storage/sqlite-database-storage.ts`）。这两个库只用异步 `stat` 量大小，放在明细的 `prefixSnapshotStore`、`searchIndexStore` 里，不做 dbstat，也不计入 `categories`/`objectBytes`/`freelistBytes`（那些只描述主库）（`database-cleanup-service.ts:scanDatabaseBreakdown`）。前端在类别卡片的文件行后加「搜索索引 …」「前缀快照 …」，并在内容分布里各列一行（`StorageSection.tsx`）。清理前后的体积对比仍只算主库。
 - 数据库清理目标只有三种：`archivedSessions`、`staleSessions`（默认 90 天）、`toolCallPayloads`（默认 180 天）。`/database/preview` 先预览，`/database/cleanup` 启动作业才执行（`database-cleanup-service.ts`）。
 - 会话清理有阻断原因：运行中的终端、后台任务、非归档/非陈旧状态、近期活动、团队仍有活跃工作项（`database-cleanup-utils.ts:DatabaseCleanupBlockedReasonCode`）。
 - 会话清理的预览和存储统计里的可清理数量，都在读 Worker 里读全部未删除会话并算出计划（`lib/db-worker/storage-cleanup-plan-query.ts`），只把完整的计数、会话 ID 和最多 10 条样本传回主线程，所以不随会话总数设上限。

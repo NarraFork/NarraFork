@@ -695,15 +695,26 @@ narrator_block_assets
 **块级 FTS（D6，P1 起）**
 - 新建 `narrator_blocks_fts`：FTS5、trigram 分词（与现有三个索引一致，支持 CJK），contentless（`content=''`），rowid 取块行的 rowid。正文不再存一份。
 - 写入时机与 `deriveEnvelope` 相同（D28）：一步封口、工具进入终态、编辑或删除时，变化过的块需要新的索引文本。流式中途不写。
-- P3e 起，同步不在写入者的事务里分词：它把块记进 `narrator_block_index_queue`，后台任务在 db-worker 里算出文本，主线程按预算分批写入（见 P3e）。搜索因此比写入晚几百毫秒。
+- 索引放在主库旁的独立文件 `narrafork-search-index.db`（`server/db/search-index-store.ts`），只由索引 Worker 写，见下面「索引文件」。同步不在写入者的事务里分词，只在 `narrator_block_index_changes` 里记下变化的块；搜索因此比写入晚几百毫秒。
 - 每块的索引文本（`blockIndexText`，规则版本 `BLOCK_INDEX_TEXT_VERSION` = 2）：
   - `input`、`output`：`model_text`；
   - `reasoning`：不进索引（v2 起；v1 收推理分段原文）；
   - `tool`：工具名 + 输入的紧凑 JSON 前 2 KiB + 被采用结果的文本（取自账本，截断到 64 KiB）；Read、Grep、Glob、StructView 的结果是磁盘上的文件内容，不进索引（v2 起）；
   - `context`：有 `model_text` 时取它，UI 卡片取 `body` 里的标题与正文。
-- 规则变了，已有条目由重写任务跟上（`server/services/block-index-rewrite-core.ts`）：reindex 完成后，块任务把每个信封的每个块再写一遍，然后合并索引。整段都在独立的重写 Worker（`block-index-rewrite-worker.ts`）里、用它自己的连接跑，主线程只等每一步的结果；Worker 起不来就停到下次启动，不回退到主线程。每个写事务目标 25 ms（超了下一次减半），之后停它耗时的 3 倍，最多占写锁四分之一的时间；连接的 busy_timeout 只有 50 ms，抢不到锁就退让 250 ms。开始时把索引的 `deletemerge` 设为 0，删条目只留墓碑；全部写完后按 `merge -16` 到 `-1` 页（步子超时就减半）合并到无事可做，旧文本随之落掉，再把 `deletemerge` 恢复为 10。每个写事务连同进度一起提交（`maintenance_jobs` 的 `block_index_rewrite_vN`、`block_index_merge_vN`），重启后从最后一次提交接着做，FTS5 的合并进度也存在索引里；索引新建或被清空时直接记为已完成。写入前核对信封的块、revision 和采用的账本尝试都没变，变了就下一步重读，连续变 5 次的信封（还在写的）跳过，由存储的同步按新规则写。存储页暂停块任务时它也停。重写期间搜索照常，没走到的块仍按旧文本命中。在一台 31 GB 的库上实测，索引从 10.5 GB 降到 3.5 GB；主线程版本在合并阶段把事件循环卡到 1.5 秒，这是挪进 Worker 的原因。空间要跑一次 VACUUM 才还给系统。
+- 规则变了（`BLOCK_INDEX_TEXT_VERSION`），索引 Worker 在同一个文件里把每个块再写一遍，期间搜索照常，没走到的块仍按旧文本命中。
 - 搜索结果返回 `blockId`，前端直接定位到块并高亮；列表仍按信封聚合显示。
 - 迁移期两套索引并存：没有块的旧信封仍由信封级索引命中；回填（§10.3）为旧信封补写块级索引；回填完成后搜索只查块级索引，信封级 FTS 在 P3 退役（`content_text` 仍保留，供列表摘要）。退役的条件与做法见 P3c 实现说明。
+
+**索引文件**
+- 为什么拆：FTS5 提交时会顺带合并旧段，耗时和这次写了多少无关。索引在主库里时，一次 26 个字符的写入曾拿着唯一的写锁 2.7 秒，期间消息、上下文和账本都写不进去。拆开后，合并再久也只占索引文件自己的锁。
+- 谁写：`server/services/block-index-worker.ts` 用两个自己的连接（主库、索引文件），一步一步跑 `block-index-core.ts`；主线程（`narrator-block-index.ts`）只安排步骤。Worker 起不来或出错就 30 秒后重试，不回退到主线程；变化一直留在表里。
+- 变化：写入者在自己的事务里往 `narrator_block_index_changes (seq, block_rowid, hidden)` 加一行，块被删由触发器 `narrator_blocks_index_delete` 加。Worker 按块行现在的内容重算条目，先提交文件，再在主库的一个小事务里删掉处理过的变化行、推进序号。中途断掉就重做一遍，结果相同。`hidden = 1`（已删、重新打开、已清除）的块在处理完之前就不出现在搜索结果里，所以被复用的 rowid 不会命中旧文本。
+- 配对：主库 `maintenance_jobs` 的 `block_index_file`（序号、搜索是否已读文件）和 `block_index_file_epoch`，对应文件里的 `block_index_state`。epoch 不同、文件缺失、损坏或比主库旧，就新建文件重填；文件比主库新（断电、恢复了备份）就把 `block_index_recent` 里那之后的块重算一遍。文件用 `synchronous = FULL`，因为变化行删掉后条目就只在文件里。迁移重建 `narrator_blocks` 会连触发器一起丢掉，rowid 可能变了，`ensureFts` 发现后把 epoch 置 0，让文件重填。
+- 第一次升级：Worker 按信封顺序把文件填满（写多久歇多久），这段时间搜索仍读主库里的旧索引，旧索引也由 Worker 用约 25 ms 的小事务保持最新，所以什么都不会搜不到。填满后搜索切到文件，35 秒后（查询超时加余量）旧索引改名为 `narrator_blocks_fts_old`，再分小步清掉：先删 99% 的条目，再 `merge -1` 一页一页合并，最后 DROP。SQLite 不许直接改 FTS5 的影子表，所以不能整块复制或按页删除；一次 DROP 会在一个事务里释放全部页。空间要跑一次 VACUUM 才还给系统，VACUUM 时没清完的直接删掉。
+- 磁盘：填之前要有「索引预计大小 + 512 MB」的空闲空间，不够就继续用旧索引，每 10 分钟再看一次。
+- 读：读 Worker 把文件 ATTACH 成 `search_index`（`server/lib/db-worker/search-index-attach.ts`），启动时等 Worker 核对过文件再查。
+- 版本来回切换：旧版本打开这个库时会自建一个空索引，之前的消息在旧版本里搜不到；它写的变化由触发器记进新表。回到新版本后，旧版本建的索引改名清掉，文件补上那段时间的变化。
+- 备份只带主库也可以，文件会重填；手动完整性检查不查这个文件。
 
 **信封级 FTS 触发器（迁移期）**
 - update 触发器改为 `AFTER UPDATE OF content_text`。
@@ -1918,7 +1929,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
    - 队列同步先判断正文是否没变：只存块行的信封（块行就是正文），或列文本仍哈希到记录值。没变时只走工具记录轮：读出各工具块的指纹和被采用调用的 id 与 `model_revision`（不读输入输出），只重派生指纹变了的工具块；每块单独解码它自己的元素和它那一次调用，得到 phase、subtype、`model_chars`、附件、账本绑定，并排入索引。工具块的这些列只取决于它自己的元素和这一次调用，所以与整条消息解码的结果相同（测试逐列比对）；单块解码得不到同一个调用的工具块、或 payload 与行不一致时，退回完整同步。
    - 完整同步也不再读工具输出：输出列只取"是否 `_broken`"（SQL 里先 `instr` 预筛再 `json_type`，与 `isBrokenToolOutput` 等价），附件只为新块、变化的块和指纹变了的块读取它那一次调用的输出。`model_chars` 变化也计入"变化"，从而随工具记录输入的改写更新。
 2. 索引出队（`narrator-block-index.ts`）
-   - 新表 `narrator_block_index_queue (block_id, version)`。同步不写索引文本，只把封闭的块排入队列（再次排入时 `version + 1`）；块回到 `open` 时同步删掉它的索引行并出队。
+   - （写入部分已被 §4.6「索引文件」取代。）新表 `narrator_block_index_queue (block_id, version)`。同步不写索引文本，只把封闭的块排入队列（再次排入时 `version + 1`）；块回到 `open` 时同步删掉它的索引行并出队。
    - 后台任务：db-worker（`blockIndexQueueSlice`）从只读连接按 `plannedTexts`（与重建索引任务同一套）算出排队块的文本；主线程按 rowid 顺序写入，每个事务以字符预算和 `APPLY_TARGET_MS` 截止，之后按耗时的 3 倍让出主线程。写入前核对：队列 `version` 未变、所在信封不在同步队列里、块的 rowid 未变，否则留待下次。
    - 重建索引任务跳过排队中的块，由队列写入。启动时有积压就开始写。
 3. 写入事务只同步自己排入的项

@@ -2094,17 +2094,32 @@ export const narratorBlockSyncQueue = sqliteTable("narrator_block_sync_queue", {
 
 // === narrator_block_index_queue ===
 /**
- * Sealed blocks whose search index text is owed (narrator-block-index.ts). The sync queues a
- * block whose body or adopted ledger attempt changed instead of tokenizing its text in the
- * writer's transaction; a background job computes the text off the main thread and writes it
- * in short transactions. `version` moves on every re-queue, so text computed from an older
- * read is never written over a newer change.
+ * How versions up to 0.11 queued a sealed block's search index text. Nothing writes it any more
+ * ({@link narratorBlockIndexChanges} replaced it); a trigger (db/fts.ts) copies whatever an older
+ * version still puts here, so running one for a while loses no change.
  */
 export const narratorBlockIndexQueue = sqliteTable("narrator_block_index_queue", {
 	blockId: text("block_id")
 		.primaryKey()
 		.references(() => narratorBlocks.id, { onDelete: "cascade" }),
 	version: integer("version").notNull().default(0),
+});
+
+// === narrator_block_index_changes ===
+/**
+ * Blocks whose search index entry no longer matches them (narrator-block-index.ts). The index is
+ * a file of its own (db/search-index-store.ts), so no transaction covers both: a write records
+ * here, in its own transaction, which `narrator_blocks` row it changed or deleted, and the index
+ * worker brings that row's entry up to date from what the row holds then. Rows are removed only
+ * once the index has the change on disk; repeating one is harmless.
+ *
+ * `block_rowid` is no foreign key: a deleted block's rowid is recorded, and may be reused.
+ * `hidden`: the entry must not be found meanwhile (the block was deleted, reopened or cleared).
+ */
+export const narratorBlockIndexChanges = sqliteTable("narrator_block_index_changes", {
+	seq: integer("seq").primaryKey(),
+	blockRowid: integer("block_rowid").notNull(),
+	hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
 });
 
 // === narrator_text_snapshots (§7.7) ===

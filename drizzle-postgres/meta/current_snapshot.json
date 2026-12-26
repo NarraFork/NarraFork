@@ -1,6 +1,6 @@
 {
-  "id": "0c025dcf-8084-497c-b0ff-ec2029d69391",
-  "prevId": "3199e329-3640-4b1b-8101-df75d9e7e77d",
+  "id": "4e2633a5-32ff-4d5e-9a18-c5443ab82c3e",
+  "prevId": "0c025dcf-8084-497c-b0ff-ec2029d69391",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -10984,6 +10984,38 @@
           "value": "\"kind\" in ('mismatch', 'undecodable')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.narrator_block_index_changes": {
+      "name": "narrator_block_index_changes",
+      "schema": "",
+      "columns": {
+        "seq": {
+          "name": "seq",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "block_rowid": {
+          "name": "block_rowid",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hidden": {
+          "name": "hidden",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.narrator_block_index_queue": {

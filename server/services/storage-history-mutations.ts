@@ -13,7 +13,6 @@ import {
 import { eq } from "drizzle-orm";
 import * as database from "../db";
 import { getDbPath } from "../db/connection";
-import { removeBlockIndexText } from "../db/fts";
 import { narratorMessages } from "../db/schema";
 import { retainedCanvasMessageSql, retainedCanvasToolSql } from "../lib/canvas-question-sql";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
@@ -22,6 +21,7 @@ import type { StorageHistoryBodyParams, StorageHistoryBodyResult } from "../lib/
 import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
+import { hideBlockIndex } from "./narrator-block-index";
 import { CLEARED_TOOL_OUTPUT_SQL, isEnvelopeHistoryCleared } from "./narrator-block-sync";
 import { writeEnvelopeBody } from "./narrator-body-writes";
 import { writeNarratorContextBlobsNative } from "./narrator-context-blobs";
@@ -406,10 +406,7 @@ export async function clearStorageHistoryCandidate(input: {
 									block.id,
 									block.revision,
 								);
-							removeBlockIndexText(database.sqlite, block.id);
-							database.sqlite
-								.query("DELETE FROM narrator_block_index_queue WHERE block_id = ?")
-								.run(block.id);
+							hideBlockIndex(block.id);
 							database.sqlite
 								.query("DELETE FROM narrator_block_assets WHERE block_id = ?")
 								.run(block.id);
