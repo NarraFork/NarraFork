@@ -189,12 +189,18 @@ export function useOpenTaskSession() {
  * The status bar's current task and the session's task backend (`spec` while the outline is
  * switched off), from the task source.
  */
-export function useNarratorCurrentTask(narratorId: string, enabled = true) {
+export function useNarratorCurrentTask(
+	narratorId: string,
+	enabled = true,
+	/** For a page that shows the session without subscribing to its events. */
+	pollMs?: number,
+) {
 	useSessionTaskEvents(narratorId);
 	return useQuery({
 		queryKey: taskBoardKeys.current(narratorId),
 		queryFn: () => api.getNarratorCurrentTask(narratorId),
 		enabled: enabled && !!narratorId,
+		refetchInterval: pollMs ?? false,
 		retry: false,
 		staleTime: 5_000,
 	});

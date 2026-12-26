@@ -350,6 +350,9 @@ export const scheduledTaskTool: ToolDefinition = {
 					return {
 						output:
 							`Triggered "${existing.name}" manually.\nOutcome: ${status}${narrator}${detail}\n` +
+							(status === "running"
+								? "Use the runs action to read its result once it is done.\n"
+								: "") +
 							`The cron cadence was not disturbed${after?.nextRunAt ? ` (next run: ${after.nextRunAt})` : ""}.`,
 						title: `Ran: ${existing.name} (${status})`,
 					};
@@ -374,6 +377,7 @@ export const scheduledTaskTool: ToolDefinition = {
 							startedAt: run.startedAt,
 							durationMs: run.durationMs,
 							narratorId: run.narratorId,
+							...(run.result ? { result: truncate(run.result, 1000) } : {}),
 							...(run.error ? { error: truncate(run.error, 300) } : {}),
 						})),
 						nextCursor: result.nextCursor,

@@ -4460,7 +4460,11 @@ export async function shouldAutoAllowSendWithinScope(
 			if (sendSelectors(input).length || givenSendText(input.task)) return false;
 			const { assignedTaskSender } = await import("./agent-message-task-view");
 			const id = await assignedTaskSender(narratorId, resolve, options.signal);
-			if (!id) return false;
+			if (!id) {
+				// The result of work a scheduled task gave it reaches no other session.
+				const { scheduledRunOf } = await import("./scheduled-task-runs");
+				return (await scheduledRunOf(narratorId, resolve, options.signal)) !== null;
+			}
 			address = { ...input, id };
 		}
 		const targets = await resolveSendTargetsForPermission(narratorId, caller, address, options);

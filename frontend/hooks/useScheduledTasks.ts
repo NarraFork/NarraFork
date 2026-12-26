@@ -5,11 +5,15 @@ import { api } from "../lib/api";
 const QUERY_KEY = ["scheduled-tasks"];
 const GC_TIME_MS = 60_000;
 const RUNS_PAGE_SIZE = 50;
+/** A run ends on the server without an event, so an open page asks while one is running. */
+export const RUNNING_POLL_MS = 5_000;
 
 export function useScheduledTasks() {
 	return useQuery({
 		queryKey: QUERY_KEY,
 		queryFn: api.listScheduledTasks,
+		refetchInterval: (query) =>
+			query.state.data?.some((task) => task.lastStatus === "running") ? RUNNING_POLL_MS : false,
 		staleTime: 15_000,
 		gcTime: GC_TIME_MS,
 	});
@@ -33,6 +37,10 @@ export function useScheduledTaskRuns(id: string | undefined) {
 		initialPageParam: null as string | null,
 		getNextPageParam: (lastPage) => lastPage.nextCursor,
 		enabled: !!id,
+		refetchInterval: (query) =>
+			query.state.data?.pages.some((page) => page.runs.some((run) => run.status === "running"))
+				? RUNNING_POLL_MS
+				: false,
 		staleTime: 10_000,
 		gcTime: GC_TIME_MS,
 	});

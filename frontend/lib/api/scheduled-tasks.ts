@@ -3,6 +3,7 @@ import type {
 	ScheduledTaskCleanupPolicy,
 	ScheduledTaskCleanupResult,
 } from "@shared/scheduled-task-cleanup";
+import type { ScheduledRunStatus } from "@shared/scheduled-task-run";
 import { request } from "./client";
 
 /**
@@ -12,7 +13,7 @@ import { request } from "./client";
 export type ScheduledTaskRunContext = "standalone" | "project";
 export type ScheduledTaskNarratorMode = "new" | "reuse";
 export type ScheduledTaskLocale = Locale;
-export type ScheduledTaskLastStatus = "success" | "failed" | "skipped";
+export type ScheduledTaskLastStatus = ScheduledRunStatus;
 
 export interface ScheduledTask {
 	id: string;
@@ -49,6 +50,8 @@ export interface ScheduledTaskRun {
 	narratorId: string | null;
 	status: ScheduledTaskLastStatus;
 	error: string | null;
+	/** What the session handed back. */
+	result: string | null;
 	runContext: ScheduledTaskRunContext;
 	manual: boolean;
 	startedAt: string | null;

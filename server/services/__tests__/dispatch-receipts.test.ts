@@ -7,6 +7,8 @@ import {
 	narratorBufferedMessages,
 	narratorMessages,
 	narrators,
+	scheduledTaskRuns,
+	scheduledTasks,
 	users,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
@@ -22,7 +24,9 @@ const { db, sqlite } = await import("../../db");
 const provider = await import("../../lib/agent/provider");
 const executor = await import("../narrator-executor");
 const inbox = await import("../agent-runtime/inbox");
-const { writeAgentSteps } = await import("../agent-steps");
+const { readAgentSteps, writeAgentSteps } = await import("../agent-steps");
+const { sendSubagentMessageDetailed } = await import("../agent-communication");
+const { recordScheduledRun } = await import("../scheduled-task-runs");
 const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
@@ -72,6 +76,7 @@ beforeEach(async () => {
 	cleanDb(sqlite);
 	await backgroundOccupancyStore.start();
 	settings.agent.autoContinuationMode = "off";
+	settings.outline.replaceSpec = false;
 	const now = new Date().toISOString();
 	db.insert(users).values({ id: "u", username: "u", passwordHash: "x", createdAt: now }).run();
 	for (const id of ids)
@@ -338,4 +343,104 @@ test("old dispatches and those of an archived assigner are history", async () =>
 	db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, "boss")).run();
 	expect((await run("child", [done])).passes).toBe(1);
 	expect(queued("boss")).toHaveLength(0);
+});
+
+/** What the scheduler leaves when it hands a run to a session. */
+function scheduledRun(narratorId: string) {
+	const at = new Date().toISOString();
+	db.insert(scheduledTasks)
+		.values({
+			id: "daily",
+			name: "Daily digest",
+			cronExpr: "0 9 * * *",
+			prompt: "sum up the news",
+			createdBy: "u",
+			createdAt: at,
+			updatedAt: at,
+		})
+		.run();
+	recordScheduledRun({
+		id: "run-1",
+		taskId: "daily",
+		narratorId,
+		runContext: "standalone",
+		manual: false,
+		startedAt: at,
+		status: "running",
+	});
+}
+const runRow = () => db.select().from(scheduledTaskRuns).get();
+const taskRow = () => db.select().from(scheduledTasks).get();
+const answer = (callerNarratorId: string, message: string) =>
+	sendSubagentMessageDetailed({
+		callerNarratorId,
+		resolve: "run-1",
+		message,
+		toolUseId: "call",
+		signal: new AbortController().signal,
+		locale: "en",
+	});
+const deliver =
+	(message: string): Step =>
+	async () => {
+		await answer("boss", message);
+		return { ...done };
+	};
+
+test("a scheduled run ends with its session's receipt, which reaches no inbox", async () => {
+	settings.outline.replaceSpec = true;
+	scheduledRun("boss");
+	await writeAgentSteps("boss", [{ text: "Read", status: "done" }]);
+	expect((await run("boss", [deliver("3 items today")])).passes).toBe(1);
+	expect(runRow()).toMatchObject({ status: "delivered", result: "3 items today", error: null });
+	expect(runRow()?.finishedAt).toBeTruthy();
+	expect(taskRow()).toMatchObject({ lastStatus: "delivered", lastNarratorId: "boss" });
+	expect(db.select().from(narratorBufferedMessages).all()).toEqual([]);
+	expect((await readAgentSteps(["boss"])).get("boss") ?? []).toEqual([]);
+
+	// A second receipt changes nothing.
+	const again = await answer("boss", "other");
+	expect(again.output).toContain("already has its result");
+	expect(runRow()?.result).toBe("3 items today");
+});
+
+test("a scheduled run without a receipt is asked for once and then recorded as undelivered", async () => {
+	settings.outline.replaceSpec = true;
+	scheduledRun("boss");
+	await writeAgentSteps("boss", [
+		{ text: "Read", status: "done" },
+		{ text: "Write", status: "doing" },
+	]);
+	expect((await run("boss", [done, done])).passes).toBe(2);
+	const [reminder] = reminders("boss");
+	expect(reminder?.contentText).toContain('Send({ resolve: "run-1"');
+	expect(reminder?.contentText).toContain("recorded as not delivered");
+	expect(runRow()).toMatchObject({
+		status: "undelivered",
+		error: expect.stringContaining('1/2 of its steps are done; it stopped at "Write"'),
+	});
+	expect(taskRow()?.lastStatus).toBe("undelivered");
+
+	// Late is better than never.
+	await run("boss", [deliver("done after all")]);
+	expect(runRow()).toMatchObject({ status: "delivered", result: "done after all", error: null });
+	expect(taskRow()).toMatchObject({ lastStatus: "delivered", lastError: null });
+});
+
+test("a scheduled run waits with its session, and fails with it", async () => {
+	scheduledRun("boss");
+	dispatch("t", "boss", "child");
+	expect((await run("boss", [done])).passes).toBe(1);
+	expect(runRow()?.status).toBe("running");
+	await run("boss", [{ ...done, hasError: true, finalText: "no quota" }]);
+	expect(runRow()).toMatchObject({
+		status: "failed",
+		error: expect.stringContaining("no quota"),
+	});
+});
+
+test("only the session that got a scheduled run can answer it", async () => {
+	scheduledRun("boss");
+	await expect(answer("child", "mine")).rejects.toThrow();
+	expect(runRow()?.status).toBe("running");
 });

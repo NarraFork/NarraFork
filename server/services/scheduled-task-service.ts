@@ -14,17 +14,21 @@ import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
 import { normalizeAutoModelValueForSave } from "../lib/settings";
+import { awaitsOwnDispatch } from "./agent-runtime/dispatch-receipts";
+import { hasBackgroundWork, hasQueuedWake } from "./agent-runtime/pending-wake";
 import {
 	isSameDeviceDirectory,
 	resolveCreationDevice,
 	resolveRemoteCreationCwd,
 } from "./execution-device-target";
 import { canWriteNarrator, type NarratorPrincipal } from "./narrator-acl";
+import { countOpenAsyncQuestions } from "./narrator-question-service";
 import { narratorService } from "./narrator-service";
 import { isLoopRunning, resolveSessionDevices, sendMessage } from "./narrator-session";
 import { canWriteProject } from "./project-acl";
 import { collectKeysetRows } from "./read/read-collect";
 import { cleanupScheduledTaskNarrators } from "./scheduled-task-cleanup";
+import { recordScheduledRun, settleScheduledRun } from "./scheduled-task-runs";
 
 type ScheduledTask = typeof scheduledTasks.$inferSelect;
 type ScheduledTaskRun = typeof scheduledTaskRuns.$inferSelect;
@@ -92,6 +96,41 @@ const runLock = new AsyncMutex();
  */
 const consecutiveFailures = new Map<string, number>();
 const CIRCUIT_BREAKER_THRESHOLD = 5;
+
+interface LaunchResult {
+	status: "running" | "skipped";
+	narratorId: string | null;
+	error?: string;
+	reuseNarratorId?: string | null;
+}
+
+/** Open runs one pass looks at. */
+const OPEN_RUNS_MAX = 100;
+/** Something a session left running for good (a dev server) must not hold its task for good. */
+const BACKGROUND_WAIT_MS = 24 * 60 * 60 * 1000;
+const openRunColumns = {
+	id: scheduledTaskRuns.id,
+	narratorId: scheduledTaskRuns.narratorId,
+	createdAt: scheduledTaskRuns.createdAt,
+};
+type OpenRun = Pick<ScheduledTaskRun, keyof typeof openRunColumns>;
+/** The runs the last pass of `settleQuietRuns` found quiet. */
+let quietRuns = new Set<string>();
+
+/** Whether a run's session still works on it, or something already pending wakes it. */
+async function isRunGoing({ narratorId, createdAt }: OpenRun): Promise<boolean> {
+	if (!narratorId) return false;
+	if (isLoopRunning(narratorId) || (await hasQueuedWake(narratorId))) return true;
+	if (Date.now() - Date.parse(createdAt) > BACKGROUND_WAIT_MS) return false;
+	return (await hasBackgroundWork(narratorId)) || (await awaitsOwnDispatch(narratorId));
+}
+
+async function awaitsAnswer({ narratorId }: OpenRun): Promise<boolean> {
+	return narratorId !== null && (await countOpenAsyncQuestions(narratorId)) > 0;
+}
+
+const quietText = (locale: string) =>
+	locale === "zh-CN" ? "会话停下了，没有交回结果。" : "The session stopped without a result.";
 
 function now(): string {
 	return new Date().toISOString();
@@ -529,7 +568,8 @@ export const scheduledTaskService = {
 
 	/**
 	 * Execute a task: spawn (or reuse) a narrator and inject the prompt to
-	 * auto-start its agent loop. Records the outcome and re-arms nextRunAt.
+	 * auto-start its agent loop. Records the run, which stays open until its session answers or
+	 * stops (`scheduled-task-runs.ts`), and re-arms nextRunAt.
 	 * `manual` runs skip the schedule re-arm gate but still update lastRun state.
 	 */
 	async runTask(id: string, opts: { manual?: boolean } = {}): Promise<void> {
@@ -561,19 +601,33 @@ export const scheduledTaskService = {
 				if (claim.length === 0) return;
 			}
 
-			const startedAt = now();
-			const startMs = Date.now();
-			let status: "success" | "failed" | "skipped" = "success";
+			const run = {
+				id: generateId(),
+				taskId: id,
+				runContext: normalizeRunContext(task.runContext),
+				manual: opts.manual === true,
+				startedAt: now(),
+			};
+			let status: "running" | "failed" | "skipped";
 			let error: string | null = null;
 			let narratorId: string | null = null;
-			let reuseNarratorId = task.reuseNarratorId;
+			let dispatched = false;
 
 			try {
-				const result = await this.launchNarrator(task);
+				const result =
+					(await this.skipWhilePreviousRunGoes(task)) ??
+					(await this.launchNarrator(task, (target) => {
+						recordScheduledRun({ ...run, narratorId: target, status: "running" });
+						dispatched = true;
+					}));
 				status = result.status;
 				narratorId = result.narratorId;
 				error = result.error ?? null;
-				if (result.reuseNarratorId !== undefined) reuseNarratorId = result.reuseNarratorId;
+				if (result.reuseNarratorId !== undefined)
+					await db
+						.update(scheduledTasks)
+						.set({ reuseNarratorId: result.reuseNarratorId, updatedAt: now() })
+						.where(eq(scheduledTasks.id, id));
 				// Audit trail: scheduled tasks run unattended, often under bypassPermissions,
 				// so record every dispatch (who created it, which narrator, outcome) for traceability.
 				logger.info("Scheduled task run", {
@@ -581,11 +635,11 @@ export const scheduledTaskService = {
 					name: task.name,
 					status,
 					narratorId,
-					runContext: normalizeRunContext(task.runContext),
+					runContext: run.runContext,
 					deviceId: normalizeTaskDeviceId(task.deviceId),
 					permissionMode: task.permissionMode,
 					createdBy: task.createdBy,
-					manual: opts.manual === true,
+					manual: run.manual,
 				});
 			} catch (err) {
 				status = "failed";
@@ -593,48 +647,14 @@ export const scheduledTaskService = {
 				logger.error("Scheduled task run failed", { taskId: id, error });
 			}
 
-			const finishedAt = now();
-
-			await db
-				.update(scheduledTasks)
-				.set({
-					lastRunAt: finishedAt,
-					lastStatus: status,
-					lastError: error,
-					lastNarratorId: narratorId ?? task.lastNarratorId,
-					reuseNarratorId,
-					// The automatic claim already re-armed nextRunAt; a manual trigger leaves it
-					// alone. Not writing it here keeps an edit made during the run.
-					updatedAt: finishedAt,
-				})
-				.where(eq(scheduledTasks.id, id));
-
-			// Persist a run-history row. Wrapped in try/catch so a history write
-			// failure never bubbles up and disrupts the schedule.
-			try {
-				await db.insert(scheduledTaskRuns).values({
-					id: generateId(),
-					taskId: id,
-					narratorId,
-					status,
-					error,
-					runContext: normalizeRunContext(task.runContext),
-					manual: opts.manual === true,
-					startedAt,
-					finishedAt,
-					durationMs: Date.now() - startMs,
-					createdAt: finishedAt,
-				});
-			} catch (err) {
-				logger.error("Failed to record scheduled task run history", {
-					taskId: id,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
+			// A dispatched run is recorded already, and its session ends it.
+			if (dispatched) {
+				if (status === "failed") settleScheduledRun(run.id, { status, error: error ?? "" });
+			} else recordScheduledRun({ ...run, narratorId, status, error });
 
 			// Circuit breaker: auto-disable after repeated consecutive failures.
 			// Prevents infinite retry noise from permanently broken tasks (e.g.
-			// deleted project, invalid config). Success resets the counter.
+			// deleted project, invalid config). A dispatch resets the counter.
 			if (status === "failed") {
 				const count = (consecutiveFailures.get(id) ?? 0) + 1;
 				consecutiveFailures.set(id, count);
@@ -650,11 +670,11 @@ export const scheduledTaskService = {
 						.where(eq(scheduledTasks.id, id));
 					consecutiveFailures.delete(id);
 				}
-			} else if (status === "success") {
+			} else if (status === "running") {
 				consecutiveFailures.delete(id);
 			}
 
-			// Success means dispatched, not loop-complete. The planner protects in-flight loops.
+			// The run was dispatched, not finished. The planner protects in-flight loops.
 			// Failed dispatches still have durable creation provenance and can be retained/cleaned.
 			try {
 				await cleanupScheduledTaskNarrators(id);
@@ -690,16 +710,64 @@ export const scheduledTaskService = {
 		return { runs, nextCursor };
 	},
 
+	/** One run of a task at a time. A previous one that nothing moves any more ends here. */
+	async skipWhilePreviousRunGoes(task: ScheduledTask): Promise<LaunchResult | null> {
+		const open = await readQuery(
+			db
+				.select(openRunColumns)
+				.from(scheduledTaskRuns)
+				.where(and(eq(scheduledTaskRuns.taskId, task.id), eq(scheduledTaskRuns.status, "running")))
+				.limit(OPEN_RUNS_MAX),
+			{ executionPolicy: "worker-required" },
+		);
+		for (const run of open) {
+			if (await isRunGoing(run))
+				return {
+					status: "skipped",
+					narratorId: run.narratorId,
+					error:
+						task.locale === "zh-CN"
+							? "上一次运行还没结束，这次跳过"
+							: "The previous run is still going; skipped this one",
+				};
+			settleScheduledRun(run.id, { status: "undelivered", error: quietText(task.locale) });
+		}
+		return null;
+	},
+
+	/**
+	 * Ends the runs whose session stopped without the run end that settles them (a crash, a
+	 * deleted session). A run has to look quiet on two passes, so the moment between a turn and
+	 * the notice that starts the next one does not count, and neither does a restart.
+	 */
+	async settleQuietRuns(): Promise<void> {
+		const open = await readQuery(
+			db
+				.select({ ...openRunColumns, locale: scheduledTasks.locale })
+				.from(scheduledTaskRuns)
+				.innerJoin(scheduledTasks, eq(scheduledTasks.id, scheduledTaskRuns.taskId))
+				.where(eq(scheduledTaskRuns.status, "running"))
+				.limit(OPEN_RUNS_MAX),
+			{ executionPolicy: "worker-required" },
+		);
+		const quiet = new Set<string>();
+		for (const run of open) {
+			if ((await isRunGoing(run)) || (await awaitsAnswer(run))) continue;
+			if (quietRuns.has(run.id))
+				settleScheduledRun(run.id, { status: "undelivered", error: quietText(run.locale) });
+			else quiet.add(run.id);
+		}
+		quietRuns = quiet;
+	},
+
 	/**
 	 * Core narrator launch logic. Returns the run outcome without touching the
-	 * task row (the caller persists state).
+	 * task row (the caller persists state). `onDispatch` runs just before the prompt is sent.
 	 */
-	async launchNarrator(task: ScheduledTask): Promise<{
-		status: "success" | "skipped";
-		narratorId: string | null;
-		error?: string;
-		reuseNarratorId?: string | null;
-	}> {
+	async launchNarrator(
+		task: ScheduledTask,
+		onDispatch?: (narratorId: string) => void,
+	): Promise<LaunchResult> {
 		// Resolve the target narrator id (reuse existing or create new).
 		let narratorId: string | null = null;
 		let newReuseId: string | null | undefined;
@@ -837,6 +905,8 @@ export const scheduledTaskService = {
 				// Whoever configured the task owns the sessions it spawns — the same id
 				// already used as the run's message author and ACL principal.
 				ownerUserId: task.createdBy ?? null,
+				// Nobody watches this session, so a question that gets no answer must not hold it.
+				questionReflectionOverride: "on",
 			});
 			narratorId = created.id;
 			if (task.narratorMode === "reuse") newReuseId = created.id;
@@ -856,6 +926,7 @@ export const scheduledTaskService = {
 			};
 		}
 
+		onDispatch?.(narratorId);
 		// Scheduler-driven run: `createdBy` is whoever configured the task, not
 		// someone who typed this turn, so attribute it to the scheduler.
 		await sendMessage(
@@ -876,6 +947,6 @@ export const scheduledTaskService = {
 			task.id,
 		);
 
-		return { status: "success", narratorId, reuseNarratorId: newReuseId };
+		return { status: "running", narratorId, reuseNarratorId: newReuseId };
 	},
 };

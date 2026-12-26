@@ -27,6 +27,7 @@ import type { MessageTaskAction } from "./agent-runtime/mailbox-types";
 import { getExecutionOwner, getRunControl } from "./agent-runtime/ownership";
 import type { PublicationRun } from "./agent-runtime/publication";
 import { controlRun } from "./agent-runtime/run";
+import { clearStepsAfterReceipt } from "./agent-steps";
 import { backgroundTaskService } from "./background-task-service";
 import {
 	assertArchivedCommunicationTargetVisible,
@@ -36,6 +37,7 @@ import {
 } from "./narrator-communication";
 import { authorizeAgentControl } from "./narrator-control";
 import { narratorService } from "./narrator-service";
+import { scheduledRunOf, settleScheduledRun } from "./scheduled-task-runs";
 import {
 	findSubagentIdsBySelector,
 	getPersistedSubagentAliases,
@@ -179,6 +181,8 @@ export interface SendTargetResult extends SendDeliveryTarget {
 export interface SendSubagentResult {
 	output: string;
 	targets: SendTargetResult[];
+	/** A receipt went to a scheduled task (its name) and to no session. */
+	scheduledTask?: string;
 }
 
 /** Stable coordinates survive COW and can be recovered by reserved address. */
@@ -846,10 +850,30 @@ async function taskSendRoute(
 	return { route: input, task: assign ? { kind: "assign", text: assign } : undefined };
 }
 
+/** A receipt for work a scheduled task gave this session: it goes into the run, to no inbox. */
+async function answerScheduledRun(input: SendSubagentInput): Promise<SendSubagentResult | null> {
+	const resolve = givenSendText(input.resolve);
+	if (!resolve || givenSendText(input.task) || getSelectors(input).length) return null;
+	const run = await scheduledRunOf(input.callerNarratorId, resolve, input.signal);
+	if (!run) return null;
+	input.signal.throwIfAborted();
+	const accepted = settleScheduledRun(run.id, { status: "delivered", result: input.message });
+	if (accepted) await clearStepsAfterReceipt(input.callerNarratorId);
+	return {
+		output: accepted
+			? `Result recorded for this run of the scheduled task ${JSON.stringify(run.taskName)}.`
+			: `Nothing was recorded: this run of the scheduled task ${JSON.stringify(run.taskName)} already has its result.`,
+		targets: [],
+		scheduledTask: run.taskName,
+	};
+}
+
 export async function sendSubagentMessageDetailed(
 	input: SendSubagentInput,
 ): Promise<SendSubagentResult> {
 	const scope = await getCommunicationScope(input.callerNarratorId, input.signal);
+	const scheduled = await answerScheduledRun(input);
+	if (scheduled) return scheduled;
 
 	// Resolve and authorize the WHOLE call before any enqueue or interrupt.
 	// Reaching a target is not control: an interrupt additionally needs the

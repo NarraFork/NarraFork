@@ -118,6 +118,7 @@ verified_at: 051f6fc09cb7cb1cf01bb566d21ab7eddb79b935
   - 自己还在等的不提醒：派给别人的单可能还会回、后台任务在跑、有人要回答的问题没答、收件箱里有输入、计划模式。
   - 运行结束后仍没有回单，`run.ts:reportDispatchesAtRunEnd` 让 `reportUndeliveredDispatches` 给派活的会话发一条「没有交付」并唤醒它。出错和超时没有提醒过也发。人为停止的只留一条被动通知，不唤醒。被插入的消息打断不算结束。
   - 派单本身不关闭，之后仍可回单。超过 7 天的派单和已归档会话派的单不管。
+  - 定时任务的一次运行也是派单，提醒相同；派单人是人，所以结束时不发通知，而是写进运行记录（`settleScheduledRuns`，见[定时任务](../automation/scheduled.md)）。
   - 两种消息都是收件箱里的 `task_notice`，去重键（`dispatch-reminder:` / `dispatch-undelivered:` / `dispatch-stopped:` 加派单 ID）就是「处理过」的唯一记录，没有新表，启动时也不扫描。`noticeKind` 用 `bash`，因为启动恢复会作废残留的 `agent` 通知。
 - 任务树（「大纲系统」开关 `outline.replaceSpec` 打开时，见[动态 Spec](../narrator/spec.md)的「被大纲系统替换时」）：派单和父子会话就是层级，另外不存树。每个子代理在自己那一层用 `Steps` 列步骤，父会话直接读得到，不用抄进自己的任务。
   - 读的地方：`TeamStatus` 的代理行（`steps=2/4 | at="…"`，含下一层助手）、「没有交付」通知（停在哪一步）、`GET /api/narrators/:id/agent-steps`（读权限同会话本身）给后台任务面板。变化经 `agent_steps_changed` 推给自己、父会话和根会话的页面。

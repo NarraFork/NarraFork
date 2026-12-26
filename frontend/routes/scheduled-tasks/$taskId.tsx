@@ -10,17 +10,22 @@ import {
 	Text,
 	Title,
 	Tooltip,
+	UnstyledButton,
 } from "@mantine/core";
 import { IconArrowLeft, IconClock, IconExternalLink, IconPlayerPlay } from "@tabler/icons-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { RunStatusBadge } from "../../components/scheduled-tasks/RunStatusBadge";
 import {
+	RUNNING_POLL_MS,
 	useRunScheduledTask,
 	useScheduledTask,
 	useScheduledTaskRuns,
 } from "../../hooks/useScheduledTasks";
+import { useNarratorCurrentTask } from "../../hooks/useTaskBoard";
 import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
-import type { ScheduledTaskLastStatus, ScheduledTaskRun } from "../../lib/api";
+import type { ScheduledTaskRun } from "../../lib/api";
 import { REMOTE_BUILD } from "../../lib/build-target";
 import { formatDurationText } from "../../lib/format";
 import { formatLocaleDateTime } from "../../lib/intl-format";
@@ -28,10 +33,6 @@ import { formatLocaleDateTime } from "../../lib/intl-format";
 export const Route = createFileRoute("/scheduled-tasks/$taskId")({
 	component: ScheduledTaskDetailPage,
 });
-
-function statusColor(status: ScheduledTaskLastStatus): string {
-	return status === "success" ? "teal" : status === "skipped" ? "yellow" : "red";
-}
 
 function ScheduledTaskDetailPage() {
 	const { taskId } = Route.useParams();
@@ -182,7 +183,7 @@ function ScheduledTaskDetailPage() {
 										<Table.Th>{t("runStatus")}</Table.Th>
 										<Table.Th>{t("runNarrator")}</Table.Th>
 										<Table.Th>{t("runDuration")}</Table.Th>
-										<Table.Th>{t("runError")}</Table.Th>
+										<Table.Th>{t("runResult")}</Table.Th>
 									</Table.Tr>
 								</Table.Thead>
 								<Table.Tbody>
@@ -217,6 +218,41 @@ function SummaryRow({ label, children }: { label: string; children: React.ReactN
 	);
 }
 
+/** What a run came to: its receipt, why there is none, or how far its session is. */
+function RunOutcome({ run }: { run: ScheduledTaskRun }) {
+	const [open, setOpen] = useState(false);
+	if (run.status === "running" && run.narratorId)
+		return <RunProgress narratorId={run.narratorId} />;
+	const text = run.result ?? run.error;
+	if (!text)
+		return (
+			<Text size="sm" c="dimmed">
+				—
+			</Text>
+		);
+	return (
+		<UnstyledButton onClick={() => setOpen(!open)} aria-expanded={open}>
+			<Text
+				size="xs"
+				c={run.status === "failed" ? "red" : undefined}
+				lineClamp={open ? undefined : 2}
+				style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}
+			>
+				{text}
+			</Text>
+		</UnstyledButton>
+	);
+}
+
+function RunProgress({ narratorId }: { narratorId: string }) {
+	const { data } = useNarratorCurrentTask(narratorId, true, RUNNING_POLL_MS);
+	return (
+		<Text size="xs" c="dimmed" lineClamp={2}>
+			{data?.current?.text ?? "—"}
+		</Text>
+	);
+}
+
 function RunRow({ run }: { run: ScheduledTaskRun }) {
 	const { t } = useTranslation("scheduledTasks");
 	const navigate = useNavigate();
@@ -225,7 +261,9 @@ function RunRow({ run }: { run: ScheduledTaskRun }) {
 	return (
 		<Table.Tr>
 			<Table.Td>
-				<Text size="sm">{when}</Text>
+				<Text size="sm" style={{ whiteSpace: "nowrap" }}>
+					{when}
+				</Text>
 			</Table.Td>
 			<Table.Td>
 				<Badge size="sm" variant="light" color={run.manual ? "grape" : "gray"}>
@@ -233,9 +271,7 @@ function RunRow({ run }: { run: ScheduledTaskRun }) {
 				</Badge>
 			</Table.Td>
 			<Table.Td>
-				<Badge size="sm" variant="light" color={statusColor(run.status)}>
-					{t(`last_${run.status}`)}
-				</Badge>
+				<RunStatusBadge status={run.status} />
 			</Table.Td>
 			<Table.Td>
 				{run.narratorId ? (
@@ -266,15 +302,7 @@ function RunRow({ run }: { run: ScheduledTaskRun }) {
 				</Text>
 			</Table.Td>
 			<Table.Td>
-				{run.error ? (
-					<Text size="xs" c="red" lineClamp={2} title={run.error}>
-						{run.error}
-					</Text>
-				) : (
-					<Text size="sm" c="dimmed">
-						—
-					</Text>
-				)}
+				<RunOutcome run={run} />
 			</Table.Td>
 		</Table.Tr>
 	);
