@@ -97,6 +97,7 @@ import {
 	NARRATOR_STATUS_COLORS,
 } from "../../../lib/constants";
 import { defaultModelOptionsFilter } from "../../../lib/model-search";
+import { randomUuid } from "../../../lib/random-uuid";
 import {
 	SAFE_AREA_DRAWER_BODY_STYLE,
 	safeAreaDrawerBodyHeight,
@@ -709,7 +710,7 @@ function NarratorDetailsContent({
 			// what the per-device model means; the same request also records it in the map.
 			const result = await switchWorkspaceMutation.mutateAsync({
 				expectedRevision: workspace.revision,
-				requestId: crypto.randomUUID(),
+				requestId: randomUuid(),
 				target: { deviceId: editDeviceId, cwd: nextCwd },
 			});
 			cwdDraft.reset(result.current.cwd);
