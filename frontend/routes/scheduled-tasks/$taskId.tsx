@@ -156,7 +156,11 @@ function ScheduledTaskDetailPage() {
 						<Text size="sm">{nextRun}</Text>
 					</SummaryRow>
 					<SummaryRow label={t("lastRun")}>
-						<Text size="sm">{lastRun}</Text>
+						<Text size="sm" style={{ wordBreak: "break-word" }}>
+							{lastRun}
+							{/* For a paused task, why it was paused. */}
+							{!task.enabled && task.lastError ? ` · ${task.lastError}` : ""}
+						</Text>
 					</SummaryRow>
 				</Stack>
 			</Paper>

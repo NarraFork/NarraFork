@@ -3,6 +3,7 @@ export const NOTIFICATION_KINDS = [
 	"chat_message",
 	"permission_request",
 	"subagent_message",
+	"scheduled_run",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 /** Short, plain-text notices are displayed in full in the bounded activity feed. */
@@ -14,6 +15,7 @@ export type NotificationSourceState = "active" | "resolved" | "gone";
 export type NotificationLink =
 	| { type: "chat_room"; roomId: string }
 	| { type: "narrator"; narratorId: string }
+	| { type: "scheduled_task"; taskId: string }
 	| { type: "unavailable" };
 
 export interface NotificationListItem {
@@ -52,6 +54,7 @@ export interface NotificationUnreadCounts {
 	unreadActivities: number;
 	/** Unread directed notices light the bell without inflating the DM/attention counts. */
 	hasUnreadSubagentMessages?: boolean;
+	hasUnreadScheduledRuns?: boolean;
 	/** Each bound belongs to its own counter; permission history must not cap the DM badge. */
 	conversationsLowerBound: boolean;
 	activitiesLowerBound: boolean;

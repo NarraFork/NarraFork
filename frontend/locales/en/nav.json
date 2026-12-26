@@ -151,6 +151,8 @@
 	"notificationFilterMessages": "Chat",
 	"notificationSubagentMessages": "Subagent messages",
 	"notificationSubagentUnread": "Unread subagent message",
+	"notificationScheduledRuns": "Scheduled tasks",
+	"notificationScheduledUnread": "A scheduled task has news",
 	"notificationFilterPermissions": "Permissions",
 	"notificationGone": "Source unavailable",
 	"notificationResolved": "Resolved",

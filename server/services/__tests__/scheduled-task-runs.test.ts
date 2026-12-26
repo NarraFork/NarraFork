@@ -5,12 +5,19 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
-import { agentMessageTasks, narrators, scheduledTaskRuns, scheduledTasks } from "../../db/schema";
+import {
+	agentMessageTasks,
+	narrators,
+	scheduledTaskRuns,
+	scheduledTasks,
+	users,
+} from "../../db/schema";
+import { eventBus } from "../../lib/event-bus";
 
 // The isolated file database, which the read workers share.
 const { db, sqlite } = await import("../../db");
 const { scheduledTaskService } = await import("../scheduled-task-service");
-const { openScheduledRuns, scheduledRunContext, settleScheduledRun } =
+const { openScheduledRuns, pausesTask, scheduledRunContext, settleScheduledRun } =
 	await import("../scheduled-task-runs");
 const { shutdownDbWorkerPool } = await import("../../lib/db-worker/pool");
 const { activeNarrators } = await import("../narrator-session-state");
@@ -26,12 +33,24 @@ beforeEach(async () => {
 	db.insert(narrators)
 		.values(["s1", "s2", "peer"].map((id) => ({ id, createdAt: NOW(), updatedAt: NOW() })))
 		.run();
+	db.insert(users)
+		.values(
+			["u", "admin"].map((id) => ({
+				id,
+				username: id,
+				passwordHash: "x",
+				role: id === "admin" ? ("admin" as const) : ("user" as const),
+				createdAt: NOW(),
+			})),
+		)
+		.run();
 	db.insert(scheduledTasks)
 		.values({
 			id: "t",
 			name: "Daily digest",
 			cronExpr: "0 3 * * *",
 			prompt: "<b>sum up</b> the news",
+			createdBy: "u",
 			createdAt: NOW(),
 			updatedAt: NOW(),
 		})
@@ -147,4 +166,55 @@ test("a session that waits for work it handed out is not quiet, for a day", asyn
 	await tick();
 	await tick();
 	expect(statuses()).toEqual(["undelivered"]);
+});
+
+const end = (status: "failed" | "undelivered") =>
+	settleScheduledRun(runs().at(-1)?.id as string, { status, error: "stuck" });
+
+test("five bad runs in a row pause the task; turning it on again gives it five more", async () => {
+	const ended: boolean[] = [];
+	const listen = (event: { paused: boolean }) => ended.push(event.paused);
+	eventBus.on("scheduled_task:run_ended", listen);
+	// A result in between starts the count again.
+	await go();
+	end("failed");
+	await go();
+	settleScheduledRun(runs()[1].id, { status: "delivered", result: "ok" });
+	for (let i = 0; i < 5; i++) {
+		expect(task()?.enabled).toBe(true);
+		await Bun.sleep(2);
+		await go();
+		end(i % 2 ? "failed" : "undelivered");
+	}
+	expect(task()).toMatchObject({
+		enabled: false,
+		nextRunAt: null,
+		lastError: "Paused after 5 runs in a row without a result. stuck",
+	});
+	expect(runs().at(-1)?.error).toBe("stuck");
+	expect(ended).toEqual([false, false, false, false, false, false, true]);
+	eventBus.off("scheduled_task:run_ended", listen);
+
+	expect(await scheduledTaskService.setEnabled("t", true)).toMatchObject({
+		enabled: true,
+		lastError: null,
+	});
+	await go();
+	end("failed");
+	expect(task()?.enabled).toBe(true);
+	expect([0, 4, 5, 6, 9, 10].filter(pausesTask)).toEqual([5, 10]);
+});
+
+test("a due task whose creator is gone is paused, and belongs to who turns it on again", async () => {
+	db.update(scheduledTasks).set({ createdBy: null, nextRunAt: "2020-01-01T00:00:00.000Z" }).run();
+	await scheduledTaskService.runTask("t");
+	expect(sent).toEqual([]);
+	expect(task()).toMatchObject({ enabled: false, nextRunAt: null, lastStatus: "skipped" });
+	expect(statuses()).toEqual(["skipped"]);
+	await scheduledTaskService.setEnabled("t", true, { actorUserId: "admin" });
+	expect(task()).toMatchObject({ enabled: true, createdBy: "admin", lastError: null });
+	// Turning on a task that has a creator does not change whose it is.
+	await scheduledTaskService.setEnabled("t", false, { actorUserId: "u" });
+	await scheduledTaskService.setEnabled("t", true, { actorUserId: "u" });
+	expect(task()?.createdBy).toBe("admin");
 });

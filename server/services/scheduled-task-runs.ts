@@ -11,9 +11,10 @@
  * its latest run. It depends on the database only, so the runtime can use it without the scheduler.
  */
 import { SCHEDULED_RUN_RESULT_MAX, type ScheduledRunStatus } from "@shared/scheduled-task-run";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import { db } from "../db";
 import { scheduledTaskRuns, scheduledTasks } from "../db/schema";
+import { eventBus } from "../lib/event-bus";
 import type { Locale } from "../lib/prompt-i18n";
 import { communicationRead } from "./narrator-communication/reader";
 
@@ -76,6 +77,55 @@ export async function scheduledRunOf(
 		: null;
 }
 
+/** Failed or undelivered runs in a row after which a task is paused, and again after as many more. */
+export const PAUSE_AFTER_RUNS = 5;
+
+/** Counted in whole rounds, so a task that a person turned on again gets a full round. */
+export function pausesTask(badRunsInARow: number): boolean {
+	return badRunsInARow > 0 && badRunsInARow % PAUSE_AFTER_RUNS === 0;
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Pauses the task when this bad run completes a round. Both reads walk back from the latest run. */
+function pauseAfterBadRuns(tx: Tx, taskId: string, error: string, now: string): boolean {
+	const ofTask = eq(scheduledTaskRuns.taskId, taskId);
+	const lastGood = tx
+		.select({ at: scheduledTaskRuns.createdAt })
+		.from(scheduledTaskRuns)
+		.where(and(ofTask, inArray(scheduledTaskRuns.status, ["delivered", "success"])))
+		.orderBy(desc(scheduledTaskRuns.createdAt))
+		.limit(1)
+		.get();
+	const bad = tx
+		.select({ n: count() })
+		.from(scheduledTaskRuns)
+		.where(
+			and(
+				ofTask,
+				inArray(scheduledTaskRuns.status, ["failed", "undelivered"]),
+				lastGood && gt(scheduledTaskRuns.createdAt, lastGood.at),
+			),
+		)
+		.get();
+	if (!pausesTask(bad?.n ?? 0)) return false;
+	const task = tx
+		.select({ locale: scheduledTasks.locale })
+		.from(scheduledTasks)
+		.where(and(eq(scheduledTasks.id, taskId), eq(scheduledTasks.enabled, true)))
+		.get();
+	if (!task) return false;
+	const why =
+		task.locale === "zh-CN"
+			? `连续 ${PAUSE_AFTER_RUNS} 次没有做成，任务已暂停。`
+			: `Paused after ${PAUSE_AFTER_RUNS} runs in a row without a result. `;
+	tx.update(scheduledTasks)
+		.set({ enabled: false, nextRunAt: null, lastError: why + error, updatedAt: now })
+		.where(eq(scheduledTasks.id, taskId))
+		.run();
+	return true;
+}
+
 /** Records a run: `running` just before its prompt is sent, or one that was never dispatched. */
 export function recordScheduledRun(
 	run: Pick<
@@ -84,31 +134,45 @@ export function recordScheduledRun(
 	> & {
 		status: "running" | "failed" | "skipped";
 		error?: string | null;
+		/** Turns the task off as well; `error` says why. */
+		pause?: boolean;
 	},
 ): void {
 	const now = new Date().toISOString();
-	const over = run.status !== "running";
-	db.transaction((tx) => {
+	const { pause = false, ...row } = run;
+	const over = row.status !== "running";
+	const error = row.error ?? null;
+	const paused = db.transaction((tx) => {
 		tx.insert(scheduledTaskRuns)
 			.values({
-				...run,
-				error: run.error ?? null,
+				...row,
+				error,
 				finishedAt: over ? now : null,
-				durationMs: over && run.startedAt ? Date.now() - Date.parse(run.startedAt) : null,
+				durationMs: over && row.startedAt ? Date.now() - Date.parse(row.startedAt) : null,
 				createdAt: now,
 			})
 			.run();
 		tx.update(scheduledTasks)
 			.set({
 				lastRunAt: now,
-				lastStatus: run.status,
-				lastError: run.error ?? null,
-				...(run.narratorId && { lastNarratorId: run.narratorId }),
+				lastStatus: row.status,
+				lastError: error,
+				...(row.narratorId && { lastNarratorId: row.narratorId }),
+				...(pause && { enabled: false, nextRunAt: null }),
 				updatedAt: now,
 			})
-			.where(eq(scheduledTasks.id, run.taskId))
+			.where(eq(scheduledTasks.id, row.taskId))
 			.run();
+		return (
+			pause || (row.status === "failed" && pauseAfterBadRuns(tx, row.taskId, error ?? "", now))
+		);
 	});
+	if (paused || row.status === "failed") announceEnd(row.taskId, row.id, paused);
+}
+
+/** Tells `scheduled-task-notify.ts`. Ids only: it reads the rows. */
+function announceEnd(taskId: string, runId: string, paused: boolean): void {
+	eventBus.emit({ type: "scheduled_task:run_ended", taskId, runId, paused });
 }
 
 /** What may still become `delivered`: a receipt is accepted after the session was given up on. */
@@ -123,13 +187,13 @@ export function settleScheduledRun(
 	const now = new Date().toISOString();
 	const from: ScheduledRunStatus[] = end.status === "delivered" ? ANSWERABLE : ["running"];
 	const error = end.status === "delivered" ? null : end.error;
-	return db.transaction((tx) => {
+	const ended = db.transaction((tx) => {
 		const run = tx
 			.select({ taskId: scheduledTaskRuns.taskId, startedAt: scheduledTaskRuns.startedAt })
 			.from(scheduledTaskRuns)
 			.where(and(eq(scheduledTaskRuns.id, runId), inArray(scheduledTaskRuns.status, from)))
 			.get();
-		if (!run) return false;
+		if (!run) return null;
 		tx.update(scheduledTaskRuns)
 			.set({
 				status: end.status,
@@ -155,8 +219,13 @@ export function settleScheduledRun(
 				.set({ lastStatus: end.status, lastError: error, updatedAt: now })
 				.where(eq(scheduledTasks.id, run.taskId))
 				.run();
-		return true;
+		return {
+			taskId: run.taskId,
+			paused: error !== null && pauseAfterBadRuns(tx, run.taskId, error, now),
+		};
 	});
+	if (ended) announceEnd(ended.taskId, runId, ended.paused);
+	return ended !== null;
 }
 
 /** What a session reads about the runs it owes a receipt, on every request while one is open. */
