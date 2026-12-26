@@ -9,7 +9,7 @@ import { readQuery } from "../db/worker-read";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { AsyncMutex } from "../lib/async-mutex";
 import { cronParseError, nextCronRun } from "../lib/cron";
-import { NotFoundError, ValidationError } from "../lib/errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
@@ -207,7 +207,7 @@ async function assertTaskProjectWritable(
  * genuinely open to everyone, and otherwise gets a fresh narrator of its own.
  */
 /** The live ACL principal of one user; an absent id is the empty, fail-closed principal. */
-async function principalForUser(userId: string): Promise<NarratorPrincipal> {
+export async function principalForUser(userId: string): Promise<NarratorPrincipal> {
 	if (!userId) return { userId: "", isAdmin: false };
 	const user = await readQuery(
 		db.query.users.findFirst({
@@ -225,17 +225,24 @@ async function principalForTask(task: ScheduledTask): Promise<NarratorPrincipal>
 
 export const scheduledTaskService = {
 	/**
-	 * Every task, up to {@link LIST_MAX}.
+	 * The tasks `principal` manages, up to {@link LIST_MAX}: their own, or every one for an
+	 * administrator. Without a principal: every task.
 	 *
 	 * `truncated` reports whether rows were left behind, which is the part callers must
 	 * not drop: a list that is silently short reads as "these are all the tasks", and
 	 * the thing it hides is a schedule the user believes is armed.
 	 */
-	async list(): Promise<{ tasks: ScheduledTask[]; truncated: boolean }> {
+	async list(
+		principal?: NarratorPrincipal,
+	): Promise<{ tasks: ScheduledTask[]; truncated: boolean }> {
 		// `LIMIT n + 1` rather than a separate COUNT: one extra row answers "is there
 		// more" without a second scan of the table.
 		const rows = await readQuery(
 			db.query.scheduledTasks.findMany({
+				where:
+					principal && !principal.isAdmin
+						? eq(scheduledTasks.createdBy, principal.userId)
+						: undefined,
 				orderBy: (t) => [asc(t.createdAt)],
 				limit: LIST_MAX + 1,
 			}),
@@ -252,6 +259,19 @@ export const scheduledTaskService = {
 		return readQuery(db.query.scheduledTasks.findFirst({ where: eq(scheduledTasks.id, id) }), {
 			executionPolicy: "worker-required",
 		});
+	},
+
+	/**
+	 * The task, for whoever wants to read, change, run or delete it: its creator or an
+	 * administrator. A run acts as the creator, so nobody else may decide what it does. A task
+	 * without a creator belongs to administrators only.
+	 */
+	async getManaged(id: string, principal: NarratorPrincipal): Promise<ScheduledTask> {
+		const task = await this.get(id);
+		if (!task) throw new NotFoundError("ScheduledTask", id);
+		if (!principal.isAdmin && (!principal.userId || task.createdBy !== principal.userId))
+			throw new ForbiddenError("Only the task's creator or an administrator can manage it.");
+		return task;
 	},
 
 	async create(input: CreateScheduledTaskInput): Promise<ScheduledTask> {

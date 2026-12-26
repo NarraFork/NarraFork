@@ -1,5 +1,5 @@
-import { Hono } from "hono";
-import { ForbiddenError, NotFoundError, ValidationError } from "../lib/errors";
+import { type Context, Hono } from "hono";
+import { ValidationError } from "../lib/errors";
 import {
 	createScheduledTaskSchema,
 	toggleScheduledTaskSchema,
@@ -10,8 +10,14 @@ import { scheduledTaskService } from "../services/scheduled-task-service";
 
 export const scheduledTaskRoutes = new Hono();
 
+/** The signed-in user; the auth middleware read the role from the live account row. */
+function principalOf(c: Context) {
+	const user = c.get("user");
+	return { userId: user.sub, isAdmin: user.role === "admin" };
+}
+
 /**
- * List scheduled tasks.
+ * List the caller's scheduled tasks; an administrator gets everyone's.
  *
  * Returns a bare array, which is the shape the UI has always consumed. The service's
  * `truncated` flag is surfaced as a header rather than by wrapping the body in an
@@ -19,17 +25,14 @@ export const scheduledTaskRoutes = new Hono();
  * only fires above 500 tasks, and a header is readable by the ones that care.
  */
 scheduledTaskRoutes.get("/", async (c) => {
-	const { tasks, truncated } = await scheduledTaskService.list();
+	const { tasks, truncated } = await scheduledTaskService.list(principalOf(c));
 	if (truncated) c.header("X-NarraFork-Truncated", "1");
 	return c.json(tasks);
 });
 
 /** Get a single scheduled task. */
 scheduledTaskRoutes.get("/:id", async (c) => {
-	const id = c.req.param("id");
-	const task = await scheduledTaskService.get(id);
-	if (!task) throw new NotFoundError("ScheduledTask", id);
-	return c.json(task);
+	return c.json(await scheduledTaskService.getManaged(c.req.param("id"), principalOf(c)));
 });
 
 /** Create a scheduled task. */
@@ -48,12 +51,7 @@ scheduledTaskRoutes.put("/:id", async (c) => {
 	const body = await c.req.json();
 	const parsed = updateScheduledTaskSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
-	if (parsed.data.cleanupPolicy !== undefined) {
-		const existing = await scheduledTaskService.get(id);
-		if (!existing) throw new NotFoundError("ScheduledTask", id);
-		const user = c.get("user");
-		if (existing.createdBy !== user.sub && user.role !== "admin") throw new ForbiddenError();
-	}
+	await scheduledTaskService.getManaged(id, principalOf(c));
 	const task = await scheduledTaskService.update(id, parsed.data, {
 		// The target is validated against whoever is saving, not the original creator:
 		// an editor must not be able to point the task at a device they cannot reach.
@@ -68,6 +66,7 @@ scheduledTaskRoutes.post("/:id/toggle", async (c) => {
 	const body = await c.req.json();
 	const parsed = toggleScheduledTaskSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	await scheduledTaskService.getManaged(id, principalOf(c));
 	const task = await scheduledTaskService.setEnabled(id, parsed.data.enabled);
 	return c.json(task);
 });
@@ -75,8 +74,7 @@ scheduledTaskRoutes.post("/:id/toggle", async (c) => {
 /** Trigger a task immediately (out of schedule). */
 scheduledTaskRoutes.post("/:id/run", async (c) => {
 	const id = c.req.param("id");
-	const existing = await scheduledTaskService.get(id);
-	if (!existing) throw new NotFoundError("ScheduledTask", id);
+	await scheduledTaskService.getManaged(id, principalOf(c));
 	await scheduledTaskService.runTask(id, { manual: true });
 	const task = await scheduledTaskService.get(id);
 	return c.json(task);
@@ -85,8 +83,7 @@ scheduledTaskRoutes.post("/:id/run", async (c) => {
 /** List a task's run history (newest first, cursor-paginated). */
 scheduledTaskRoutes.get("/:id/runs", async (c) => {
 	const id = c.req.param("id");
-	const existing = await scheduledTaskService.get(id);
-	if (!existing) throw new NotFoundError("ScheduledTask", id);
+	await scheduledTaskService.getManaged(id, principalOf(c));
 	const limitRaw = Number(c.req.query("limit"));
 	const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined;
 	const cursor = c.req.query("cursor") || null;
@@ -97,18 +94,14 @@ scheduledTaskRoutes.get("/:id/runs", async (c) => {
 /** Apply the saved retention policy to one bounded batch (none is a no-op). */
 scheduledTaskRoutes.post("/:id/cleanup", async (c) => {
 	const id = c.req.param("id");
-	const task = await scheduledTaskService.get(id);
-	if (!task) throw new NotFoundError("ScheduledTask", id);
-	const user = c.get("user");
-	if (task.createdBy !== user.sub && user.role !== "admin") throw new ForbiddenError();
+	await scheduledTaskService.getManaged(id, principalOf(c));
 	return c.json(await cleanupScheduledTaskNarrators(id));
 });
 
 /** Delete a scheduled task. */
 scheduledTaskRoutes.delete("/:id", async (c) => {
 	const id = c.req.param("id");
-	const existing = await scheduledTaskService.get(id);
-	if (!existing) throw new NotFoundError("ScheduledTask", id);
+	await scheduledTaskService.getManaged(id, principalOf(c));
 	await scheduledTaskService.delete(id);
 	return c.json({ ok: true });
 });

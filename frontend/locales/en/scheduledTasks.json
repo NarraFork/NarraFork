@@ -98,7 +98,7 @@
 	"neverRun": "Never run",
 	"openLastNarrator": "Open last run's narrator",
 	"backToList": "Back to tasks",
-	"notFound": "This task does not exist or was deleted.",
+	"notFound": "This task does not exist, was deleted, or belongs to someone else.",
 	"modelFollowDefault": "Follow default model",
 	"runHistory": "Run history",
 	"noRuns": "No runs yet. Execution history will appear here once the task runs.",

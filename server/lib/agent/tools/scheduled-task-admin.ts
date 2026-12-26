@@ -51,7 +51,7 @@ export interface ScheduledTaskAdminToolDeps {
 }
 
 export interface ScheduledTaskServiceLike {
-	list(): Promise<Array<Record<string, unknown>>>;
+	list(): Promise<{ tasks: Array<Record<string, unknown>>; truncated: boolean }>;
 	get(id: string): Promise<Record<string, unknown> | undefined>;
 	create(input: Record<string, unknown>): Promise<Record<string, unknown>>;
 	update(id: string, input: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -85,13 +85,13 @@ export function createScheduledTaskAdminTool(
 			const isAdmin = deps.isAdminUser ?? isAdminUser;
 			try {
 				if (action === "list") {
-					const tasks = await service.list();
+					const { tasks, truncated } = await service.list();
 					return {
 						output:
 							tasks.length === 0
 								? "No scheduled tasks configured."
 								: JSON.stringify(tasks.map(sanitizeTask), null, 2),
-						title: "Scheduled tasks",
+						title: truncated ? `Scheduled tasks: the first ${tasks.length}` : "Scheduled tasks",
 						metadata: { tool: "ScheduledTaskAdmin", action, count: tasks.length },
 					};
 				}

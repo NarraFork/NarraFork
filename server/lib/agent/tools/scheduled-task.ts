@@ -38,9 +38,8 @@ import { SCHEDULED_TASK_ACTIONS } from "./scheduled-task-actions";
 
 // Lazy import: the service pulls in the db + narrator-session graph, and this
 // module is imported by tools/index.ts during registry construction.
-async function getService() {
-	const mod = await import("../../../services/scheduled-task-service");
-	return mod.scheduledTaskService;
+async function loadService() {
+	return await import("../../../services/scheduled-task-service");
 }
 
 /** Hard cap on run-history rows a single call may pull back into context. */
@@ -229,12 +228,14 @@ export const scheduledTaskTool: ToolDefinition = {
 			return fail(`Error: 'id' is required for the ${action} action.`);
 		}
 
-		const service = await getService();
+		const { scheduledTaskService: service, principalForUser } = await loadService();
 
 		try {
+			// Whoever drives this turn manages their own tasks; an administrator, everyone's.
+			const principal = await principalForUser(ctx.userId ?? "");
 			switch (action) {
 				case "list": {
-					const { tasks, truncated } = await service.list();
+					const { tasks, truncated } = await service.list(principal);
 					if (tasks.length === 0) {
 						return { output: "No scheduled tasks exist.", title: "Scheduled tasks: 0" };
 					}
@@ -256,8 +257,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "get": {
-					const found = await service.get(id as string);
-					if (!found) return fail(`Scheduled task '${id}' not found.`);
+					const found = await service.getManaged(id as string, principal);
 					return jsonOut(`Task: ${found.name}`, detailTask(found));
 				}
 
@@ -292,8 +292,7 @@ export const scheduledTaskTool: ToolDefinition = {
 					if (Object.keys(fields).length === 0) {
 						return fail("Error: update requires at least one field in `task`.");
 					}
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 
 					const scheduleError = validateSchedule(
 						fields.cronExpr,
@@ -321,6 +320,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				case "enable":
 				case "disable": {
 					const enabled = action === "enable";
+					await service.getManaged(id as string, principal);
 					const updated = await service.setEnabled(id as string, enabled);
 					const when = updated.nextRunAt ? ` Next run: ${updated.nextRunAt}.` : "";
 					return {
@@ -330,8 +330,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "delete": {
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 					await service.delete(id as string);
 					return {
 						output: `Deleted scheduled task "${existing.name}" (${id}). Run history is removed with it.`,
@@ -340,8 +339,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "run_now": {
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 					await service.runTask(id as string, { manual: true });
 					// runTask records the outcome on the row; re-read it rather than reporting
 					// "triggered", which would hide a skip (e.g. narrator already running).
@@ -358,8 +356,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "runs": {
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 					const result = await service.listRuns(id as string, {
 						limit: limit ?? RUNS_LIMIT_DEFAULT,
 						cursor: cursor ?? null,
