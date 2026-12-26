@@ -20,14 +20,8 @@ import type { KimiUsagePayload, KimiUsageWindow } from "../../../server/lib/kimi
 const KIMI_403 =
 	"Anthropic API error 403: You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota";
 
-/**
- * The weekly variant, reported later against the same account: it names `weekly
- * (7-day)` rather than a 5-hour window, which is the wording the first
- * implementation mishandled by refusing to wait for a reset further out than its
- * budget.
- */
-const WEEKLY_403 =
-	"Anthropic API error 403: You've reached your weekly (7-day) usage limit. Your quota will reset when the current 7-day window ends. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota";
+const MONTHLY_403 =
+	"Anthropic API error 403: You've reached your monthly usage limit. Your quota will reset when the current month ends.";
 
 const NOW = Date.parse("2026-09-16T12:00:00.000Z");
 
@@ -36,7 +30,7 @@ function window(overrides: Partial<KimiUsageWindow> = {}): KimiUsageWindow {
 }
 
 function payload(overrides: Partial<KimiUsagePayload> = {}): KimiUsagePayload {
-	return { fiveHour: null, weekly: null, monthly: null, extraWindows: [], ...overrides };
+	return { fiveHour: null, monthly: null, ...overrides };
 }
 
 describe("isKimiQuotaWallText", () => {
@@ -44,20 +38,18 @@ describe("isKimiQuotaWallText", () => {
 		expect(isKimiQuotaWallText(KIMI_403)).toBe(true);
 	});
 
-	test("recognizes the weekly variant of the same refusal", () => {
-		expect(isKimiQuotaWallText(WEEKLY_403)).toBe(true);
+	test("recognizes the monthly variant of the same refusal", () => {
+		expect(isKimiQuotaWallText(MONTHLY_403)).toBe(true);
 	});
 
 	test("recognizes Kimi's own phrasing even without the usage-limit noun family", () => {
 		expect(isKimiQuotaWallText("Your quota will reset at 22:22")).toBe(true);
 	});
 
-	test("recognizes Kimi's own phrasing even without the usage-limit noun family", () => {
-		expect(isKimiQuotaWallText("Your quota will reset at 22:22")).toBe(true);
-	});
-
-	test("recognizes a weekly-exhaustion variant", () => {
-		expect(isKimiQuotaWallText("You've reached your weekly usage limit for this plan.")).toBe(true);
+	test("recognizes a monthly-exhaustion variant", () => {
+		expect(isKimiQuotaWallText("You've reached your monthly usage limit for this plan.")).toBe(
+			true,
+		);
 	});
 
 	test("leaves billing, balance and unrelated failures to the terminal paths", () => {
@@ -78,15 +70,15 @@ describe("isKimiQuotaWallText", () => {
 describe("bucketNamedByText", () => {
 	test("reads the window the refusal names", () => {
 		expect(bucketNamedByText(KIMI_403)).toBe("fiveHour");
-		expect(bucketNamedByText("You've reached your weekly usage limit.")).toBe("weekly");
+		expect(bucketNamedByText("You've reached your monthly usage limit.")).toBe("monthly");
 		expect(bucketNamedByText("已用尽月额度")).toBe("monthly");
 	});
 
 	test("takes whichever window is named FIRST, not whichever pattern is tested first", () => {
-		// A weekly refusal often mentions the 5-hour window as background detail.
+		// A monthly refusal often mentions the 5-hour window as background detail.
 		expect(
-			bucketNamedByText("Weekly usage limit reached. Your 5-hour window resets at 22:22."),
-		).toBe("weekly");
+			bucketNamedByText("Monthly usage limit reached. Your 5-hour window resets at 22:22."),
+		).toBe("monthly");
 	});
 
 	test("reports null when no window is named", () => {
@@ -100,23 +92,23 @@ describe("selectKimiQuotaResetTarget", () => {
 		limit: 100,
 		resetTime: new Date(NOW + 3 * 60 * 60 * 1000).toISOString(),
 	});
-	const weekly = window({
+	const monthly = window({
 		used: 84,
 		limit: 100,
 		resetTime: new Date(NOW + 4 * 24 * 60 * 60 * 1000).toISOString(),
 	});
 
 	test("honors the window the error names", () => {
-		const target = selectKimiQuotaResetTarget(payload({ fiveHour, weekly }), KIMI_403, NOW);
+		const target = selectKimiQuotaResetTarget(payload({ fiveHour, monthly }), KIMI_403, NOW);
 		expect(target?.bucket).toBe("fiveHour");
 		expect(target?.resetAt).toBe(NOW + 3 * 60 * 60 * 1000);
 	});
 
 	test("falls back to the soonest future reset among exhausted windows", () => {
-		// No window named: the weekly limit is not exhausted, so the 5-hour window is
+		// No window named: the monthly limit is not exhausted, so the 5-hour window is
 		// the only usable source.
 		const target = selectKimiQuotaResetTarget(
-			payload({ fiveHour, weekly }),
+			payload({ fiveHour, monthly }),
 			"usage limit exceeded",
 			NOW,
 		);
@@ -157,18 +149,10 @@ describe("selectKimiQuotaResetTarget", () => {
 		});
 	});
 
-	test("falls back to an unrecognized window rather than failing the resolution", () => {
-		const extra = window({
-			used: 5,
-			limit: 5,
-			resetTime: new Date(NOW + 120_000).toISOString(),
-		});
-		const target = selectKimiQuotaResetTarget(
-			payload({ extraWindows: [{ label: "3d", ...extra }] }),
-			"usage limit exceeded",
-			NOW,
-		);
-		expect(target).toEqual({ bucket: "other", resetAt: NOW + 120_000 });
+	test("uses the monthly ratio even without absolute counters", () => {
+		const monthly = window({ usedRatio: 1, resetTime: new Date(NOW + 120_000).toISOString() });
+		const target = selectKimiQuotaResetTarget(payload({ monthly }), "usage limit exceeded", NOW);
+		expect(target).toEqual({ bucket: "monthly", resetAt: NOW + 120_000 });
 	});
 
 	test("returns null with no payload at all", () => {
@@ -208,21 +192,14 @@ describe("wait budget", () => {
 		]);
 	});
 
-	test("the cap spans a 5-hour window and the daily-ish weekly resets, but not multi-day ones", () => {
-		// The cap is a flat day precisely so the WEEKLY window — the refusal this was
-		// built for, observed at ~17h — stays inside it, while a monthly reset does not.
+	test("the cap spans a 5-hour window and nearby monthly resets, not multi-day ones", () => {
 		expect(KIMI_QUOTA_MAX_WAIT_MS).toBeGreaterThan(5 * 60 * 60 * 1000);
 		expect(KIMI_QUOTA_MAX_WAIT_MS).toBeGreaterThan(17 * 60 * 60 * 1000);
 		expect(KIMI_QUOTA_MAX_WAIT_MS).toBeLessThan(2 * 24 * 60 * 60 * 1000);
 	});
 
-	/**
-	 * The reported regression: a weekly refusal whose reset is most of a day out was
-	 * classified correctly but then dropped by a 6-hour cap, so the user saw the raw
-	 * 403. The classification never was the bug — the budget was.
-	 */
-	test("a weekly refusal 17h out is waited on, not dropped", () => {
-		const weeklyResetAt = NOW + 17 * 60 * 60 * 1000 + 22 * 60 * 1000;
+	test("a monthly refusal 17h out is waited on, not dropped", () => {
+		const monthlyResetAt = NOW + 17 * 60 * 60 * 1000 + 22 * 60 * 1000;
 		const plan = planKimiQuotaWait({
 			cached: payload({
 				fiveHour: window({
@@ -230,22 +207,22 @@ describe("wait budget", () => {
 					limit: 100,
 					resetTime: new Date(NOW + 4 * 60 * 60 * 1000).toISOString(),
 				}),
-				weekly: window({
+				monthly: window({
 					used: 100,
 					limit: 100,
-					resetTime: new Date(weeklyResetAt).toISOString(),
+					resetTime: new Date(monthlyResetAt).toISOString(),
 				}),
 			}),
 			cachedFetchedAt: NOW,
-			messageText: WEEKLY_403,
+			messageText: MONTHLY_403,
 			now: NOW,
 		});
 		expect(plan.tooFarOut).toBeUndefined();
 		expect(plan.needsRefresh).toBe(false);
 		// The window the refusal NAMED is the one waited for, even though the 5-hour
 		// window resets sooner.
-		expect(plan.target?.bucket).toBe("weekly");
-		expect(plan.target?.resetAt).toBe(weeklyResetAt);
+		expect(plan.target?.bucket).toBe("monthly");
+		expect(plan.target?.resetAt).toBe(monthlyResetAt);
 	});
 });
 
@@ -302,18 +279,18 @@ describe("planKimiQuotaWait", () => {
 	test("a too-distant reset is reported as such, not as missing data", () => {
 		const plan = planKimiQuotaWait({
 			cached: payload({
-				weekly: window({
+				monthly: window({
 					used: 100,
 					limit: 100,
 					resetTime: new Date(NOW + 5 * 24 * 60 * 60 * 1000).toISOString(),
 				}),
 			}),
 			cachedFetchedAt: NOW,
-			messageText: "You've reached your weekly usage limit.",
+			messageText: "You've reached your monthly usage limit.",
 			now: NOW,
 		});
 		expect(plan.target).toBeNull();
-		expect(plan.tooFarOut?.bucket).toBe("weekly");
+		expect(plan.tooFarOut?.bucket).toBe("monthly");
 		// Not a refresh candidate: the data was fine, the budget was not.
 		expect(plan.needsRefresh).toBe(false);
 	});

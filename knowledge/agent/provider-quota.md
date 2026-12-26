@@ -76,7 +76,7 @@ keywords:
   - cachedOnly
   - expectedGeneration
 status: draft
-verified_at: 567af687c
+verified_at: 47f79d733
 ---
 
 # 供应商余额与额度
@@ -100,6 +100,7 @@ verified_at: 567af687c
 - 中转额度由宿主内置引擎（[provider-balance-engine](../../server/lib/provider-balance-engine.ts)）直接查询，不再经插件进程。
 - 专用来源仍保留自己的 owner / 预算，普通展示不再调用各家旧 GET / hooks：
   - [Kimi Code](../../server/lib/kimi-usage-cache.ts)：上游 `/coding/v1/usages`，新鲜期 60s、请求超时 15s，按 kimi-code 模板识别，按 Key 探测。
+  展示、选 Key 和额度墙等待只看 5 小时与月限额。优先读取 `usages.limit_5h`、`usages.limit_month_total` 的 `used_ratio`（比例）和 `reset_time`；月总量缺失时才用 `limit_month_code`，不累加。旧 `limits[]` / `data[]` 只补明确的这两种窗口，不再使用 `usage`、`all` 或周窗口。
   - [OpenCode Go](../../server/lib/opencode-usage-cache.ts)：新鲜期 60s，失败退避 60s 起翻倍至 10 分钟，请求后刷新最短 20s，15s / 64 KiB；家族端点映射到 `/inference/go/v1/usage`。
   - [DeepSeek](../../server/lib/deepseek-balance-cache.ts)：上游 `api.deepseek.com/user/balance`，新鲜期 60s，15s / 64 KiB，结果与具体凭据身份绑定。
   - [NUG](../../server/lib/nug-quota-cache.ts) 与 [自定义 API STREAM](../../server/lib/custom-api-quota-cache.ts)：流内 `quota_balance` 事件和主动 probe 分槽；NUG owner 可按 CID 主动取网关额度，晚到响应不能改写新身份。
