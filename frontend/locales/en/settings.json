@@ -1627,7 +1627,7 @@
 	"providerPrefix": "Provider Prefix",
 	"contextWindow": "Context Window",
 	"notificationSection": "Notifications",
-	"notifyAutomaticTriggersDesc": "The completion and permission switches below control automatic notifications only. Turning them off does not disable configured channels. The optional Notification tool can independently list channels or send to an exact user_id or username via enabled DingTalk and Feishu channels; it does not send browser or sound notifications.",
+	"notifyAutomaticTriggersDesc": "The completion and permission switches below control automatic notifications only. Turning them off does not disable configured channels. The optional Notification tool can independently list channels or send to an exact user_id or username via enabled DingTalk and Feishu channels; it does not send browser or sound notifications. A scheduled task that did not deliver, failed or was paused is also sent to the enabled channels, whatever these switches say.",
 	"notifyOnDone": "Notify when narrator finishes",
 	"notifyOnDoneDesc": "Trigger notification when a narrator in your sidebar tabs completes its task",
 	"notifyOnWaiting": "Notify when narrator needs permission",

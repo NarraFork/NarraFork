@@ -6,12 +6,14 @@ anchors:
   - server/services/scheduled-task-service.ts
   - server/services/scheduled-task-scheduler.ts
   - server/services/scheduled-task-runs.ts
+  - server/services/scheduled-task-notify.ts
   - server/services/scheduled-task-cleanup.ts
   - server/services/__tests__/scheduled-recall.test.ts
   - server/services/__tests__/scheduled-recall-provenance.test.ts
   - server/services/__tests__/scheduled-task-startup-recovery.test.ts
   - server/services/__tests__/scheduled-task-owner.test.ts
   - server/services/__tests__/scheduled-task-runs.test.ts
+  - server/services/__tests__/scheduled-task-notify.test.ts
   - server/services/execution-device-target.ts
   - server/routes/scheduled-tasks.ts
   - server/db/schema.ts
@@ -64,12 +66,14 @@ verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
   - `lastStatus` 只由 `recordScheduledRun`、`settleScheduledRun` 跟着最近一次没被跳过的运行更新。
 - 任务新建的会话把[异步提问的反思](../narrator/questions-plan.md)打开（`questionReflectionOverride: "on"`），没人回答时自己继续。
 - 目标叙述者已在运行则记 `skipped`；project 模式缺 projectId 或项目不存在也是 `skipped`（`launchNarrator`）。
-- 断路器：同一任务连续 5 次派不出去自动置 `enabled=false`；计数在内存中，重启清零（`CIRCUIT_BREAKER_THRESHOLD`）。
+- 断路器：连续 5 次 `failed` 或 `undelivered` 就暂停任务（`enabled=false`），原因写进 `lastError`。次数从运行记录里数，从最近一次 `delivered` 之后算起，跳过的不算；每满 5 次才触发，所以重新启用后又有 5 次（`scheduled-task-runs.ts:pausesTask`、`pauseAfterBadRuns`，和结束运行在同一个事务里）。
+- 没有创建者的任务（账号已删除）到点不运行，暂停并通知管理员。谁重新启用它，任务就归谁、以谁的身份运行（`update` 里 `turnedOn` 那一段）；有创建者的任务启用不换人。
+- 通知（`scheduled-task-notify.ts`）：运行结束或任务暂停时 `scheduled-task-runs.ts` 发 `scheduled_task:run_ended` 事件，由通知扇出接收。每次结束都进创建者的通知中心，同一任务合并成一条；钉钉、飞书只在没有交付、失败、暂停时发，不看 `notifyOnDone`、`notifyOnWaiting`。只是跳过的不通知。迟到的回单再通知一次。见[通知与注意力](../collaboration/notifications.md)。
 - 运行身份是创建者，按其当前角色实时判定权限；无创建者则按最小权限（`principalForTask`）。reuse 模式只在叙述者对该身份可写且未归档时复用，否则新建。派发通过[持久收件箱](../narrator/runtime/mailbox.md)携带宿主任务 ID，由新运行登记为受信绑定，随 Agent 委派与恢复传递，不把提示词或会话标签当作数据授权。异步提问的空闲唤醒从原提问工具调用复核任务和主体（见[提问与计划模式](../narrator/questions-plan.md)），不借答复者或最新运行的身份。
 - 无人值守回顾：Recall 缺省 `auto`（首轮经 `ToolSearch` 加载），项目或全局的可选工具设置可改为 `resident`（直接调用）或 `manual`（不提示）；都不覆盖禁用、能力上限及审批。任务配置确保目标是创建者持有且未分享的私有会话；能写共享会话不等于能在其中保存跨会话证据。用 `Recall.list_conversations` 按标题和创建时间查找并逐页续读，再按返回的 `narrator_id` 读取；内置子代理权限不变，未配置 Recall 的子代理由私有父会话提供必要证据。
 - PostgreSQL 的队列回执、精确回合来源和 Recall 权限/发现查询有独立支持；这不代表 PostgreSQL 上已支持完整调度运行，调度服务与编排器仍有 SQLite 同步写入路径。
 - 运行设备：`device_id` 为空表示本服务器（与 `narrators.default_device_id` 同约定，写入时 `"local"` 归一为 null）。保存时按“生效目标是否变化”校验，而不是按提交字段：编辑器每次提交整份表单，若按字段存在就校验，设备离线后连改 prompt 都存不下来。变化时先按保存者身份校验项目写权限（`assertTaskProjectWritable`），再由 `resolveTaskRunTarget` 校验设备对**保存者与创建者都**可见且在线（运行时以创建者身份解析设备，只对保存者可见的机器会让每次运行都被跳过），远端还要求 `cwd` 是该设备上的绝对目录并通过设备侧 stat（目录只 stat 一次）；校验逻辑与新建会话共用 `execution-device-target.ts`（`resolveCreationDevice`、`resolveRemoteCreationCwd`）。请求里的设备 slug 会归一成规范 id 再存储：连接注册表按 id 打开设备，存 slug 会让之后的每次运行都像“设备离线”。`update` 用实际操作者（`actorUserId`，来自路由或工具调用者）而不是创建者做这些校验，避免非 owner 编辑时借用创建者的设备/项目权限。
-- 运行时重新解析设备：不存在或离线一律记 `skipped`（不是 `failed`，否则连续失败会被断路器自动禁用任务）；远端缺目录、路径语法不符或目录已消失同样 `skipped`。远端不会回落到本服务器 home 或项目目录。reuse 记住的叙述者在“设备不同”或“同一设备上会话目录与任务目录不同”时都不复用（比较的是运行时解析后的目录，远端 stat 可能把符号链接换成真实目标；用配置原串比较会让每次运行都新建会话），新建并把 `reuseNarratorId` 换成新会话（工具路由按会话工作区解析相对路径，复用旧目录会跑错地方）；`update` 改设备也会直接清空 `reuseNarratorId`。
+- 运行时重新解析设备：不存在或离线一律记 `skipped`（不是 `failed`，否则会被断路器暂停任务）；远端缺目录、路径语法不符或目录已消失同样 `skipped`。远端不会回落到本服务器 home 或项目目录。reuse 记住的叙述者在“设备不同”或“同一设备上会话目录与任务目录不同”时都不复用（比较的是运行时解析后的目录，远端 stat 可能把符号链接换成真实目标；用配置原串比较会让每次运行都新建会话），新建并把 `reuseNarratorId` 换成新会话（工具路由按会话工作区解析相对路径，复用旧目录会跑错地方）；`update` 改设备也会直接清空 `reuseNarratorId`。
 - 前端：表单先选设备再选目录，目录控件复用新建会话的 `DeviceDirectoryModal`/`deviceSelectData`/`useWorkspaceDevices`（本地仍用 `DirectoryPicker`）；`REMOTE_BUILD` 下不提供设备选择。列表与详情页显示执行器名称。
 - 详情页的「结果」列：交付的显示回单，没交付、失败、跳过的显示原因，进行中的显示会话的进度（`GET /narrators/:id/tasks/current`）。运行结束没有事件，页面上有进行中的运行时每 5 秒问一次（`RUNNING_POLL_MS`）。
 - 运行历史按 `createdAt` 游标分页（`LIMIT n+1`，不做 COUNT）；列表最多 500 条（`listRuns`、`LIST_MAX`）。

@@ -82,21 +82,6 @@ export type UpdateScheduledTaskInput = Partial<Omit<CreateScheduledTaskInput, "c
 // Per-task mutex prevents a slow run from overlapping with the next tick.
 const runLock = new AsyncMutex();
 
-/**
- * In-memory consecutive failure counter per task, for circuit-breaking.
- *
- * After {@link CIRCUIT_BREAKER_THRESHOLD} consecutive failures a task is
- * automatically disabled to prevent infinite retry noise (e.g. deleted
- * project, broken config). The counter resets on success or process restart.
- * An in-memory approach was chosen over a schema column because:
- *  - no migration required for a defensive heuristic,
- *  - a process restart naturally resets the breaker (giving the task another
- *    chance after a deployment/fix), and
- *  - the counter is never exposed to clients — only the `enabled` flag matters.
- */
-const consecutiveFailures = new Map<string, number>();
-const CIRCUIT_BREAKER_THRESHOLD = 5;
-
 interface LaunchResult {
 	status: "running" | "skipped";
 	narratorId: string | null;
@@ -418,6 +403,7 @@ export const scheduledTaskService = {
 		const cronExpr = input.cronExpr ?? existing.cronExpr;
 		const timezone = input.timezone !== undefined ? input.timezone : existing.timezone;
 		const enabled = input.enabled ?? existing.enabled;
+		const turnedOn = enabled && !existing.enabled;
 
 		// Recompute nextRunAt whenever schedule or enabled state changes. Otherwise it is left
 		// out of the patch: `existing` came from a Worker read, and writing it back could undo a
@@ -457,6 +443,11 @@ export const scheduledTaskService = {
 			...(input.narratorMode !== undefined && { narratorMode: input.narratorMode }),
 			...(input.cleanupPolicy !== undefined && { cleanupPolicy: input.cleanupPolicy }),
 			...(input.enabled !== undefined && { enabled: input.enabled }),
+			...(turnedOn && {
+				// It may say why the task was paused; the run history keeps the run's own reason.
+				lastError: null,
+				...(!existing.createdBy && options.actorUserId && { createdBy: options.actorUserId }),
+			}),
 			...(scheduleChanged && { nextRunAt }),
 			updatedAt: now(),
 		};
@@ -466,8 +457,12 @@ export const scheduledTaskService = {
 		return updated;
 	},
 
-	async setEnabled(id: string, enabled: boolean): Promise<ScheduledTask> {
-		return this.update(id, { enabled });
+	async setEnabled(
+		id: string,
+		enabled: boolean,
+		options: { actorUserId?: string } = {},
+	): Promise<ScheduledTask> {
+		return this.update(id, { enabled }, options);
 	},
 
 	async delete(id: string): Promise<void> {
@@ -608,6 +603,21 @@ export const scheduledTaskService = {
 				manual: opts.manual === true,
 				startedAt: now(),
 			};
+			if (!opts.manual && !task.createdBy) {
+				// Nobody answers for it any more. Who turns it on again becomes its creator.
+				recordScheduledRun({
+					...run,
+					narratorId: null,
+					status: "skipped",
+					error:
+						task.locale === "zh-CN"
+							? "创建它的账号已经删除，任务已暂停。请管理员看过内容后再启用；启用后任务归这位管理员，并以其身份运行。"
+							: "Its creator's account was deleted, so the task is paused. An admin should read it before turning it on again: it then belongs to that admin and runs as them.",
+					pause: true,
+				});
+				return;
+			}
+
 			let status: "running" | "failed" | "skipped";
 			let error: string | null = null;
 			let narratorId: string | null = null;
@@ -651,28 +661,6 @@ export const scheduledTaskService = {
 			if (dispatched) {
 				if (status === "failed") settleScheduledRun(run.id, { status, error: error ?? "" });
 			} else recordScheduledRun({ ...run, narratorId, status, error });
-
-			// Circuit breaker: auto-disable after repeated consecutive failures.
-			// Prevents infinite retry noise from permanently broken tasks (e.g.
-			// deleted project, invalid config). A dispatch resets the counter.
-			if (status === "failed") {
-				const count = (consecutiveFailures.get(id) ?? 0) + 1;
-				consecutiveFailures.set(id, count);
-				if (count >= CIRCUIT_BREAKER_THRESHOLD) {
-					logger.warn("Scheduled task auto-disabled after consecutive failures", {
-						taskId: id,
-						name: task.name,
-						consecutiveFailures: count,
-					});
-					await db
-						.update(scheduledTasks)
-						.set({ enabled: false, nextRunAt: null, updatedAt: now() })
-						.where(eq(scheduledTasks.id, id));
-					consecutiveFailures.delete(id);
-				}
-			} else if (status === "running") {
-				consecutiveFailures.delete(id);
-			}
 
 			// The run was dispatched, not finished. The planner protects in-flight loops.
 			// Failed dispatches still have durable creation provenance and can be retained/cleaned.

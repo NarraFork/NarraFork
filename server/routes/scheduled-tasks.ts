@@ -67,7 +67,9 @@ scheduledTaskRoutes.post("/:id/toggle", async (c) => {
 	const parsed = toggleScheduledTaskSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	await scheduledTaskService.getManaged(id, principalOf(c));
-	const task = await scheduledTaskService.setEnabled(id, parsed.data.enabled);
+	const task = await scheduledTaskService.setEnabled(id, parsed.data.enabled, {
+		actorUserId: c.get("user").sub,
+	});
 	return c.json(task);
 });
 

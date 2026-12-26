@@ -355,31 +355,17 @@ export async function handleAttention(narratorId: string, reason: AttentionReaso
 	if (teamWaiting) relevantUserIds = await filterUsersWhoCanWrite(narrator, relevantUserIds);
 	if (relevantUserIds.length === 0) return;
 
-	const notificationPrefs: Array<{
-		userId: string;
-		notifyOnDone: boolean;
-		notifyOnWaiting: boolean;
-		notifyDingtalkEnabled: boolean;
-		notifyDingtalkWebhook: string;
-		notifyDingtalkSecret: string;
-		notifyFeishuEnabled: boolean;
-		notifyFeishuWebhook: string;
-		notifyFeishuSecret: string;
-	}> = [];
+	const notificationPrefs: Array<
+		ChannelPrefs & { notifyOnDone: boolean; notifyOnWaiting: boolean }
+	> = [];
 	for (let offset = 0; offset < relevantUserIds.length; offset += 500) {
 		notificationPrefs.push(
 			...(await readQuery(
 				db
 					.select({
-						userId: userPreferences.userId,
+						...channelPrefColumns,
 						notifyOnDone: userPreferences.notifyOnDone,
 						notifyOnWaiting: userPreferences.notifyOnWaiting,
-						notifyDingtalkEnabled: userPreferences.notifyDingtalkEnabled,
-						notifyDingtalkWebhook: userPreferences.notifyDingtalkWebhook,
-						notifyDingtalkSecret: userPreferences.notifyDingtalkSecret,
-						notifyFeishuEnabled: userPreferences.notifyFeishuEnabled,
-						notifyFeishuWebhook: userPreferences.notifyFeishuWebhook,
-						notifyFeishuSecret: userPreferences.notifyFeishuSecret,
 					})
 					.from(userPreferences)
 					.where(inArray(userPreferences.userId, relevantUserIds.slice(offset, offset + 500))),
@@ -391,35 +377,75 @@ export async function handleAttention(narratorId: string, reason: AttentionReaso
 	for (const pref of notificationPrefs) {
 		if (reason === "done" && !pref.notifyOnDone) continue;
 		if (reason === "waiting_permission" && !pref.notifyOnWaiting) continue;
-
-		const promises: Promise<NotificationDeliveryResult>[] = [];
-		const context = { source: "automatic" as const, narratorId, userId: pref.userId };
-		if (pref.notifyDingtalkEnabled && pref.notifyDingtalkWebhook) {
-			promises.push(
-				deliverNotification({
-					...context,
-					channel: "dingtalk",
-					webhook: pref.notifyDingtalkWebhook,
-					secret: pref.notifyDingtalkSecret,
-					title: `NarraFork: ${narratorTitle}`,
-					message: markdownText,
-				}),
-			);
-		}
-		if (pref.notifyFeishuEnabled && pref.notifyFeishuWebhook) {
-			promises.push(
-				deliverNotification({
-					...context,
-					channel: "feishu",
-					webhook: pref.notifyFeishuWebhook,
-					secret: pref.notifyFeishuSecret,
-					title: "NarraFork Notification",
-					message: markdownText,
-				}),
-			);
-		}
-		await Promise.all(promises);
+		await deliverToEnabledChannels(pref, {
+			title: narratorTitle,
+			message: markdownText,
+			narratorId,
+		});
 	}
+}
+
+const channelPrefColumns = {
+	userId: userPreferences.userId,
+	notifyDingtalkEnabled: userPreferences.notifyDingtalkEnabled,
+	notifyDingtalkWebhook: userPreferences.notifyDingtalkWebhook,
+	notifyDingtalkSecret: userPreferences.notifyDingtalkSecret,
+	notifyFeishuEnabled: userPreferences.notifyFeishuEnabled,
+	notifyFeishuWebhook: userPreferences.notifyFeishuWebhook,
+	notifyFeishuSecret: userPreferences.notifyFeishuSecret,
+};
+type ChannelPrefs = Pick<typeof userPreferences.$inferSelect, keyof typeof channelPrefColumns>;
+
+async function deliverToEnabledChannels(
+	pref: ChannelPrefs,
+	alert: { title: string; message: string; narratorId?: string },
+): Promise<void> {
+	const promises: Promise<NotificationDeliveryResult>[] = [];
+	const context = {
+		source: "automatic" as const,
+		narratorId: alert.narratorId,
+		userId: pref.userId,
+		message: alert.message,
+	};
+	if (pref.notifyDingtalkEnabled && pref.notifyDingtalkWebhook) {
+		promises.push(
+			deliverNotification({
+				...context,
+				channel: "dingtalk",
+				webhook: pref.notifyDingtalkWebhook,
+				secret: pref.notifyDingtalkSecret,
+				title: `NarraFork: ${alert.title}`,
+			}),
+		);
+	}
+	if (pref.notifyFeishuEnabled && pref.notifyFeishuWebhook) {
+		promises.push(
+			deliverNotification({
+				...context,
+				channel: "feishu",
+				webhook: pref.notifyFeishuWebhook,
+				secret: pref.notifyFeishuSecret,
+				title: "NarraFork Notification",
+			}),
+		);
+	}
+	await Promise.all(promises);
+}
+
+/** An alert that follows from something the users own; the caller names a bounded set of them. */
+export async function sendAutomaticAlert(
+	userIds: string[],
+	alert: { title: string; message: string },
+): Promise<void> {
+	if (userIds.length === 0) return;
+	const prefs = await readQuery(
+		db
+			.select(channelPrefColumns)
+			.from(userPreferences)
+			.where(inArray(userPreferences.userId, userIds)),
+		{ executionPolicy: "worker-required", maxRows: userIds.length },
+	);
+	for (const pref of prefs) await deliverToEnabledChannels(pref, alert);
 }
 
 // --- Register event listener (side-effect on import) ---

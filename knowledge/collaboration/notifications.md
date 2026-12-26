@@ -76,8 +76,8 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 三条相对独立的通路：应用内通知中心（持久历史）、"人类注意力"收件箱（需要人处理的实时待办的投影）、以及给钉钉/飞书 webhook 的外部提醒（收件人来自[最近标签页](recent-tabs.md)）。
 
 ## 关键规则
-- 通知中心（`notifications` 表）有三种 kind：`chat_message`、`permission_request` 和 `subagent_message`。最后一种是子代理显式发给单个用户的站内消息：消息本身存于通知行，写入时与读取时都校验来源会话的读权限，未实际写入不报送达。通知中心内显示完整正文与会话入口，不调用外部 webhook（`shared/notification-center.ts:NotificationKind`）；`(user_id, kind, source_key)` 唯一用于去重；历史有界，保留最多 500 行、30 天（`NOTIFICATION_RETENTION_*`，清理见 `notification-center-maintenance.ts`）。
-- 扇出：`notification-fanout.ts:initNotificationFanout` 监听事件总线：`chat:message_created` 为符合条件的成员写行（成员、非发送者、未静音、未读、仍可读房间；已软删除消息跳过；只对 dm/bot 会话，narrator 讨论室不进通知中心），收件人上限 200；`narrator:permission_request` 同理；`chat:room_read` 同步已读。扇出独立于 WebSocket，失败只记日志、不回滚源写入。
+- 通知中心（`notifications` 表）有四种 kind：`chat_message`、`permission_request`、`scheduled_run` 和 `subagent_message`。`scheduled_run` 是定时任务一次运行的结束，按任务合并，读取时按「创建者或管理员」复核，点开到任务详情页（见[定时任务](../automation/scheduled.md)）。`subagent_message` 是子代理显式发给单个用户的站内消息：消息本身存于通知行，写入时与读取时都校验来源会话的读权限，未实际写入不报送达。通知中心内显示完整正文与会话入口，不调用外部 webhook（`shared/notification-center.ts:NotificationKind`）；`(user_id, kind, source_key)` 唯一用于去重；历史有界，保留最多 500 行、30 天（`NOTIFICATION_RETENTION_*`，清理见 `notification-center-maintenance.ts`）。
+- 扇出：`notification-fanout.ts:initNotificationFanout` 监听事件总线：`chat:message_created` 为符合条件的成员写行（成员、非发送者、未静音、未读、仍可读房间；已软删除消息跳过；只对 dm/bot 会话，narrator 讨论室不进通知中心），收件人上限 200；`narrator:permission_request` 同理；`chat:room_read` 同步已读；`scheduled_task:run_ended` 交给 `scheduled-task-notify.ts`。扇出独立于 WebSocket，失败只记日志、不回滚源写入。
 - 读取走读 Worker（`readQuery`/`readQueryFirst`/`readDbAll`，`worker-required`，不回退主线程）：扇出时的消息/房间/成员/发送者、通知列表与来源、维护轮选用户、注意力收件箱的叙述者/工具调用/问题查询、外部提醒的叙述者与偏好。写在主线程：新行用 `INSERT ... ON CONFLICT DO NOTHING RETURNING id` 判定是否真插入（只有插入了才广播未读变化），已读与删除也用 `RETURNING` 计数，不再读 `changes()`（`notification-center-service.ts:recordNotifications`、`updateReadIds`）。
 - 与角标不同，通知中心不排除正在查看的人，它是事件历史而不是实时角标。
 - 路由 `/api/notifications`：列表（游标分页）、unread-count、read、`:id/delete`，均按当前用户限定；另有 `test-dingtalk`/`test-feishu`。
@@ -102,6 +102,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 外部提醒（`notification-service.ts:handleAttention`）：叙述者 `done` 或 `waiting_permission` 时触发（`error` 不发）。收件人按会话类型分两支，之后按用户偏好（`notifyOnDone/Waiting`、钉钉/飞书开关与 webhook）分别投递：
   - 非团队会话：[最近标签页](recent-tabs.md)里有该叙述者的用户（`getRecentTabUserIdsForNarrator`），再去掉已无读权限的人（撤权后不得继续送达）。
   - 团队会话：只发"等待成员"一种提醒（`done` 等其他提醒不发）；候选 = 团队成员（`readTeamMemberIds`，上限 `TEAM_ATTENTION_MEMBERS` = 50）加最近标签页持有者（`TEAM_ATTENTION_TAB_HOLDERS`，最多 200 人，按最近度取）；先过读权限，再过写权限（`filterUsersWhoCanRead` 后 `filterUsersWhoCanWrite`），只读旁观者不通知（`notification-service.ts:326-339`）。
+- 定时任务没有交付、失败或被暂停时，经 `notification-service.ts:sendAutomaticAlert` 发到创建者已启用的钉钉、飞书，不看 `notifyOnDone/Waiting`（见[定时任务](../automation/scheduled.md)）。
 - 显式发送：`server/lib/agent/tools/notification.ts` 的 `Notification` 工具经 `notification-service.ts:sendUserNotification` 发给指定用户，不看 `notifyOnDone/Waiting` 也不看最近标签页；标题 1–120 字符、正文 1–4000 字符、渠道 1–2 个（dingtalk/feishu）；只读权限模式和未开放宽松计划的计划模式叙述者被拒（`NotificationSendForbiddenError`）。
 - 钉钉/飞书 webhook 地址在测试（`/api/notifications/test-*`）和保存（`PATCH /api/user-preferences`）时用同一条校验（`lib/notification-webhook.ts:assertNotificationWebhook`）：
   - 不是完整的 `https://` 地址：400 `NOTIFICATION_WEBHOOK_HTTPS_REQUIRED`。
