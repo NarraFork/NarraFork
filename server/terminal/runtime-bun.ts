@@ -4,14 +4,19 @@
  * Only available on POSIX systems (Linux, macOS).
  */
 
-import type { TerminalRuntime, TerminalSpawnOptions } from "./runtime";
+import {
+	createUtf8StreamDecoder,
+	type TerminalRuntime,
+	type TerminalSpawnOptions,
+} from "./runtime";
 
 export function spawnBunTerminal(opts: TerminalSpawnOptions): TerminalRuntime {
+	const decode = createUtf8StreamDecoder();
 	const pty = new Bun.Terminal({
 		cols: opts.cols,
 		rows: opts.rows,
 		data(_term, data) {
-			const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+			const text = typeof data === "string" ? data : decode(data);
 			if (text) opts.onData(text);
 		},
 	});

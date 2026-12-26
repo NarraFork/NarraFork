@@ -126,6 +126,22 @@ test("remote batch preview is bounded and does not require writing capability", 
 	expect(result.preview.after).toBe("ALPHA\nBRAVO\n");
 });
 
+test("uses the frozen target's stat without another backend lookup", async () => {
+	const { ctx, backend, path } = context();
+	ctx.executionStat = { isDirectory: false, isFile: true, size: 12 };
+	const stat = spyOn(backend, "statFile");
+	try {
+		const result = await structSedTool.execute(
+			{ file_path: path, command: "delete", address: "1" },
+			ctx,
+		);
+		expect(result.isError).not.toBe(true);
+		expect(stat).not.toHaveBeenCalled();
+	} finally {
+		stat.mockRestore();
+	}
+});
+
 test("Windows remote paths preview without accessing host filesystem", async () => {
 	const { ctx, path } = context(true);
 	const result = await structSedTool.execute(

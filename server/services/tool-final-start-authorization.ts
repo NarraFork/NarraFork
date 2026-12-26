@@ -223,6 +223,7 @@ export function buildFinalToolStartAuthorization(
 			approvedPermission: context.approvedPermission,
 			executionBackend: context.executionBackend,
 			executionTarget: context.executionTarget,
+			executionIdentity: context.executionIdentity,
 			executionPlan: context.executionPlan,
 			cwd: context.executionTarget?.cwd ?? config.cwd,
 			runtimeConstraint: runtime

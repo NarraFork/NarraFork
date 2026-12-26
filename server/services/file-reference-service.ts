@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readQueryFirst, type ReadQueryOptions } from "@server/db/worker-read";
 import {
 	FILE_PANEL_PAGE_BYTES,
+	FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
 	FILE_REFERENCE_READ_CONCURRENCY,
 	FILE_REFERENCE_READ_TIMEOUT_MS,
 	FILE_REFERENCE_SEARCH_TIMEOUT_MS,
@@ -40,6 +41,7 @@ import {
 import type { CompiledExecutionPolicy } from "./execution-policy/compiler";
 import { createExecutionTargetContext } from "./execution-policy/target-context";
 import type { ExecutionTargetContext } from "./execution-policy/types";
+import type { IntegrationResourceBinding } from "./integration-resource-binding-service";
 import type { OAuthNarratorRuntimePolicy } from "./oauth-narrator-runtime-policy";
 
 export interface FileReferenceSearchInput {
@@ -118,7 +120,12 @@ export interface FileReferenceDependencies {
 		scope: FileReferenceScope,
 		context: ExecutionTargetContext,
 	): Promise<"allow" | "ask" | "deny">;
-	isSecretPath(context: ExecutionTargetContext, path: string): boolean | Promise<boolean>;
+	/** `memo` is shared by one Operation only and drops with it. */
+	isSecretPath(
+		context: ExecutionTargetContext,
+		path: string,
+		memo?: Map<string, unknown>,
+	): boolean | Promise<boolean>;
 	decode(bytes: Uint8Array): Promise<{ text: string; encoding: string }>;
 	report?(event: {
 		operation: string;
@@ -286,6 +293,7 @@ export function decodeFilePanelPage(
 export class Operation {
 	readonly controller = new AbortController();
 	readonly authorizedContexts = new Map<string, ExecutionTargetContext>();
+	readonly memo = new Map<string, unknown>();
 	readonly startedAt = Date.now();
 	readonly deadline: number;
 	private timer: ReturnType<typeof setTimeout>;
@@ -349,6 +357,77 @@ interface DeviceContext {
 	cwd: string;
 	generation: number;
 }
+
+type RuntimeDeviceClass = "host" | "global" | "selfRegistered";
+const runtimeDeviceClasses = new WeakMap<
+	FileReferenceScope,
+	Map<string, Promise<RuntimeDeviceClass>>
+>();
+
+/** One binding lookup per scope snapshot and device; a fresh recheck scope reads fresh rows. */
+export function resolveRuntimeDeviceClass(
+	scope: FileReferenceScope,
+	deviceId: string,
+	loadBinding: (
+		deviceId: string,
+	) => Promise<Pick<
+		IntegrationResourceBinding,
+		"sourceType" | "sourceId" | "authorityType" | "authorityId"
+	> | null>,
+): Promise<RuntimeDeviceClass> {
+	if (deviceId === "local") return Promise.resolve("host");
+	const runtime = scope.runtimePolicy;
+	if (!runtime) throw new Error("Runtime policy is required for device-class lookup");
+	let classes = runtimeDeviceClasses.get(scope);
+	if (!classes) {
+		classes = new Map();
+		runtimeDeviceClasses.set(scope, classes);
+	}
+	let pending = classes.get(deviceId);
+	if (!pending) {
+		pending = loadBinding(deviceId).then((binding) =>
+			binding?.sourceType === "oauth_client" &&
+			binding.sourceId === runtime.clientId &&
+			binding.authorityType === "oauth_grant" &&
+			binding.authorityId === runtime.grantId
+				? "selfRegistered"
+				: "global",
+		);
+		classes.set(deviceId, pending);
+	}
+	return pending;
+}
+
+export interface LocalSecretRoots {
+	platformHome: string;
+	userHome: string;
+}
+
+/** Canonical protected roots for local secret checks, resolved once per operation memo. */
+export function resolveLocalSecretRoots(
+	backend: ExecutionBackend,
+	memo?: Map<string, unknown>,
+): Promise<LocalSecretRoots> {
+	const key = `secret-roots:${backend.kind}:${backend.deviceId}:${backend.runtimeGeneration}`;
+	const cached = memo?.get(key) as Promise<LocalSecretRoots> | undefined;
+	if (cached) return cached;
+	// Canonicalize the protected roots too: a symlinked custom NARRAFORK_HOME must
+	// not make its settings/database readable through the target's physical spelling.
+	const pending = (async () => {
+		const [{ getHome }, { narraforkDir }] = await Promise.all([
+			import("../lib/platform"),
+			import("../lib/settings"),
+		]);
+		const [platformHome, userHome] = await Promise.all([
+			backend.resolvePathIdentity(narraforkDir),
+			backend.resolvePathIdentity(getHome()),
+		]);
+		return { platformHome: platformHome.canonicalPath, userHome: userHome.canonicalPath };
+	})();
+	memo?.set(key, pending);
+	return pending;
+}
+
 interface AuthorizedFile {
 	device: DeviceContext;
 	context: ExecutionTargetContext;
@@ -402,10 +481,15 @@ export function createFileReferenceService(
 					"Narrator working directory changed during file reference operation",
 					409,
 				);
-			for (const context of op.authorizedContexts.values()) {
-				if ((await op.wait(() => deps.readDecision(current, context))) !== "allow")
-					throw failure("FORBIDDEN", "Read policy changed during file reference operation", 403);
-			}
+			await mapBounded(
+				[...op.authorizedContexts.values()],
+				op,
+				async (context) => {
+					if ((await op.wait(() => deps.readDecision(current, context))) !== "allow")
+						throw failure("FORBIDDEN", "Read policy changed during file reference operation", 403);
+				},
+				FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
+			);
 			for (const [id, pending] of devices) {
 				assertDeviceAllowed(current, id);
 				const original = await pending;
@@ -524,7 +608,7 @@ export function createFileReferenceService(
 		input: FileTarget,
 		op: Operation,
 		devices: Map<string, Promise<DeviceContext>>,
-		directory = false,
+		directory: boolean | "any" = false,
 	): Promise<AuthorizedFile> {
 		const device = await deviceFor(scope, input.deviceId, op, devices);
 		const { backend } = device;
@@ -540,6 +624,29 @@ export function createFileReferenceService(
 		const lexical = backend.paths.resolve(device.cwd, input.path);
 		if (!backend.paths.isAbsolute(lexical) || lexical.length > MAX_FILE_REFERENCE_PATH_CHARS)
 			throw failure("INVALID_TARGET", "File path must resolve to a bounded absolute path");
+		// One stat per authorization supplies both the canonical identity and the file type.
+		const stat = await op.wait(() =>
+			backend.statFile(lexical, { signal: op.signal, timeoutMs: op.remaining }),
+		);
+		if (backend.runtimeGeneration !== device.generation)
+			throw failure(
+				"IDENTITY_CHANGED",
+				"Execution device changed during file reference operation",
+				409,
+			);
+		const identity = stat?.resolvedPath
+			? {
+					lexicalPath: lexical,
+					canonicalPath: stat.resolvedPath,
+					exists: true,
+					runtimeGeneration: device.generation,
+				}
+			: await op.wait(() =>
+					backend.resolvePathIdentity(lexical, {
+						signal: op.signal,
+						timeoutMs: op.remaining,
+					}),
+				);
 		const context = await op.wait(() =>
 			createExecutionTargetContext({
 				backend,
@@ -552,6 +659,7 @@ export function createFileReferenceService(
 					runtimeGeneration: device.generation,
 					selectionSource: "explicit",
 				},
+				identity,
 			}),
 		);
 		const canonical = context.target.canonicalPath;
@@ -565,8 +673,9 @@ export function createFileReferenceService(
 		if (
 			await op.wait(
 				async () =>
-					(await deps.isSecretPath(context, lexical)) ||
-					(await deps.isSecretPath(context, canonical)),
+					(await deps.isSecretPath(context, lexical, op.memo)) ||
+					(!backend.paths.equals(lexical, canonical) &&
+						(await deps.isSecretPath(context, canonical, op.memo))),
 			)
 		)
 			throw failure("FORBIDDEN", "Secret paths cannot be used as file references", 403);
@@ -579,9 +688,6 @@ export function createFileReferenceService(
 					: "Read policy denies this file reference",
 				403,
 			);
-		const stat = await op.wait(() =>
-			backend.statFile(lexical, { signal: op.signal, timeoutMs: op.remaining }),
-		);
 		if (!stat) throw new NotFoundError("File", input.path);
 		if (
 			!stat.resolvedPath ||
@@ -589,7 +695,7 @@ export function createFileReferenceService(
 			backend.runtimeGeneration !== device.generation
 		)
 			throw failure("IDENTITY_CHANGED", "File canonical identity changed", 409);
-		if (directory ? !stat.isDirectory : !stat.isFile)
+		if (directory !== "any" && (directory ? !stat.isDirectory : !stat.isFile))
 			throw failure(
 				"INVALID_TARGET",
 				directory
@@ -673,11 +779,12 @@ export function createFileReferenceService(
 		items: readonly T[],
 		op: Operation,
 		work: (value: T) => Promise<R>,
+		concurrency = FILE_REFERENCE_READ_CONCURRENCY,
 	): Promise<R[]> {
 		const results = new Array<R>(items.length);
 		let next = 0;
 		await Promise.all(
-			Array.from({ length: Math.min(FILE_REFERENCE_READ_CONCURRENCY, items.length) }, async () => {
+			Array.from({ length: Math.min(concurrency, items.length) }, async () => {
 				while (next < items.length) {
 					op.check();
 					const index = next++;
@@ -888,53 +995,63 @@ export function createFileReferenceService(
 						query,
 					}),
 				);
-				const entries: FileReferenceCandidate[] = [];
-				let truncated =
-					matches.truncated === true || matches.length > MAX_FILE_REFERENCE_SEARCH_RESULTS;
-				let responseBytes = Buffer.byteLength('{"entries":[],"truncated":false}');
+				const candidates: string[] = [];
 				for (const match of matches) {
-					op.check();
 					if (
 						match.length > MAX_FILE_REFERENCE_PATH_CHARS ||
 						!match.toLowerCase().includes(query.toLowerCase())
 					)
 						continue;
 					const lexical = device.backend.paths.resolve(root.target.path, match);
-					if (!device.backend.paths.contains(root.target.path, lexical)) continue;
-					try {
-						const stat = await op.wait(() =>
-							device.backend.statFile(lexical, { signal: op.signal, timeoutMs: op.remaining }),
-						);
-						if (!stat || (!stat.isFile && !stat.isDirectory)) continue;
-						const candidate = await authorize(
-							scope,
-							{ deviceId, path: lexical },
-							op,
-							devices,
-							stat.isDirectory,
-						);
-						const entry: FileReferenceCandidate = {
-							...candidate.target,
-							name: device.backend.paths.basename(candidate.target.path),
-							relativePath: device.backend.paths.relative(root.target.path, candidate.target.path),
-							isDirectory: stat.isDirectory,
-						};
-						const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
-						if (
-							entries.length >= MAX_FILE_REFERENCE_SEARCH_RESULTS ||
-							responseBytes + size > MAX_FILE_REFERENCE_SEARCH_BYTES
-						) {
-							truncated = true;
-							break;
+					if (device.backend.paths.contains(root.target.path, lexical)) candidates.push(lexical);
+				}
+				const authorized = await mapBounded(
+					candidates,
+					op,
+					async (lexical) => {
+						try {
+							const candidate = await authorize(
+								scope,
+								{ deviceId, path: lexical },
+								op,
+								devices,
+								"any",
+							);
+							return candidate.stat.isFile || candidate.stat.isDirectory ? candidate : null;
+						} catch (error) {
+							// A denied/disappeared candidate is not a navigation anchor. Backend failures fail closed.
+							if (
+								error instanceof AppError &&
+								(error.statusCode === 403 || error.statusCode === 404)
+							)
+								return null;
+							throw error;
 						}
-						responseBytes += size;
-						entries.push(entry);
-					} catch (error) {
-						// A denied/disappeared candidate is not a navigation anchor. Backend failures fail closed.
-						if (error instanceof AppError && (error.statusCode === 403 || error.statusCode === 404))
-							continue;
-						throw error;
+					},
+					FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
+				);
+				const entries: FileReferenceCandidate[] = [];
+				let truncated =
+					matches.truncated === true || matches.length > MAX_FILE_REFERENCE_SEARCH_RESULTS;
+				let responseBytes = Buffer.byteLength('{"entries":[],"truncated":false}');
+				for (const candidate of authorized) {
+					if (!candidate) continue;
+					const entry: FileReferenceCandidate = {
+						...candidate.target,
+						name: device.backend.paths.basename(candidate.target.path),
+						relativePath: device.backend.paths.relative(root.target.path, candidate.target.path),
+						isDirectory: candidate.stat.isDirectory,
+					};
+					const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
+					if (
+						entries.length >= MAX_FILE_REFERENCE_SEARCH_RESULTS ||
+						responseBytes + size > MAX_FILE_REFERENCE_SEARCH_BYTES
+					) {
+						truncated = true;
+						break;
 					}
+					responseBytes += size;
+					entries.push(entry);
 				}
 				return { entries, truncated };
 			});
@@ -1042,21 +1159,15 @@ const productionDependencies: FileReferenceDependencies = {
 		const runtime = scope.runtimePolicy;
 		if (runtime) {
 			if (!runtime.allowedTools.has("Read")) return "deny";
-			const { integrationResourceBindingService } =
-				await import("./integration-resource-binding-service");
-			const binding =
-				context.target.deviceId === "local"
-					? null
-					: await integrationResourceBindingService.get("device", context.target.deviceId);
-			const deviceClass =
-				context.target.deviceId === "local"
-					? "host"
-					: binding?.sourceType === "oauth_client" &&
-						  binding.sourceId === runtime.clientId &&
-						  binding.authorityType === "oauth_grant" &&
-						  binding.authorityId === runtime.grantId
-						? "selfRegistered"
-						: "global";
+			const deviceClass = await resolveRuntimeDeviceClass(
+				scope,
+				context.target.deviceId,
+				async (deviceId) => {
+					const { integrationResourceBindingService } =
+						await import("./integration-resource-binding-service");
+					return integrationResourceBindingService.get("device", deviceId);
+				},
+			);
 			if (runtime.policy.deviceAccess[deviceClass] === "denied") return "deny";
 			context = { ...context, deviceClass };
 		}
@@ -1067,7 +1178,7 @@ const productionDependencies: FileReferenceDependencies = {
 		);
 		return evaluateFileReferenceReadPolicy(scope, context, policy);
 	},
-	async isSecretPath(context, path) {
+	async isSecretPath(context, path, memo) {
 		// Remote paths must never pass through host path semantics. Conservatively deny known
 		// credential-store segments on every device, plus the local configured NF home below.
 		const segments = (
@@ -1079,20 +1190,8 @@ const productionDependencies: FileReferenceDependencies = {
 		const nf = segments.indexOf(".narrafork");
 		if (nf >= 0 && isSecretHomeRelativePath(segments.slice(nf + 1))) return true;
 		if (context.backend.kind === "remote") return false;
-		const [{ getHome }, { narraforkDir }] = await Promise.all([
-			import("../lib/platform"),
-			import("../lib/settings"),
-		]);
-		// Canonicalize the protected roots too: a symlinked custom NARRAFORK_HOME must
-		// not make its settings/database readable through the target's physical spelling.
-		const [platformHome, userHome] = await Promise.all([
-			context.backend.resolvePathIdentity(narraforkDir),
-			context.backend.resolvePathIdentity(getHome()),
-		]);
-		return (
-			isSecretPlatformPath(path, platformHome.canonicalPath) ||
-			isSecretUserPath(path, userHome.canonicalPath)
-		);
+		const { platformHome, userHome } = await resolveLocalSecretRoots(context.backend, memo);
+		return isSecretPlatformPath(path, platformHome) || isSecretUserPath(path, userHome);
 	},
 	async decode(bytes) {
 		const { looksBinary, detectFileEncoding, decodeFileBytesAs } =
@@ -1167,10 +1266,11 @@ export async function authorizeEditorReferenceContext(
 		},
 	});
 	const canonical = context.target.canonicalPath;
+	const secretMemo = new Map<string, unknown>();
 	if (
 		!canonical ||
-		(await deps.isSecretPath(context, path)) ||
-		(await deps.isSecretPath(context, canonical)) ||
+		(await deps.isSecretPath(context, path, secretMemo)) ||
+		(await deps.isSecretPath(context, canonical, secretMemo)) ||
 		(await deps.readDecision(scope, context)) !== "allow"
 	)
 		throw failure("FORBIDDEN", "Read policy denies this editor source", 403);
@@ -1180,21 +1280,11 @@ export async function authorizeEditorReferenceContext(
 			throw failure("FORBIDDEN", "Narrator is read-only", 403);
 		const runtime = scope.runtimePolicy;
 		if (runtime) {
-			const { integrationResourceBindingService } =
-				await import("./integration-resource-binding-service");
-			const binding =
-				deviceId === "local"
-					? null
-					: await integrationResourceBindingService.get("device", deviceId);
-			const deviceClass =
-				deviceId === "local"
-					? "host"
-					: binding?.sourceType === "oauth_client" &&
-						  binding.sourceId === runtime.clientId &&
-						  binding.authorityType === "oauth_grant" &&
-						  binding.authorityId === runtime.grantId
-						? "selfRegistered"
-						: "global";
+			const deviceClass = await resolveRuntimeDeviceClass(scope, deviceId, async (id) => {
+				const { integrationResourceBindingService } =
+					await import("./integration-resource-binding-service");
+				return integrationResourceBindingService.get("device", id);
+			});
 			if (
 				!runtime.allowedTools.has("Write") ||
 				runtime.policy.deviceAccess[deviceClass] !== "readWrite"

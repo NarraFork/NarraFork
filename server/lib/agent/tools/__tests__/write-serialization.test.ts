@@ -124,6 +124,47 @@ test("a late cancellation skips the diff but preserves an applied remote Write",
 	expect(result.metadata).not.toHaveProperty("linesRemoved");
 });
 
+test("remote Write leaves creating the parent directory to writeFileBytes", async () => {
+	const f = fixture();
+	const mkdirp = spyOn(f.backend, "mkdirp");
+	try {
+		const result = await writeTool.execute(
+			{ file_path: "/remote/new/deep/b.txt", content: "created" },
+			f.context(),
+		);
+		expect(result.isError).not.toBe(true);
+		expect(new TextDecoder().decode(f.files.get("/remote/new/deep/b.txt"))).toBe("created");
+		expect(mkdirp).not.toHaveBeenCalled();
+	} finally {
+		mkdirp.mockRestore();
+	}
+});
+
+test("Write and Edit reuse the frozen target's stat", async () => {
+	const f = fixture();
+	f.release.resolve();
+	const stat = spyOn(f.backend, "statFile");
+	try {
+		const ctx = f.context();
+		ctx.executionStat = { isFile: true, isDirectory: false, size: 3 };
+		const edited = await editTool.execute(
+			{ file_path: "/remote/a.txt", old_string: "old", new_string: "edited" },
+			ctx,
+		);
+		expect(edited.isError).not.toBe(true);
+		const created = await writeTool.execute(
+			{ file_path: "/remote/b.txt", content: "new" },
+			{ ...f.context(), executionStat: null },
+		);
+		expect(created.isError).not.toBe(true);
+		expect(stat).not.toHaveBeenCalled();
+		expect(new TextDecoder().decode(f.files.get("/remote/a.txt"))).toBe("edited");
+		expect(new TextDecoder().decode(f.files.get("/remote/b.txt"))).toBe("new");
+	} finally {
+		stat.mockRestore();
+	}
+});
+
 test("a failed diff after remote dispatch keeps the applied Edit receipt", async () => {
 	const f = fixture();
 	const ctx = f.context();
