@@ -36,6 +36,7 @@ import type {
 	AdminOidcProvider,
 	LdapProbeResult,
 } from "../../lib/api";
+import { randomUuid } from "../../lib/random-uuid";
 import { parseTrustedProxies } from "../../lib/trusted-proxies";
 
 export const Route = createFileRoute("/settings/authentication")({
@@ -61,7 +62,7 @@ interface ProviderDraft {
 
 function toDraft(p: AdminOidcProvider): ProviderDraft {
 	return {
-		key: crypto.randomUUID(),
+		key: randomUuid(),
 		id: p.id,
 		name: p.name,
 		issuer: p.issuer,
@@ -265,7 +266,7 @@ function SettingsAuthenticationPage() {
 		setProviders((prev) => [
 			...prev,
 			{
-				key: crypto.randomUUID(),
+				key: randomUuid(),
 				id: "",
 				name: "",
 				issuer: "",

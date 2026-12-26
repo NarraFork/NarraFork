@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSwitchWorkspaceContext, useWorkspaceContext } from "../../../hooks/useWorkspaceContext";
 import { api } from "../../../lib/api";
+import { randomUuid } from "../../../lib/random-uuid";
 import { Z } from "../../../lib/z-index";
 import { LOCAL_DEVICE } from "../../common/device-directory-options";
 import { DeviceDirectoryBrowser } from "../../common/DeviceDirectoryPicker";
@@ -73,7 +74,7 @@ export function DeviceDirectoryDialog({
 		switchWorkspace(
 			{
 				expectedRevision: revision,
-				requestId: crypto.randomUUID(),
+				requestId: randomUuid(),
 				target: { deviceId: target, cwd: value },
 			},
 			{

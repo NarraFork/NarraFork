@@ -2,6 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type BufferMessageSummary } from "../../../lib/api";
 import { ApiError } from "../../../lib/api/client";
+import { randomUuid } from "../../../lib/random-uuid";
 import type {
 	QueuedEditPayload,
 	UseQueuedMessageActionsOptions,
@@ -35,16 +36,6 @@ interface EditScope {
 	disposed: boolean;
 	edit: EditLease | null;
 	releasingEdit?: EditLease;
-}
-
-/** Secure UUID v4, including non-secure LAN HTTP origins without randomUUID. */
-function editToken() {
-	if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-	const bytes = crypto.getRandomValues(new Uint8Array(16));
-	bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-	bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-	const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function stopTimers(edit: EditLease) {
@@ -195,7 +186,7 @@ export function useQueuedMessageEdit(options: UseQueuedMessageActionsOptions) {
 					? previous
 					: {
 							message,
-							token: editToken(),
+							token: randomUuid(),
 							narratorId,
 							status: "acquiring",
 							opened: false,
