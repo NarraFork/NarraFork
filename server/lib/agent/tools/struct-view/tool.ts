@@ -184,7 +184,9 @@ export const structViewTool: ToolDefinition = {
 		let encoding = "utf-8";
 		let truncatedRead = false;
 		try {
-			const stat = await backend.statFile(ioPath);
+			// The frozen target already stat'd this path when the executor returned it.
+			const stat =
+				ctx.executionStat !== undefined ? ctx.executionStat : await backend.statFile(ioPath);
 			if (stat?.isDirectory) {
 				return {
 					output: `${filePath} is a directory. StructView inspects a single file; use Glob or Read to list a directory.`,

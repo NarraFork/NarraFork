@@ -1009,6 +1009,7 @@ describe("remote backend connection binding", () => {
 			canonicalPath,
 			exists: false,
 			runtimeGeneration: generation,
+			stat: null,
 		});
 		expect(await backend.statFile(lexicalPath)).toBeNull();
 	});

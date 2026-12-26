@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { FileReference, FileSelection } from "@shared/file-reference";
 import {
 	FILE_PANEL_PAGE_BYTES,
+	FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
 	MAX_FILE_PANEL_BYTES,
 	MAX_FILE_REFERENCE_POSITION,
 	MAX_FILE_REFERENCE_SOURCE_BYTES,
@@ -28,6 +29,8 @@ import {
 	type FileReferenceDependencies,
 	type FileReferenceScope,
 	hashFileReferenceText,
+	resolveLocalSecretRoots,
+	resolveRuntimeDeviceClass,
 	selectFileReferenceText,
 } from "./file-reference-service";
 
@@ -69,6 +72,9 @@ function fixture(
 		truncated: boolean;
 	}> = [];
 	const reads: Array<{ path: string; opts?: ReadBytesOptions }> = [];
+	const stats: string[] = [];
+	const identities: string[] = [];
+	const secretChecks: Array<{ path: string; memo?: Map<string, unknown> }> = [];
 	const globs: GlobOptions[] = [];
 	const access: Array<{
 		narratorId: string;
@@ -111,6 +117,7 @@ function fixture(
 		supportsFsReadAtomicResolvedPath: true as boolean,
 		supportsFsReadBounded: true as boolean,
 		async resolvePathIdentity(path: string) {
+			identities.push(path);
 			const target = canonical(path);
 			return {
 				lexicalPath: paths.resolve(cwd, path),
@@ -120,6 +127,7 @@ function fixture(
 			};
 		},
 		async statFile(path: string) {
+			stats.push(path);
 			const target = canonical(path);
 			if (directories.has(target))
 				return { isFile: false, isDirectory: true, size: 0, resolvedPath: target };
@@ -184,7 +192,8 @@ function fixture(
 			if (!paths.contains(cwd, context.target.canonicalPath ?? "")) return "ask";
 			return readDecision;
 		},
-		isSecretPath(_context, path) {
+		isSecretPath(_context, path, memo) {
+			secretChecks.push({ path, memo });
 			return path.includes("secret");
 		},
 		async decode(bytes) {
@@ -206,6 +215,9 @@ function fixture(
 		directories,
 		aliases,
 		reads,
+		stats,
+		identities,
+		secretChecks,
 		globs,
 		access,
 		events,
@@ -1184,6 +1196,94 @@ describe("bounded metadata-only file search", () => {
 		});
 		expect(f.globs[0].timeoutMs).toBeLessThanOrEqual(2000);
 		expect(f.globs[0].signal).toBeInstanceOf(AbortSignal);
+	});
+	test("candidate authorization reuses one backend stat as the canonical identity", async () => {
+		const f = fixture({ remote: true });
+		for (const name of ["file-a.ts", "file-b.ts", "file-c.ts"]) f.files.set(`/work/${name}`, "x");
+		f.setResults(["file-a.ts", "file-b.ts", "file-c.ts"]);
+		const result = await f.service.searchFileReferences("narrator", "visitor", { q: "file" });
+		expect(result.entries.map((entry) => entry.name)).toEqual([
+			"file-a.ts",
+			"file-b.ts",
+			"file-c.ts",
+		]);
+		expect(f.identities).toEqual([f.cwd]);
+		expect(f.stats).toHaveLength(1 + 3);
+	});
+	test("candidate authorization runs concurrently and preserves scan order", async () => {
+		const f = fixture({ remote: true });
+		const names = Array.from({ length: 12 }, (_, i) => `file-${i}.ts`);
+		for (const name of names) f.files.set(`/work/${name}`, "x");
+		f.setResults(names);
+		const original = f.backend.statFile;
+		let active = 0;
+		let peak = 0;
+		f.backend.statFile = async (path) => {
+			if (path !== f.cwd) {
+				const index = names.indexOf(path.slice("/work/".length));
+				active++;
+				peak = Math.max(peak, active);
+				await new Promise((resolve) => setTimeout(resolve, (names.length - index) * 2));
+				active--;
+			}
+			return original(path);
+		};
+		const result = await f.service.searchFileReferences("narrator", "visitor", { q: "file" });
+		expect(result.entries.map((entry) => entry.name)).toEqual(names);
+		expect(peak).toBe(FILE_REFERENCE_AUTHORIZE_CONCURRENCY);
+	});
+	test("plain candidates check one secret spelling and share one operation memo", async () => {
+		const f = fixture();
+		f.files.set("/work/file-a.ts", "x");
+		f.aliases.set("/work/file-alias.ts", "/work/file-a.ts");
+		f.setResults(["file-a.ts", "file-alias.ts"]);
+		await f.service.searchFileReferences("narrator", "visitor", { q: ".ts" });
+		expect(f.secretChecks.map((check) => check.path).sort()).toEqual(
+			["/work", "/work/file-a.ts", "/work/file-a.ts", "/work/file-alias.ts"].sort(),
+		);
+		const memos = new Set(f.secretChecks.map((check) => check.memo));
+		expect(memos.size).toBe(1);
+		expect([...memos][0]).toBeInstanceOf(Map);
+	});
+	test("local secret roots resolve once per operation memo", async () => {
+		const f = fixture();
+		const resolutions: string[] = [];
+		const original = f.backend.resolvePathIdentity;
+		f.backend.resolvePathIdentity = async (path) => {
+			resolutions.push(path);
+			return original(path);
+		};
+		const memo = new Map<string, unknown>();
+		const [first, second] = await Promise.all([
+			resolveLocalSecretRoots(f.backend, memo),
+			resolveLocalSecretRoots(f.backend, memo),
+		]);
+		expect(second).toEqual(first);
+		expect(resolutions).toHaveLength(2);
+		await resolveLocalSecretRoots(f.backend, new Map());
+		expect(resolutions).toHaveLength(4);
+	});
+	test("OAuth device-class binding lookup is shared per scope snapshot and device", async () => {
+		const f = oauthFixture("selfRegistered");
+		const lookups: string[] = [];
+		const load = async (deviceId: string) => {
+			lookups.push(deviceId);
+			return {
+				sourceType: "oauth_client" as const,
+				sourceId: "client",
+				authorityType: "oauth_grant" as const,
+				authorityId: "grant",
+			};
+		};
+		const [first, second] = await Promise.all([
+			resolveRuntimeDeviceClass(f.scope, f.id, load),
+			resolveRuntimeDeviceClass(f.scope, f.id, load),
+		]);
+		expect([first, second]).toEqual(["selfRegistered", "selfRegistered"]);
+		expect(lookups).toEqual([f.id]);
+		expect(await resolveRuntimeDeviceClass(f.scope, "local", load)).toBe("host");
+		expect(await resolveRuntimeDeviceClass({ ...f.scope }, f.id, load)).toBe("selfRegistered");
+		expect(lookups).toEqual([f.id, f.id]);
 	});
 	test("search count, response bytes and underlying scan truncation are surfaced", async () => {
 		const f = fixture();

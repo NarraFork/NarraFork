@@ -45,7 +45,7 @@ import { withSqlTraceSpan } from "../sql-trace";
 import { callableFromScript } from "./code-mode/callable-tools";
 import { nestedToolCaller, type NestedToolExecutor } from "./code-mode/nested-calls";
 import { checkToolDiskSafety, diskToolError } from "./disk-safety";
-import type { ExecutionBackend } from "./execution/backend";
+import type { ExecutionBackend, FileStat, PathIdentity } from "./execution/backend";
 import { LOCAL_DEVICE_ID } from "./execution/backend";
 import {
 	bindSessionWorkspaceCwd,
@@ -166,6 +166,10 @@ type FrozenExecutionEndpoint = {
 	backend: ExecutionBackend;
 	request: ToolExecutionEndpointRequest;
 	target: ToolExecutionTarget;
+	/** Path identity that produced `target`; absent for rehydrated targets. */
+	identity?: PathIdentity;
+	/** File metadata the identity lookup already read. */
+	stat?: FileStat | null;
 };
 
 type FrozenExecutionTarget = {
@@ -173,6 +177,8 @@ type FrozenExecutionTarget = {
 	target: ToolExecutionTarget;
 	plan: ToolExecutionPlan;
 	endpoints: FrozenExecutionEndpoint[];
+	identity?: PathIdentity;
+	stat?: FileStat | null;
 };
 
 function deviceSelectionSource(
@@ -258,12 +264,19 @@ async function resolveEndpoint(
 	const cwd = request.workdir ? semantics.resolve(baseCwd, request.workdir) : baseCwd;
 	let lexicalPath: string | undefined;
 	let canonicalPath: string | undefined;
+	let identity: PathIdentity | undefined;
 	if (request.path) {
 		lexicalPath = semantics.resolve(baseCwd, request.path);
 		if (request.pathFlavor === "spec") {
 			canonicalPath = lexicalPath;
 		} else {
-			const identity = await backend.resolvePathIdentity(lexicalPath);
+			// Re-resolving the same attempt's input (permission input resolution) keeps the
+			// remote identity it already resolved instead of paying another round trip.
+			const previousIdentity = backend.kind === "remote" ? previous?.identity : undefined;
+			identity =
+				previousIdentity && semantics.equals(previousIdentity.lexicalPath, lexicalPath)
+					? previousIdentity
+					: await backend.resolvePathIdentity(lexicalPath);
 			lexicalPath = identity.lexicalPath;
 			canonicalPath = identity.canonicalPath;
 		}
@@ -279,7 +292,7 @@ async function resolveEndpoint(
 		selectionSource:
 			previous?.target.selectionSource ?? deviceSelectionSource(requested, config.defaultDeviceId),
 	};
-	return { backend, request, target };
+	return { backend, request, target, identity, stat: identity?.stat };
 }
 
 function validatedExecutionRequests(
@@ -342,7 +355,14 @@ async function resolveFrozenExecutionTarget(
 			target,
 		})),
 	};
-	return { backend: primary.backend, target: primary.target, plan, endpoints: frozenEndpoints };
+	return {
+		backend: primary.backend,
+		target: primary.target,
+		plan,
+		endpoints: frozenEndpoints,
+		identity: primary.identity,
+		stat: primary.stat,
+	};
 }
 
 async function resolveAndPersistFrozenExecutionTarget(
@@ -892,6 +912,7 @@ async function executeToolUntraced(
 		currentToolUseId: tu.toolUseId,
 		toolCallBinding,
 		executionTarget: frozenExecution?.target,
+		executionStat: frozenExecution?.stat,
 		executionSegmentId: config.executionSegmentId ?? toolCallBinding?.executionSegmentId,
 		projectId: config.projectId,
 		userId: config.userId,
@@ -1239,6 +1260,7 @@ async function executeToolUntraced(
 					suppressAttention: options.suppressAttention,
 					executionBackend: frozenExecution?.backend,
 					executionTarget: frozenExecution?.target,
+					executionIdentity: frozenExecution?.identity,
 					executionPlan: frozenExecution?.plan,
 					// Drop the update start grant once the request is durably pending, so an
 					// unanswered permission cannot block a planned restart. Admission is re-acquired
@@ -1529,6 +1551,7 @@ async function executeToolUntraced(
 				);
 			},
 			executionTarget: frozenExecution?.target,
+			executionStat: frozenExecution?.stat,
 			executionPlan: frozenExecution?.plan,
 			availableDevices: config.availableDevices,
 			defaultDeviceId: config.defaultDeviceId,
@@ -1660,6 +1683,7 @@ async function executeToolUntraced(
 				toolUse: tu,
 				effectiveInput,
 				executionTarget: frozenExecution?.target,
+				executionIdentity: frozenExecution?.identity,
 				binding: ctx.toolCallBinding,
 			};
 			let result: ToolResult | undefined;

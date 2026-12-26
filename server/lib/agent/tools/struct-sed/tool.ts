@@ -329,7 +329,9 @@ export const structSedTool: ToolDefinition = {
 			let originalBytes: Uint8Array | null = null;
 			let originalEncoding = "utf-8";
 			try {
-				const stat = await backend.statFile(ioPath);
+				// The frozen target already stat'd this path when the executor returned it.
+				const stat =
+					ctx.executionStat !== undefined ? ctx.executionStat : await backend.statFile(ioPath);
 				if (stat?.isDirectory) {
 					return { output: `${filePath} is a directory.`, isError: true };
 				}

@@ -18,7 +18,7 @@ import { toolSpecPathError } from "../../spec-uri";
 import { rethrowConfirmedToolDiskError } from "../disk-safety";
 import { readCompleteFileBytes } from "../execution/backend";
 import { withDeviceParam } from "../execution/device-schema";
-import { backendDirname, resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
+import { resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
 import { getToolBackend } from "../execution/tool-backend";
 import type { ToolDefinition, ToolResult } from "../types";
 import { consumeBehaviorFenceEditGrant, isBehaviorFencePath } from "./behavior-fence-grant";
@@ -211,7 +211,9 @@ export const writeTool: ToolDefinition = {
 				async () => {
 					// Read once: remote history and encoding preservation share the same
 					// complete content, avoiding TOCTOU drift.
-					const stat = await backend.statFile(ioPath);
+					// The frozen target already stat'd this path when the executor returned it.
+					const stat =
+						ctx.executionStat !== undefined ? ctx.executionStat : await backend.statFile(ioPath);
 					if (stat && !stat.isFile)
 						throw new Error(`Write target is not a regular file: ${resolvedPath}`);
 					let existingContent: string | null = null;
@@ -244,7 +246,6 @@ export const writeTool: ToolDefinition = {
 								).catch(() => "failed" as const);
 
 					flow.writing();
-					await backend.mkdirp(backendDirname(backend, ioPath));
 					// A rewrite keeps the file's own line endings, the same way it keeps its
 					// encoding: a model writes LF, so overwriting a CRLF file with the raw
 					// string converted the whole file and made `git diff` show every line as
