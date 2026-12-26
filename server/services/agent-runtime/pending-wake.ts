@@ -21,18 +21,21 @@ function hasRunningWakeTask(narratorId: string): boolean {
 
 /**
  * Live background work the session started whose completion wakes it (Bash tasks, Watch
- * observations, subagents; never transfers or services), or a question a person has yet
- * to answer.
+ * observations, subagents; never transfers or services).
  */
-export async function hasPendingWork(narratorId: string): Promise<boolean> {
+export async function hasBackgroundWork(narratorId: string): Promise<boolean> {
 	const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 	// A store stopped for a restart no longer reads: ask the task rows themselves.
 	if (backgroundOccupancyStore.isStopped) {
-		if (hasRunningWakeTask(narratorId)) return true;
-	} else {
-		await backgroundOccupancyStore.flush();
-		if (backgroundOccupancyStore.countActiveWakeWork(narratorId) > 0) return true;
+		return hasRunningWakeTask(narratorId);
 	}
+	await backgroundOccupancyStore.flush();
+	return backgroundOccupancyStore.countActiveWakeWork(narratorId) > 0;
+}
+
+/** Background work, or a question a person has yet to answer. */
+export async function hasPendingWork(narratorId: string): Promise<boolean> {
+	if (await hasBackgroundWork(narratorId)) return true;
 	const { countOpenAsyncQuestions } = await import("../narrator-question-service");
 	return (await countOpenAsyncQuestions(narratorId)) > 0;
 }

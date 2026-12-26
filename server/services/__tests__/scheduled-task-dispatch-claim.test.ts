@@ -49,7 +49,7 @@ beforeEach(() => {
 	launched = [];
 	spyOn(scheduledTaskService, "launchNarrator").mockImplementation(async (task) => {
 		launched.push(task.id);
-		return { status: "success", narratorId: null };
+		return { status: "running", narratorId: null };
 	});
 });
 afterEach(() => mock.restore());
@@ -65,7 +65,7 @@ describe("automatic scheduled-task dispatch", () => {
 		await Promise.all(due.map((task) => scheduledTaskService.runTask(task.id)));
 		expect(launched).toEqual(["due"]);
 		const after = row("due");
-		expect(after.lastStatus).toBe("success");
+		expect(after.lastStatus).toBe("running");
 		expect(after.nextRunAt !== null && after.nextRunAt > new Date().toISOString()).toBe(true);
 	});
 
@@ -107,6 +107,6 @@ describe("automatic scheduled-task dispatch", () => {
 		seedTask("manual", { enabled: false, nextRunAt: null });
 		await scheduledTaskService.runTask("manual", { manual: true });
 		expect(launched).toEqual(["manual"]);
-		expect(row("manual")).toEqual({ nextRunAt: null, lastStatus: "success" });
+		expect(row("manual")).toEqual({ nextRunAt: null, lastStatus: "running" });
 	});
 });

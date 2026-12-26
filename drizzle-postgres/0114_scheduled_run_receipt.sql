@@ -1,0 +1,2 @@
+ALTER TABLE "scheduled_task_runs" ADD COLUMN "result" text;--> statement-breakpoint
+CREATE INDEX "idx_scheduled_task_runs_open" ON "scheduled_task_runs" USING btree ("narrator_id") WHERE "status" = 'running';

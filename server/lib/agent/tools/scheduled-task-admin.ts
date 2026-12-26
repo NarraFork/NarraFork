@@ -286,6 +286,7 @@ function sanitizeRun(run: Record<string, unknown>): Record<string, unknown> {
 		if (run[key] !== undefined) result[key] = run[key];
 	}
 	if (run.error !== undefined && run.error !== null) result.error = truncateText(run.error, 500);
+	if (run.result) result.result = truncateText(run.result, 1000);
 	return result;
 }
 

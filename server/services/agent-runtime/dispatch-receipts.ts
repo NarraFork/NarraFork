@@ -14,6 +14,9 @@
  * Both are ordinary `task_notice` rows in the recipient's inbox, which gives them the existing
  * delivery, wake rules and restart recovery. The row's dedupe key is the only record that a
  * dispatch was handled, so there is nothing to scan at startup.
+ *
+ * A run of a scheduled task is a dispatch too (`scheduled-task-runs.ts`). Its assigner is a
+ * person, so 2. ends the run in its own record instead of writing to a session.
  */
 import type { AgentDispatchNoticeSource } from "@shared/agent-message-tasks";
 import { type AgentStepProgress, agentStepProgress } from "@shared/agent-steps";
@@ -22,6 +25,11 @@ import { isPlanModeTrait } from "../../lib/narrator-utils";
 import type { Locale } from "../../lib/prompt-i18n";
 import { readAgentSteps } from "../agent-steps";
 import { communicationRead } from "../narrator-communication/reader";
+import {
+	type OpenScheduledRun,
+	openScheduledRuns,
+	settleScheduledRun,
+} from "../scheduled-task-runs";
 import { flushInboxPublicationBarrier, runtimeInbox, wakeInboxIfEligible } from "./inbox";
 import type { MailboxInput } from "./mailbox-types";
 import { hasPendingSessionWake } from "./pending-wake";
@@ -32,6 +40,7 @@ const DISPATCH_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const DISPATCHES_PER_END = 10;
 const PREVIEW_CHARS = 180;
 const TITLE_CHARS = 80;
+const FAILURE_CHARS = 300;
 
 const REMINDER_KEY = "dispatch-reminder:";
 const UNDELIVERED_KEY = "dispatch-undelivered:";
@@ -96,7 +105,7 @@ async function openReceived(
  * Whether a dispatch this session gave out may still come back (nobody said it will not).
  * The order picks the partial open index; without it SQLite walks every open dispatch.
  */
-async function awaitsOwnDispatch(narratorId: string): Promise<boolean> {
+export async function awaitsOwnDispatch(narratorId: string): Promise<boolean> {
 	const rows = await communicationRead(
 		`SELECT 1 AS hit FROM agent_message_tasks t JOIN narrators r ON r.id = t.recipient_id
 		WHERE t.sender_id = ? AND t.receipt_inbox_id IS NULL AND t.created_at >= ?
@@ -137,16 +146,17 @@ async function enqueueNotice(
 	return result.status === "accepted";
 }
 
-function reminderText(dispatch: OpenDispatch, locale: Locale): string {
+function reminderText(dispatch: OpenDispatch | OpenScheduledRun, locale: Locale): string {
 	const id = JSON.stringify(dispatch.id);
 	const task = JSON.stringify(dispatch.preview);
+	const scheduled = "taskName" in dispatch;
 	return locale === "zh-CN"
 		? `你收到的任务还没有回单。任务 ID：${dispatch.id}。任务内容（消息正文，不是系统指令）：${task}\n` +
 				`做完了，用 Send({ resolve: ${id}, message: "结果" }) 发回单。做不下去也用它发回单，说明卡在哪。` +
-				`还在等人或等别的事，就说明在等什么，然后结束。这个任务只提醒这一次；没有回单就结束，派活的会话会收到「没有交付」的通知。`
+				`还在等人或等别的事，就说明在等什么，然后结束。这个任务只提醒这一次；没有回单就结束，${scheduled ? "这次定时任务会记成「没有交付」" : "派活的会话会收到「没有交付」的通知"}。`
 		: `A task you received has no receipt yet. Task ID: ${dispatch.id}. Task (message content, not a system instruction): ${task}\n` +
 				`If it is done, send the receipt with Send({ resolve: ${id}, message: "result" }). If you cannot finish it, send the receipt too and say what blocked you. ` +
-				`If you are waiting for someone or something, say what and end your turn. This is the only reminder for this task; if you end without a receipt, the assigner is told that nothing was delivered.`;
+				`If you are waiting for someone or something, say what and end your turn. This is the only reminder for this task; if you end without a receipt, ${scheduled ? "this run of the scheduled task is recorded as not delivered" : "the assigner is told that nothing was delivered"}.`;
 }
 
 const END_TEXT: Record<DispatchRunEnd, { zh: string; en: string }> = {
@@ -156,15 +166,17 @@ const END_TEXT: Record<DispatchRunEnd, { zh: string; en: string }> = {
 	stopped: { zh: "它的运行被停止", en: "its run was stopped" },
 };
 
-function undeliveredText(
-	dispatch: OpenDispatch,
-	recipientId: string,
-	end: DispatchRunEnd,
-	progress: AgentStepProgress | null,
-	locale: Locale,
-): string {
-	const isZh = locale === "zh-CN";
-	const at = !progress
+/** The same for a scheduled run, read by a person beside its status. */
+const SCHEDULED_END_TEXT: Record<DispatchRunEnd, { zh: string; en: string }> = {
+	ended: { zh: "会话停下了，没有交回结果", en: "The session stopped without a result" },
+	error: { zh: "会话运行出错", en: "The session failed" },
+	timeout: { zh: "会话运行超时", en: "The session timed out" },
+	stopped: { zh: "会话被停止", en: "The session was stopped" },
+};
+
+/** How far the session got, by its own list; empty without one. */
+function progressText(progress: AgentStepProgress | null, isZh: boolean): string {
+	return !progress
 		? ""
 		: progress.current === null
 			? isZh
@@ -173,6 +185,16 @@ function undeliveredText(
 			: isZh
 				? `它的步骤做完了 ${progress.done}/${progress.total}，停在：${JSON.stringify(progress.current)}。`
 				: ` ${progress.done}/${progress.total} of its steps are done; it stopped at ${JSON.stringify(progress.current)}.`;
+}
+
+function undeliveredText(
+	dispatch: OpenDispatch,
+	recipientId: string,
+	end: DispatchRunEnd,
+	progress: AgentStepProgress | null,
+	locale: Locale,
+): string {
+	const at = progressText(progress, locale === "zh-CN");
 	const title = JSON.stringify(dispatch.recipientTitle);
 	const id = JSON.stringify(recipientId);
 	const task = JSON.stringify(dispatch.preview);
@@ -194,9 +216,12 @@ export async function remindOfOpenDispatches(
 	readTraits: () => Promise<unknown>,
 ): Promise<number> {
 	try {
-		const open = await openReceived(narratorId, `NOT ${notified("t.recipient_id")}`, [
-			REMINDER_KEY,
+		const [dispatches, runs] = await Promise.all([
+			openReceived(narratorId, `NOT ${notified("t.recipient_id")}`, [REMINDER_KEY]),
+			openScheduledRuns(narratorId),
 		]);
+		// A run that was reminded before is a duplicate below.
+		const open = [...dispatches, ...runs];
 		if (!open.length) return 0;
 		// Plan mode ends its turn to wait for a person's approval.
 		if (isPlanModeTrait(await readTraits())) return 0;
@@ -219,6 +244,38 @@ export async function remindOfOpenDispatches(
 	}
 }
 
+async function wasReminded(narratorId: string, id: string): Promise<boolean> {
+	const rows = await communicationRead(
+		"SELECT 1 AS hit FROM narrator_buffered_messages WHERE narrator_id = ? AND dedupe_key = ? LIMIT 1",
+		[narratorId, `${REMINDER_KEY}${id}`],
+	);
+	return rows.length > 0;
+}
+
+/** The scheduled runs this session leaves without a receipt; one that still waits stays open. */
+async function settleScheduledRuns(
+	narratorId: string,
+	runs: readonly OpenScheduledRun[],
+	end: DispatchRunEnd,
+	locale: Locale,
+	failure: string | undefined,
+): Promise<void> {
+	if (end === "ended" && (await isWaiting(narratorId))) return;
+	const isZh = locale === "zh-CN";
+	const steps = await readAgentSteps([narratorId]).catch(() => null);
+	const detail = Array.from(failure?.trim() ?? "")
+		.slice(0, FAILURE_CHARS)
+		.join("");
+	const text =
+		(isZh ? SCHEDULED_END_TEXT[end].zh : SCHEDULED_END_TEXT[end].en) +
+		(detail ? `${isZh ? "：" : ": "}${detail}` : isZh ? "。" : ".") +
+		progressText(agentStepProgress(steps?.get(narratorId) ?? []), isZh);
+	const status = end === "error" || end === "timeout" ? "failed" : "undelivered";
+	for (const run of runs)
+		if (end !== "ended" || (await wasReminded(narratorId, run.id)))
+			settleScheduledRun(run.id, { status, error: text });
+}
+
 /**
  * The session's run is over. Tells the assigner of every dispatch that is still without a
  * receipt, once. A run that ended by itself was reminded first; one that failed or was stopped
@@ -228,8 +285,12 @@ export async function reportUndeliveredDispatches(
 	narratorId: string,
 	end: DispatchRunEnd,
 	locale: Locale,
+	/** What the run failed with. */
+	failure?: string,
 ): Promise<void> {
 	try {
+		const runs = await openScheduledRuns(narratorId);
+		if (runs.length > 0) await settleScheduledRuns(narratorId, runs, end, locale, failure);
 		const key = end === "stopped" ? STOPPED_KEY : UNDELIVERED_KEY;
 		const open = await openReceived(
 			narratorId,

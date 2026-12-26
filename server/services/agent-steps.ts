@@ -300,6 +300,8 @@ export async function clearStepsAfterReceipt(narratorId: string): Promise<void> 
 		const [left] = await communicationRead(
 			`SELECT 1 AS hit FROM narrator_steps s WHERE s.narrator_id = ? AND NOT EXISTS (
 				SELECT 1 FROM agent_message_tasks t WHERE t.recipient_id = s.narrator_id AND t.receipt_inbox_id IS NULL
+			) AND NOT EXISTS (
+				SELECT 1 FROM scheduled_task_runs r WHERE r.narrator_id = s.narrator_id AND r.status = 'running'
 			) LIMIT 1`,
 			[narratorId],
 		);

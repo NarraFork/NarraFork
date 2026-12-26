@@ -378,7 +378,7 @@ describe("task-scoped narrator retention", () => {
 			});
 			expect(owned).toHaveLength(1);
 			expect(owned[0]?.traits).toContain("scheduled");
-			expect((await scheduledTaskService.get(t.id))?.lastStatus).toBe(fail ? "failed" : "success");
+			expect((await scheduledTaskService.get(t.id))?.lastStatus).toBe(fail ? "failed" : "running");
 		}
 	});
 

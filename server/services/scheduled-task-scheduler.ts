@@ -20,6 +20,11 @@ async function tick(): Promise<void> {
 	if (ticking || stopped || isUnattendedShutdownFenced()) return;
 	ticking = true;
 	try {
+		await scheduledTaskService.settleQuietRuns().catch((err) =>
+			logger.error("Settling scheduled runs failed", {
+				error: err instanceof Error ? err.message : String(err),
+			}),
+		);
 		const due = await scheduledTaskService.listDue();
 		if (stopped) return;
 		// Fire due tasks concurrently. Each runTask is per-task locked and records its own

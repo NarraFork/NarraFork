@@ -604,6 +604,7 @@ async function executeRun(
 						hasError: true,
 						interrupted: !run.timedOut && run.cancel.signal.aborted,
 						timedOut: run.timedOut,
+						finalText: error instanceof Error ? error.message : String(error),
 					},
 					active?.locale ?? req.locale,
 				);
@@ -667,7 +668,7 @@ function cancelReason(signal: AbortSignal): string {
 async function reportDispatchesAtRunEnd(
 	id: string,
 	run: RunControl,
-	result: Pick<RunResult, "hasError" | "interrupted" | "timedOut">,
+	result: Pick<RunResult, "hasError" | "interrupted" | "timedOut" | "finalText">,
 	locale: Locale,
 ): Promise<void> {
 	// A message cut in: the session goes on with it. A shutdown is nobody's decision to stop.
@@ -683,6 +684,7 @@ async function reportDispatchesAtRunEnd(
 					? "error"
 					: "ended",
 		locale,
+		result.hasError && !result.timedOut ? result.finalText : undefined,
 	);
 }
 

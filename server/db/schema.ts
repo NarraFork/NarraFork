@@ -39,6 +39,7 @@ import type {
 	OutlineDigestStored,
 } from "@shared/outline-digest";
 import type { ScheduledTaskCleanupPolicy } from "@shared/scheduled-task-cleanup";
+import { SCHEDULED_RUN_STATUSES } from "@shared/scheduled-task-run";
 import { sql } from "drizzle-orm";
 import {
 	type AnySQLiteColumn,
@@ -7076,7 +7077,8 @@ export const scheduledTasks = sqliteTable(
 		lastRunAt: text("last_run_at"),
 		nextRunAt: text("next_run_at"),
 		lastNarratorId: text("last_narrator_id"),
-		lastStatus: text("last_status", { enum: ["success", "failed", "skipped"] }),
+		// Of the latest run, see `scheduledTaskRuns.status`.
+		lastStatus: text("last_status", { enum: SCHEDULED_RUN_STATUSES }),
 		lastError: text("last_error"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
@@ -7104,8 +7106,11 @@ export const scheduledTaskRuns = sqliteTable(
 		// The narrator this run created/used. Plain text (no FK) so archiving/deleting a
 		// narrator never cascades into run history; the UI tolerates a missing narrator.
 		narratorId: text("narrator_id"),
-		status: text("status", { enum: ["success", "failed", "skipped"] }).notNull(),
+		status: text("status", { enum: SCHEDULED_RUN_STATUSES }).notNull(),
+		// Why it did not deliver, or was skipped.
 		error: text("error"),
+		// The session's receipt, cut to SCHEDULED_RUN_RESULT_MAX characters.
+		result: text("result"),
 		// Run environment snapshot at dispatch time.
 		runContext: text("run_context", { enum: ["standalone", "project"] }).notNull(),
 		// Whether this run was triggered manually ("Run now") vs the cron schedule.
@@ -7118,6 +7123,10 @@ export const scheduledTaskRuns = sqliteTable(
 	(table) => [
 		index("idx_scheduled_task_runs_task").on(table.taskId, table.createdAt),
 		index("idx_scheduled_task_runs_narrator").on(table.narratorId),
+		// The runs still waiting for a receipt: a handful, whatever the length of the history.
+		index("idx_scheduled_task_runs_open")
+			.on(table.narratorId)
+			.where(sql`"status" = 'running'`),
 	],
 );
 

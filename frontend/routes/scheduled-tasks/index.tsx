@@ -43,6 +43,7 @@ import { useTranslation } from "react-i18next";
 import { deviceSelectData, LOCAL_DEVICE } from "../../components/common/device-directory-options";
 import { DeviceDirectoryModal } from "../../components/common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../../components/common/DirectoryPicker";
+import { RunStatusBadge } from "../../components/scheduled-tasks/RunStatusBadge";
 import { useAllModels } from "../../hooks/useModels";
 import { useProjects } from "../../hooks/useProjects";
 import {
@@ -390,13 +391,6 @@ function TaskRow({
 	const nextRun = task.nextRunAt ? formatLocaleDateTime(task.nextRunAt) : "—";
 	const lastRunAbs = task.lastRunAt ? formatLocaleDateTime(task.lastRunAt) : null;
 	const lastRunRel = task.lastRunAt ? formatRelativeTime(task.lastRunAt) : null;
-	const lastStatusColor = task.lastStatus
-		? task.lastStatus === "success"
-			? "teal"
-			: task.lastStatus === "skipped"
-				? "yellow"
-				: "red"
-		: "gray";
 
 	// Switch + 5 ActionIcons is ~230px wide and cannot shrink. On narrow screens it
 	// would starve the info column down to one character per line, so the same
@@ -490,14 +484,7 @@ function TaskRow({
 								</Text>
 								{task.lastStatus ? (
 									<>
-										<Badge
-											size="sm"
-											variant="light"
-											color={lastStatusColor}
-											style={{ flexShrink: 0 }}
-										>
-											{t(`last_${task.lastStatus}`)}
-										</Badge>
+										<RunStatusBadge status={task.lastStatus} />
 										{lastRunRel && (
 											<Text
 												size="xs"
@@ -509,7 +496,12 @@ function TaskRow({
 											</Text>
 										)}
 										{task.lastError && (
-											<Text size="xs" c="red" truncate title={task.lastError}>
+											<Text
+												size="xs"
+												c={task.lastStatus === "failed" ? "red" : "dimmed"}
+												truncate
+												title={task.lastError}
+											>
 												{task.lastError}
 											</Text>
 										)}

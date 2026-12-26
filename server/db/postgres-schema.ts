@@ -4371,6 +4371,7 @@ export const scheduledTaskRuns = pgTable(
 		narratorId: text("narrator_id"),
 		status: text("status").notNull(),
 		error: text("error"),
+		result: text("result"),
 		runContext: text("run_context").notNull(),
 		manual: boolean("manual").notNull().default(false),
 		startedAt: text("started_at"),
@@ -4381,6 +4382,9 @@ export const scheduledTaskRuns = pgTable(
 	(table) => [
 		index("idx_scheduled_task_runs_task").on(table.taskId, table.createdAt),
 		index("idx_scheduled_task_runs_narrator").on(table.narratorId),
+		index("idx_scheduled_task_runs_open")
+			.on(table.narratorId)
+			.where(sql.raw("\"status\" = 'running'")),
 	],
 );
 
@@ -5007,7 +5011,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 165,
-  "columnCount": 2078,
+  "columnCount": 2079,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -29881,6 +29885,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "result",
+          "name": "result",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "runContext",
           "name": "run_context",
           "kind": "text",
@@ -29953,6 +29966,14 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "narratorId"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_scheduled_task_runs_open",
+          "columns": [
+            "narratorId"
+          ],
+          "unique": false,
+          "predicate": "\"status\" = 'running'"
         }
       ],
       "checks": [],
