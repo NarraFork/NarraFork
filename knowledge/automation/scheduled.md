@@ -6,6 +6,7 @@ anchors:
   - server/services/scheduled-task-service.ts
   - server/services/scheduled-task-scheduler.ts
   - server/services/scheduled-task-runs.ts
+  - server/services/scheduled-task-queue.ts
   - server/services/scheduled-task-notify.ts
   - server/services/scheduled-task-cleanup.ts
   - server/services/__tests__/scheduled-recall.test.ts
@@ -74,6 +75,8 @@ verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
 - 目标叙述者已在运行则记 `skipped`；project 模式缺 projectId、项目不存在或创建者不能写也是 `skipped`，并暂停任务（`launchNarrator`）。
 - 交给已有的会话（`narratorMode="existing"`，会话存在 `reuseNarratorId`，接口里叫 `narratorId`）：用会话自己的目录、模型和权限，任务上的运行环境、设备、模型、清理策略都不起作用。选的时候按保存者和创建者两个身份各验一次可写（`assertChosenSession`）；运行时会话没了、归档了或不可写，就暂停任务并通知，不换别的会话（`chosenSessionProblem`）。改成别的方式会清掉 `reuseNarratorId`，免得接着「复用」人选的会话。
 - 会话正忙就排队，`reuse` 和 `existing` 一样（`queueForSession`）：提示词经 `acceptUserMessage` 进会话的收件箱，等这一轮结束后自己开一轮，不打断。这时运行是 `running` 但没有 `startedAt`，`error` 写着在排队；会话取走时 `startScheduledRun` 补上 `startedAt`。没开始的不算会话欠的活，不会被提醒回单（`openScheduledRuns`）。
+  - 没开始的运行按任务现在的样子来（`syncQueuedRuns`）：停用、删除、换会话就撤回，运行记「跳过」，不通知也不计入连续失败；改了提示词，排着的那条跟着换。能不能开始由运行记录说了算：会话取到一条定时提示词时，这次运行若已不在（`isScheduledRunOpen`），就丢掉、不开始。不看任务的 `enabled`：最后一次运行排队时任务已经结束，停用的任务也能「立即运行」。
+  - 排了 24 小时还没轮到（会话空闲，前面压着人的消息），按「没有交付」结束并通知，不会一直占着让后面的都跳过。
   - 排队时又到点就跳过。排队的消息被人删掉，运行按「没有交付」结束。服务崩溃后空闲的会话不会自己接着处理队列，下一次 tick 会叫醒它；前面排着人自己的消息时不叫（`startLeftInQueue`）。
 - 断路器：连续 5 次 `failed` 或 `undelivered` 就暂停任务（`enabled=false`），原因写进 `lastError`。次数从运行记录里数，从最近一次 `delivered` 之后算起，跳过的不算；每满 5 次才触发，所以重新启用后又有 5 次（`scheduled-task-runs.ts:pausesTask`、`pauseAfterBadRuns`，和结束运行在同一个事务里）。
 - 重试也没用的原因第一次就暂停并通知，不等 5 次：没有选项目、项目不存在、创建者不能写这个项目（`cannotRun`）。设备离线这类会自己好的仍只记 `skipped`。

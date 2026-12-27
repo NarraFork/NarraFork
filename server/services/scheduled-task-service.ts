@@ -43,6 +43,7 @@ import { isNarratorRuntimeBusy } from "./narrator-session-state";
 import { canWriteProject } from "./project-acl";
 import { collectKeysetRows } from "./read/read-collect";
 import { cleanupScheduledTaskNarrators } from "./scheduled-task-cleanup";
+import { removeQueuedPrompt, replaceQueuedPrompt } from "./scheduled-task-queue";
 import { recordScheduledRun, settleScheduledRun } from "./scheduled-task-runs";
 
 type ScheduledTask = typeof scheduledTasks.$inferSelect;
@@ -223,6 +224,7 @@ const OPEN_RUNS_MAX = 100;
 const BACKGROUND_WAIT_MS = 24 * 60 * 60 * 1000;
 const openRunColumns = {
 	id: scheduledTaskRuns.id,
+	taskId: scheduledTaskRuns.taskId,
 	narratorId: scheduledTaskRuns.narratorId,
 	createdAt: scheduledTaskRuns.createdAt,
 	startedAt: scheduledTaskRuns.startedAt,
@@ -234,9 +236,13 @@ let quietRuns = new Set<string>();
 /** Whether a run's session still works on it, or something already pending wakes it. */
 async function isRunGoing({ narratorId, createdAt }: OpenRun): Promise<boolean> {
 	if (!narratorId) return false;
-	if (isLoopRunning(narratorId) || (await hasQueuedWake(narratorId))) return true;
+	if (isLoopRunning(narratorId)) return true;
 	if (Date.now() - Date.parse(createdAt) > BACKGROUND_WAIT_MS) return false;
-	return (await hasBackgroundWork(narratorId)) || (await awaitsOwnDispatch(narratorId));
+	return (
+		(await hasQueuedWake(narratorId)) ||
+		(await hasBackgroundWork(narratorId)) ||
+		(await awaitsOwnDispatch(narratorId))
+	);
 }
 
 /**
@@ -253,14 +259,66 @@ async function awaitsAnswer({ narratorId }: OpenRun): Promise<boolean> {
 	return narratorId !== null && (await countOpenAsyncQuestions(narratorId)) > 0;
 }
 
-/** Why a run that nothing moves any more ends. */
-function quietText({ startedAt }: OpenRun, locale: string): string {
+/** Ends a run that nothing moves any more, and says why. */
+async function endQuietRun(run: OpenRun, locale: string): Promise<void> {
 	const zh = locale === "zh-CN";
-	if (startedAt === null)
-		return zh
-			? "还在排队就从会话里删掉了，没有开始。"
-			: "It was removed from the session's queue before it started.";
-	return zh ? "会话停下了，没有交回结果。" : "The session stopped without a result.";
+	let error = zh ? "会话停下了，没有交回结果。" : "The session stopped without a result.";
+	if (run.startedAt === null)
+		error =
+			run.narratorId && (await removeQueuedPrompt(run.narratorId, run.taskId)) > 0
+				? zh
+					? "排了一天还没轮到，没有开始。去会话里看看是什么排在前面。"
+					: "It waited in the session's queue for a day and did not start. See what is ahead of it there."
+				: zh
+					? "还在排队就从会话里删掉了，没有开始。"
+					: "It was removed from the session's queue before it started.";
+	settleScheduledRun(run.id, { status: "undelivered", error });
+}
+
+/** The runs of a task that a session has not started yet: one at most, see `skipWhilePreviousRunGoes`. */
+async function queuedRunsOf(taskId: string): Promise<{ id: string; narratorId: string }[]> {
+	const rows = await readQuery(
+		db
+			.select({ id: scheduledTaskRuns.id, narratorId: scheduledTaskRuns.narratorId })
+			.from(scheduledTaskRuns)
+			.where(
+				and(
+					eq(scheduledTaskRuns.taskId, taskId),
+					eq(scheduledTaskRuns.status, "running"),
+					isNull(scheduledTaskRuns.startedAt),
+				),
+			)
+			.limit(OPEN_RUNS_MAX),
+		{ executionPolicy: "worker-required" },
+	);
+	return rows.flatMap(({ id, narratorId }) => (narratorId ? [{ id, narratorId }] : []));
+}
+
+/**
+ * What a session has not started yet does what the task says now: it is taken back when the task
+ * is turned off or goes to another session, and gets the new text when the prompt was changed.
+ */
+async function syncQueuedRuns(before: ScheduledTask, after: ScheduledTask): Promise<void> {
+	const zh = after.locale === "zh-CN";
+	const why =
+		before.enabled && !after.enabled
+			? zh
+				? "还在排队时任务停用了，没有开始。"
+				: "The task was turned off while this was queued; it did not start."
+			: before.reuseNarratorId !== after.reuseNarratorId
+				? zh
+					? "还在排队时任务换了会话，没有开始。"
+					: "The task was given to another session while this was queued; it did not start."
+				: null;
+	if (why === null && before.prompt === after.prompt) return;
+	for (const run of await queuedRunsOf(after.id)) {
+		if (why === null) {
+			await replaceQueuedPrompt(run.narratorId, after.id, after.prompt);
+			continue;
+		}
+		settleScheduledRun(run.id, { status: "skipped", error: why });
+		await removeQueuedPrompt(run.narratorId, after.id);
+	}
 }
 
 function now(): string {
@@ -631,6 +689,7 @@ export const scheduledTaskService = {
 		await db.update(scheduledTasks).set(patch).where(eq(scheduledTasks.id, id));
 		const updated = await this.get(id);
 		if (!updated) throw new NotFoundError("ScheduledTask", id);
+		await syncQueuedRuns(existing, updated);
 		return updated;
 	},
 
@@ -645,6 +704,7 @@ export const scheduledTaskService = {
 	async delete(id: string): Promise<void> {
 		const existing = await this.get(id);
 		if (!existing) throw new NotFoundError("ScheduledTask", id);
+		const queued = await queuedRunsOf(id);
 		// Explicit detach also covers SQLite ALTER ADD REFERENCES migrations whose
 		// generator omits ON DELETE SET NULL. Deleting a task never deletes sessions.
 		db.transaction((tx) => {
@@ -654,6 +714,8 @@ export const scheduledTaskService = {
 				.run();
 			tx.delete(scheduledTasks).where(eq(scheduledTasks.id, id)).run();
 		});
+		// Its runs are gone with it, so none of these could start any more.
+		for (const run of queued) await removeQueuedPrompt(run.narratorId, id);
 	},
 
 	/** Tasks that are enabled and due (nextRunAt <= now). */
@@ -934,7 +996,7 @@ export const scheduledTaskService = {
 								? "上一次运行还没结束，这次跳过"
 								: "The previous run is still going; skipped this one",
 				};
-			settleScheduledRun(run.id, { status: "undelivered", error: quietText(run, task.locale) });
+			await endQuietRun(run, task.locale);
 		}
 		return null;
 	},
@@ -958,8 +1020,7 @@ export const scheduledTaskService = {
 		for (const run of open) {
 			await startLeftInQueue(run);
 			if ((await isRunGoing(run)) || (await awaitsAnswer(run))) continue;
-			if (quietRuns.has(run.id))
-				settleScheduledRun(run.id, { status: "undelivered", error: quietText(run, run.locale) });
+			if (quietRuns.has(run.id)) await endQuietRun(run, run.locale);
 			else quiet.add(run.id);
 		}
 		quietRuns = quiet;

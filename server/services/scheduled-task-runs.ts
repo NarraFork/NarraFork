@@ -178,6 +178,20 @@ export function recordScheduledRun(
 }
 
 /**
+ * Whether a prompt in a session's queue may still start: its run is over when the task was deleted,
+ * turned off or given to another session, or when it waited too long. Not the task's `enabled`: its
+ * last run waits with the task already ended, and "Run now" works on a task that is off.
+ */
+export async function isScheduledRunOpen(taskId: string, narratorId: string): Promise<boolean> {
+	const rows = await communicationRead(
+		`SELECT 1 AS hit FROM scheduled_task_runs
+		WHERE narrator_id = ? AND status = 'running' AND task_id = ? LIMIT 1`,
+		[narratorId, taskId],
+	);
+	return rows.length > 0;
+}
+
+/**
  * A session takes a scheduled prompt out of its queue: the run starts now. Until then it is
  * `running` without a `startedAt`, and the session is not asked for a result.
  */
@@ -217,7 +231,10 @@ const ANSWERABLE: ScheduledRunStatus[] = ["running", "undelivered", "failed"];
 export function settleScheduledRun(
 	runId: string,
 	end:
-		{ status: "delivered"; result: string } | { status: "undelivered" | "failed"; error: string },
+		| { status: "delivered"; result: string }
+		| { status: "undelivered" | "failed"; error: string }
+		/** Taken back before the session started it; nothing went wrong, so nobody is told. */
+		| { status: "skipped"; error: string },
 ): boolean {
 	const now = new Date().toISOString();
 	const from: ScheduledRunStatus[] = end.status === "delivered" ? ANSWERABLE : ["running"];
@@ -226,9 +243,23 @@ export function settleScheduledRun(
 		const run = tx
 			.select({ taskId: scheduledTaskRuns.taskId, startedAt: scheduledTaskRuns.startedAt })
 			.from(scheduledTaskRuns)
-			.where(and(eq(scheduledTaskRuns.id, runId), inArray(scheduledTaskRuns.status, from)))
+			.where(
+				and(
+					eq(scheduledTaskRuns.id, runId),
+					inArray(scheduledTaskRuns.status, from),
+					end.status === "skipped" ? isNull(scheduledTaskRuns.startedAt) : undefined,
+				),
+			)
 			.get();
 		if (!run) return null;
+		// A later run that was only skipped is older news than this end.
+		const latest = tx
+			.select({ id: scheduledTaskRuns.id })
+			.from(scheduledTaskRuns)
+			.where(and(eq(scheduledTaskRuns.taskId, run.taskId), ne(scheduledTaskRuns.status, "skipped")))
+			.orderBy(desc(scheduledTaskRuns.createdAt), desc(scheduledTaskRuns.id))
+			.limit(1)
+			.get();
 		tx.update(scheduledTaskRuns)
 			.set({
 				status: end.status,
@@ -241,14 +272,6 @@ export function settleScheduledRun(
 			})
 			.where(eq(scheduledTaskRuns.id, runId))
 			.run();
-		// A later run that was only skipped is older news than this end.
-		const latest = tx
-			.select({ id: scheduledTaskRuns.id })
-			.from(scheduledTaskRuns)
-			.where(and(eq(scheduledTaskRuns.taskId, run.taskId), ne(scheduledTaskRuns.status, "skipped")))
-			.orderBy(desc(scheduledTaskRuns.createdAt), desc(scheduledTaskRuns.id))
-			.limit(1)
-			.get();
 		if (latest?.id === runId)
 			tx.update(scheduledTasks)
 				.set({ lastStatus: end.status, lastError: error, updatedAt: now })
@@ -256,10 +279,11 @@ export function settleScheduledRun(
 				.run();
 		return {
 			taskId: run.taskId,
-			paused: error !== null && pauseAfterBadRuns(tx, run.taskId, error, now),
+			paused:
+				error !== null && end.status !== "skipped" && pauseAfterBadRuns(tx, run.taskId, error, now),
 		};
 	});
-	if (ended) announceEnd(ended.taskId, runId, ended.paused);
+	if (ended && end.status !== "skipped") announceEnd(ended.taskId, runId, ended.paused);
 	return ended !== null;
 }
 
