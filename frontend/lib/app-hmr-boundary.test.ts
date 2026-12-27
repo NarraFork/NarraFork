@@ -349,8 +349,11 @@ describe("the entry's import graph stays small", () => {
 	 *
 	 * The headroom is deliberately small. A convenience import of a barrel or a hook
 	 * module adds dozens at once, and nothing about that is visible at runtime.
+	 *
+	 * 26 includes `shared/pretext-layout/intl-segmenter-fallback`: `legacy-browser-polyfills`
+	 * has to install it before any other module runs.
 	 */
-	const BUDGET = 25;
+	const BUDGET = 26;
 
 	it(`keeps at most ${BUDGET} local modules on the reload path`, () => {
 		const reachable = modulesReachableFromEntry();

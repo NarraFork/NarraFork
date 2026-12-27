@@ -37,6 +37,7 @@ anchors:
   - frontend/lib/ios-scroll-to-top.ts
   - frontend/lib/lazy-with-retry.ts
   - frontend/lib/legacy-browser-polyfills.ts
+  - shared/pretext-layout/intl-segmenter-fallback.ts
   - frontend/lib/pinch-zoom-guard.ts
   - frontend/lib/settings-nav.ts
   - frontend/hooks/useScrollToHash.ts
@@ -97,7 +98,7 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 - 侧栏品牌行（`NavTopSection.tsx`）的品牌名、版本号、当前工作区按钮（`WorkspaceSwitcher`）和通知铃是同一行里并排的弹性项，互不重叠：品牌名不收缩，窄侧栏里先收版本号、再截断工作区名（按钮最窄留图标 34px，`NAV_BRAND_ROW_SHRINK`）；只有长到连按钮都放不下的实例名（最多 40 字）才截断，品牌组最宽是整行减 `NAV_BRAND_ROW_RESERVED_PX`，版本号右侧的 `auto` 外边距把按钮和铃推到行尾，空白仍是 WCO 标题栏的拖拽区。以前右侧两个按钮放在不收缩的组里，长工作区名会压到品牌名上；`nav-brand-row.browser.test.ts` 在 180–480px 侧栏下量这几个框。
 
 - 部署前缀：`lib/base-path.ts:getAppBase` 由 `document.baseURI` 算出挂载根（只取目录部分，解析失败回退 `/`），`apiUrl`/`assetUrl` 据此拼地址，带 `api` 段的路径不会拼成 `/api/api`。`lib/app-path-classify.ts` 单独成模块，是因为 Service Worker 没有 `document`、要共用同一套“哪些相对路径是 API/WS 流量”的判断，两边必须一致（见 [PWA 与远程前端](pwa-remote.md)）。
-- 懒加载与错误隔离：`lib/lazy-with-retry.ts:lazyWithRetry` 只对“动态 import 取模块失败”（`Failed to fetch` 等消息）重试，默认再试 1 次、间隔 250ms，模块求值抛的错不重试；`lib/dom-mutation-guard.ts` 在 import 时给 `Node.prototype.removeChild/insertBefore` 打补丁（父节点不符时 `removeChild` 原样返回、`insertBefore` 退成 `appendChild`），防浏览器翻译插件改乱 DOM 后 React 崩溃；`lib/legacy-browser-polyfills.ts` 给旧 Safari 补内建方法，`lib/legacy-builtins.guard.test.ts` 扫 `frontend/` 与 `shared/`，用了清单里没有 shim 的禁用内建方法（构建目标 `es2020`/`safari14` 只降语法不补运行时）就失败。
+- 懒加载与错误隔离：`lib/lazy-with-retry.ts:lazyWithRetry` 只对“动态 import 取模块失败”（`Failed to fetch` 等消息）重试，默认再试 1 次、间隔 250ms，模块求值抛的错不重试；`lib/dom-mutation-guard.ts` 在 import 时给 `Node.prototype.removeChild/insertBefore` 打补丁（父节点不符时 `removeChild` 原样返回、`insertBefore` 退成 `appendChild`），防浏览器翻译插件改乱 DOM 后 React 崩溃；`lib/legacy-browser-polyfills.ts` 给旧 Safari 补内建方法（包括 `Intl.Segmenter` 回退，见 `shared/pretext-layout/intl-segmenter-fallback.ts`，避免缺少构造器的旧移动端 WebView 在 pretext 测量会话历史时抛错导致列表无法渲染），`lib/legacy-builtins.guard.test.ts` 扫 `frontend/` 与 `shared/`，用了清单里没有 shim 的禁用内建方法（构建目标 `es2020`/`safari14` 只降语法不补运行时）就失败。
 - 手势与历史：`lib/pinch-zoom-guard.ts` 拦截浏览器标签页里 Safari 仍会触发的多指缩放；`lib/history-state.ts`/`history-entry.ts` 管应用自己的 history 哨兵条目（`useMobileDrawerHistory` 用它让返回键先关抽屉），`AppHistoryState` 也声明应用写在历史项 state 上的标记（如 `botMonitorFromChat`、团队访问的 `teamArrival`，见[团队面板与审批](../collaboration/teams/page.md)）；`components/nav/HeaderPullToRefresh.tsx` 只在头部识别下拉刷新手势。
 - 侧栏宽度：`hooks/useResizableNav.ts` 让拖拽帧直接改 DOM 属性，已落定的宽度才进 React；`components/nav-width-isolation.guard.test.ts` 读 `AuthenticatedAppLayout.tsx` 源码，要求 `useNavWidth()` 只能在外壳的薄包装里调用，上移会让每个拖拽帧重渲整个侧栏。
 - 设置导航：`lib/settings-nav.ts` 是设置页桌面侧栏与手机选择页共用的唯一清单，分六组：`personal`（只影响自己）、`ai`、`network`、`access`、`system`、`status`（只看运行情况，不改设置）。`ADMIN_PATHS` 列出需要管理员的路径：除 `personal` 外的全部，只有 `environment`（人人能下载语法包）和 `about`（版本号）例外，这两页自己对非管理员藏起实例配置；`getSettingsNavGroups(isAdmin)` 滤掉看不到的页和空组（`settings-nav.test.ts` 覆盖）。
