@@ -86,7 +86,22 @@ interface LaunchResult {
 	status: "running" | "skipped";
 	narratorId: string | null;
 	error?: string;
+	/** The next run would end the same way, so the task waits for a person. */
+	pause?: boolean;
 	reuseNarratorId?: string | null;
+}
+
+/** Trying again changes nothing: only a person can fix the task. */
+function cannotRun(task: ScheduledTask, zh: string, en: string): LaunchResult {
+	return {
+		status: "skipped",
+		narratorId: null,
+		error:
+			task.locale === "zh-CN"
+				? `${zh}，任务已暂停。改好后再启用。`
+				: `${en}. The task is paused; fix it, then turn it on again.`,
+		pause: true,
+	};
 }
 
 /** Open runs one pass looks at. */
@@ -622,6 +637,7 @@ export const scheduledTaskService = {
 			let error: string | null = null;
 			let narratorId: string | null = null;
 			let dispatched = false;
+			let pause = false;
 
 			try {
 				const result =
@@ -633,6 +649,7 @@ export const scheduledTaskService = {
 				status = result.status;
 				narratorId = result.narratorId;
 				error = result.error ?? null;
+				pause = result.pause === true;
 				if (result.reuseNarratorId !== undefined)
 					await db
 						.update(scheduledTasks)
@@ -660,7 +677,7 @@ export const scheduledTaskService = {
 			// A dispatched run is recorded already, and its session ends it.
 			if (dispatched) {
 				if (status === "failed") settleScheduledRun(run.id, { status, error: error ?? "" });
-			} else recordScheduledRun({ ...run, narratorId, status, error });
+			} else recordScheduledRun({ ...run, narratorId, status, error, pause });
 
 			// The run was dispatched, not finished. The planner protects in-flight loops.
 			// Failed dispatches still have durable creation provenance and can be retained/cleaned.
@@ -766,7 +783,7 @@ export const scheduledTaskService = {
 		let targetDeviceId = normalizeTaskDeviceId(task.deviceId);
 		if (normalizeRunContext(task.runContext) === "project") {
 			if (!task.projectId) {
-				return { status: "skipped", narratorId: null, error: "Missing projectId" };
+				return cannotRun(task, "它没有选项目", "It has no project");
 			}
 			const project = await readQuery(
 				db.query.projects.findFirst({
@@ -776,16 +793,16 @@ export const scheduledTaskService = {
 				{ executionPolicy: "worker-required" },
 			);
 			if (!project) {
-				return { status: "skipped", narratorId: null, error: "Project not found" };
+				return cannotRun(task, "它的项目已经不在了", "Its project is gone");
 			}
 			// A task must not keep launching sessions in a project its creator has since
 			// lost write access to.
 			if (!(await canWriteProject(project, await principalForTask(task)))) {
-				return {
-					status: "skipped",
-					narratorId: null,
-					error: "Task creator no longer has write access to this project",
-				};
+				return cannotRun(
+					task,
+					"创建者已经不能写这个项目",
+					"Its creator no longer has write access to this project",
+				);
 			}
 			contextProjectId = project.id;
 			// The project directory is a path on THIS server; a remote run supplies its own.

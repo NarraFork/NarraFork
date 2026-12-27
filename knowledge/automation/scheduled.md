@@ -65,8 +65,9 @@ verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
   - 同一任务同时只有一次运行，`new` 模式也一样：上一次还在动就把这次记 `skipped`，已经不动了就先结束它再派（`skipWhilePreviousRunGoes`）。只剩后台任务在跑的，最多等 24 小时。
   - `lastStatus` 只由 `recordScheduledRun`、`settleScheduledRun` 跟着最近一次没被跳过的运行更新。
 - 任务新建的会话把[异步提问的反思](../narrator/questions-plan.md)打开（`questionReflectionOverride: "on"`），没人回答时自己继续。
-- 目标叙述者已在运行则记 `skipped`；project 模式缺 projectId 或项目不存在也是 `skipped`（`launchNarrator`）。
+- 目标叙述者已在运行则记 `skipped`；project 模式缺 projectId、项目不存在或创建者不能写也是 `skipped`，并暂停任务（`launchNarrator`）。
 - 断路器：连续 5 次 `failed` 或 `undelivered` 就暂停任务（`enabled=false`），原因写进 `lastError`。次数从运行记录里数，从最近一次 `delivered` 之后算起，跳过的不算；每满 5 次才触发，所以重新启用后又有 5 次（`scheduled-task-runs.ts:pausesTask`、`pauseAfterBadRuns`，和结束运行在同一个事务里）。
+- 重试也没用的原因第一次就暂停并通知，不等 5 次：没有选项目、项目不存在、创建者不能写这个项目（`cannotRun`）。设备离线这类会自己好的仍只记 `skipped`。
 - 没有创建者的任务（账号已删除）到点不运行，暂停并通知管理员。谁重新启用它，任务就归谁、以谁的身份运行（`update` 里 `turnedOn` 那一段）；有创建者的任务启用不换人。
 - 通知（`scheduled-task-notify.ts`）：运行结束或任务暂停时 `scheduled-task-runs.ts` 发 `scheduled_task:run_ended` 事件，由通知扇出接收。每次结束都进创建者的通知中心，同一任务合并成一条；钉钉、飞书只在没有交付、失败、暂停时发，不看 `notifyOnDone`、`notifyOnWaiting`。只是跳过的不通知。迟到的回单再通知一次。见[通知与注意力](../collaboration/notifications.md)。
 - 运行身份是创建者，按其当前角色实时判定权限；无创建者则按最小权限（`principalForTask`）。reuse 模式只在叙述者对该身份可写且未归档时复用，否则新建。派发通过[持久收件箱](../narrator/runtime/mailbox.md)携带宿主任务 ID，由新运行登记为受信绑定，随 Agent 委派与恢复传递，不把提示词或会话标签当作数据授权。异步提问的空闲唤醒从原提问工具调用复核任务和主体（见[提问与计划模式](../narrator/questions-plan.md)），不借答复者或最新运行的身份。

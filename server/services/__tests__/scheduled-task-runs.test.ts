@@ -218,3 +218,15 @@ test("a due task whose creator is gone is paused, and belongs to who turns it on
 	await scheduledTaskService.setEnabled("t", true, { actorUserId: "u" });
 	expect(task()?.createdBy).toBe("admin");
 });
+
+test("a task whose project is gone is paused at once: trying again would not help", async () => {
+	mock.restore();
+	db.update(scheduledTasks).set({ runContext: "project", projectId: null }).run();
+	await go();
+	expect(task()).toMatchObject({
+		enabled: false,
+		nextRunAt: null,
+		lastStatus: "skipped",
+		lastError: expect.stringContaining("It has no project"),
+	});
+});
