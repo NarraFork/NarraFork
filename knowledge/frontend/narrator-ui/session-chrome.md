@@ -77,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
+verified_at: 552b51a225337b1c8cbbdcd49b0026d6d42c0127
 ---
 # 会话外框
 
@@ -152,7 +152,7 @@ verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
 - 改模型菜单：`ModelMenuItems.browser.test.ts` 覆盖宽屏浮层边界与焦点、窄屏返回位置、输入法和供应商记忆、切换手选来源不影响全局用途。`ModelMenuItems.test.tsx`、`model-menu-selection.test.ts` 覆盖选择值与状态。
 - 后台任务的运行中、顺便提问、已结束分区各用一个带边框的 `Paper`，`BackgroundTasksDrawer.module.css` 给相邻任务画分隔线。普通任务、Watch 与顺便提问共用紧凑行样式，活动状态以圆点和文字同时标识；改布局跑 `background-tasks-layout.browser.test.ts`（含窄 dock、中英文长命令及按钮交互）。
 - `background-tasks-layout.browser.test.ts` 展开「其他消息任务」时，先等按钮可命中且位置稳定，再等 `aria-expanded` 和任务行实际出现。前一个折叠区展开会移动按钮，等待固定帧数不能保证点击命中或子项挂载。
-- 改状态栏布局：`interaction/NarratorInteractionStatusBar.browser.test.ts` 用真实 Chromium 检查手机宽度、窄分栏和桌面控件互不重叠，以及窄版字母上的快捷操作。
+- 改状态栏布局：`interaction/NarratorInteractionStatusBar.browser.test.ts` 用真实 Chromium 检查手机宽度、窄分栏和桌面控件互不重叠、共用一条中线，以及窄版字母上的快捷操作。给 `ActionIcon` 套一层 `div`（如 `useModelQuickTriggers` 的手势层）时要写 `display: "flex"`：它是 `inline-flex`，放在块级容器里会按文字基线排，比旁边的按钮偏几个像素。
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。
 - 新增头部工具栏条目必须按 `ActionIcon size="sm"`（22px）渲染：容量计算用常量宽度而非测量，注释称有守卫测试保证该前提，但在 `narrator-header-toolbar-capacity.test.ts` 里未找到（未核实）。
 - 改工作树显示缓存：`header/worktree-query-cache.test.ts`、`NarratorWorktreeControls.pagination.test.tsx`、`NarratorGitBar.test.tsx` 钉住关闭零读、首页复用/过期、身份切换、取消先于裁页、updatedAt/invalidation 保留与创建 capability 的权威来源。

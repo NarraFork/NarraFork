@@ -637,8 +637,9 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 					opened={opened}
 					onChange={(next) => toggle(variant, next)}
 				>
-					{/* The cap sits here so the button's own 100% limit follows a squeezed row. */}
-					<div {...triggers} style={{ minWidth: 0, maxWidth: 310 }}>
+					{/* The cap sits here so the button's own 100% limit follows a squeezed row. Flex, because
+					    an inline-flex ActionIcon in a block sits on the text baseline, off the row's centre. */}
+					<div {...triggers} style={{ display: "flex", minWidth: 0, maxWidth: 310 }}>
 						<Menu.Target>
 							<Tooltip label={tooltip} disabled={opened || quickOpened}>
 								{small ? (
@@ -731,7 +732,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 								<Box component="span" aria-hidden h={22} />
 							</Popover.Target>
 						) : (
-							<div {...triggers} style={{ flexShrink: 0 }}>
+							<div {...triggers} style={{ display: "flex", flexShrink: 0 }}>
 								<Popover.Target>
 									<ActionIcon
 										{...inputMenu.targetProps}

@@ -131,6 +131,7 @@ function layout(page: Page) {
 					name: control.getAttribute("aria-label") ?? control.tagName,
 					left,
 					right,
+					center: top + height / 2,
 					uncovered: !!hit && (control.contains(hit) || hit.contains(control)),
 				};
 			})
@@ -144,13 +145,27 @@ function layout(page: Page) {
 		)!.firstElementChild as HTMLElement;
 		const fits = (node: HTMLElement) => node.scrollWidth <= node.clientWidth;
 		return {
-			row: { left: bounds.left, right: bounds.right, height: bounds.height },
+			row: {
+				left: bounds.left,
+				right: bounds.right,
+				height: bounds.height,
+				center: bounds.top + bounds.height / 2,
+			},
 			controls,
 			text: trigger.textContent ?? "",
 			triggerWidth: trigger.getBoundingClientRect().width,
 			elapsedFits: fits(elapsed),
 		};
 	});
+}
+
+/** One centre line for the whole row: a control on the text baseline paints a few pixels off. */
+function expectAligned(result: Awaited<ReturnType<typeof layout>>) {
+	for (const control of result.controls)
+		expect(
+			Math.abs(control.center - result.row.center),
+			`${control.name} ${JSON.stringify(result)}`,
+		).toBeLessThanOrEqual(0.5);
 }
 
 function expectNoOverlap(result: Awaited<ReturnType<typeof layout>>) {
@@ -176,6 +191,7 @@ test("a narrow split pane shows the model as one letter and keeps the usage ring
 				await apply(page, { target, width });
 				const result = await layout(page);
 				expectNoOverlap(result);
+				expectAligned(result);
 				expect(result.text).toBe("D");
 				expect(result.triggerWidth).toBe(22);
 			}
@@ -202,6 +218,7 @@ test("phones show the letter and keep the usage ring clear", async () => {
 			await apply(page, {});
 			const result = await layout(page);
 			expectNoOverlap(result);
+			expectAligned(result);
 			expect(result.text).toBe("D");
 		} finally {
 			await page.close();
@@ -215,7 +232,9 @@ test("the wide controls shrink the model picker instead of overlapping", async (
 		await apply(page, { target: "relay:a-very-long-model-name-20261224-thinking" });
 		for (const width of [640, 720, 1000]) {
 			await apply(page, { width });
-			expectNoOverlap(await layout(page));
+			const result = await layout(page);
+			expectNoOverlap(result);
+			expectAligned(result);
 		}
 	} finally {
 		await page.close();
