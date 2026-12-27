@@ -1,3 +1,4 @@
+import { SCHEDULED_RUNS_LEFT_MAX } from "@shared/scheduled-task-limits";
 import { z } from "zod";
 import { isValidCron } from "../cron";
 import { permissionModeSchema } from "../permission-modes";
@@ -27,6 +28,8 @@ const baseFields = {
 	cwd: z.string().max(4096).optional().nullable(),
 	projectId: z.string().max(100).optional().nullable(),
 	narratorMode: narratorModeEnum.optional(),
+	runsLeft: z.number().int().min(1).max(SCHEDULED_RUNS_LEFT_MAX).optional().nullable(),
+	endsOn: z.iso.date().optional().nullable(),
 	cleanupPolicy: scheduledTaskCleanupPolicySchema.optional(),
 	enabled: z.boolean().optional(),
 };

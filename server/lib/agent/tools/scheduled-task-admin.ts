@@ -1,3 +1,4 @@
+import { SCHEDULED_RUNS_LEFT_MAX } from "@shared/scheduled-task-limits";
 import { z } from "zod/v4";
 import type { ToolDefinition, ToolResult } from "../types";
 import { errorResult, isAdminUser, requestWritePermission, truncateText } from "./admin-common";
@@ -22,7 +23,21 @@ const taskActionSchema = z.enum([
 
 const taskFieldsSchema = {
 	name: z.string().min(1).max(200).optional(),
-	cronExpr: z.string().min(1).max(200).optional().describe("5 or 6 fields, e.g. '0 9 * * *'"),
+	cronExpr: z
+		.string()
+		.min(1)
+		.max(200)
+		.optional()
+		.describe("5 or 6 fields, e.g. '0 9 * * *', or '2027-01-03T07:00:00' to run once"),
+	runsLeft: z
+		.number()
+		.int()
+		.min(1)
+		.max(SCHEDULED_RUNS_LEFT_MAX)
+		.nullable()
+		.optional()
+		.describe("End after this many more scheduled times"),
+	endsOn: z.iso.date().nullable().optional().describe("Last day it may run, YYYY-MM-DD"),
 	timezone: z
 		.string()
 		.max(100)
@@ -255,6 +270,8 @@ function sanitizeTask(task: Record<string, unknown>): Record<string, unknown> {
 		"name",
 		"enabled",
 		"cronExpr",
+		"runsLeft",
+		"endsOn",
 		"timezone",
 		"model",
 		"permissionMode",

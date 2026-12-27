@@ -1,4 +1,5 @@
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "@shared/i18n-locales";
+import { SCHEDULED_RUNS_LEFT_MAX } from "@shared/scheduled-task-limits";
 import { normalizeRunContext } from "@shared/scheduled-task-run-context";
 import { z } from "zod/v4";
 import type { scheduledTasks } from "../../../db/schema";
@@ -61,13 +62,28 @@ const taskFieldsSchema = z.object({
 		.min(1)
 		.max(200)
 		.optional()
-		.describe('e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional'),
+		.describe(
+			'e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional. To run once, a date and time: "2027-01-03T07:00:00"',
+		),
 	timezone: z
 		.string()
 		.max(100)
 		.nullable()
 		.optional()
 		.describe('IANA name, e.g. "Asia/Shanghai". null is the server\'s'),
+	runsLeft: z
+		.number()
+		.int()
+		.min(1)
+		.max(SCHEDULED_RUNS_LEFT_MAX)
+		.nullable()
+		.optional()
+		.describe("End after this many more scheduled times. null: no limit"),
+	endsOn: z.iso
+		.date()
+		.nullable()
+		.optional()
+		.describe('Last day it may run, "YYYY-MM-DD" in its timezone. null: no limit'),
 	prompt: z.string().min(1).max(50000).optional().describe("Sent to the session on each run"),
 	systemPrompt: z
 		.string()
@@ -145,6 +161,12 @@ function summarizeTask(task: TaskRow) {
 		cronExpr: task.cronExpr,
 		timezone: task.timezone,
 		nextRunAt: task.nextRunAt,
+		...(task.runsLeft === 0
+			? { ended: true }
+			: task.runsLeft !== null
+				? { runsLeft: task.runsLeft }
+				: {}),
+		...(task.endsOn ? { endsOn: task.endsOn } : {}),
 		lastRunAt: task.lastRunAt,
 		lastStatus: task.lastStatus,
 		...(task.lastError ? { lastError: truncate(task.lastError, 200) } : {}),

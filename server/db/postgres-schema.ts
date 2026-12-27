@@ -4346,6 +4346,8 @@ export const scheduledTasks = pgTable(
 		createdBy: text("created_by").references((): PgColumn => users.id, { onDelete: "set null" }),
 		lastRunAt: text("last_run_at"),
 		nextRunAt: text("next_run_at"),
+		runsLeft: integer("runs_left"),
+		endsOn: text("ends_on"),
 		lastNarratorId: text("last_narrator_id"),
 		lastStatus: text("last_status"),
 		lastError: text("last_error"),
@@ -5011,7 +5013,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 165,
-  "columnCount": 2079,
+  "columnCount": 2081,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -29732,6 +29734,24 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "nextRunAt",
           "name": "next_run_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "runsLeft",
+          "name": "runs_left",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "endsOn",
+          "name": "ends_on",
           "kind": "text",
           "pgType": "text",
           "notNull": false,

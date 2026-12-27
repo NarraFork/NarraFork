@@ -7076,6 +7076,9 @@ export const scheduledTasks = sqliteTable(
 		// Scheduling state.
 		lastRunAt: text("last_run_at"),
 		nextRunAt: text("next_run_at"),
+		// When it stops by itself, see `shared/scheduled-task-limits.ts`.
+		runsLeft: integer("runs_left"),
+		endsOn: text("ends_on"),
 		lastNarratorId: text("last_narrator_id"),
 		// Of the latest run, see `scheduledTaskRuns.status`.
 		lastStatus: text("last_status", { enum: SCHEDULED_RUN_STATUSES }),
