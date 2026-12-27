@@ -12,11 +12,13 @@ import {
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
+import { hasScheduledTaskEnded } from "@shared/scheduled-task-limits";
 import { IconArrowLeft, IconClock, IconExternalLink, IconPlayerPlay } from "@tabler/icons-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RunStatusBadge } from "../../components/scheduled-tasks/RunStatusBadge";
+import { ScheduleText } from "../../components/scheduled-tasks/ScheduleText";
 import {
 	RUNNING_POLL_MS,
 	useRunScheduledTask,
@@ -111,7 +113,13 @@ function ScheduledTaskDetailPage() {
 							{task.name}
 						</Title>
 						<Badge size="sm" variant="light" color={task.enabled ? "teal" : "gray"}>
-							{task.enabled ? t("statusEnabled") : t("statusDisabled")}
+							{t(
+								hasScheduledTaskEnded(task)
+									? "statusEnded"
+									: task.enabled
+										? "statusEnabled"
+										: "statusDisabled",
+							)}
 						</Badge>
 					</Group>
 				</Stack>
@@ -127,10 +135,9 @@ function ScheduledTaskDetailPage() {
 			{/* Config summary */}
 			<Paper withBorder p="md" mb="md">
 				<Stack gap="xs">
-					<SummaryRow label={t("cronExpr")}>
+					<SummaryRow label={t("schedule")}>
 						<Text size="sm" ff="monospace">
-							{task.cronExpr}
-							{task.timezone ? ` (${task.timezone})` : ""}
+							<ScheduleText task={task} />
 						</Text>
 					</SummaryRow>
 					<SummaryRow label={t("runContext")}>

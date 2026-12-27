@@ -1,14 +1,21 @@
 import { DEFAULT_LOCALE, type Locale } from "@shared/i18n-locales";
 import { formatOriginLabel } from "@shared/message-origin";
 import type { ScheduledTaskCleanupPolicy } from "@shared/scheduled-task-cleanup";
+import { isOnceSchedule } from "@shared/scheduled-task-limits";
 import { normalizeRunContext, type ScheduledRunContext } from "@shared/scheduled-task-run-context";
-import { and, asc, desc, eq, gt, lt, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lt, lte } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, scheduledTaskRuns, scheduledTasks, users } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { AsyncMutex } from "../lib/async-mutex";
-import { cronParseError, nextCronRun } from "../lib/cron";
+import {
+	afterDueTime,
+	cronParseError,
+	nextCronRun,
+	nextScheduledRun,
+	type ScheduledTaskTiming,
+} from "../lib/cron";
 import { ForbiddenError, NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -72,6 +79,10 @@ export interface CreateScheduledTaskInput {
 	cwd?: string | null;
 	projectId?: string | null;
 	narratorMode?: "new" | "reuse";
+	/** How many more times it comes due; null has no limit. Not used by a task that runs once. */
+	runsLeft?: number | null;
+	/** The last day it may come due, `YYYY-MM-DD` in its time zone; null has no limit. */
+	endsOn?: string | null;
 	cleanupPolicy?: ScheduledTaskCleanupPolicy;
 	enabled?: boolean;
 	createdBy?: string | null;
@@ -102,6 +113,40 @@ function cannotRun(task: ScheduledTask, zh: string, en: string): LaunchResult {
 				: `${en}. The task is paused; fix it, then turn it on again.`,
 		pause: true,
 	};
+}
+
+/** A task that runs once still runs this late, after a restart; later than that it was missed. */
+const ONCE_LATE_MS = 10 * 60 * 1000;
+
+function requireNextRun(timing: ScheduledTaskTiming): string {
+	const next = nextScheduledRun(timing);
+	if (next) return next;
+	if (timing.runsLeft === 0)
+		throw new ValidationError(
+			"This task has ended. Change its time, its number of runs or its last day first.",
+		);
+	if (nextCronRun(timing.cronExpr, timing.timezone))
+		throw new ValidationError("There is no run before the last day (endsOn).");
+	if (isOnceSchedule(timing.cronExpr) && !cronParseError(timing.cronExpr))
+		throw new ValidationError("That time has already passed.");
+	throw new ValidationError("Invalid cron expression");
+}
+
+/** The runs left after an edit. A task that ended starts again when its schedule is changed. */
+function nextRunsLeft(
+	existing: ScheduledTask,
+	edited: Pick<ScheduledTaskTiming, "cronExpr" | "timezone" | "endsOn"> & {
+		runsLeft?: number | null;
+	},
+): number | null {
+	const rescheduled =
+		edited.cronExpr !== existing.cronExpr ||
+		(edited.timezone ?? null) !== existing.timezone ||
+		edited.endsOn !== existing.endsOn;
+	if (isOnceSchedule(edited.cronExpr)) return rescheduled ? 1 : (existing.runsLeft ?? 1);
+	if (edited.runsLeft !== undefined) return edited.runsLeft;
+	if (isOnceSchedule(existing.cronExpr) || (existing.runsLeft === 0 && rescheduled)) return null;
+	return existing.runsLeft;
 }
 
 /** Open runs one pass looks at. */
@@ -330,16 +375,20 @@ export const scheduledTaskService = {
 			// The run acts as the creator, so device visibility is theirs to prove.
 			userIds: [creatorId],
 		});
-		const nextRunAt = nextCronRun(input.cronExpr, input.timezone);
-		if (!nextRunAt) throw new ValidationError("Invalid cron expression");
+		const timing = {
+			cronExpr: input.cronExpr,
+			timezone: input.timezone ?? null,
+			runsLeft: isOnceSchedule(input.cronExpr) ? 1 : (input.runsLeft ?? null),
+			endsOn: input.endsOn ?? null,
+		};
+		const nextRunAt = requireNextRun(timing);
 
 		const ts = now();
 		const row: ScheduledTask = {
 			id: generateId(),
 			name: input.name,
 			enabled: input.enabled ?? true,
-			cronExpr: input.cronExpr,
-			timezone: input.timezone ?? null,
+			...timing,
 			prompt: input.prompt,
 			systemPrompt: input.systemPrompt ?? null,
 			model: normalizeAutoModelValueForSave(input.model) ?? null,
@@ -419,20 +468,24 @@ export const scheduledTaskService = {
 		const timezone = input.timezone !== undefined ? input.timezone : existing.timezone;
 		const enabled = input.enabled ?? existing.enabled;
 		const turnedOn = enabled && !existing.enabled;
+		const endsOn = input.endsOn !== undefined ? input.endsOn : existing.endsOn;
+		const runsLeft = nextRunsLeft(existing, { ...input, cronExpr, timezone, endsOn });
 
 		// Recompute nextRunAt whenever schedule or enabled state changes. Otherwise it is left
 		// out of the patch: `existing` came from a Worker read, and writing it back could undo a
 		// run's claim that re-armed the schedule in between.
 		let nextRunAt = existing.nextRunAt;
 		const scheduleChanged =
-			input.cronExpr !== undefined || input.timezone !== undefined || input.enabled !== undefined;
+			input.cronExpr !== undefined ||
+			input.timezone !== undefined ||
+			input.enabled !== undefined ||
+			input.endsOn !== undefined ||
+			runsLeft !== existing.runsLeft;
 		if (scheduleChanged) {
 			if (!enabled) {
 				nextRunAt = null;
 			} else {
-				const computed = nextCronRun(cronExpr, timezone);
-				if (!computed) throw new ValidationError("Invalid cron expression");
-				nextRunAt = computed;
+				nextRunAt = requireNextRun({ cronExpr, timezone, runsLeft, endsOn });
 			}
 		}
 
@@ -464,6 +517,9 @@ export const scheduledTaskService = {
 				...(!existing.createdBy && options.actorUserId && { createdBy: options.actorUserId }),
 			}),
 			...(scheduleChanged && { nextRunAt }),
+			...(input.endsOn !== undefined && { endsOn }),
+			// Left out otherwise, like nextRunAt: a run may have used one up in between.
+			...(runsLeft !== existing.runsLeft && { runsLeft }),
 			updatedAt: now(),
 		};
 		await db.update(scheduledTasks).set(patch).where(eq(scheduledTasks.id, id));
@@ -531,6 +587,9 @@ export const scheduledTaskService = {
 							id: scheduledTasks.id,
 							cronExpr: scheduledTasks.cronExpr,
 							timezone: scheduledTasks.timezone,
+							runsLeft: scheduledTasks.runsLeft,
+							endsOn: scheduledTasks.endsOn,
+							nextRunAt: scheduledTasks.nextRunAt,
 						})
 						.from(scheduledTasks)
 						.where(
@@ -547,7 +606,9 @@ export const scheduledTaskService = {
 		);
 		const at = new Date();
 		for (const task of tasks) {
-			const next = nextCronRun(task.cronExpr, task.timezone, at);
+			const next = nextScheduledRun(task, at);
+			// Its one time passed while the server was down. It stays due, and `runTask` decides.
+			if (next === null && task.nextRunAt !== null && isOnceSchedule(task.cronExpr)) continue;
 			// An expression that no longer parses would leave the task enabled but never due.
 			// Record why, so the task list shows a failure instead of a schedule that went quiet.
 			const cronError = next === null ? cronParseError(task.cronExpr, task.timezone) : null;
@@ -567,6 +628,8 @@ export const scheduledTaskService = {
 						lastStatus: "failed" as const,
 						lastError: `Invalid cron expression: ${cronError}`,
 					}),
+					// Its last day passed while the server was down.
+					...(next === null && cronError === null && { enabled: false, runsLeft: 0 }),
 					updatedAt: now(),
 				})
 				.where(eq(scheduledTasks.id, task.id));
@@ -587,23 +650,24 @@ export const scheduledTaskService = {
 			const task = await this.get(id);
 			if (!task) throw new NotFoundError("ScheduledTask", id);
 
-			// Re-arm the next scheduled run up front (even if this run fails/skips),
-			// so a persistent failure doesn't wedge the schedule.
-			const nextRunAt = task.enabled ? nextCronRun(task.cronExpr, task.timezone) : null;
-
 			if (!opts.manual) {
 				// `listDue` and the read above run on a Worker, so the task can be disabled or
 				// rescheduled before we get here. Claim the run in the write itself: it only
-				// succeeds while the row is still enabled and due, and it re-arms the schedule.
+				// succeeds while the row is still enabled and due, and it re-arms the schedule, so
+				// a persistent failure cannot wedge it. The task may end here, with its last run ahead.
 				const claimedAt = now();
 				const claim = db
 					.update(scheduledTasks)
-					.set({ nextRunAt, updatedAt: claimedAt })
+					.set({ ...afterDueTime(task), updatedAt: claimedAt })
 					.where(
 						and(
 							eq(scheduledTasks.id, id),
 							eq(scheduledTasks.enabled, true),
 							lte(scheduledTasks.nextRunAt, claimedAt),
+							// What is written was counted from this number.
+							task.runsLeft === null
+								? isNull(scheduledTasks.runsLeft)
+								: eq(scheduledTasks.runsLeft, task.runsLeft),
 						),
 					)
 					.returning({ id: scheduledTasks.id })
@@ -628,6 +692,25 @@ export const scheduledTaskService = {
 						task.locale === "zh-CN"
 							? "创建它的账号已经删除，任务已暂停。请管理员看过内容后再启用；启用后任务归这位管理员，并以其身份运行。"
 							: "Its creator's account was deleted, so the task is paused. An admin should read it before turning it on again: it then belongs to that admin and runs as them.",
+					pause: true,
+				});
+				return;
+			}
+
+			if (
+				!opts.manual &&
+				isOnceSchedule(task.cronExpr) &&
+				task.nextRunAt !== null &&
+				Date.now() - Date.parse(task.nextRunAt) > ONCE_LATE_MS
+			) {
+				recordScheduledRun({
+					...run,
+					narratorId: null,
+					status: "skipped",
+					error:
+						task.locale === "zh-CN"
+							? "到点时服务没有开着，错过了，没有补跑。还要做的话可以点「立即运行」。"
+							: "The server was not running at that time, so this run was missed. Use Run now if you still want it.",
 					pause: true,
 				});
 				return;

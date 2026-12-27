@@ -14,17 +14,20 @@ anchors:
   - server/services/__tests__/scheduled-task-owner.test.ts
   - server/services/__tests__/scheduled-task-runs.test.ts
   - server/services/__tests__/scheduled-task-notify.test.ts
+  - server/services/__tests__/scheduled-task-limits.test.ts
   - server/services/execution-device-target.ts
   - server/routes/scheduled-tasks.ts
   - server/db/schema.ts
   - frontend/hooks/useScheduledTasks.ts
   - frontend/lib/api/scheduled-tasks.ts
   - frontend/lib/cron-presets.ts
+  - frontend/components/scheduled-tasks/ScheduleText.tsx
   - frontend/routes/scheduled-tasks/$taskId.tsx
   - frontend/routes/scheduled-tasks/index.tsx
   - server/lib/cron.ts
   - server/lib/validators/scheduled-tasks.ts
   - shared/scheduled-task-cleanup.ts
+  - shared/scheduled-task-limits.ts
   - shared/scheduled-task-run-context.ts
   - shared/scheduled-task-run.ts
 keywords:
@@ -47,17 +50,19 @@ verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
 ---
 # 定时任务
 
-按 cron 表达式周期性地启动（或复用）一个叙述者并注入提示词，无人值守运行。任务存在 `scheduled_tasks` 表，每次运行写一行 `scheduled_task_runs`。
+按 cron 表达式周期性地，或在一个指定时间只做一次地，启动（或复用）一个叙述者并注入提示词，无人值守运行。任务存在 `scheduled_tasks` 表，每次运行写一行 `scheduled_task_runs`。
 
 ## 关键规则
-- 存储：cron（5 或 6 段）、可选 IANA 时区（空则服务器本地时间）、`prompt`/`systemPrompt`/`model`、`permissionMode`（默认 `bypassPermissions`）、`runContext`（`standalone | project`）、`deviceId`（空 = 本服务器）、`narratorMode`（`new | reuse`）、`cleanupPolicy`（默认 `{mode:"none"}`）、`lastStatus`（最近一次运行的状态）（`schema.ts:scheduledTasks`）。
+- 存储：cron（5 或 6 段；只做一次的任务存 `2027-01-03T07:00:00` 这样的时间）、`runsLeft`/`endsOn`（见下条）、可选 IANA 时区（空则服务器本地时间）、`prompt`/`systemPrompt`/`model`、`permissionMode`（默认 `bypassPermissions`）、`runContext`（`standalone | project`）、`deviceId`（空 = 本服务器）、`narratorMode`（`new | reuse`）、`cleanupPolicy`（默认 `{mode:"none"}`）、`lastStatus`（最近一次运行的状态）（`schema.ts:scheduledTasks`）。
+- 自动结束（`shared/scheduled-task-limits.ts`、`cron.ts:nextScheduledRun`、`afterDueTime`）：`runsLeft` 是还会到点几次，空为不限；`endsOn` 是最后一天，按任务自己的时区算，含当天；只做一次就是 `runsLeft=1`。到点就用掉一次，跳过的也算，「立即运行」不算。没有下一次了就写成 `runsLeft=0`、停用、`nextRunAt` 置空：`runsLeft=0` 即「已结束」，不另设状态列。
+  - 已结束的任务不能直接重新启用，改了时间、次数或最后一天才会重新开始（`nextRunsLeft`、`requireNextRun`）；仍可「立即运行」。在限制内一次都轮不到的，创建和修改时直接报错。
 - 调度器每 30s 轮询一次到期任务（`enabled` 且 `nextRunAt <= now`），并发触发各任务；上一轮未结束、已停止或关机围栏生效时跳过本轮（`scheduled-task-scheduler.ts:tick`）。`stopScheduledTaskScheduler` 是 async：等启动恢复和进行中的 tick 结束。
 - 任务读取（`get`、`list`、`listRuns`、`principalForTask`、`launchNarrator` 查项目）走读 Worker（`readQuery`，`worker-required`，不回退主线程）；`listDue` 按 id keyset 分页（每页 100），`recoverOnStartup` 每页 200（`collectKeysetRows`）。
-- 启动时只重新计算下次触发时间，不补跑错过的任务（`recoverOnStartup`）。表达式解析不了的启用任务会记成 `failed` 并写明原因，不会一声不响地停跑。
+- 启动时只重新计算下次触发时间，不补跑错过的任务（`recoverOnStartup`）。表达式解析不了的启用任务会记成 `failed` 并写明原因，不会一声不响地停跑。只做一次的任务例外：保留原定时间交给 `runTask`，晚了 10 分钟以内照常运行，更晚就记一条「跳过」、写明错过了并通知，不补跑（`ONCE_LATE_MS`）。
 - 解析用 croner 11。10 版接受上限越界但步进没落到越界值的范围（`0 1-24/2 * * *`），11 版会拒绝；`cron.ts:clampSteppedRanges` 在解析前把上限收到字段最大值，触发时间不变，库里的表达式保持原样。
-- `runTask` 按任务 id 加锁；自动运行先在一条写里认领：`UPDATE ... SET nextRunAt=下次 WHERE enabled=1 AND next_run_at<=now`，没认领到行（期间被禁用或改了计划）就直接返回、不记运行（`runTask`）。
+- `runTask` 按任务 id 加锁；自动运行先在一条写里认领：`UPDATE ... SET nextRunAt=下次, runsLeft=剩余 WHERE enabled=1 AND next_run_at<=now AND runs_left=读到的值`，没认领到行（期间被禁用或改了计划）就直接返回、不记运行（`runTask`）。
 - 手动运行不认领、不改 `nextRunAt`；运行结束写结果时也不再写 `nextRunAt`，运行中做的编辑不会被覆盖（`runTask`）。
-- `update` 只在 cron、时区或 `enabled` 变了时才写 `nextRunAt`，否则不写，避免拿 Worker 读到的旧值盖掉运行的认领（`update`）。
+- `update` 只在 cron、时区、次数、最后一天或 `enabled` 变了时才写 `nextRunAt`，否则不写，避免拿 Worker 读到的旧值盖掉运行的认领（`update`）。
 - 一次运行就是计划派给会话的一张单，`scheduled_task_runs` 那一行即派单本身（`scheduled-task-runs.ts`；`agent_message_tasks` 的派单人只能是会话，人没有收件箱，所以不用它）。状态（`shared/scheduled-task-run.ts`）：`running` 已派出、还没回单；`delivered` 会话用 `Send({resolve: 运行 ID, message})` 交回，正文存 `result`（截到 4000 字）；`undelivered` 会话停下了没交；`failed` 发不出去或会话出错；`skipped` 没派出去，`error` 写原因；`success` 只剩旧行，意思是「已派出」。
   - 行在发提示词之前写入，模型从消息任务段读到运行 ID（`scheduledRunContext`，有未交的运行时才出现），提示词正文不变。不依赖大纲开关。
   - 没回单时先提醒一次再记 `undelivered`，和会话之间的派单共用一套（见[子代理](../agent/subagents.md)）。等后台任务、等自己派出去的活、等人回答时保持 `running`。迟到的回单仍会把 `undelivered`/`failed` 改成 `delivered`。
@@ -83,7 +88,7 @@ verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
 - 路由 `/api/scheduled-tasks`：列表、读取、创建、更新、`/toggle`、`/run`、`/runs`、`/cleanup`、删除。
 - 任务归创建者和管理员管理：读取、修改、启停、运行、看历史、清理和删除，HTTP 路由与 `ScheduledTask` 工具都先过 `scheduledTaskService.getManaged`（不符 403，不存在 404），列表按 `list(principal)` 过滤；没有创建者的任务只有管理员能管。工具按驱动本回合的用户判断，角色现查（`principalForUser`）。`get`、`update`、`delete` 等服务方法本身不检查，给调度器和已经判过的调用方用。测试 `scheduled-task-owner.test.ts`。
 
-- 前端：`useScheduledTasks.ts` 与 `lib/api/scheduled-tasks.ts` 调 `/api/scheduled-tasks`；列表页与 `$taskId` 详情页在 `frontend/routes/scheduled-tasks/`；`cron-presets.ts` 把“每 N 分钟/每小时/每天/每周/自定义”与 cron 互转（`presetToCron`、`cronToPreset`）。
+- 前端：`useScheduledTasks.ts` 与 `lib/api/scheduled-tasks.ts` 调 `/api/scheduled-tasks`；列表页与 `$taskId` 详情页在 `frontend/routes/scheduled-tasks/`；`cron-presets.ts` 把“只做一次/每 N 分钟/每小时/每天/每周/自定义”与 cron 互转（`presetToCron`、`cronToPreset`）。
 - 运行上下文：`shared/scheduled-task-run-context.ts:normalizeRunContext` 把非 `standalone` 的旧值（含已移除的 `chapter`）一律当 `project`。
 - 叙述者也能通过 `ScheduledTask` 工具（`server/lib/agent/tools/scheduled-task.ts`，归 [流程与协作工具](../agent/tools/workflow.md)）管理任务。
 
