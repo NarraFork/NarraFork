@@ -54,8 +54,16 @@ export interface ScheduledTaskServiceLike {
 	list(): Promise<{ tasks: Array<Record<string, unknown>>; truncated: boolean }>;
 	get(id: string): Promise<Record<string, unknown> | undefined>;
 	create(input: Record<string, unknown>): Promise<Record<string, unknown>>;
-	update(id: string, input: Record<string, unknown>): Promise<Record<string, unknown>>;
-	setEnabled(id: string, enabled: boolean): Promise<Record<string, unknown>>;
+	update(
+		id: string,
+		input: Record<string, unknown>,
+		options?: { actorUserId?: string },
+	): Promise<Record<string, unknown>>;
+	setEnabled(
+		id: string,
+		enabled: boolean,
+		options?: { actorUserId?: string },
+	): Promise<Record<string, unknown>>;
 	delete(id: string): Promise<void>;
 	runTask(id: string, opts?: { manual?: boolean }): Promise<void>;
 	listRuns(
@@ -204,7 +212,9 @@ export function createScheduledTaskAdminTool(
 					if (typeof input.enabled !== "boolean") {
 						return errorResult("Error: 'enabled' (boolean) is required for toggle.");
 					}
-					const task = await service.setEnabled(id, input.enabled);
+					const task = await service.setEnabled(id, input.enabled, {
+						actorUserId: ctx.userId ?? undefined,
+					});
 					return {
 						output: JSON.stringify(sanitizeTask(task), null, 2),
 						title: input.enabled ? "Scheduled task enabled" : "Scheduled task disabled",
@@ -217,7 +227,9 @@ export function createScheduledTaskAdminTool(
 					if (!parsed.success) {
 						return errorResult(`Invalid scheduled task update: ${parsed.error.message}`);
 					}
-					const task = await service.update(id, parsed.data as Record<string, unknown>);
+					const task = await service.update(id, parsed.data as Record<string, unknown>, {
+						actorUserId: ctx.userId ?? undefined,
+					});
 					return {
 						output: JSON.stringify(sanitizeTask(task), null, 2),
 						title: "Scheduled task updated",

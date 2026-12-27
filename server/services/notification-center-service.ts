@@ -20,7 +20,7 @@ import {
 } from "@shared/notification-center";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
-import { narrators, projects, users } from "../db/schema";
+import { narrators, projects, scheduledTasks, users } from "../db/schema";
 import { readDbAll, readQuery } from "../db/worker-read";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
@@ -124,6 +124,9 @@ export function parseNotificationLink(raw: unknown): NotificationLink {
 	if (value.type === "narrator" && isId(value.narratorId)) {
 		return { type: "narrator", narratorId: value.narratorId };
 	}
+	if (value.type === "scheduled_task" && isId(value.taskId)) {
+		return { type: "scheduled_task", taskId: value.taskId };
+	}
 	return { type: "unavailable" };
 }
 
@@ -157,6 +160,15 @@ interface NotificationRow {
 	status: string;
 	created_at: number;
 	read_at: number | null;
+}
+
+/** Fails closed: a link that does not parse opens nothing. */
+function storedLink(row: NotificationRow): NotificationLink {
+	try {
+		return parseNotificationLink(JSON.parse(row.link_json));
+	} catch {
+		return { type: "unavailable" };
+	}
 }
 
 /** Always select the event window BEFORE kind/status filters. No request catches up old backlog. */
@@ -254,7 +266,9 @@ export async function recordNotifications(inputs: RecordNotificationInput[]): Pr
 			!input ||
 			!isId(input.userId) ||
 			!isId(input.sourceKey) ||
-			(input.kind !== "permission_request" && input.kind !== "chat_message")
+			(input.kind !== "permission_request" &&
+				input.kind !== "chat_message" &&
+				input.kind !== "scheduled_run")
 		)
 			continue;
 		try {
@@ -396,6 +410,30 @@ async function deriveActivities(userId: string, now: number): Promise<Notificati
 		for (const context of found) contexts.set(context.narratorId, context);
 	}
 
+	const runTasks = new Map<string, string>();
+	for (const row of rows) {
+		const link = row.kind === "scheduled_run" ? storedLink(row) : null;
+		if (link?.type === "scheduled_task") runTasks.set(row.id, link.taskId);
+	}
+	const readableTasks = new Set<string>();
+	for (const batch of chunks([...new Set(runTasks.values())])) {
+		const found = await readQuery(
+			db
+				.select({ id: scheduledTasks.id })
+				.from(scheduledTasks)
+				.where(
+					and(
+						inArray(scheduledTasks.id, batch),
+						// The rule of `scheduledTaskService.getManaged`.
+						principal?.role === "admin" ? undefined : eq(scheduledTasks.createdBy, userId),
+					),
+				)
+				.limit(NOTIFICATION_SQL_BATCH_SIZE),
+			{ executionPolicy: "worker-required" },
+		);
+		for (const task of found) readableTasks.add(task.id);
+	}
+
 	// Internal room identity is never serialized for inaccessible/deleted sources.
 	const grouped = new Map<string, NotificationListItem[]>();
 	for (const row of rows) {
@@ -403,18 +441,13 @@ async function deriveActivities(userId: string, now: number): Promise<Notificati
 		let key = item.groupKey;
 		if (row.kind === "chat_message") {
 			const source = messages.get(row.source_key);
-			let storedLink: NotificationLink = { type: "unavailable" };
-			try {
-				storedLink = parseNotificationLink(JSON.parse(row.link_json));
-			} catch {
-				/* fail closed */
-			}
+			const link = storedLink(row);
 			if (
 				source &&
 				isConversationRoomKind(source.roomKind) &&
 				source.lastReadSeq !== null &&
-				storedLink.type === "chat_room" &&
-				storedLink.roomId === source.roomId
+				link.type === "chat_room" &&
+				link.roomId === source.roomId
 			) {
 				key = `chat_room:${source.roomId}`;
 				if (!source.deletedAt) {
@@ -441,6 +474,19 @@ async function deriveActivities(userId: string, now: number): Promise<Notificati
 					sourceKey: row.source_key,
 					sourceState: "active",
 					link: { type: "narrator", narratorId: context.narratorId },
+				});
+			}
+		} else if (row.kind === "scheduled_run") {
+			const taskId = runTasks.get(row.id);
+			if (taskId && readableTasks.has(taskId)) {
+				key = `scheduled_task:${taskId}`;
+				Object.assign(item, {
+					title: row.title,
+					preview: row.preview,
+					sourceKey: row.source_key,
+					sourceState: "active",
+					link: { type: "scheduled_task", taskId },
+					groupKey: key,
 				});
 			}
 		} else if (row.kind === "permission_request") {
@@ -554,6 +600,9 @@ export async function getUnreadCounts(userId: string): Promise<NotificationUnrea
 	return {
 		...(unread.some((item) => item.kind === "subagent_message")
 			? { hasUnreadSubagentMessages: true }
+			: {}),
+		...(unread.some((item) => item.kind === "scheduled_run")
+			? { hasUnreadScheduledRuns: true }
 			: {}),
 		unreadConversations: Math.min(conversations, NOTIFICATION_UNREAD_COUNT_CAP),
 		unreadActivities: Math.min(unread.length, NOTIFICATION_UNREAD_COUNT_CAP),

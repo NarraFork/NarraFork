@@ -321,7 +321,9 @@ export const scheduledTaskTool: ToolDefinition = {
 				case "disable": {
 					const enabled = action === "enable";
 					await service.getManaged(id as string, principal);
-					const updated = await service.setEnabled(id as string, enabled);
+					const updated = await service.setEnabled(id as string, enabled, {
+						actorUserId: ctx.userId ?? undefined,
+					});
 					const when = updated.nextRunAt ? ` Next run: ${updated.nextRunAt}.` : "";
 					return {
 						output: `Task "${updated.name}" is now ${enabled ? "enabled" : "disabled"}.${when}`,

@@ -7,7 +7,7 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
-import { scheduledTasks } from "../../db/schema";
+import { scheduledTasks, users } from "../../db/schema";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 const { db, sqlite, ready } = getRuntimeTestDb();
@@ -27,6 +27,7 @@ function seedTask(id: string, fields: { enabled?: boolean; nextRunAt?: string | 
 			enabled: fields.enabled ?? true,
 			cronExpr: "0 3 * * *",
 			prompt: "run",
+			createdBy: "u",
 			nextRunAt: fields.nextRunAt === undefined ? PAST : fields.nextRunAt,
 			createdAt: PAST,
 			updatedAt: PAST,
@@ -46,6 +47,7 @@ let launched: string[];
 
 beforeEach(() => {
 	cleanDb(sqlite);
+	db.insert(users).values({ id: "u", username: "u", passwordHash: "x", createdAt: PAST }).run();
 	launched = [];
 	spyOn(scheduledTaskService, "launchNarrator").mockImplementation(async (task) => {
 		launched.push(task.id);

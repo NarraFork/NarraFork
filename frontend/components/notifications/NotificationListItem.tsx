@@ -60,7 +60,9 @@ export function NotificationListItem({ item, onActivate }: NotificationListItemP
 									? "notificationSubagentMessages"
 									: item.kind === "chat_message"
 										? "notificationKindChat"
-										: "notificationKindPermission",
+										: item.kind === "scheduled_run"
+											? "notificationScheduledRuns"
+											: "notificationKindPermission",
 							)}
 					</Text>
 				</Group>

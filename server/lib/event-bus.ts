@@ -509,6 +509,14 @@ export type NarraForkEvent =
 			spaceId: string;
 			pendingId: string;
 	  }
+	| {
+			/** A run of a scheduled task delivered, failed or was given up on, or its task was paused. */
+			type: "scheduled_task:run_ended";
+			taskId: string;
+			runId: string;
+			/** This end also turned the task off. */
+			paused: boolean;
+	  }
 	// Human-to-human chat. Ids and scalars only — never message bodies — so a
 	// listener (WS fan-out today, an IM bridge later) can route without holding a
 	// copy of content it has no authorization story for.

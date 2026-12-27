@@ -151,6 +151,8 @@
 	"notificationFilterMessages": "聊天",
 	"notificationSubagentMessages": "子代理消息",
 	"notificationSubagentUnread": "有未读子代理消息",
+	"notificationScheduledRuns": "定时任务",
+	"notificationScheduledUnread": "定时任务有新结果",
 	"notificationFilterPermissions": "权限",
 	"notificationGone": "来源不可访问",
 	"notificationResolved": "已处理",

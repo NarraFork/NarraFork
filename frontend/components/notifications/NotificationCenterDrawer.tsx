@@ -87,6 +87,11 @@ export function NotificationCenterDrawerBody({
 		const target = notificationNavigateTarget(item);
 		if (!target) return;
 		if (target.type === "chat_room") navigateToChatRoom(router, target.roomId);
+		else if (target.type === "scheduled_task")
+			void router.navigate({
+				to: "/scheduled-tasks/$taskId",
+				params: { taskId: target.taskId },
+			});
 		else
 			void router.navigate({
 				to: "/narrators/$narratorId",
@@ -135,27 +140,31 @@ export function NotificationCenterDrawerBody({
 							data-testid="notification-filter-control"
 							aria-label={t("notificationFilterLabel")}
 						>
-							{(["all", "messages", "subagents", "permissions"] as const).map((value) => (
-								<Button
-									key={value}
-									size="compact-sm"
-									variant="default"
-									leftSection={filter === value ? <IconCheck size={16} /> : undefined}
-									aria-pressed={filter === value}
-									data-filter={value}
-									onClick={() => setFilter(value)}
-								>
-									{t(
-										value === "all"
-											? "notificationFilterAll"
-											: value === "messages"
-												? "notificationFilterMessages"
-												: value === "subagents"
-													? "notificationSubagentMessages"
-													: "notificationFilterPermissions",
-									)}
-								</Button>
-							))}
+							{(["all", "messages", "subagents", "scheduled", "permissions"] as const).map(
+								(value) => (
+									<Button
+										key={value}
+										size="compact-sm"
+										variant="default"
+										leftSection={filter === value ? <IconCheck size={16} /> : undefined}
+										aria-pressed={filter === value}
+										data-filter={value}
+										onClick={() => setFilter(value)}
+									>
+										{t(
+											value === "all"
+												? "notificationFilterAll"
+												: value === "messages"
+													? "notificationFilterMessages"
+													: value === "subagents"
+														? "notificationSubagentMessages"
+														: value === "scheduled"
+															? "notificationScheduledRuns"
+															: "notificationFilterPermissions",
+										)}
+									</Button>
+								),
+							)}
 						</Group>
 						<Button
 							variant="default"
