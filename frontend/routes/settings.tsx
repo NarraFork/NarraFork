@@ -36,10 +36,11 @@ export const Route = createFileRoute("/settings")({
 	component: SettingsLayout,
 });
 
-/** Viewport minus the header offset and Main's own vertical gutters. */
-// Under WCO the shell's title-bar strip sticks over Main's top edge (styles/wco.css): the
-// sidebar sticks below it and is that much shorter (the variable is unset outside WCO).
-const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - 92px - var(--nf-wco-strip-height, 0px))`;
+/** Fill Main to its visible bottom, leaving only the device safe area and WCO title-bar strip. */
+const SETTINGS_SIDEBAR_HEIGHT = `calc(
+	${APP_VIEWPORT_BOTTOM} - var(--mantine-spacing-md) - ${SAFE_AREA_INSET_BOTTOM} -
+	var(--nf-wco-strip-height, 0px)
+)`;
 
 function SettingsLayout() {
 	const { data: user } = useCurrentUser();
@@ -102,16 +103,15 @@ function SettingsLayout() {
 					style={{
 						borderRight: "1px solid var(--mantine-color-default-border)",
 						position: "sticky",
-						// AppShell.Main owns the 60px header + md gutter as scroll-container padding.
-						// A sticky inset is measured from that padded edge, so any value beyond the WCO
-						// title-bar strip's height would add the same header offset again once Main
-						// becomes scrollable; under WCO the nav sticks just below that strip.
+						// Keep the nav within Main's scrollport: its height subtracts Main's top inset
+						// and the device safe area. Under WCO, the sticky inset and height account for
+						// the title-bar strip exactly once.
 						top: "var(--nf-wco-strip-height, 0px)",
 						maxHeight: SETTINGS_SIDEBAR_HEIGHT,
 					}}
 					visibleFrom="sm"
 				>
-					<ScrollArea h={SETTINGS_SIDEBAR_HEIGHT} pr="xs">
+					<ScrollArea.Autosize mah={SETTINGS_SIDEBAR_HEIGHT} pr="xs">
 						{navGroups.map((group, index) => (
 							<Fragment key={group.id}>
 								<Text
@@ -148,7 +148,7 @@ function SettingsLayout() {
 								<Text size="xs">{t("instanceAdminOnlyHint")}</Text>
 							</Alert>
 						)}
-					</ScrollArea>
+					</ScrollArea.Autosize>
 				</Box>
 
 				{/* Main content column */}
