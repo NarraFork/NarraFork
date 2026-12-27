@@ -242,6 +242,29 @@ test.each(["/", "/?bare"])(
 	20_000,
 );
 
+test.each(["/", "/?bare"])(
+	"draft trigger (%s): the quick actions button shares the picker's centre line",
+	async (path) => {
+		const page = await browser.newPage();
+		page.setDefaultTimeout(5000);
+		try {
+			await page.goto(new URL(path, server.url).href);
+			const dots = '[aria-label^="Quick actions"]';
+			await page.waitForSelector(dots);
+			const [picker, quick] = await page.$$eval(`${trigger}, ${dots}`, (nodes) =>
+				nodes.map((node) => {
+					const { top, height } = node.getBoundingClientRect();
+					return top + height / 2;
+				}),
+			);
+			expect(Math.abs(quick! - picker!)).toBeLessThanOrEqual(0.5);
+		} finally {
+			await page.close();
+		}
+	},
+	20_000,
+);
+
 test("create form: rename and undo update both views without submitting the draft", async () => {
 	const { page, requests } = await start();
 	const writes: unknown[] = [];
