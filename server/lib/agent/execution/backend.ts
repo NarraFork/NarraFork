@@ -99,6 +99,8 @@ export interface PathIdentity {
 	exists: boolean;
 	/** Backend runtime generation that produced this identity. */
 	runtimeGeneration: number;
+	/** File metadata the lookup already read, when it did; null means the path is missing. */
+	stat?: FileStat | null;
 }
 
 /** A directory entry returned by listDir. */

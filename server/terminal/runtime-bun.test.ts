@@ -186,3 +186,14 @@ test("standalone terminal creation disables history without platform device file
 	expect(source).toContain('HISTFILE: ""');
 	expect(source).not.toContain("HISTFILE: DEV_NULL");
 });
+
+test("PTY byte chunks that split a multibyte character decode without replacement chars", async () => {
+	const { createUtf8StreamDecoder } = await import("./runtime");
+	const decode = createUtf8StreamDecoder();
+	const bytes = new TextEncoder().encode("中文");
+	// "中" is 3 bytes; cut inside the first and inside the second character.
+	const out =
+		decode(bytes.subarray(0, 1)) + decode(bytes.subarray(1, 4)) + decode(bytes.subarray(4));
+	expect(out).toBe("中文");
+	expect(out).not.toContain("\uFFFD");
+});

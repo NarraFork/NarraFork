@@ -22,6 +22,15 @@ export interface TerminalRuntime {
 	readonly ready?: Promise<void>;
 }
 
+/**
+ * Decode one byte stream as UTF-8. A PTY read boundary can fall inside a
+ * multibyte character, so the decoder must retain the incomplete tail.
+ */
+export function createUtf8StreamDecoder(): (bytes: Uint8Array) => string {
+	const decoder = new TextDecoder();
+	return (bytes) => decoder.decode(bytes, { stream: true });
+}
+
 export interface TerminalSpawnOptions {
 	cmd: string[];
 	cwd: string;

@@ -9,7 +9,11 @@
 import { spawn as ptySpawn } from "bun-pty";
 import { killWindowsProcessTree } from "../lib/spawn";
 import { clearInheritableHandlesBeforeSpawn } from "../lib/win-handle-guard";
-import type { TerminalRuntime, TerminalSpawnOptions } from "./runtime";
+import {
+	createUtf8StreamDecoder,
+	type TerminalRuntime,
+	type TerminalSpawnOptions,
+} from "./runtime";
 
 export function spawnPortablePty(opts: TerminalSpawnOptions): TerminalRuntime {
 	const env: Record<string, string> = {};
@@ -32,9 +36,11 @@ export function spawnPortablePty(opts: TerminalSpawnOptions): TerminalRuntime {
 
 	pty.onData((data) => opts.onData(data));
 
+	const decode = createUtf8StreamDecoder();
+
 	return {
 		write(data: string | Uint8Array) {
-			pty.write(typeof data === "string" ? data : new TextDecoder().decode(data));
+			pty.write(typeof data === "string" ? data : decode(data));
 		},
 		resize(cols: number, rows: number) {
 			pty.resize(cols, rows);

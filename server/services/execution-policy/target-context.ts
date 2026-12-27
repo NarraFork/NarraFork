@@ -1,4 +1,4 @@
-import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
+import type { ExecutionBackend, PathIdentity } from "@server/lib/agent/execution/backend";
 import {
 	platformPathFlavor,
 	specPathSemantics,
@@ -54,6 +54,8 @@ export async function createExecutionTargetContext(input: {
 	backend: ExecutionBackend;
 	target: ToolExecutionTarget;
 	deviceClass?: ExecutionDeviceClass | null;
+	/** Identity the caller already read for the same target path; validated like a live lookup. */
+	identity?: PathIdentity;
 }): Promise<ExecutionTargetContext> {
 	const { backend } = input;
 	const sourceTarget = input.target;
@@ -105,7 +107,7 @@ export async function createExecutionTargetContext(input: {
 				lexicalPath = paths.normalize(sourceTarget.lexicalPath);
 				canonicalPath = paths.normalize(sourceTarget.canonicalPath);
 			} else {
-				const identity = await backend.resolvePathIdentity(identityCandidate);
+				const identity = input.identity ?? (await backend.resolvePathIdentity(identityCandidate));
 				if (identity.runtimeGeneration !== runtimeGeneration) {
 					throw new Error(
 						`Execution path identity generation drifted: expected ${runtimeGeneration}, ` +

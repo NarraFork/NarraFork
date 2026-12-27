@@ -17,6 +17,8 @@ export const FILE_REFERENCE_SEARCH_TIMEOUT_MS = 2000;
 export const FILE_REFERENCE_READ_TIMEOUT_MS = 10_000;
 export const FILE_REFERENCE_SEARCH_DEBOUNCE_MS = 150;
 export const FILE_REFERENCE_READ_CONCURRENCY = 2;
+/** Metadata-only candidate authorization fan-out for one completion search. */
+export const FILE_REFERENCE_AUTHORIZE_CONCURRENCY = 8;
 
 /** One-based line/UTF-16-column coordinates, with an exclusive end. */
 export interface FileSelection {

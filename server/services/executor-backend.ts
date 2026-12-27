@@ -459,6 +459,14 @@ export class ExecutorBackend implements ExecutionBackend {
 			canonicalPath: result.resolvedPath ?? lexicalPath,
 			exists: result.exists,
 			runtimeGeneration: this.runtimeGeneration,
+			stat: result.exists
+				? {
+						isDirectory: result.isDirectory,
+						isFile: result.isFile,
+						size: result.size,
+						resolvedPath: result.resolvedPath,
+					}
+				: null,
 		};
 	}
 

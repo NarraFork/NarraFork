@@ -11,7 +11,7 @@ import { isSecretPlatformPath, SECRET_PATH_TOOL_REFUSAL } from "../../fs-secret-
 import { deleteUploadedMedia, saveUploadedMedia, validateMediaBytes } from "../../media-uploads";
 import { toolSpecPathError } from "../../spec-uri";
 import { imageBytesToBase64, imageToBase64, sanitizeParsedDimensions } from "../../uploads";
-import type { ExecutionBackend } from "../execution/backend";
+import type { ExecutionBackend, FileStat } from "../execution/backend";
 import { withDeviceParam } from "../execution/device-schema";
 import { resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
 import { getToolBackend } from "../execution/tool-backend";
@@ -204,9 +204,12 @@ export const readTool: ToolDefinition = {
 		}
 
 		// ── Directory handling: list contents instead of erroring ──
+		let initialStat: FileStat | null | undefined = ctx.executionStat;
 		try {
-			const stat = await backend.statFile(ioPath);
-			if (stat?.isDirectory) {
+			if (initialStat === undefined) {
+				initialStat = await backend.statFile(ioPath);
+			}
+			if (initialStat?.isDirectory) {
 				return await listDirectory(file_path, ioPath, backend);
 			}
 		} catch {
@@ -345,7 +348,8 @@ export const readTool: ToolDefinition = {
 
 		// ── Text file handling ──
 		try {
-			const stat = await backend.statFile(ioPath);
+			// The directory check already stat'd this path; retry only if that call failed.
+			const stat = initialStat !== undefined ? initialStat : await backend.statFile(ioPath);
 			const fileSize = stat?.size ?? Bun.file(ioPath).size;
 			// Large-file streaming reads from a local fs stream; only reachable for
 			// the local backend. Remote backends use the bounded byte-read path.
@@ -402,12 +406,13 @@ export const readTool: ToolDefinition = {
 			// The non-streaming path is only taken for files within the streaming
 			// threshold (local backend) or for remote reads; cap at the same
 			// threshold so local behaviour matches the previous whole-file read.
-			const { bytes } = await backend.readFileBytes(ioPath, {
+			const { bytes, truncated } = await backend.readFileBytes(ioPath, {
 				maxBytes: FULL_READ_STREAM_THRESHOLD_BYTES,
 				expectedResolvedPath: canonicalPath,
 				signal: ctx.signal,
 			});
-			if (ctx.fromScript && fileSize > FULL_READ_STREAM_THRESHOLD_BYTES)
+			// Trust the read, not the earlier size: the file may have grown in between.
+			if (ctx.fromScript && truncated)
 				return {
 					output: `${file_path} is larger than 5 MB, the most a script can read from a device at once.`,
 					isError: true,

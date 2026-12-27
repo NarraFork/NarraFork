@@ -126,6 +126,17 @@ test("remote batch preview is bounded and does not require writing capability", 
 	expect(result.preview.after).toBe("ALPHA\nBRAVO\n");
 });
 
+test("edits a file that appeared after the target was looked up", async () => {
+	const { ctx, path } = context();
+	ctx.executionStat = null;
+	const result = await structSedTool.execute(
+		{ file_path: path, command: "delete", address: "1", create_if_missing: true },
+		ctx,
+	);
+	expect(result.isError).not.toBe(true);
+	expect(result.output).toContain("alpha");
+});
+
 test("Windows remote paths preview without accessing host filesystem", async () => {
 	const { ctx, path } = context(true);
 	const result = await structSedTool.execute(
