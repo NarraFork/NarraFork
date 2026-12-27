@@ -457,6 +457,7 @@ import {
 import { readRecallTurnScope, recoverInterruptedTurns } from "./narrator-turns";
 import { nestedCallHooks } from "./nested-tool-calls";
 import { invalidateRecoveryTarget } from "./recovery-handoff";
+import { isScheduledRunOpen, scheduledTaskName, startScheduledRun } from "./scheduled-task-runs";
 import {
 	assertSnapshotRevertComplete,
 	isAvailableFilesRestored,
@@ -1381,6 +1382,39 @@ async function resumeNextBufferedMessageUnlocked(
 		claimedRow = await claimInboxHead(narratorId, (candidate) => candidate.kind === "user_input");
 		if (!claimedRow) return;
 		let first = projectMailboxUserMessage(claimedRow);
+		const settleAfterTerminalCommand = async () => {
+			// More queued behind this terminal command → keep draining; else settle idle.
+			if (
+				(await getBufferedMessagesAsync(narratorId)).some((message) => message.state !== "failed")
+			) {
+				// Let this terminal command release its outer admission and wake promise
+				// before scheduling a later command that may run for minutes.
+				setImmediate(() => {
+					void wakeInboxIfEligible(narratorId, locale).catch((error) => {
+						logger.warn("Terminal command inbox wake failed", {
+							narratorId,
+							error: String(error),
+						});
+					});
+				});
+				return;
+			}
+			await narratorService
+				.compareAndSetStatus(narratorId, ["working", "waiting"], "idle", { substatus: ["unread"] })
+				.catch(() => {});
+		};
+		const scheduledTaskId = mailboxScheduledTaskId(claimedRow);
+		if (scheduledTaskId && !(await isScheduledRunOpen(scheduledTaskId, narratorId))) {
+			await dropBufferedMessage(narratorId, first, "The scheduled run is over");
+			claimedRow = undefined;
+			broadcastToNarrator(narratorId, {
+				type: "buffer_set",
+				narratorId,
+				messages: toBufferSummary(await getBufferedMessagesAsync(narratorId)),
+			});
+			await settleAfterTerminalCommand();
+			return;
+		}
 		// Parsed before consuming, because the two kinds of item are consumed
 		// differently: a terminal command owns its attachments from here on, while a
 		// plain message keeps its files on disk until delivery has actually succeeded —
@@ -1457,27 +1491,6 @@ async function resumeNextBufferedMessageUnlocked(
 				remaining: toBufferSummary(await getBufferedMessagesAsync(narratorId)),
 			});
 
-		const settleAfterTerminalCommand = async () => {
-			// More queued behind this terminal command → keep draining; else settle idle.
-			if (
-				(await getBufferedMessagesAsync(narratorId)).some((message) => message.state !== "failed")
-			) {
-				// Let this terminal command release its outer admission and wake promise
-				// before scheduling a later command that may run for minutes.
-				setImmediate(() => {
-					void wakeInboxIfEligible(narratorId, locale).catch((error) => {
-						logger.warn("Terminal command inbox wake failed", {
-							narratorId,
-							error: String(error),
-						});
-					});
-				});
-				return;
-			}
-			await narratorService
-				.compareAndSetStatus(narratorId, ["working", "waiting"], "idle", { substatus: ["unread"] })
-				.catch(() => {});
-		};
 		const handleTerminalCommandError = async (label: string, err: unknown) => {
 			logger.error(`Queued ${label} execution after interrupt failed`, {
 				narratorId,
@@ -4139,7 +4152,10 @@ async function feedMessageUnlocked(
 		// A scheduled mailbox null is anonymous, even when the prior run had a user.
 		userId = scheduledTaskId ? (accepted.createdBy ?? null) : (accepted.createdBy ?? userId);
 		if (scheduledTaskId && !origin)
-			origin = { origin: "system", originLabel: formatOriginLabel("scheduledTask") };
+			origin = {
+				origin: "system",
+				originLabel: formatOriginLabel("scheduledTask", await scheduledTaskName(scheduledTaskId)),
+			};
 		rawTextFiles = accepted.textFiles;
 		preBashCommand = accepted.bashCommand;
 		acceptedReferences = accepted.fileReferences ?? [];
@@ -4242,6 +4258,7 @@ async function feedMessageUnlocked(
 	}
 
 	try {
+		if (scheduledTaskId) startScheduledRun(scheduledTaskId, narratorId);
 		active._lastTokenUsage = undefined;
 		active._ttftMs = undefined;
 		active._turnStartedAt = internalOptions?.preserveTurnStart

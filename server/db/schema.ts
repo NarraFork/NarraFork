@@ -7057,7 +7057,7 @@ export const scheduledTasks = sqliteTable(
 		// project mode: target project.
 		projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
 		// Whether to spawn a fresh narrator each run or reuse the same one.
-		narratorMode: text("narrator_mode", { enum: ["new", "reuse"] })
+		narratorMode: text("narrator_mode", { enum: ["new", "reuse", "existing"] })
 			.notNull()
 			.default("new"),
 		/** Opt-in, task-scoped destructive retention. Existing tasks remain unchanged. */

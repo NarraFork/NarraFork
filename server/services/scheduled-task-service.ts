@@ -22,6 +22,7 @@ import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
 import { normalizeAutoModelValueForSave } from "../lib/settings";
 import { awaitsOwnDispatch } from "./agent-runtime/dispatch-receipts";
+import { wakeInboxIfEligible } from "./agent-runtime/inbox";
 import { hasBackgroundWork, hasQueuedWake } from "./agent-runtime/pending-wake";
 import {
 	isSameDeviceDirectory,
@@ -29,12 +30,20 @@ import {
 	resolveRemoteCreationCwd,
 } from "./execution-device-target";
 import { canWriteNarrator, type NarratorPrincipal } from "./narrator-acl";
+import { getBufferedMessagesAsync } from "./narrator-buffer";
 import { countOpenAsyncQuestions } from "./narrator-question-service";
 import { narratorService } from "./narrator-service";
-import { isLoopRunning, resolveSessionDevices, sendMessage } from "./narrator-session";
+import {
+	acceptUserMessage,
+	isLoopRunning,
+	resolveSessionDevices,
+	sendMessage,
+} from "./narrator-session";
+import { isNarratorRuntimeBusy } from "./narrator-session-state";
 import { canWriteProject } from "./project-acl";
 import { collectKeysetRows } from "./read/read-collect";
 import { cleanupScheduledTaskNarrators } from "./scheduled-task-cleanup";
+import { removeQueuedPrompt, replaceQueuedPrompt } from "./scheduled-task-queue";
 import { recordScheduledRun, settleScheduledRun } from "./scheduled-task-runs";
 
 type ScheduledTask = typeof scheduledTasks.$inferSelect;
@@ -78,7 +87,9 @@ export interface CreateScheduledTaskInput {
 	deviceId?: string | null;
 	cwd?: string | null;
 	projectId?: string | null;
-	narratorMode?: "new" | "reuse";
+	/** `existing`: the session `narratorId`, which keeps its own model, directory and permissions. */
+	narratorMode?: "new" | "reuse" | "existing";
+	narratorId?: string;
 	/** How many more times it comes due; null has no limit. Not used by a task that runs once. */
 	runsLeft?: number | null;
 	/** The last day it may come due, `YYYY-MM-DD` in its time zone; null has no limit. */
@@ -149,14 +160,74 @@ function nextRunsLeft(
 	return existing.runsLeft;
 }
 
+async function assertChosenSession(
+	narratorId: string | null | undefined,
+	principals: readonly NarratorPrincipal[],
+): Promise<void> {
+	if (!narratorId) throw new ValidationError("Choose a session (narratorId) for this task.");
+	const problem = await chosenSessionProblem(narratorId, principals);
+	if (problem) throw new ValidationError(`${problem.en}.`);
+}
+
+/** `queued`: the session starts it in its own time, see `startScheduledRun`. */
+type OnDispatch = (narratorId: string, queued?: { why: string | null }) => void;
+
+/**
+ * Why a task cannot use the session a person chose for it; null when it can. Never a reason to
+ * take another session in its place.
+ */
+async function chosenSessionProblem(
+	narratorId: string | null | undefined,
+	principals: readonly NarratorPrincipal[],
+): Promise<{ zh: string; en: string } | null> {
+	const session = narratorId ? await narratorService.getById(narratorId).catch(() => null) : null;
+	// A session they cannot write to is not told apart from one that does not exist.
+	for (const principal of principals)
+		if (!session || !(await canWriteNarrator(session, principal)))
+			return {
+				zh: "选定的会话已经不在了，或者创建者不能写它",
+				en: "The chosen session is gone, or the task's creator cannot write to it",
+			};
+	if (session?.status === "archived")
+		return { zh: "选定的会话已经归档", en: "The chosen session is archived" };
+	return null;
+}
+
+/**
+ * Hands the prompt to a session that exists. Its inbox keeps it until the turn under way is over
+ * and then gives it a turn of its own, also after a restart; nothing is interrupted.
+ */
+async function queueForSession(
+	task: ScheduledTask,
+	narratorId: string,
+	onDispatch?: OnDispatch,
+): Promise<LaunchResult> {
+	const busy = isLoopRunning(narratorId) || isNarratorRuntimeBusy(narratorId);
+	onDispatch?.(narratorId, {
+		why: !busy
+			? null
+			: task.locale === "zh-CN"
+				? "会话正忙，在排队，等它这一轮结束就开始"
+				: "The session is busy; this starts when its turn is over",
+	});
+	await acceptUserMessage(narratorId, task.prompt, {
+		locale: task.locale,
+		userId: task.createdBy ?? null,
+		executionIntent: { scheduledTaskId: task.id, literal: true },
+	});
+	return { status: "running", narratorId };
+}
+
 /** Open runs one pass looks at. */
 const OPEN_RUNS_MAX = 100;
 /** Something a session left running for good (a dev server) must not hold its task for good. */
 const BACKGROUND_WAIT_MS = 24 * 60 * 60 * 1000;
 const openRunColumns = {
 	id: scheduledTaskRuns.id,
+	taskId: scheduledTaskRuns.taskId,
 	narratorId: scheduledTaskRuns.narratorId,
 	createdAt: scheduledTaskRuns.createdAt,
+	startedAt: scheduledTaskRuns.startedAt,
 };
 type OpenRun = Pick<ScheduledTaskRun, keyof typeof openRunColumns>;
 /** The runs the last pass of `settleQuietRuns` found quiet. */
@@ -165,17 +236,90 @@ let quietRuns = new Set<string>();
 /** Whether a run's session still works on it, or something already pending wakes it. */
 async function isRunGoing({ narratorId, createdAt }: OpenRun): Promise<boolean> {
 	if (!narratorId) return false;
-	if (isLoopRunning(narratorId) || (await hasQueuedWake(narratorId))) return true;
+	if (isLoopRunning(narratorId)) return true;
 	if (Date.now() - Date.parse(createdAt) > BACKGROUND_WAIT_MS) return false;
-	return (await hasBackgroundWork(narratorId)) || (await awaitsOwnDispatch(narratorId));
+	return (
+		(await hasQueuedWake(narratorId)) ||
+		(await hasBackgroundWork(narratorId)) ||
+		(await awaitsOwnDispatch(narratorId))
+	);
+}
+
+/**
+ * An idle session does not go on with its queue by itself after a crash. Nobody is there to do it
+ * for a scheduled prompt, so the tick does; behind a person's own message it waits for that person.
+ */
+async function startLeftInQueue({ narratorId, startedAt }: OpenRun): Promise<void> {
+	if (startedAt !== null || !narratorId || isNarratorRuntimeBusy(narratorId)) return;
+	const [next] = await getBufferedMessagesAsync(narratorId);
+	if (next?.executionIntent?.scheduledTaskId) void wakeInboxIfEligible(narratorId);
 }
 
 async function awaitsAnswer({ narratorId }: OpenRun): Promise<boolean> {
 	return narratorId !== null && (await countOpenAsyncQuestions(narratorId)) > 0;
 }
 
-const quietText = (locale: string) =>
-	locale === "zh-CN" ? "会话停下了，没有交回结果。" : "The session stopped without a result.";
+/** Ends a run that nothing moves any more, and says why. */
+async function endQuietRun(run: OpenRun, locale: string): Promise<void> {
+	const zh = locale === "zh-CN";
+	let error = zh ? "会话停下了，没有交回结果。" : "The session stopped without a result.";
+	if (run.startedAt === null)
+		error =
+			run.narratorId && (await removeQueuedPrompt(run.narratorId, run.taskId)) > 0
+				? zh
+					? "排了一天还没轮到，没有开始。去会话里看看是什么排在前面。"
+					: "It waited in the session's queue for a day and did not start. See what is ahead of it there."
+				: zh
+					? "还在排队就从会话里删掉了，没有开始。"
+					: "It was removed from the session's queue before it started.";
+	settleScheduledRun(run.id, { status: "undelivered", error });
+}
+
+/** The runs of a task that a session has not started yet: one at most, see `skipWhilePreviousRunGoes`. */
+async function queuedRunsOf(taskId: string): Promise<{ id: string; narratorId: string }[]> {
+	const rows = await readQuery(
+		db
+			.select({ id: scheduledTaskRuns.id, narratorId: scheduledTaskRuns.narratorId })
+			.from(scheduledTaskRuns)
+			.where(
+				and(
+					eq(scheduledTaskRuns.taskId, taskId),
+					eq(scheduledTaskRuns.status, "running"),
+					isNull(scheduledTaskRuns.startedAt),
+				),
+			)
+			.limit(OPEN_RUNS_MAX),
+		{ executionPolicy: "worker-required" },
+	);
+	return rows.flatMap(({ id, narratorId }) => (narratorId ? [{ id, narratorId }] : []));
+}
+
+/**
+ * What a session has not started yet does what the task says now: it is taken back when the task
+ * is turned off or goes to another session, and gets the new text when the prompt was changed.
+ */
+async function syncQueuedRuns(before: ScheduledTask, after: ScheduledTask): Promise<void> {
+	const zh = after.locale === "zh-CN";
+	const why =
+		before.enabled && !after.enabled
+			? zh
+				? "还在排队时任务停用了，没有开始。"
+				: "The task was turned off while this was queued; it did not start."
+			: before.reuseNarratorId !== after.reuseNarratorId
+				? zh
+					? "还在排队时任务换了会话，没有开始。"
+					: "The task was given to another session while this was queued; it did not start."
+				: null;
+	if (why === null && before.prompt === after.prompt) return;
+	for (const run of await queuedRunsOf(after.id)) {
+		if (why === null) {
+			await replaceQueuedPrompt(run.narratorId, after.id, after.prompt);
+			continue;
+		}
+		settleScheduledRun(run.id, { status: "skipped", error: why });
+		await removeQueuedPrompt(run.narratorId, after.id);
+	}
+}
 
 function now(): string {
 	return new Date().toISOString();
@@ -382,6 +526,9 @@ export const scheduledTaskService = {
 			endsOn: input.endsOn ?? null,
 		};
 		const nextRunAt = requireNextRun(timing);
+		const narratorMode = input.narratorMode ?? "new";
+		if (narratorMode === "existing")
+			await assertChosenSession(input.narratorId, [await principalForUser(creatorId)]);
 
 		const ts = now();
 		const row: ScheduledTask = {
@@ -398,9 +545,9 @@ export const scheduledTaskService = {
 			deviceId: resolvedDeviceId,
 			cwd: input.cwd ?? null,
 			projectId,
-			narratorMode: input.narratorMode ?? "new",
+			narratorMode,
 			cleanupPolicy: input.cleanupPolicy ?? { mode: "none" },
-			reuseNarratorId: null,
+			reuseNarratorId: narratorMode === "existing" ? (input.narratorId ?? null) : null,
 			createdBy: input.createdBy ?? null,
 			lastRunAt: null,
 			nextRunAt: input.enabled === false ? null : nextRunAt,
@@ -471,6 +618,19 @@ export const scheduledTaskService = {
 		const endsOn = input.endsOn !== undefined ? input.endsOn : existing.endsOn;
 		const runsLeft = nextRunsLeft(existing, { ...input, cronExpr, timezone, endsOn });
 
+		const narratorMode = input.narratorMode ?? existing.narratorMode;
+		const modeChanged = narratorMode !== existing.narratorMode;
+		const chosenId =
+			input.narratorId ?? (existing.narratorMode === "existing" ? existing.reuseNarratorId : null);
+		const chosenChanged =
+			narratorMode === "existing" && (modeChanged || chosenId !== existing.reuseNarratorId);
+		if (chosenChanged || (narratorMode === "existing" && turnedOn))
+			// Both again: the run acts as the creator, whoever saves it.
+			await assertChosenSession(chosenId, [
+				await principalForUser(actorUserId),
+				await principalForUser(existing.createdBy || actorUserId),
+			]);
+
 		// Recompute nextRunAt whenever schedule or enabled state changes. Otherwise it is left
 		// out of the patch: `existing` came from a Worker read, and writing it back could undo a
 		// run's claim that re-armed the schedule in between.
@@ -505,7 +665,11 @@ export const scheduledTaskService = {
 			// A slug is stored as the canonical id, so every later run resolves it directly.
 			...(deviceId !== existingDeviceId && { deviceId }),
 			// A remembered session on the previous device cannot serve the new target.
-			...(deviceId !== existingDeviceId && { reuseNarratorId: null }),
+			...(deviceId !== existingDeviceId &&
+				narratorMode !== "existing" && { reuseNarratorId: null }),
+			// The session a person chose is not one that the task may go on "reusing".
+			...(modeChanged && existing.narratorMode === "existing" && { reuseNarratorId: null }),
+			...(chosenChanged && { reuseNarratorId: chosenId }),
 			...(input.cwd !== undefined && { cwd: input.cwd }),
 			...(input.projectId !== undefined && { projectId: input.projectId }),
 			...(input.narratorMode !== undefined && { narratorMode: input.narratorMode }),
@@ -525,6 +689,7 @@ export const scheduledTaskService = {
 		await db.update(scheduledTasks).set(patch).where(eq(scheduledTasks.id, id));
 		const updated = await this.get(id);
 		if (!updated) throw new NotFoundError("ScheduledTask", id);
+		await syncQueuedRuns(existing, updated);
 		return updated;
 	},
 
@@ -539,6 +704,7 @@ export const scheduledTaskService = {
 	async delete(id: string): Promise<void> {
 		const existing = await this.get(id);
 		if (!existing) throw new NotFoundError("ScheduledTask", id);
+		const queued = await queuedRunsOf(id);
 		// Explicit detach also covers SQLite ALTER ADD REFERENCES migrations whose
 		// generator omits ON DELETE SET NULL. Deleting a task never deletes sessions.
 		db.transaction((tx) => {
@@ -548,6 +714,8 @@ export const scheduledTaskService = {
 				.run();
 			tx.delete(scheduledTasks).where(eq(scheduledTasks.id, id)).run();
 		});
+		// Its runs are gone with it, so none of these could start any more.
+		for (const run of queued) await removeQueuedPrompt(run.narratorId, id);
 	},
 
 	/** Tasks that are enabled and due (nextRunAt <= now). */
@@ -725,8 +893,13 @@ export const scheduledTaskService = {
 			try {
 				const result =
 					(await this.skipWhilePreviousRunGoes(task)) ??
-					(await this.launchNarrator(task, (target) => {
-						recordScheduledRun({ ...run, narratorId: target, status: "running" });
+					(await this.launchNarrator(task, (target, queued) => {
+						recordScheduledRun({
+							...run,
+							...(queued && { startedAt: null, error: queued.why }),
+							narratorId: target,
+							status: "running",
+						});
 						dispatched = true;
 					}));
 				status = result.status;
@@ -737,7 +910,8 @@ export const scheduledTaskService = {
 					await db
 						.update(scheduledTasks)
 						.set({ reuseNarratorId: result.reuseNarratorId, updatedAt: now() })
-						.where(eq(scheduledTasks.id, id));
+						// A person may have chosen a session for the task in the meantime.
+						.where(and(eq(scheduledTasks.id, id), eq(scheduledTasks.narratorMode, "reuse")));
 				// Audit trail: scheduled tasks run unattended, often under bypassPermissions,
 				// so record every dispatch (who created it, which narrator, outcome) for traceability.
 				logger.info("Scheduled task run", {
@@ -814,11 +988,15 @@ export const scheduledTaskService = {
 					status: "skipped",
 					narratorId: run.narratorId,
 					error:
-						task.locale === "zh-CN"
-							? "上一次运行还没结束，这次跳过"
-							: "The previous run is still going; skipped this one",
+						run.startedAt === null
+							? task.locale === "zh-CN"
+								? "上一次还在排队，这次跳过"
+								: "The previous run is still queued; skipped this one"
+							: task.locale === "zh-CN"
+								? "上一次运行还没结束，这次跳过"
+								: "The previous run is still going; skipped this one",
 				};
-			settleScheduledRun(run.id, { status: "undelivered", error: quietText(task.locale) });
+			await endQuietRun(run, task.locale);
 		}
 		return null;
 	},
@@ -840,9 +1018,9 @@ export const scheduledTaskService = {
 		);
 		const quiet = new Set<string>();
 		for (const run of open) {
+			await startLeftInQueue(run);
 			if ((await isRunGoing(run)) || (await awaitsAnswer(run))) continue;
-			if (quietRuns.has(run.id))
-				settleScheduledRun(run.id, { status: "undelivered", error: quietText(run.locale) });
+			if (quietRuns.has(run.id)) await endQuietRun(run, run.locale);
 			else quiet.add(run.id);
 		}
 		quietRuns = quiet;
@@ -852,10 +1030,16 @@ export const scheduledTaskService = {
 	 * Core narrator launch logic. Returns the run outcome without touching the
 	 * task row (the caller persists state). `onDispatch` runs just before the prompt is sent.
 	 */
-	async launchNarrator(
-		task: ScheduledTask,
-		onDispatch?: (narratorId: string) => void,
-	): Promise<LaunchResult> {
+	async launchNarrator(task: ScheduledTask, onDispatch?: OnDispatch): Promise<LaunchResult> {
+		if (task.narratorMode === "existing") {
+			const problem = await chosenSessionProblem(task.reuseNarratorId, [
+				await principalForTask(task),
+			]);
+			return problem
+				? cannotRun(task, problem.zh, problem.en)
+				: queueForSession(task, task.reuseNarratorId as string, onDispatch);
+		}
+
 		// Resolve the target narrator id (reuse existing or create new).
 		let narratorId: string | null = null;
 		let newReuseId: string | null | undefined;
@@ -1004,15 +1188,9 @@ export const scheduledTaskService = {
 			return { status: "skipped", narratorId: null, error: "Could not resolve a narrator" };
 		}
 
-		// Don't collide with an in-flight loop — skip this run instead of throwing.
-		if (isLoopRunning(narratorId)) {
-			return {
-				status: "skipped",
-				narratorId,
-				error: "Narrator is already running; skipped this run",
-				reuseNarratorId: newReuseId,
-			};
-		}
+		// A session that is already there may be busy.
+		if (newReuseId === undefined && task.narratorMode === "reuse")
+			return queueForSession(task, narratorId, onDispatch);
 
 		onDispatch?.(narratorId);
 		// Scheduler-driven run: `createdBy` is whoever configured the task, not

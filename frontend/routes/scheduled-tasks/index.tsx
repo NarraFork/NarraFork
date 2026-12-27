@@ -46,12 +46,14 @@ import {
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SessionSelect } from "../../components/artifacts/ArtifactSelectors";
 import { deviceSelectData, LOCAL_DEVICE } from "../../components/common/device-directory-options";
 import { DeviceDirectoryModal } from "../../components/common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../../components/common/DirectoryPicker";
 import { RunStatusBadge } from "../../components/scheduled-tasks/RunStatusBadge";
 import { ScheduleText } from "../../components/scheduled-tasks/ScheduleText";
 import { useAllModels } from "../../hooks/useModels";
+import { useNarrator } from "../../hooks/useNarrator";
 import { useProjects } from "../../hooks/useProjects";
 import {
 	useCleanupScheduledTask,
@@ -93,7 +95,9 @@ interface TaskDraft {
 	deviceId: string;
 	cwd: string;
 	projectId: string;
-	narratorMode: "new" | "reuse";
+	narratorMode: ScheduledTask["narratorMode"];
+	/** The chosen session, for `existing`. */
+	narratorId: string | null;
 	cleanupMode: "none" | "keepLatestN" | "olderThanDays";
 	cleanupValue: number;
 	enabled: boolean;
@@ -115,6 +119,7 @@ const EMPTY_DRAFT: TaskDraft = {
 	cwd: "",
 	projectId: "",
 	narratorMode: "new",
+	narratorId: null,
 	cleanupMode: "none",
 	cleanupValue: 20,
 	enabled: true,
@@ -137,6 +142,7 @@ function draftFromTask(task: ScheduledTask): TaskDraft {
 		cwd: task.cwd ?? "",
 		projectId: task.projectId ?? "",
 		narratorMode: task.narratorMode,
+		narratorId: task.narratorMode === "existing" ? task.reuseNarratorId : null,
 		cleanupMode: task.cleanupPolicy?.mode ?? "none",
 		cleanupValue:
 			task.cleanupPolicy?.mode === "keepLatestN"
@@ -239,6 +245,15 @@ function ScheduledTasksPage() {
 			// A task that runs once needs neither.
 			runsLeft: preset.kind === "once" ? null : draft.runsLeft || null,
 			endsOn: preset.kind === "once" ? null : draft.endsOn,
+			// The chosen session has a directory and a history of its own.
+			...(draft.narratorMode === "existing" && {
+				narratorId: draft.narratorId ?? undefined,
+				runContext: "standalone",
+				projectId: null,
+				deviceId: null,
+				cwd: null,
+				cleanupPolicy: { mode: "none" },
+			}),
 		};
 	}, [draft, cronExpr, preset.kind]);
 
@@ -266,8 +281,9 @@ function ScheduledTasksPage() {
 		!draft.name.trim() ||
 		!draft.prompt.trim() ||
 		!cronExpr ||
-		!projectModeValid ||
-		!deviceTargetValid;
+		(draft.narratorMode === "existing"
+			? !draft.narratorId
+			: !projectModeValid || !deviceTargetValid);
 
 	// Device names for the task rows. Same source as the pickers, resolved once per page.
 	const devicesQuery = useWorkspaceDevices(null, !REMOTE_BUILD);
@@ -506,7 +522,13 @@ function TaskRow({
 									{t(ended ? "statusEnded" : task.enabled ? "statusEnabled" : "statusDisabled")}
 								</Badge>
 								<Badge size="sm" variant="outline" color="indigo">
-									{task.runContext === "standalone" ? t("ctxStandalone") : t("ctxProject")}
+									{t(
+										task.narratorMode === "existing"
+											? "ctxExisting"
+											: task.runContext === "standalone"
+												? "ctxStandalone"
+												: "ctxProject",
+									)}
 								</Badge>
 								{deviceName ? (
 									<Badge size="sm" variant="outline" color="grape">
@@ -646,6 +668,9 @@ function TaskFormModal({
 		},
 		[patch, remoteDevices],
 	);
+
+	const existing = draft.narratorMode === "existing";
+	const chosen = useNarrator((existing && draft.narratorId) || "");
 
 	const weekdayOptions = [
 		{ value: "1", label: t("mon") },
@@ -831,178 +856,200 @@ function TaskFormModal({
 					/>
 				</Stack>
 
-				{/* Run context */}
-				<Stack gap="xs">
-					<Text size="sm" fw={500}>
-						{t("runContext")}
-					</Text>
-					<SegmentedControl
-						fullWidth
-						size="xs"
-						value={draft.runContext}
-						onChange={(v) => patch({ runContext: v as TaskDraft["runContext"] })}
-						data={[
-							{ value: "standalone", label: t("ctxStandalone") },
-							{ value: "project", label: t("ctxProject") },
-						]}
+				{/* Who does it. The rest is what a session of its own is set up with. */}
+				<Select
+					label={t("narratorMode")}
+					description={t(existing ? "modeExistingDesc" : "narratorModeDesc")}
+					data={[
+						{ value: "new", label: t("modeNew") },
+						{ value: "reuse", label: t("modeReuse") },
+						{ value: "existing", label: t("modeExisting") },
+					]}
+					allowDeselect={false}
+					value={draft.narratorMode}
+					onChange={(v) => patch({ narratorMode: (v as TaskDraft["narratorMode"]) ?? "new" })}
+				/>
+				{existing && (
+					<SessionSelect
+						label={t("chosenNarrator")}
+						required
+						value={draft.narratorId}
+						onChange={(v) => patch({ narratorId: v })}
+						sources={
+							chosen.data
+								? [{ narratorId: chosen.data.id, narratorTitle: chosen.data.title ?? undefined }]
+								: []
+						}
+						comboboxProps={{ withinPortal: true, position: "bottom-start", zIndex: 320 }}
 					/>
-					{draft.runContext === "project" && (
-						<Select
-							label={t("project")}
-							description={projects.length === 0 ? t("noProjectsAvailable") : t("projectDesc")}
-							placeholder={t("selectProject")}
-							data={projects.map((p) => ({ value: p.id, label: p.name }))}
-							value={draft.projectId || null}
-							onChange={(v) => patch({ projectId: v ?? "" })}
-							searchable
-							// With no readable project, a project task cannot be built at all.
-							// Disabling with a reason beats an empty dropdown that looks broken —
-							// the user needs project access, not a retry.
-							disabled={projects.length === 0}
+				)}
+
+				{!existing && (
+					<Stack gap="xs">
+						<Text size="sm" fw={500}>
+							{t("runContext")}
+						</Text>
+						<SegmentedControl
+							fullWidth
+							size="xs"
+							value={draft.runContext}
+							onChange={(v) => patch({ runContext: v as TaskDraft["runContext"] })}
+							data={[
+								{ value: "standalone", label: t("ctxStandalone") },
+								{ value: "project", label: t("ctxProject") },
+							]}
 						/>
-					)}
-					{/* Device first: it decides what the directory below even means. A remote
-					    build cannot reach a device picker, so it keeps the local field only. */}
-					{!REMOTE_BUILD && (
-						<Select
-							label={t("executionDevice")}
-							description={t("executionDeviceHint")}
-							data={deviceSelectData(remoteDevices, {
-								local: t("executionDeviceLocal"),
-								offline: t("executionDeviceOffline"),
-							})}
-							value={draft.deviceId}
-							onChange={(v) => handleDeviceChange(v ?? LOCAL_DEVICE)}
-							allowDeselect={false}
-							comboboxProps={{ withinPortal: true, position: "bottom-start", zIndex: 320 }}
-						/>
-					)}
-					{isRemoteDevice ? (
-						<Stack gap={6}>
-							<TextInput
-								label={t("cwd")}
-								description={t("cwdRemoteHint", {
-									device: selectedDevice?.name ?? draft.deviceId,
-								})}
-								placeholder={selectedDevice?.defaultCwd ?? t("cwdPlaceholder")}
-								leftSection={<IconFolder size={16} />}
-								value={draft.cwd}
-								onChange={(e) => {
-									const v = e.currentTarget.value;
-									patch({ cwd: v });
-								}}
-								error={draft.cwd.trim() ? undefined : t("cwdRemoteRequired")}
+						{draft.runContext === "project" && (
+							<Select
+								label={t("project")}
+								description={projects.length === 0 ? t("noProjectsAvailable") : t("projectDesc")}
+								placeholder={t("selectProject")}
+								data={projects.map((p) => ({ value: p.id, label: p.name }))}
+								value={draft.projectId || null}
+								onChange={(v) => patch({ projectId: v ?? "" })}
+								searchable
+								// With no readable project, a project task cannot be built at all.
+								// Disabling with a reason beats an empty dropdown that looks broken —
+								// the user needs project access, not a retry.
+								disabled={projects.length === 0}
 							/>
-							<Group gap="xs">
-								<Button
-									size="compact-xs"
-									variant="light"
-									leftSection={<IconFolderOpen size={14} />}
-									onClick={() => setRemoteBrowserOpen(true)}
-								>
-									{t("browseRemoteDirectory")}
-								</Button>
-								{selectedDevice?.defaultCwd ? (
+						)}
+						{/* Device first: it decides what the directory below even means. A remote
+					    build cannot reach a device picker, so it keeps the local field only. */}
+						{!REMOTE_BUILD && (
+							<Select
+								label={t("executionDevice")}
+								description={t("executionDeviceHint")}
+								data={deviceSelectData(remoteDevices, {
+									local: t("executionDeviceLocal"),
+									offline: t("executionDeviceOffline"),
+								})}
+								value={draft.deviceId}
+								onChange={(v) => handleDeviceChange(v ?? LOCAL_DEVICE)}
+								allowDeselect={false}
+								comboboxProps={{ withinPortal: true, position: "bottom-start", zIndex: 320 }}
+							/>
+						)}
+						{isRemoteDevice ? (
+							<Stack gap={6}>
+								<TextInput
+									label={t("cwd")}
+									description={t("cwdRemoteHint", {
+										device: selectedDevice?.name ?? draft.deviceId,
+									})}
+									placeholder={selectedDevice?.defaultCwd ?? t("cwdPlaceholder")}
+									leftSection={<IconFolder size={16} />}
+									value={draft.cwd}
+									onChange={(e) => {
+										const v = e.currentTarget.value;
+										patch({ cwd: v });
+									}}
+									error={draft.cwd.trim() ? undefined : t("cwdRemoteRequired")}
+								/>
+								<Group gap="xs">
 									<Button
 										size="compact-xs"
-										variant="subtle"
-										onClick={() => patch({ cwd: selectedDevice.defaultCwd ?? "" })}
+										variant="light"
+										leftSection={<IconFolderOpen size={14} />}
+										onClick={() => setRemoteBrowserOpen(true)}
 									>
-										{t("useDeviceDefaultDirectory")}
+										{t("browseRemoteDirectory")}
 									</Button>
-								) : null}
-							</Group>
+									{selectedDevice?.defaultCwd ? (
+										<Button
+											size="compact-xs"
+											variant="subtle"
+											onClick={() => patch({ cwd: selectedDevice.defaultCwd ?? "" })}
+										>
+											{t("useDeviceDefaultDirectory")}
+										</Button>
+									) : null}
+								</Group>
+							</Stack>
+						) : (
+							<DirectoryPicker
+								label={t("cwd")}
+								description={t(draft.runContext === "project" ? "cwdProjectDesc" : "cwdDesc")}
+								placeholder={t("cwdPlaceholder")}
+								leftSection={<IconFolder size={16} />}
+								value={draft.cwd}
+								onChange={(v) => patch({ cwd: v })}
+							/>
+						)}
+					</Stack>
+				)}
+
+				<Select
+					label={t("locale")}
+					data={LOCALE_OPTIONS}
+					value={draft.locale}
+					onChange={(v) => patch({ locale: (v as TaskDraft["locale"]) ?? "en" })}
+				/>
+
+				{!existing && (
+					<>
+						<Stack gap="xs">
+							<Select
+								label={t("cleanupPolicy")}
+								value={draft.cleanupMode}
+								data={[
+									{ value: "none", label: t("cleanupNone") },
+									{ value: "keepLatestN", label: t("cleanupKeepLatestN") },
+									{ value: "olderThanDays", label: t("cleanupOlderThanDays") },
+								]}
+								onChange={(v) => patch({ cleanupMode: (v as TaskDraft["cleanupMode"]) ?? "none" })}
+							/>
+							{draft.cleanupMode !== "none" && (
+								<NumberInput
+									label={t(
+										draft.cleanupMode === "keepLatestN" ? "cleanupKeepCount" : "cleanupDays",
+									)}
+									value={draft.cleanupValue}
+									min={1}
+									max={draft.cleanupMode === "keepLatestN" ? 1000 : 3650}
+									allowDecimal={false}
+									allowNegative={false}
+									onChange={(v) => patch({ cleanupValue: typeof v === "number" ? v : 1 })}
+								/>
+							)}
+							<Text size="xs" c="dimmed">
+								{t("cleanupWarning")}
+							</Text>
 						</Stack>
-					) : (
-						<DirectoryPicker
-							label={t("cwd")}
-							description={t(draft.runContext === "project" ? "cwdProjectDesc" : "cwdDesc")}
-							placeholder={t("cwdPlaceholder")}
-							leftSection={<IconFolder size={16} />}
-							value={draft.cwd}
-							onChange={(v) => patch({ cwd: v })}
+
+						<Select
+							label={t("model")}
+							description={t("modelDesc")}
+							data={groupedModels}
+							searchable
+							filter={modelOptionsFilter}
+							limit={MODEL_SELECT_OPTION_LIMIT}
+							value={draft.model || FOLLOW_DEFAULT_MODEL}
+							onChange={(v) => patch({ model: v && v !== FOLLOW_DEFAULT_MODEL ? v : "" })}
+							maxDropdownHeight={320}
+							comboboxProps={{ withinPortal: true, position: "bottom-start", zIndex: 320 }}
 						/>
-					)}
-				</Stack>
 
-				{/* Narrator options */}
-				<Group grow align="flex-start">
-					<Select
-						label={t("narratorMode")}
-						description={t("narratorModeDesc")}
-						data={[
-							{ value: "new", label: t("modeNew") },
-							{ value: "reuse", label: t("modeReuse") },
-						]}
-						value={draft.narratorMode}
-						onChange={(v) => patch({ narratorMode: (v as TaskDraft["narratorMode"]) ?? "new" })}
-					/>
-					<Select
-						label={t("locale")}
-						data={LOCALE_OPTIONS}
-						value={draft.locale}
-						onChange={(v) => patch({ locale: (v as TaskDraft["locale"]) ?? "en" })}
-					/>
-				</Group>
-
-				<Stack gap="xs">
-					<Select
-						label={t("cleanupPolicy")}
-						value={draft.cleanupMode}
-						data={[
-							{ value: "none", label: t("cleanupNone") },
-							{ value: "keepLatestN", label: t("cleanupKeepLatestN") },
-							{ value: "olderThanDays", label: t("cleanupOlderThanDays") },
-						]}
-						onChange={(v) => patch({ cleanupMode: (v as TaskDraft["cleanupMode"]) ?? "none" })}
-					/>
-					{draft.cleanupMode !== "none" && (
-						<NumberInput
-							label={t(draft.cleanupMode === "keepLatestN" ? "cleanupKeepCount" : "cleanupDays")}
-							value={draft.cleanupValue}
-							min={1}
-							max={draft.cleanupMode === "keepLatestN" ? 1000 : 3650}
-							allowDecimal={false}
-							allowNegative={false}
-							onChange={(v) => patch({ cleanupValue: typeof v === "number" ? v : 1 })}
+						<Select
+							label={t("permissionMode")}
+							description={t("permissionModeDesc")}
+							data={[
+								{ value: "bypassPermissions", label: t("permBypass") },
+								{ value: "acceptEdits", label: t("permAcceptEdits") },
+								{ value: "default", label: t("permDefault") },
+								{ value: "readOnly", label: t("permReadOnly") },
+								{ value: "dontAsk", label: t("permDontAsk") },
+							]}
+							value={draft.permissionMode}
+							onChange={(v) => patch({ permissionMode: v ?? "bypassPermissions" })}
 						/>
-					)}
-					<Text size="xs" c="dimmed">
-						{t("cleanupWarning")}
-					</Text>
-				</Stack>
 
-				<Select
-					label={t("model")}
-					description={t("modelDesc")}
-					data={groupedModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					value={draft.model || FOLLOW_DEFAULT_MODEL}
-					onChange={(v) => patch({ model: v && v !== FOLLOW_DEFAULT_MODEL ? v : "" })}
-					maxDropdownHeight={320}
-					comboboxProps={{ withinPortal: true, position: "bottom-start", zIndex: 320 }}
-				/>
-
-				<Select
-					label={t("permissionMode")}
-					description={t("permissionModeDesc")}
-					data={[
-						{ value: "bypassPermissions", label: t("permBypass") },
-						{ value: "acceptEdits", label: t("permAcceptEdits") },
-						{ value: "default", label: t("permDefault") },
-						{ value: "readOnly", label: t("permReadOnly") },
-						{ value: "dontAsk", label: t("permDontAsk") },
-					]}
-					value={draft.permissionMode}
-					onChange={(v) => patch({ permissionMode: v ?? "bypassPermissions" })}
-				/>
-
-				{draft.permissionMode === "bypassPermissions" && (
-					<Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
-						<Text size="xs">{t("bypassWarning")}</Text>
-					</Alert>
+						{draft.permissionMode === "bypassPermissions" && (
+							<Alert color="orange" icon={<IconAlertTriangle size={16} />} p="xs">
+								<Text size="xs">{t("bypassWarning")}</Text>
+							</Alert>
+						)}
+					</>
 				)}
 
 				<Switch

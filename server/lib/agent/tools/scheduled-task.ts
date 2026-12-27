@@ -48,7 +48,7 @@ const RUNS_LIMIT_MAX = 50;
 const RUNS_LIMIT_DEFAULT = 10;
 
 const runContextEnum = z.enum(["standalone", "project"]);
-const narratorModeEnum = z.enum(["new", "reuse"]);
+const narratorModeEnum = z.enum(["new", "reuse", "existing"]);
 
 /**
  * Task fields the model may set. Mirrors `createScheduledTaskSchema`'s bounds so
@@ -65,12 +65,7 @@ const taskFieldsSchema = z.object({
 		.describe(
 			'e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional. "2027-01-03T07:00:00" runs once',
 		),
-	timezone: z
-		.string()
-		.max(100)
-		.nullable()
-		.optional()
-		.describe('IANA name, e.g. "Asia/Shanghai". null is the server\'s'),
+	timezone: z.string().max(100).nullable().optional().describe("IANA name. null: the server's"),
 	runsLeft: z
 		.number()
 		.int()
@@ -87,12 +82,7 @@ const taskFieldsSchema = z.object({
 		.optional()
 		.describe("Last day it may run, YYYY-MM-DD"),
 	prompt: z.string().min(1).max(50000).optional().describe("Sent to the session on each run"),
-	systemPrompt: z
-		.string()
-		.max(10000)
-		.nullable()
-		.optional()
-		.describe("Added to sessions this task creates"),
+	systemPrompt: z.string().max(10000).nullable().optional().describe("For sessions it creates"),
 	model: z.string().max(200).nullable().optional(),
 	permissionMode: z
 		.enum(PERMISSION_MODES)
@@ -106,7 +96,7 @@ const taskFieldsSchema = z.object({
 		.nullable()
 		.optional()
 		.describe(
-			"Default: the project directory, or home when standalone. With deviceId, required: an absolute path on that device",
+			"Default: the project directory or home. Required with deviceId: an absolute path there",
 		),
 	deviceId: z
 		.string()
@@ -115,16 +105,17 @@ const taskFieldsSchema = z.object({
 		.optional()
 		.describe("An online device to run on. null: this server"),
 	projectId: z.string().max(100).nullable().optional(),
-	narratorMode: narratorModeEnum.optional().describe("new session per run, or keep adding to one"),
+	narratorMode: narratorModeEnum
+		.optional()
+		.describe("new session per run, keep one, or use narratorId"),
+	narratorId: z.string().min(1).max(100).optional().describe("A run waits while it is busy"),
 	enabled: z.boolean().optional(),
 });
 
 type TaskFields = z.infer<typeof taskFieldsSchema>;
 
 const parametersSchema = z.object({
-	action: z
-		.enum(SCHEDULED_TASK_ACTIONS)
-		.describe("run_now leaves the schedule alone; runs is the run history"),
+	action: z.enum(SCHEDULED_TASK_ACTIONS).describe("runs is the run history"),
 	id: z.string().min(1).max(100).optional().describe("Required except for list and create"),
 	task: taskFieldsSchema
 		.optional()
@@ -237,7 +228,7 @@ function validateProjectContext(
 export const scheduledTaskTool: ToolDefinition = {
 	name: "ScheduledTask",
 	description:
-		"Manage scheduled tasks: a cron schedule that starts a session with a prompt and nobody watching, on this server or another device. Each run uses a new session or keeps one, standalone or in a project. Actions that change or start a task need the user's approval, because it keeps running after this session ends.",
+		"Manage scheduled tasks: a cron schedule that starts a session with a prompt and nobody watching, on this server or another device. Each run uses a new session or one that is kept, standalone or in a project. Actions that change or start a task need the user's approval, as it goes on after this session ends.",
 	parameters: parametersSchema,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parametersSchema.safeParse(args);
