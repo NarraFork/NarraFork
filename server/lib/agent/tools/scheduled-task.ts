@@ -63,7 +63,7 @@ const taskFieldsSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional. To run once, a date and time: "2027-01-03T07:00:00"',
+			'e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional. "2027-01-03T07:00:00" runs once',
 		),
 	timezone: z
 		.string()
@@ -78,12 +78,14 @@ const taskFieldsSchema = z.object({
 		.max(SCHEDULED_RUNS_LEFT_MAX)
 		.nullable()
 		.optional()
-		.describe("End after this many more scheduled times. null: no limit"),
-	endsOn: z.iso
-		.date()
+		.describe("Ends after this many more times"),
+	// Not `z.iso.date()`, which puts its whole pattern into the definition.
+	endsOn: z
+		.string()
+		.refine((day) => z.iso.date().safeParse(day).success, "must be a date, YYYY-MM-DD")
 		.nullable()
 		.optional()
-		.describe('Last day it may run, "YYYY-MM-DD" in its timezone. null: no limit'),
+		.describe("Last day it may run, YYYY-MM-DD"),
 	prompt: z.string().min(1).max(50000).optional().describe("Sent to the session on each run"),
 	systemPrompt: z
 		.string()
@@ -95,7 +97,7 @@ const taskFieldsSchema = z.object({
 	permissionMode: z
 		.enum(PERMISSION_MODES)
 		.optional()
-		.describe("Default bypassPermissions, because nobody is there to answer"),
+		.describe("Default bypassPermissions: nobody is there to answer"),
 	locale: z.enum(SUPPORTED_LOCALES).optional(),
 	runContext: runContextEnum.optional().describe("project needs projectId"),
 	cwd: z
@@ -111,9 +113,7 @@ const taskFieldsSchema = z.object({
 		.max(100)
 		.nullable()
 		.optional()
-		.describe(
-			"Device to run on; it must be online and visible to the task's creator. Omit or null for this server",
-		),
+		.describe("An online device to run on. null: this server"),
 	projectId: z.string().max(100).nullable().optional(),
 	narratorMode: narratorModeEnum.optional().describe("new session per run, or keep adding to one"),
 	enabled: z.boolean().optional(),
@@ -124,11 +124,11 @@ type TaskFields = z.infer<typeof taskFieldsSchema>;
 const parametersSchema = z.object({
 	action: z
 		.enum(SCHEDULED_TASK_ACTIONS)
-		.describe("run_now does not change the schedule; runs is the run history"),
+		.describe("run_now leaves the schedule alone; runs is the run history"),
 	id: z.string().min(1).max(100).optional().describe("Required except for list and create"),
 	task: taskFieldsSchema
 		.optional()
-		.describe("create needs name, cronExpr and prompt. update changes only the fields you pass"),
+		.describe("create needs name, cronExpr and prompt; update only what changes"),
 	limit: z.number().int().min(1).max(RUNS_LIMIT_MAX).optional().describe("runs: default 10"),
 	cursor: z.string().max(100).optional().describe("runs: nextCursor of the previous page"),
 });
