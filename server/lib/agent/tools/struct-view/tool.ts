@@ -184,7 +184,7 @@ export const structViewTool: ToolDefinition = {
 		let encoding = "utf-8";
 		let truncatedRead = false;
 		try {
-			// The frozen target already stat'd this path when the executor returned it.
+			// The executor already read this metadata right before starting the call.
 			const stat =
 				ctx.executionStat !== undefined ? ctx.executionStat : await backend.statFile(ioPath);
 			if (stat?.isDirectory) {

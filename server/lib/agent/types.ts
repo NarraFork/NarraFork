@@ -109,7 +109,7 @@ export interface ToolExecutionLifecycleContext {
 /** Final authorization uses the immutable admitted input/target, never a live cwd hint. */
 export interface ToolFinalStartAuthorizationContext extends ToolExecutionLifecycleContext {
 	executionBackend?: import("./execution/backend").ExecutionBackend;
-	/** Path identity already resolved for that target; reused instead of stat'ing again. */
+	/** Identity of that target looked up after every wait, immediately before this gate. */
 	executionIdentity?: import("./execution/backend").PathIdentity;
 	executionPlan?: ToolExecutionPlan;
 	approvedPermission: AllowPermissionResult;
@@ -247,7 +247,10 @@ export interface ToolContext {
 	resolveBackend?: (device?: string) => import("./execution/backend").ExecutionBackend;
 	/** Immutable target selected for the current routed tool call. */
 	executionTarget?: ToolExecutionTarget;
-	/** File metadata read while freezing that target; absent on rehydrated targets. */
+	/**
+	 * Metadata of a remote target, read just before final authorization. Tools that change the
+	 * file must read it again inside their write queue: an earlier writer may have finished since.
+	 */
 	executionStat?: import("./execution/backend").FileStat | null;
 	/** Update-coordinator lease held for this tool's final execution. */
 	updateExecutionLease?: ToolUpdateExecutionLease;

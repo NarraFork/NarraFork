@@ -33,7 +33,7 @@ function remoteRead(text: string) {
 		requestPermission: async () => ({ behavior: "allow" }),
 		resolveBackend: () => backend,
 	};
-	return { ctx, stat };
+	return { ctx, stat, backend };
 }
 
 describe("Read over a remote backend", () => {
@@ -46,7 +46,7 @@ describe("Read over a remote backend", () => {
 		stat.mockRestore();
 	});
 
-	test("uses the target's stat instead of reading the file again", async () => {
+	test("uses the metadata the executor just read", async () => {
 		const { ctx, stat } = remoteRead("alpha\nbeta\n");
 		ctx.executionStat = { isFile: true, isDirectory: false, size: 11 };
 		const result = await readTool.execute({ file_path: "notes.txt" }, ctx);
@@ -54,5 +54,19 @@ describe("Read over a remote backend", () => {
 		expect(result.output).toContain("alpha");
 		expect(stat).not.toHaveBeenCalled();
 		stat.mockRestore();
+	});
+
+	test("a script gets an error, not a partial file, when the file outgrew the earlier stat", async () => {
+		const { ctx, backend } = remoteRead("alpha\nbeta\n");
+		ctx.fromScript = true;
+		ctx.executionStat = { isFile: true, isDirectory: false, size: 11 };
+		backend.readFileBytes = async (_path, opts) => ({
+			bytes: new Uint8Array(opts?.maxBytes ?? 0).fill(97),
+			truncated: true,
+			totalSize: (opts?.maxBytes ?? 0) + 1,
+		});
+		const result = await readTool.execute({ file_path: "notes.txt" }, ctx);
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("larger than 5 MB");
 	});
 });

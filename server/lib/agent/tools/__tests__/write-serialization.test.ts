@@ -140,29 +140,26 @@ test("remote Write leaves creating the parent directory to writeFileBytes", asyn
 	}
 });
 
-test("Write and Edit reuse the frozen target's stat", async () => {
+test("Write and Edit see a file that appeared after the target was looked up", async () => {
 	const f = fixture();
 	f.release.resolve();
-	const stat = spyOn(f.backend, "statFile");
-	try {
-		const ctx = f.context();
-		ctx.executionStat = { isFile: true, isDirectory: false, size: 3 };
-		const edited = await editTool.execute(
-			{ file_path: "/remote/a.txt", old_string: "old", new_string: "edited" },
-			ctx,
-		);
-		expect(edited.isError).not.toBe(true);
-		const created = await writeTool.execute(
-			{ file_path: "/remote/b.txt", content: "new" },
-			{ ...f.context(), executionStat: null },
-		);
-		expect(created.isError).not.toBe(true);
-		expect(stat).not.toHaveBeenCalled();
-		expect(new TextDecoder().decode(f.files.get("/remote/a.txt"))).toBe("edited");
-		expect(new TextDecoder().decode(f.files.get("/remote/b.txt"))).toBe("new");
-	} finally {
-		stat.mockRestore();
-	}
+	f.files.set("/remote/b.txt", Buffer.from("one\r\ntwo\r\n"));
+	// `null` says the file was missing when the call started.
+	const context = () => ({ ...f.context(), executionStat: null });
+	const written = await writeTool.execute(
+		{ file_path: "/remote/b.txt", content: "one\nthree\n" },
+		context(),
+	);
+	expect(written.isError).not.toBe(true);
+	// The previous content was read: its line endings survive and it is the diff baseline.
+	expect(new TextDecoder().decode(f.files.get("/remote/b.txt"))).toBe("one\r\nthree\r\n");
+	expect(written.metadata).toMatchObject({ linesAdded: 1, linesRemoved: 1 });
+	const edited = await editTool.execute(
+		{ file_path: "/remote/a.txt", old_string: "old", new_string: "edited" },
+		context(),
+	);
+	expect(edited.isError).not.toBe(true);
+	expect(new TextDecoder().decode(f.files.get("/remote/a.txt"))).toBe("edited");
 });
 
 test("a failed diff after remote dispatch keeps the applied Edit receipt", async () => {

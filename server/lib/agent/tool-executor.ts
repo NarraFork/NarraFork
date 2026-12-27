@@ -45,7 +45,7 @@ import { withSqlTraceSpan } from "../sql-trace";
 import { callableFromScript } from "./code-mode/callable-tools";
 import { nestedToolCaller, type NestedToolExecutor } from "./code-mode/nested-calls";
 import { checkToolDiskSafety, diskToolError } from "./disk-safety";
-import type { ExecutionBackend, FileStat, PathIdentity } from "./execution/backend";
+import type { ExecutionBackend, PathIdentity } from "./execution/backend";
 import { LOCAL_DEVICE_ID } from "./execution/backend";
 import {
 	bindSessionWorkspaceCwd,
@@ -168,8 +168,6 @@ type FrozenExecutionEndpoint = {
 	target: ToolExecutionTarget;
 	/** Path identity that produced `target`; absent for rehydrated targets. */
 	identity?: PathIdentity;
-	/** File metadata the identity lookup already read. */
-	stat?: FileStat | null;
 };
 
 type FrozenExecutionTarget = {
@@ -178,7 +176,6 @@ type FrozenExecutionTarget = {
 	plan: ToolExecutionPlan;
 	endpoints: FrozenExecutionEndpoint[];
 	identity?: PathIdentity;
-	stat?: FileStat | null;
 };
 
 function deviceSelectionSource(
@@ -292,7 +289,7 @@ async function resolveEndpoint(
 		selectionSource:
 			previous?.target.selectionSource ?? deviceSelectionSource(requested, config.defaultDeviceId),
 	};
-	return { backend, request, target, identity, stat: identity?.stat };
+	return { backend, request, target, identity };
 }
 
 function validatedExecutionRequests(
@@ -361,8 +358,24 @@ async function resolveFrozenExecutionTarget(
 		plan,
 		endpoints: frozenEndpoints,
 		identity: primary.identity,
-		stat: primary.stat,
 	};
+}
+
+/**
+ * Look a remote target up once more, right before its body starts. A person's approval, a hook
+ * or an update can hold a call for minutes after the target was frozen, so an identity from
+ * before that wait must never pass for the current one. Final authorization compares this one
+ * with the approved target, and the tool reuses its metadata.
+ *
+ * Local targets and multi-endpoint plans are looked up by final authorization itself.
+ */
+async function lookUpRemoteTarget(
+	frozen: FrozenExecutionTarget | undefined,
+): Promise<PathIdentity | undefined> {
+	const path = frozen?.target.lexicalPath;
+	if (!frozen || !path || !frozen.identity) return undefined;
+	if (frozen.backend.kind !== "remote" || frozen.plan.kind !== "single") return undefined;
+	return frozen.backend.resolvePathIdentity(path);
 }
 
 async function resolveAndPersistFrozenExecutionTarget(
@@ -912,7 +925,6 @@ async function executeToolUntraced(
 		currentToolUseId: tu.toolUseId,
 		toolCallBinding,
 		executionTarget: frozenExecution?.target,
-		executionStat: frozenExecution?.stat,
 		executionSegmentId: config.executionSegmentId ?? toolCallBinding?.executionSegmentId,
 		projectId: config.projectId,
 		userId: config.userId,
@@ -1551,7 +1563,6 @@ async function executeToolUntraced(
 				);
 			},
 			executionTarget: frozenExecution?.target,
-			executionStat: frozenExecution?.stat,
 			executionPlan: frozenExecution?.plan,
 			availableDevices: config.availableDevices,
 			defaultDeviceId: config.defaultDeviceId,
@@ -1683,7 +1694,6 @@ async function executeToolUntraced(
 				toolUse: tu,
 				effectiveInput,
 				executionTarget: frozenExecution?.target,
-				executionIdentity: frozenExecution?.identity,
 				binding: ctx.toolCallBinding,
 			};
 			let result: ToolResult | undefined;
@@ -1736,9 +1746,14 @@ async function executeToolUntraced(
 						await import("@server/services/tool-final-start-authorization");
 					authorizeFinalStart = buildFinalToolStartAuthorization(config);
 				}
+				const liveIdentity = authorizeFinalStart
+					? await lookUpRemoteTarget(frozenExecution)
+					: undefined;
+				ctx.executionStat = liveIdentity?.stat;
 				const finalTicket = authorizeFinalStart
 					? await authorizeFinalStart({
 							...lifecycle,
+							executionIdentity: liveIdentity,
 							executionBackend: frozenExecution?.backend,
 							executionPlan: frozenExecution?.plan,
 							approvedPermission: permission,

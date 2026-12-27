@@ -705,9 +705,7 @@ export const editTool: ToolDefinition = {
 				async () => {
 					// Replacement and overwrite share one complete read. Remote history and
 					// replacement reuse the same decoded content.
-					// The frozen target already stat'd this path when the executor returned it.
-					const stat =
-						ctx.executionStat !== undefined ? ctx.executionStat : await backend.statFile(ioPath);
+					const stat = await backend.statFile(ioPath);
 					if (stat && !stat.isFile)
 						throw new Error(`Edit target is not a regular file: ${resolvedPath}`);
 					if (!stat && old_string !== "") {

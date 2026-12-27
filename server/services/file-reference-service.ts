@@ -39,6 +39,7 @@ import {
 	searchFileReferencesSchema,
 } from "../lib/validators/file-references";
 import type { CompiledExecutionPolicy } from "./execution-policy/compiler";
+import { pathAuthorizationConcurrency } from "./execution-policy/path-probes";
 import { createExecutionTargetContext } from "./execution-policy/target-context";
 import type { ExecutionTargetContext } from "./execution-policy/types";
 import type { IntegrationResourceBinding } from "./integration-resource-binding-service";
@@ -481,14 +482,19 @@ export function createFileReferenceService(
 					"Narrator working directory changed during file reference operation",
 					409,
 				);
+			const authorized = [...op.authorizedContexts.values()];
+			const remote = authorized.some((context) => context.backend.kind === "remote");
 			await mapBounded(
-				[...op.authorizedContexts.values()],
+				authorized,
 				op,
 				async (context) => {
 					if ((await op.wait(() => deps.readDecision(current, context))) !== "allow")
 						throw failure("FORBIDDEN", "Read policy changed during file reference operation", 403);
 				},
-				FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
+				pathAuthorizationConcurrency(
+					remote ? "remote" : "local",
+					FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
+				),
 			);
 			for (const [id, pending] of devices) {
 				assertDeviceAllowed(current, id);
@@ -1028,7 +1034,7 @@ export function createFileReferenceService(
 							throw error;
 						}
 					},
-					FILE_REFERENCE_AUTHORIZE_CONCURRENCY,
+					pathAuthorizationConcurrency(device.backend.kind, FILE_REFERENCE_AUTHORIZE_CONCURRENCY),
 				);
 				const entries: FileReferenceCandidate[] = [];
 				let truncated =

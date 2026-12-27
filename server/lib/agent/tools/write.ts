@@ -211,9 +211,7 @@ export const writeTool: ToolDefinition = {
 				async () => {
 					// Read once: remote history and encoding preservation share the same
 					// complete content, avoiding TOCTOU drift.
-					// The frozen target already stat'd this path when the executor returned it.
-					const stat =
-						ctx.executionStat !== undefined ? ctx.executionStat : await backend.statFile(ioPath);
+					const stat = await backend.statFile(ioPath);
 					if (stat && !stat.isFile)
 						throw new Error(`Write target is not a regular file: ${resolvedPath}`);
 					let existingContent: string | null = null;

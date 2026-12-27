@@ -406,12 +406,13 @@ export const readTool: ToolDefinition = {
 			// The non-streaming path is only taken for files within the streaming
 			// threshold (local backend) or for remote reads; cap at the same
 			// threshold so local behaviour matches the previous whole-file read.
-			const { bytes } = await backend.readFileBytes(ioPath, {
+			const { bytes, truncated } = await backend.readFileBytes(ioPath, {
 				maxBytes: FULL_READ_STREAM_THRESHOLD_BYTES,
 				expectedResolvedPath: canonicalPath,
 				signal: ctx.signal,
 			});
-			if (ctx.fromScript && fileSize > FULL_READ_STREAM_THRESHOLD_BYTES)
+			// Trust the read, not the earlier size: the file may have grown in between.
+			if (ctx.fromScript && truncated)
 				return {
 					output: `${file_path} is larger than 5 MB, the most a script can read from a device at once.`,
 					isError: true,

@@ -18,6 +18,7 @@ import type {
 import { posixPathSemantics, windowsPathSemantics } from "../lib/agent/execution/path-semantics";
 import { AppError, NotFoundError } from "../lib/errors";
 import { DEFAULT_OAUTH_CLIENT_POLICY } from "../lib/oauth-client-policy";
+import { settings } from "../lib/settings";
 import { fileReferencesSchema, fileSelectionSchema } from "../lib/validators/file-references";
 import { compileExecutionPolicy } from "./execution-policy/compiler";
 import { normalizeExecutionPolicyRuleSet } from "./execution-policy/normalize";
@@ -1231,6 +1232,39 @@ describe("bounded metadata-only file search", () => {
 		const result = await f.service.searchFileReferences("narrator", "visitor", { q: "file" });
 		expect(result.entries.map((entry) => entry.name)).toEqual(names);
 		expect(peak).toBe(FILE_REFERENCE_AUTHORIZE_CONCURRENCY);
+	});
+	test("remote candidate authorization stays inside the device's RPC limit", async () => {
+		const devices = settings.devices as NonNullable<typeof settings.devices>;
+		const original = devices.maxConcurrentRpcPerDevice;
+		try {
+			// Each candidate may probe four policy paths at once, and the transport rejects extras.
+			for (const [cap, expected] of [
+				[2, 1],
+				[4, 1],
+				[16, 4],
+				[64, FILE_REFERENCE_AUTHORIZE_CONCURRENCY],
+			]) {
+				devices.maxConcurrentRpcPerDevice = cap;
+				const f = fixture({ remote: true });
+				const names = Array.from({ length: 12 }, (_, i) => `file-${i}.ts`);
+				for (const name of names) f.files.set(`/work/${name}`, "x");
+				f.setResults(names);
+				const stat = f.backend.statFile;
+				let active = 0;
+				let peak = 0;
+				f.backend.statFile = async (path) => {
+					peak = Math.max(peak, ++active);
+					await new Promise((resolve) => setTimeout(resolve, 1));
+					active--;
+					return stat(path);
+				};
+				const result = await f.service.searchFileReferences("narrator", "visitor", { q: "file" });
+				expect(result.entries).toHaveLength(names.length);
+				expect(peak).toBe(expected);
+			}
+		} finally {
+			devices.maxConcurrentRpcPerDevice = original;
+		}
 	});
 	test("plain candidates check one secret spelling and share one operation memo", async () => {
 		const f = fixture();

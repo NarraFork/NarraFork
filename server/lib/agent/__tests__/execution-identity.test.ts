@@ -6,6 +6,8 @@ import type { AgentConfig, ToolDefinition } from "../types";
 
 const { executeTool } = await import("../tool-executor");
 const { toolRegistry } = await import("../tool-registry");
+const { createExecutionTargetContext } =
+	await import("@server/services/execution-policy/target-context");
 const { setExecutorBackendResolver } = await import("../execution/registry");
 
 const permission = mock(async () => ({ behavior: "allow" as const }));
@@ -92,26 +94,28 @@ describe("routed execution identity", () => {
 		expect(executed).toHaveBeenCalledTimes(1);
 	});
 
-	test("the frozen identity and stat reach permission, final authorization and the tool", async () => {
+	test("a fresh lookup after the approval reaches final authorization and the tool", async () => {
 		register("__IdentityPropagate", writeRouting);
 		setExecutorBackendResolver(backendResolution);
-		const stat = { isFile: true, isDirectory: false, size: 12 };
-		pathIdentity.mockImplementationOnce(async (path: string) => ({
+		const identity = (canonicalPath: string, size: number) => async (path: string) => ({
 			lexicalPath: path,
-			canonicalPath: path,
+			canonicalPath,
 			exists: true,
 			runtimeGeneration: 1,
-			stat,
-		}));
+			stat: { isFile: true, isDirectory: false, size },
+		});
+		pathIdentity.mockImplementationOnce(identity("/work/file", 12));
 		let permissionIdentity: string | undefined;
 		let finalIdentity: string | undefined;
 		const cfg = config();
 		cfg.permissionHandler = async (_name, _input, _id, options) => {
-			permissionIdentity = options?.executionIdentity?.lexicalPath;
+			permissionIdentity = options?.executionIdentity?.canonicalPath;
+			// The path is replaced while a person looks at the approval.
+			pathIdentity.mockImplementationOnce(identity("/elsewhere/file", 34));
 			return { behavior: "allow" };
 		};
 		cfg.onToolExecutionFinalAuthorization = async (context) => {
-			finalIdentity = context.executionIdentity?.lexicalPath;
+			finalIdentity = context.executionIdentity?.canonicalPath;
 			return { assertStillCurrent() {} };
 		};
 		const result = await executeTool(
@@ -124,9 +128,46 @@ describe("routed execution identity", () => {
 		);
 		expect(result.isError).toBeFalsy();
 		expect(permissionIdentity).toBe("/work/file");
-		expect(finalIdentity).toBe("/work/file");
+		expect(finalIdentity).toBe("/elsewhere/file");
+		expect(pathIdentity).toHaveBeenCalledTimes(2);
 		const context = (executed.mock.calls.at(-1) as unknown[] | undefined)?.[1] as
 			{ executionStat?: unknown } | undefined;
-		expect(context?.executionStat).toEqual(stat);
+		expect(context?.executionStat).toEqual({ isFile: true, isDirectory: false, size: 34 });
+	});
+
+	test("a path replaced while the approval waits never reaches the tool", async () => {
+		register("__IdentitySwap", writeRouting);
+		setExecutorBackendResolver(backendResolution);
+		const cfg = config();
+		cfg.permissionHandler = async () => {
+			pathIdentity.mockImplementationOnce(async (path: string) => ({
+				lexicalPath: path,
+				canonicalPath: "/elsewhere/file",
+				exists: true,
+				runtimeGeneration: 1,
+			}));
+			return { behavior: "allow" };
+		};
+		// The same comparison the production gate makes.
+		cfg.onToolExecutionFinalAuthorization = async (context) => {
+			if (!context.executionBackend || !context.executionTarget) throw new Error("missing target");
+			await createExecutionTargetContext({
+				backend: context.executionBackend,
+				target: context.executionTarget,
+				identity: context.executionIdentity,
+			});
+			return { assertStillCurrent() {} };
+		};
+		const result = await executeTool(
+			{
+				name: "__IdentitySwap",
+				toolUseId: "swap",
+				input: { file_path: "/work/file", device: "remote-test" },
+			},
+			cfg,
+		);
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("canonical path drifted");
+		expect(executed).not.toHaveBeenCalled();
 	});
 });

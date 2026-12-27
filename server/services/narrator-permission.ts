@@ -5498,7 +5498,7 @@ export interface FinalToolPermissionCheck {
 	binding: ToolCallBinding;
 	executionBackend?: ExecutionBackend;
 	executionTarget?: Readonly<ToolExecutionTarget>;
-	/** Path identity already resolved for that target; reused instead of stat'ing again. */
+	/** Live identity of that target. Never pass one read before the approval wait. */
 	executionIdentity?: PathIdentity;
 	executionPlan?: ToolExecutionPlan;
 	/** Trusted multi-endpoint operation, never accepted from tool input. */
