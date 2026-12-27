@@ -1550,6 +1550,14 @@ export async function closeReadDatabase(
 	})();
 	await awaitReaderDrain(work, { ...options, deadlineAt });
 }
+/**
+ * Replace every reader thread: idle ones now, busy ones once their read is done. Reads go on; the
+ * new threads open connections that load the current planner statistics with the schema.
+ */
+export function retireDbReadWorkers(): void {
+	const { pool, shortReads, scans } = state();
+	for (const readers of [pool, shortReads, scans]) void readers?.retireAll().catch(() => {});
+}
 /** Real native-exit barrier; pause/permanent admission closes synchronously before any await. */
 export function shutdownDbWorkerPool(
 	options: { permanent?: boolean; pause?: boolean } = {},

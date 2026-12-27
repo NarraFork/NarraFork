@@ -414,6 +414,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"SQLite integrity probe verdicts and corruption result codes",
 	],
 	[
+		"server/db/planner-statistics.ts",
+		"planner-statistics refresh; `ANALYZE`, `sqlite_stat1` and the page cache are SQLite's own",
+	],
+	[
 		"server/db/wal-checkpointer.ts",
 		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
 	],
@@ -494,7 +498,12 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"frontend/lib/api/misc.ts": ["vacuum"],
 	// The two backend adapters below hold what used to be inline in `server/db/index.ts`. The
 	// capabilities did not move out of the codebase, they moved BEHIND a port.
-	"server/db/backend/sqlite-lifecycle.ts": ["driver", "connectionModule", "sqliteCli"],
+	"server/db/backend/sqlite-lifecycle.ts": [
+		"sqliteCatalog",
+		"driver",
+		"connectionModule",
+		"sqliteCli",
+	],
 	"server/db/backend/sqlite-maintenance.ts": ["driver", "pragma", "errorCode", "vacuum"],
 	"server/db/connection.ts": ["driver", "pragma"],
 	"server/db/immediate-transactions.ts": ["driver"],
@@ -514,6 +523,14 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
 	"server/db/integrity-protocol.ts": ["errorCode"],
 	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
+	"server/db/planner-statistics.ts": [
+		"driver",
+		"pragma",
+		"pragmaFn",
+		"sqliteCatalog",
+		"rowid",
+		"indexHint",
+	],
 	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
 	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],

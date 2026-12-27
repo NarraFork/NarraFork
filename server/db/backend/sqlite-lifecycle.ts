@@ -4,7 +4,7 @@
  * Everything in here is engine-shaped: an instance lock over a local data directory, a
  * clean-shutdown marker stored in `application_id`, a WAL to consume, migration SQL replayed from
  * `drizzle/`, `ALTER TABLE` patching for databases created by older builds, FTS5 virtual tables,
- * `PRAGMA optimize`, and a self-healing runner that can rewrite the file with the `sqlite3` CLI.
+ * planner statistics, and a self-healing runner that can rewrite the file with the `sqlite3` CLI.
  *
  * This module is the reason the port exists. None of the above survives a move to a server-managed
  * engine, and NONE of it should be reimplemented there: a networked engine has no local file to
@@ -49,10 +49,10 @@ import { getDbPath, openDatabase } from "@server/db/connection";
 import {
 	checkIntegrity,
 	createWalUpkeepTick,
-	optimizeDatabase,
 	recoverWithCli,
 	tryWalRecovery,
 	WAL_UPKEEP_INTERVAL_MS,
+	withDbRetry,
 } from "../../lib/db-resilience";
 import { hotOnce, hotSafe, hotTimer } from "../../lib/hot-safe";
 import { acquireInstanceLock, releaseInstanceLock } from "../../lib/instance-lock";
@@ -73,7 +73,11 @@ import {
 } from "../integrity-state";
 import { installRetryAttemptWait, uninstallRetryAttemptWait } from "../retry-attempt-wait";
 import { runMigrations } from "../run-migrations";
-import { startWalCheckpointer, stopWalCheckpointerNow } from "../wal-checkpointer";
+import {
+	requestPlannerStatistics,
+	startWalCheckpointer,
+	stopWalCheckpointerNow,
+} from "../wal-checkpointer";
 import { startWriteLockProbe, stopWriteLockProbe } from "../write-lock-probe-runtime";
 import { SQLITE_BACKEND_ID } from "./backend-ids";
 import { type CapabilityResult, notApplicable, supported, supportedVoid } from "./capability";
@@ -97,7 +101,7 @@ const HOT_STATE_KEY = "narrafork.dbLifecycle";
 const HOT_TIMER_KEY = "narrafork.walCheckpointTimer";
 const HOT_EXIT_HANDLER_KEY = "narrafork.walExitHandler";
 /** Long enough for the server to bind and answer the first page load first. */
-const STARTUP_OPTIMIZE_DELAY_MS = 30_000;
+const STARTUP_STATISTICS_DELAY_MS = 30_000;
 
 export interface SqliteLifecycleOptions {
 	/**
@@ -119,12 +123,18 @@ export interface SqliteLifecycleOptions {
 	/**
 	 * Move WAL checkpoints off the main thread once background upkeep starts (see
 	 * `db/wal-checkpointer.ts`): the main connection gets `wal_autocheckpoint = 0` and a worker
-	 * thread checkpoints instead. Startup itself (migrations, backfills, FTS) keeps SQLite's
+	 * thread checkpoints instead. The same thread refreshes the planner statistics; without it
+	 * nobody does. Startup itself (migrations, backfills, FTS) keeps SQLite's
 	 * autocheckpoint, so a large migration cannot grow the WAL before the thread exists.
 	 *
 	 * Off by default; the server turns it on outside tests. Tests that need it opt in.
 	 */
 	readonly backgroundCheckpoints?: boolean;
+	/**
+	 * New planner statistics are in the database. This adapter reloads them on its own connection;
+	 * the caller replaces the other long-lived connections, which keep the ones they opened with.
+	 */
+	readonly onPlannerStatisticsChanged?: () => void;
 }
 
 export interface SqliteLifecycle extends DatabaseLifecyclePort, DatabaseUpkeepPort {
@@ -317,14 +327,11 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		state.initialized = true;
 
 		// Refresh query-planner statistics once on a real startup (skip hot reloads — the stats are
-		// process-independent and this avoids redundant work on every --hot cycle). Bounded by
-		// analysis_limit; actual synchronous duration is logged by optimizeDatabase. Deferred past
-		// the port bind: it took ~1s on a 12 GB database, and the statistics it refreshes only
-		// help later queries, so startup should not wait for it.
-		if (!isHotReload) {
-			setTimeout(() => {
-				if (state.sqlite) optimizeDatabase(state.sqlite, { source: "startup" });
-			}, STARTUP_OPTIMIZE_DELAY_MS).unref();
+		// process-independent and this avoids redundant work on every --hot cycle), on the background
+		// database thread. Deferred past the port bind: it can read many indexes from disk, and the
+		// statistics only help later queries.
+		if (!isHotReload && options.backgroundCheckpoints) {
+			setTimeout(() => requestPlannerStatistics("startup"), STARTUP_STATISTICS_DELAY_MS).unref();
 		}
 
 		// Guarantee the instance lock is released on process exit. Deliberately NOT the clean-shutdown
@@ -387,6 +394,16 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		releaseInstanceLock();
 	}
 
+	/** SQLite reads the statistics with the schema; analyzing the schema table only reloads them. */
+	function adoptPlannerStatistics(): void {
+		withDbRetry(async () => state.sqlite?.run("ANALYZE sqlite_schema"), {
+			label: "plannerStatistics.reload",
+		}).catch((error: unknown) =>
+			logger.warn("Main connection kept its old planner statistics", { error: String(error) }),
+		);
+		options.onPlannerStatisticsChanged?.();
+	}
+
 	function planBackgroundUpkeep(): CapabilityResult<BackgroundUpkeepPlan> {
 		const current = state.sqlite;
 		if (!current) {
@@ -395,10 +412,15 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		const minutes = Math.round(WAL_UPKEEP_INTERVAL_MS / 60_000);
 		return supported<BackgroundUpkeepPlan>({
 			intervalMs: WAL_UPKEEP_INTERVAL_MS,
-			tick: createWalUpkeepTick(current, { checkpoint: !options.backgroundCheckpoints }),
+			tick: createWalUpkeepTick(
+				current,
+				options.backgroundCheckpoints
+					? { checkpoint: false, refreshStatistics: requestPlannerStatistics }
+					: {},
+			),
 			description: options.backgroundCheckpoints
-				? `WAL checkpoints on a background thread, planner statistics every ${minutes * 6}m`
-				: `WAL checkpoint every ${minutes}m, planner statistics every 6th tick`,
+				? `WAL checkpoints and planner statistics (every ${minutes * 6}m) on a background thread`
+				: `WAL checkpoint every ${minutes}m`,
 		});
 	}
 
@@ -413,7 +435,11 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		if (options.backgroundCheckpoints) {
 			// Idempotent across --hot reloads: the running thread stays, and the PRAGMA is re-applied to
 			// whichever connection start() opened this time.
-			startWalCheckpointer({ dbPath: getDbPath(), connection: () => state.sqlite });
+			startWalCheckpointer({
+				dbPath: getDbPath(),
+				connection: () => state.sqlite,
+				onStatisticsChanged: adoptPlannerStatistics,
+			});
 			// After a lock error, log how long the lock stayed held and whether a writer in this
 			// process was busy meanwhile (db/write-lock-probe.ts). Server only, like the checkpointer.
 			startWriteLockProbe(() => state.sqlite, getDbPath());

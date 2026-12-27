@@ -571,7 +571,11 @@ describe("background WAL checkpoints", () => {
 
 	test("upkeep moves checkpoints off the main connection and teardown gives them back", async () => {
 		const { stopWalCheckpointer, walCheckpointerStatus } = await import("../../wal-checkpointer");
-		const lifecycle = await newSeededLifecycle({ backgroundCheckpoints: true });
+		let changes = 0;
+		const lifecycle = await newSeededLifecycle({
+			backgroundCheckpoints: true,
+			onPlannerStatisticsChanged: () => changes++,
+		});
 		await lifecycle.start();
 		const pages = () =>
 			lifecycle.connection
@@ -589,6 +593,32 @@ describe("background WAL checkpoints", () => {
 			expect(walCheckpointerStatus().enabled).toBe(true);
 			// The upkeep tick no longer checkpoints on the main thread; it must still never throw.
 			expect(() => upkeep.value.tick()).not.toThrow();
+
+			// Statistics the thread stores change this connection's plans without a restart.
+			const { connection } = lifecycle;
+			connection.run(`CREATE TABLE skew(id INTEGER PRIMARY KEY, x INTEGER, y INTEGER);
+				CREATE INDEX skew_x ON skew(x);
+				CREATE INDEX skew_y ON skew(y);
+				WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+					INSERT INTO skew SELECT i, i, 0 FROM n`);
+			const plan = () => {
+				const statement = connection.prepare(
+					"EXPLAIN QUERY PLAN SELECT * FROM skew WHERE x = 1 AND y = 0",
+				);
+				try {
+					return String(statement.values()[0]?.[3]);
+				} finally {
+					// An explained statement stays pending and would hold up the shutdown checkpoint.
+					statement.finalize();
+				}
+			};
+			expect(plan()).toContain("skew_y");
+			while (!walCheckpointerStatus().healthy) await Bun.sleep(10);
+			for (let i = 1; i < 6; i++) upkeep.value.tick();
+			const deadline = Date.now() + 30_000;
+			while (!changes && Date.now() < deadline) await Bun.sleep(10);
+			expect(changes).toBe(1);
+			expect(plan()).toContain("skew_x");
 
 			expect(lifecycle.finishCleanly().supported).toBe(true);
 			expect(walCheckpointerStatus().enabled).toBe(false);
