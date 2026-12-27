@@ -130,6 +130,10 @@ mock.module("../narrator-session", () => ({
 		lastDispatched = narratorId;
 		throw new Error("sentinel: sendMessage reached");
 	},
+	acceptUserMessage: async (narratorId: string) => {
+		lastDispatched = narratorId;
+		throw new Error("sentinel: sendMessage reached");
+	},
 }));
 
 mock.module("../../lib/agent/execution/registry", () => ({

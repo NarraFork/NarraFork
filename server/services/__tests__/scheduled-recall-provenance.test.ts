@@ -27,6 +27,7 @@ import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-ca
 const { narratorService } = await import("../narrator-service");
 const session = await import("../narrator-session");
 const { enqueueBufferedMessage } = await import("../narrator-buffer");
+const { recordScheduledRun } = await import("../scheduled-task-runs");
 const { scheduledTaskService } = await import("../scheduled-task-service");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const runService = await import("../agent-runtime/run");
@@ -359,6 +360,16 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 
 		// Simulate a committed queue row delivered after a prior owner/restart; the
 		// queued row, not the prior binding or a live scheduler closure, supplies scope.
+		// Its run is still open, as the scheduler recorded it before queueing the prompt.
+		recordScheduledRun({
+			id: "queued-recovery-run",
+			taskId: task.id,
+			narratorId: existing.id,
+			runContext: "standalone",
+			manual: false,
+			startedAt: null,
+			status: "running",
+		});
 		const queued = await enqueueBufferedMessage(
 			existing.id,
 			"Recovered scheduled input",

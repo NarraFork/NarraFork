@@ -1,13 +1,17 @@
+import { isOnceSchedule } from "@shared/scheduled-task-limits";
+
 /**
  * Friendly cron preset helpers. The backend always stores a raw cron expression;
  * these helpers let the UI offer beginner-friendly presets that compile to cron,
  * and reverse-parse a stored cron back into a preset when possible.
  */
 
-export type CronPresetKind = "everyNMinutes" | "hourly" | "daily" | "weekly" | "custom";
+export type CronPresetKind = "once" | "everyNMinutes" | "hourly" | "daily" | "weekly" | "custom";
 
 export interface CronPresetState {
 	kind: CronPresetKind;
+	/** once: `YYYY-MM-DD HH:mm:ss` in the task's time zone; empty until picked */
+	onceAt: string;
 	/** everyNMinutes */
 	minutes: number;
 	/** hourly: minute of the hour (0-59) */
@@ -23,6 +27,7 @@ export interface CronPresetState {
 
 export const DEFAULT_CRON_PRESET: CronPresetState = {
 	kind: "daily",
+	onceAt: "",
 	minutes: 30,
 	hourlyMinute: 0,
 	hour: 9,
@@ -34,6 +39,8 @@ export const DEFAULT_CRON_PRESET: CronPresetState = {
 /** Compile a preset state into a 5-field cron expression. */
 export function presetToCron(state: CronPresetState): string {
 	switch (state.kind) {
+		case "once":
+			return state.onceAt.replace(" ", "T");
 		case "everyNMinutes": {
 			const n = Math.min(Math.max(Math.round(state.minutes), 1), 59);
 			return `*/${n} * * * *`;
@@ -66,6 +73,7 @@ function clamp(n: number, min: number, max: number): number {
  */
 export function cronToPreset(cron: string): CronPresetState {
 	const base = { ...DEFAULT_CRON_PRESET, custom: cron };
+	if (isOnceSchedule(cron)) return { ...base, kind: "once", onceAt: cron.trim().replace("T", " ") };
 	const parts = cron.trim().split(/\s+/);
 	if (parts.length !== 5) return { ...base, kind: "custom" };
 	const [min, hr, dom, mon, dow] = parts;

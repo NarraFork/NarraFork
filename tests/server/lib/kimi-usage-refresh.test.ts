@@ -37,7 +37,7 @@ let pendingResolvers: Array<(body: unknown) => void> = [];
 let pendingRejecters: Array<(err: Error) => void> = [];
 /** When false, a call resolves immediately instead of waiting for the test. */
 let holdFetches = false;
-let nextBody: unknown = { usage: { limit: 100, used: 10 } };
+let nextBody: unknown = { usages: { limit_month_total: { used_ratio: 0.1 } } };
 let nextError: Error | null = null;
 
 function fakeOutboundFetch(): Promise<Response> {
@@ -85,7 +85,7 @@ beforeEach(() => {
 	pendingResolvers = [];
 	pendingRejecters = [];
 	holdFetches = false;
-	nextBody = { usage: { limit: 100, used: 10 } };
+	nextBody = { usages: { limit_month_total: { used_ratio: 0.1 } } };
 	nextError = null;
 	purgeKimiUsageCache(["kimi-1"]);
 });
@@ -105,9 +105,9 @@ describe("refreshKimiUsage — one upstream call per provider at a time", () => 
 		// THE regression: this was 3 before the in-flight map.
 		expect(fetchCalls).toBe(1);
 
-		pendingResolvers[0]?.({ usage: { limit: 100, used: 42 } });
+		pendingResolvers[0]?.({ usages: { limit_month_total: { used_ratio: 0.42 } } });
 		const [ra, rb, rc] = await Promise.all([a, b, c]);
-		expect(ra?.weekly?.used).toBe(42);
+		expect(ra?.monthly?.usedRatio).toBe(0.42);
 		// Not just equal values — the same resolved cache entry.
 		expect(rb).toEqual(ra);
 		expect(rc).toEqual(ra);
@@ -138,7 +138,7 @@ describe("refreshKimiUsage — one upstream call per provider at a time", () => 
 		const single = refreshKimiUsage("kimi-1");
 		const all = refreshAllKimiUsages();
 		expect(fetchCalls).toBe(1);
-		pendingResolvers[0]?.({ usage: { limit: 100, used: 7 } });
+		pendingResolvers[0]?.({ usages: { limit_month_total: { used_ratio: 7 / 100 } } });
 		await Promise.all([single, all]);
 		expect(fetchCalls).toBe(1);
 	});
@@ -168,15 +168,15 @@ describe("refreshKimiUsage — one upstream call per provider at a time", () => 
 
 describe("refreshKimiUsage — a failure keeps the last good numbers visible", () => {
 	test("stale windows survive; only `error` advances", async () => {
-		nextBody = { usage: { limit: 100, used: 55 } };
+		nextBody = { usages: { limit_month_total: { used_ratio: 0.55 } } };
 		await refreshKimiUsage("kimi-1");
-		expect(getKimiCachedUsage("kimi-1")?.weekly?.used).toBe(55);
+		expect(getKimiCachedUsage("kimi-1")?.monthly?.usedRatio).toBe(0.55);
 
 		nextError = new Error("HTTP 502");
 		await refreshKimiUsage("kimi-1");
 		const cached = getKimiCachedUsage("kimi-1");
 		// The reader keeps seeing the last known quota rather than an empty card…
-		expect(cached?.weekly?.used).toBe(55);
+		expect(cached?.monthly?.usedRatio).toBe(0.55);
 		// …plus the reason it is not advancing.
 		expect(cached?.error).toBe("HTTP 502");
 	});
@@ -232,7 +232,7 @@ describe("refreshStaleKimiUsages", () => {
 		const second = refreshStaleKimiUsages(60_000);
 		await drain();
 		expect(fetchCalls).toBe(1);
-		pendingResolvers[0]?.({ usage: { limit: 1, used: 1 } });
+		pendingResolvers[0]?.({ usages: { limit_month_total: { used_ratio: 1 / 100 } } });
 		await Promise.all([first, second]);
 	});
 });

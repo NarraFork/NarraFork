@@ -11,7 +11,7 @@
  * its latest run. It depends on the database only, so the runtime can use it without the scheduler.
  */
 import { SCHEDULED_RUN_RESULT_MAX, type ScheduledRunStatus } from "@shared/scheduled-task-run";
-import { and, count, desc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { db } from "../db";
 import { scheduledTaskRuns, scheduledTasks } from "../db/schema";
 import { eventBus } from "../lib/event-bus";
@@ -35,7 +35,14 @@ function cut(text: string, max: number): string {
 	return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
 }
 
-/** The runs a session still owes a receipt. Read at every run end, on the partial open index. */
+export async function scheduledTaskName(taskId: string): Promise<string | undefined> {
+	const [row] = await communicationRead("SELECT name FROM scheduled_tasks WHERE id = ? LIMIT 1", [
+		taskId,
+	]);
+	return row && String(row.name);
+}
+
+/** The runs a session still owes a receipt, without those still in its queue. Read at every run end, on the partial open index. */
 export async function openScheduledRuns(
 	narratorId: string,
 	signal?: AbortSignal,
@@ -43,7 +50,7 @@ export async function openScheduledRuns(
 	const rows = await communicationRead(
 		`SELECT r.id, t.name, substr(t.prompt, 1, ?) AS preview
 		FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
-		WHERE r.narrator_id = ? AND r.status = 'running'
+		WHERE r.narrator_id = ? AND r.status = 'running' AND r.started_at IS NOT NULL
 		ORDER BY r.created_at DESC, r.id DESC LIMIT ?`,
 		[PREVIEW_CHARS + 1, narratorId, OPEN_PER_SESSION],
 		{ signal },
@@ -170,6 +177,48 @@ export function recordScheduledRun(
 	if (paused || row.status === "failed") announceEnd(row.taskId, row.id, paused);
 }
 
+/**
+ * Whether a prompt in a session's queue may still start: its run is over when the task was deleted,
+ * turned off or given to another session, or when it waited too long. Not the task's `enabled`: its
+ * last run waits with the task already ended, and "Run now" works on a task that is off.
+ */
+export async function isScheduledRunOpen(taskId: string, narratorId: string): Promise<boolean> {
+	const rows = await communicationRead(
+		`SELECT 1 AS hit FROM scheduled_task_runs
+		WHERE narrator_id = ? AND status = 'running' AND task_id = ? LIMIT 1`,
+		[narratorId, taskId],
+	);
+	return rows.length > 0;
+}
+
+/**
+ * A session takes a scheduled prompt out of its queue: the run starts now. Until then it is
+ * `running` without a `startedAt`, and the session is not asked for a result.
+ */
+export function startScheduledRun(taskId: string, narratorId: string): void {
+	const now = new Date().toISOString();
+	db.transaction((tx) => {
+		const started = tx
+			.update(scheduledTaskRuns)
+			.set({ startedAt: now, error: null })
+			.where(
+				and(
+					eq(scheduledTaskRuns.narratorId, narratorId),
+					eq(scheduledTaskRuns.status, "running"),
+					eq(scheduledTaskRuns.taskId, taskId),
+					isNull(scheduledTaskRuns.startedAt),
+				),
+			)
+			.returning({ id: scheduledTaskRuns.id })
+			.all();
+		if (started.length > 0)
+			tx.update(scheduledTasks)
+				.set({ lastStatus: "running", lastError: null, updatedAt: now })
+				.where(eq(scheduledTasks.id, taskId))
+				.run();
+	});
+}
+
 /** Tells `scheduled-task-notify.ts`. Ids only: it reads the rows. */
 function announceEnd(taskId: string, runId: string, paused: boolean): void {
 	eventBus.emit({ type: "scheduled_task:run_ended", taskId, runId, paused });
@@ -182,7 +231,10 @@ const ANSWERABLE: ScheduledRunStatus[] = ["running", "undelivered", "failed"];
 export function settleScheduledRun(
 	runId: string,
 	end:
-		{ status: "delivered"; result: string } | { status: "undelivered" | "failed"; error: string },
+		| { status: "delivered"; result: string }
+		| { status: "undelivered" | "failed"; error: string }
+		/** Taken back before the session started it; nothing went wrong, so nobody is told. */
+		| { status: "skipped"; error: string },
 ): boolean {
 	const now = new Date().toISOString();
 	const from: ScheduledRunStatus[] = end.status === "delivered" ? ANSWERABLE : ["running"];
@@ -191,9 +243,23 @@ export function settleScheduledRun(
 		const run = tx
 			.select({ taskId: scheduledTaskRuns.taskId, startedAt: scheduledTaskRuns.startedAt })
 			.from(scheduledTaskRuns)
-			.where(and(eq(scheduledTaskRuns.id, runId), inArray(scheduledTaskRuns.status, from)))
+			.where(
+				and(
+					eq(scheduledTaskRuns.id, runId),
+					inArray(scheduledTaskRuns.status, from),
+					end.status === "skipped" ? isNull(scheduledTaskRuns.startedAt) : undefined,
+				),
+			)
 			.get();
 		if (!run) return null;
+		// A later run that was only skipped is older news than this end.
+		const latest = tx
+			.select({ id: scheduledTaskRuns.id })
+			.from(scheduledTaskRuns)
+			.where(and(eq(scheduledTaskRuns.taskId, run.taskId), ne(scheduledTaskRuns.status, "skipped")))
+			.orderBy(desc(scheduledTaskRuns.createdAt), desc(scheduledTaskRuns.id))
+			.limit(1)
+			.get();
 		tx.update(scheduledTaskRuns)
 			.set({
 				status: end.status,
@@ -206,14 +272,6 @@ export function settleScheduledRun(
 			})
 			.where(eq(scheduledTaskRuns.id, runId))
 			.run();
-		// A later run that was only skipped is older news than this end.
-		const latest = tx
-			.select({ id: scheduledTaskRuns.id })
-			.from(scheduledTaskRuns)
-			.where(and(eq(scheduledTaskRuns.taskId, run.taskId), ne(scheduledTaskRuns.status, "skipped")))
-			.orderBy(desc(scheduledTaskRuns.createdAt), desc(scheduledTaskRuns.id))
-			.limit(1)
-			.get();
 		if (latest?.id === runId)
 			tx.update(scheduledTasks)
 				.set({ lastStatus: end.status, lastError: error, updatedAt: now })
@@ -221,10 +279,11 @@ export function settleScheduledRun(
 				.run();
 		return {
 			taskId: run.taskId,
-			paused: error !== null && pauseAfterBadRuns(tx, run.taskId, error, now),
+			paused:
+				error !== null && end.status !== "skipped" && pauseAfterBadRuns(tx, run.taskId, error, now),
 		};
 	});
-	if (ended) announceEnd(ended.taskId, runId, ended.paused);
+	if (ended && end.status !== "skipped") announceEnd(ended.taskId, runId, ended.paused);
 	return ended !== null;
 }
 

@@ -1,5 +1,6 @@
 import {
 	ActionIcon,
+	Anchor,
 	Badge,
 	Button,
 	Container,
@@ -12,11 +13,14 @@ import {
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
+import { hasScheduledTaskEnded } from "@shared/scheduled-task-limits";
 import { IconArrowLeft, IconClock, IconExternalLink, IconPlayerPlay } from "@tabler/icons-react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RunStatusBadge } from "../../components/scheduled-tasks/RunStatusBadge";
+import { ScheduleText } from "../../components/scheduled-tasks/ScheduleText";
+import { useNarrator } from "../../hooks/useNarrator";
 import {
 	RUNNING_POLL_MS,
 	useRunScheduledTask,
@@ -111,7 +115,13 @@ function ScheduledTaskDetailPage() {
 							{task.name}
 						</Title>
 						<Badge size="sm" variant="light" color={task.enabled ? "teal" : "gray"}>
-							{task.enabled ? t("statusEnabled") : t("statusDisabled")}
+							{t(
+								hasScheduledTaskEnded(task)
+									? "statusEnded"
+									: task.enabled
+										? "statusEnabled"
+										: "statusDisabled",
+							)}
 						</Badge>
 					</Group>
 				</Stack>
@@ -127,31 +137,38 @@ function ScheduledTaskDetailPage() {
 			{/* Config summary */}
 			<Paper withBorder p="md" mb="md">
 				<Stack gap="xs">
-					<SummaryRow label={t("cronExpr")}>
+					<SummaryRow label={t("schedule")}>
 						<Text size="sm" ff="monospace">
-							{task.cronExpr}
-							{task.timezone ? ` (${task.timezone})` : ""}
+							<ScheduleText task={task} />
 						</Text>
 					</SummaryRow>
-					<SummaryRow label={t("runContext")}>
-						<Badge size="sm" variant="outline" color="indigo">
-							{task.runContext === "standalone" ? t("ctxStandalone") : t("ctxProject")}
-						</Badge>
-					</SummaryRow>
-					<SummaryRow label={t("executionDevice")}>
-						<Text size="sm">{deviceName}</Text>
-					</SummaryRow>
-					<SummaryRow label={t("cwd")}>
-						<Text size="sm" style={{ wordBreak: "break-word" }}>
-							{task.cwd || t("cwdDefault")}
-						</Text>
-					</SummaryRow>
-					<SummaryRow label={t("model")}>
-						<Text size="sm">{task.model || t("modelFollowDefault")}</Text>
-					</SummaryRow>
-					<SummaryRow label={t("permissionMode")}>
-						<Text size="sm">{task.permissionMode}</Text>
-					</SummaryRow>
+					{task.narratorMode === "existing" ? (
+						<SummaryRow label={t("chosenNarrator")}>
+							<ChosenSession narratorId={task.reuseNarratorId} />
+						</SummaryRow>
+					) : (
+						<>
+							<SummaryRow label={t("runContext")}>
+								<Badge size="sm" variant="outline" color="indigo">
+									{task.runContext === "standalone" ? t("ctxStandalone") : t("ctxProject")}
+								</Badge>
+							</SummaryRow>
+							<SummaryRow label={t("executionDevice")}>
+								<Text size="sm">{deviceName}</Text>
+							</SummaryRow>
+							<SummaryRow label={t("cwd")}>
+								<Text size="sm" style={{ wordBreak: "break-word" }}>
+									{task.cwd || t("cwdDefault")}
+								</Text>
+							</SummaryRow>
+							<SummaryRow label={t("model")}>
+								<Text size="sm">{task.model || t("modelFollowDefault")}</Text>
+							</SummaryRow>
+							<SummaryRow label={t("permissionMode")}>
+								<Text size="sm">{task.permissionMode}</Text>
+							</SummaryRow>
+						</>
+					)}
 					<SummaryRow label={t("nextRun")}>
 						<Text size="sm">{nextRun}</Text>
 					</SummaryRow>
@@ -225,7 +242,8 @@ function SummaryRow({ label, children }: { label: string; children: React.ReactN
 /** What a run came to: its receipt, why there is none, or how far its session is. */
 function RunOutcome({ run }: { run: ScheduledTaskRun }) {
 	const [open, setOpen] = useState(false);
-	if (run.status === "running" && run.narratorId)
+	// Still in the queue of its session: `error` says so.
+	if (run.status === "running" && run.startedAt && run.narratorId)
 		return <RunProgress narratorId={run.narratorId} />;
 	const text = run.result ?? run.error;
 	if (!text)
@@ -254,6 +272,17 @@ function RunProgress({ narratorId }: { narratorId: string }) {
 		<Text size="xs" c="dimmed" lineClamp={2}>
 			{data?.current?.text ?? "—"}
 		</Text>
+	);
+}
+
+/** The session a person chose; it runs the task as it is set up itself. */
+function ChosenSession({ narratorId }: { narratorId: string | null }) {
+	const { data } = useNarrator(narratorId ?? "");
+	if (!narratorId) return <Text size="sm">—</Text>;
+	return (
+		<Anchor component={Link} to={`/narrators/${narratorId}`} size="sm">
+			{data?.title || narratorId}
+		</Anchor>
 	);
 }
 
