@@ -17,6 +17,9 @@
  * on a timer and when the WAL file grows (`wal-checkpoint-loop.ts`). PASSIVE never blocks readers
  * or the writer, so the main thread neither waits for it nor pays for it.
  *
+ * The same thread refreshes the planner statistics when {@link requestPlannerStatistics} asks
+ * (`planner-statistics.ts`). A refresh that cannot run there is skipped until the next one.
+ *
  * FAILURE
  * -------
  * A dead or stalled thread must not let the WAL grow without bound, so this module also keeps:
@@ -58,6 +61,7 @@ import { logger } from "../lib/logger";
 import { isCompiledRuntime } from "../lib/runtime-target";
 import { WorkerCleanupError, WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { SQLITE_DEFAULT_WAL_AUTOCHECKPOINT_PAGES } from "./connection";
+import type { PlannerStatisticsOutcome } from "./planner-statistics";
 import {
 	WAL_CHECKPOINT_GROWTH_BYTES,
 	WAL_CHECKPOINT_INTERVAL_MS,
@@ -72,6 +76,7 @@ import {
 	WAL_CHECKPOINT_PATH_ENV,
 	WAL_CHECKPOINT_SUBPROCESS_FLAG,
 } from "./wal-checkpointer-protocol";
+import { trackDbWriter } from "./write-lock-probe";
 
 /** The thread reports at least this often. */
 export const WAL_CHECKPOINTER_HEARTBEAT_MS = 10_000;
@@ -124,6 +129,8 @@ export interface StartWalCheckpointerOptions {
 	 * captured handle would be a closed connection.
 	 */
 	readonly connection: () => Database | undefined;
+	/** A statistics refresh stored new ones; connections keep theirs until they reload them. */
+	readonly onStatisticsChanged?: () => void;
 	readonly timings?: Partial<WalCheckpointerTimings>;
 	/** Replaces the real thread launch. Tests use it to inject start failures. */
 	readonly connectWorker?: () => Promise<ConnectedWorker>;
@@ -134,6 +141,7 @@ export interface StartWalCheckpointerOptions {
 interface ResolvedOptions {
 	readonly dbPath: string;
 	readonly connection: () => Database | undefined;
+	readonly onStatisticsChanged: () => void;
 	readonly timings: WalCheckpointerTimings;
 	readonly connectWorker: () => Promise<ConnectedWorker>;
 	readonly fallbackCommand: () => string[];
@@ -169,6 +177,8 @@ interface CheckpointerState {
 	/** The emergency checkpoint subprocess, while one runs. */
 	fallbackHandle: WorkerHandle<Bun.Subprocess<"ignore", "pipe", "pipe">> | undefined;
 	fallbackRunning: Promise<WalFallbackResult> | undefined;
+	/** The thread a statistics refresh was asked of, until it answers or exits. */
+	statisticsHandle?: WorkerHandle<Worker>;
 	lastHeartbeatAt: number;
 	checkpoints: number;
 	lastCheckpoint: WalCheckpointOutcome | undefined;
@@ -269,6 +279,10 @@ function onMessage(handle: WorkerHandle<Worker>, message: FromWalCheckpointer): 
 		if (state.options) state.restartDelayMs = state.options.timings.restartMinMs;
 		return;
 	}
+	if (message.type === "statistics") {
+		onStatistics(message.outcome);
+		return;
+	}
 	if (message.type === "failed") {
 		logger.warn("Background WAL checkpointer could not open the database", {
 			error: message.error,
@@ -342,6 +356,58 @@ function onExit(handle: WorkerHandle<Worker>, generation: number, code: number |
 	scheduleRestart(generation);
 }
 
+/** A write this long is worth a warning: other writers waited for it. */
+const SLOW_STATISTICS_WRITE_MS = 100;
+
+/**
+ * Ask the thread to refresh the planner statistics. Returns whether it was asked: with no thread, or
+ * while one refresh runs, nothing happens and the caller's next tick asks again. Never runs here.
+ */
+export function requestPlannerStatistics(source: string): boolean {
+	const handle = state.handle;
+	if (!state.enabled || !handle || handle.closed) {
+		logger.warn("Planner statistics refresh skipped: no background database thread", { source });
+		return false;
+	}
+	if (state.statisticsHandle) return false;
+	const done = trackDbWriter("planner-statistics");
+	const finish = () => {
+		done();
+		if (state.statisticsHandle === handle) state.statisticsHandle = undefined;
+	};
+	const onAnswer = (message: FromWalCheckpointer) => {
+		if (!("type" in message) || message.type !== "statistics") return;
+		handle.resource.off("message", onAnswer);
+		finish();
+	};
+	state.statisticsHandle = handle;
+	handle.resource.on("message", onAnswer);
+	void handle.exited.then(finish, finish);
+	try {
+		handle.resource.postMessage({ type: "statistics", source } satisfies ToWalCheckpointer);
+	} catch (error) {
+		handle.resource.off("message", onAnswer);
+		finish();
+		logger.warn("Planner statistics refresh was not accepted", {
+			source,
+			error: String(error).slice(0, 500),
+		});
+		return false;
+	}
+	return true;
+}
+
+function onStatistics(outcome: PlannerStatisticsOutcome): void {
+	const { ok, ...data } = outcome;
+	const log = ok && outcome.longestWriteMs < SLOW_STATISTICS_WRITE_MS ? logger.info : logger.warn;
+	log("SQLite maintenance completed", {
+		operation: "planner statistics",
+		...data,
+		success: ok,
+	});
+	if (outcome.analyzed > 0) state.options?.onStatisticsChanged();
+}
+
 function clearTimers(): void {
 	if (state.restartTimer) clearTimeout(state.restartTimer);
 	state.restartTimer = undefined;
@@ -359,6 +425,7 @@ export function startWalCheckpointer(options: StartWalCheckpointerOptions): void
 	state.options = {
 		dbPath: options.dbPath,
 		connection: options.connection,
+		onStatisticsChanged: options.onStatisticsChanged ?? (() => {}),
 		timings,
 		connectWorker: options.connectWorker ?? (() => connectRealWorker(timings)),
 		fallbackCommand: options.fallbackCommand ?? buildFallbackCommand,

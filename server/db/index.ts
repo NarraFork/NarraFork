@@ -40,6 +40,7 @@
 
 import type { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
+import { retireDbReadWorkers } from "../lib/db-worker/pool";
 import { acquireInstanceLock, releaseInstanceLock } from "../lib/instance-lock";
 import { logger } from "../lib/logger";
 import { getNarraforkPath } from "../lib/narrafork-home";
@@ -147,6 +148,7 @@ if (databaseConfig.backend === "postgres") {
 		// (db/wal-checkpointer.ts). Not in tests: hundreds of test files import this singleton, and
 		// each would start a thread; tests that cover the checkpointer start it themselves.
 		backgroundCheckpoints: process.env.NARRAFORK_TEST !== "1",
+		onPlannerStatisticsChanged: retireDbReadWorkers,
 	});
 	sqliteLifecycle = lifecycle;
 
