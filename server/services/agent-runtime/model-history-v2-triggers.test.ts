@@ -11,13 +11,15 @@
  * it, its side row's value or else the legacy `narrators` column. v6: every bump lands on the
  * narrow `narrator_runtime` row and never rewrites `narrators`. v7: that row is the only home
  * of the revision (no row reads 0). v9: a call's result lives only on its `narrator_tool_outputs`
- * row, and writes there count. v10: a summary counts for its owner alone.
+ * row, and writes there count. v10: a summary counts for its owner alone. v11: a
+ * title counts for nobody, since no history carries one.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { writeNarratorContextBlobsNative } from "../narrator-context-blobs";
 import { modelHistoryRevisionSql } from "../narrator-runtime-counters";
+import { queryModelHistory, sqliteHistoryQuery } from "./model-history-query";
 import { readSqliteModelHistorySignature } from "./model-history-revision";
 import {
 	MODEL_HISTORY_REVISION_CONTRACT,
@@ -141,20 +143,45 @@ describe("model-history v2 triggers", () => {
 		).toBe(true);
 	});
 
-	test("renaming a message's author bumps the narrators holding it", () => {
-		// A copy is owned by its holder and keeps its author, whose title is the sender label.
-		envelope("m1", 2, "assistant");
-		sqlite.run("UPDATE narrator_messages SET author_narrator_id = 'fork' WHERE id = 'm1'");
-		sqlite.run("INSERT INTO narrators (id, created_at, updated_at) VALUES ('other', ?, ?)", [
-			NOW,
-			NOW,
-		]);
-		expect(
-			bumps(() => sqlite.run("UPDATE narrators SET title = 'Renamed' WHERE id = 'fork'")),
-		).toBe(true);
-		expect(
-			bumps(() => sqlite.run("UPDATE narrators SET title = 'Unrelated' WHERE id = 'other'")),
-		).toBe(false);
+	test("v11: a rename changes no history that holds the session's messages, and bumps none", async () => {
+		// n1 owns m1 and m2, fork shares them, and n1 also holds m3, a copy whose author is fork.
+		for (const id of ["m1", "m2", "m3"]) envelope(id, 2, id === "m1" ? "user" : "assistant");
+		for (const id of ["m1", "m2"])
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, 'fork', ?, (SELECT coalesce(max(seq), 0) + 1 FROM narrator_message_refs WHERE narrator_id = 'fork'))",
+				[`ref-fork-${id}`, id],
+			);
+		sqlite.run("UPDATE narrator_messages SET author_narrator_id = 'fork' WHERE id = 'm3'");
+		const read = async () =>
+			Object.fromEntries(
+				await Promise.all(
+					["n1", "fork"].map(async (narratorId) => [
+						narratorId,
+						{
+							revision: readSqliteModelHistorySignature(sqlite, narratorId).revision,
+							rows: (
+								await queryModelHistory(sqliteHistoryQuery(sqlite), { narratorId, versioned: true })
+							).messages,
+						},
+					]),
+				),
+			);
+		const before = await read();
+		expect(before.n1.rows).toHaveLength(3);
+		expect(before.fork.rows).toHaveLength(2);
+		for (const id of ["n1", "fork"])
+			sqlite.run("UPDATE narrators SET title = 'Renamed' WHERE id = ?", [id]);
+		// Everything the model reads of a history comes from these rows: equal rows, equal text.
+		expect(await read()).toEqual(before);
+	});
+
+	test("v11: a rename never looks up the session's messages", () => {
+		const { sql } = sqlite
+			.query<{ sql: string }, []>(
+				"SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'model_history_v*_narrator'",
+			)
+			.get() as { sql: string };
+		expect(sql).not.toMatch(/narrator_message|title/);
 	});
 
 	test("v4: a deleted (tombstoned) holder is never bumped; a live reader still is", () => {
@@ -392,7 +419,7 @@ describe("model-history v2 triggers", () => {
 		).toBe(false);
 	});
 
-	test("v10: a summary change stops at its owner, a title change reaches every holder", () => {
+	test("v10: a summary change stops at its owner", () => {
 		for (const id of ["m1", "m2"]) {
 			envelope(id, 2, "assistant");
 			sqlite.run(
@@ -419,10 +446,6 @@ describe("model-history v2 triggers", () => {
 		const before = changes();
 		compact("three")();
 		expect(changes() - before).toBe(2);
-		// The holder's history names the author by title, so a rename still reaches it.
-		expect(
-			forkBumps(() => sqlite.run("UPDATE narrators SET title = 'renamed' WHERE id = 'n1'")),
-		).toEqual({ owner: true, holder: true });
 	});
 
 	test("v10: a compact never looks up the session's messages", () => {
@@ -464,9 +487,9 @@ describe("model-history v2 triggers", () => {
 		const before = changes();
 		block("b2", "m1");
 		expect(changes() - before).toBe(3);
-		const renamed = revision();
-		sqlite.run("UPDATE narrators SET title = 'renamed' WHERE id = 'n1'");
-		expect(revision()).toBe(renamed + 1);
+		const summarized = revision();
+		sqlite.run("UPDATE narrators SET context_summary = 'legacy' WHERE id = 'n1'");
+		expect(revision()).toBe(summarized + 1);
 		expect(readSqliteModelHistorySignature(sqlite, "n1").revision).toBe(String(revision()));
 	});
 

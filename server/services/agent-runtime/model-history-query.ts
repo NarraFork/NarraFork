@@ -65,8 +65,12 @@ export type ModelSourceRow = Readonly<{
 	createdBy: string | null;
 	origin: string | null;
 	originLabel: string | null;
+	/**
+	 * The person behind a user row, whom its sender marker names. The authoring session's title is
+	 * deliberately not here: no marker carries it, so a rename changes no history and the revision
+	 * triggers (contract v11) do not count it.
+	 */
 	creator: Readonly<{ username: string }> | null;
-	narrator: Readonly<{ title: string | null }> | null;
 	toolCalls: readonly ModelToolSourceRow[];
 }>;
 /** Only the loader owns this tool container while assembling a row. */
@@ -211,18 +215,14 @@ export async function queryModelHistory(
 			const refById = new Map(batchRefs.map((ref) => [ref.messageId, ref]));
 			const placeholders = ids.map(() => "?").join(",");
 			const bodies = await query<
-				Omit<ModelSourceRow, "creator" | "narrator" | "toolCalls"> & {
-					username: string | null;
-					title: string | null;
-				}
+				Omit<ModelSourceRow, "creator" | "toolCalls"> & { username: string | null }
 			>(
 				`SELECT m.id, ${options.versioned ? "m.body_revision" : "0"} AS "bodyRevision", m.narrator_id AS "narratorId",
 				 m.author_narrator_id AS "authorNarratorId", m.role, ${bodySql("m", fromBlocks)} AS "contentJson",
 				 m.content_text AS "contentText", m.parent_tool_use_id AS "parentToolUseId",
 				 m.sdk_message_uuid AS "messageUuid", m.created_by AS "createdBy", m.origin,
-				 m.origin_label AS "originLabel", u.username, n.title
+				 m.origin_label AS "originLabel", u.username
 				 FROM narrator_messages m LEFT JOIN users u ON u.id = m.created_by
-				 LEFT JOIN narrators n ON n.id = coalesce(m.author_narrator_id, m.narrator_id)
 				 WHERE m.id IN (${placeholders})`,
 				ids,
 			);
@@ -235,7 +235,7 @@ export async function queryModelHistory(
 				budget,
 			);
 			const byId = new Map<string, ModelSourceRowBuilder>();
-			for (const { username, title, ...body } of bodies) {
+			for (const { username, ...body } of bodies) {
 				const assembled = fromRows.get(body.id);
 				const parsed = assembled
 					? { value: assembled.content, jsonContainerBytes: assembled.jsonContainerBytes }
@@ -248,7 +248,6 @@ export async function queryModelHistory(
 					seq: ref?.seq ?? 0,
 					contentJson: parsed.value as ModelHistoryJson,
 					creator: username == null ? null : { username },
-					narrator: { title },
 					toolCalls: [],
 				});
 			}
