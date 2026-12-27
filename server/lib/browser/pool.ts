@@ -1,9 +1,9 @@
 // Puppeteer browser pool — singleton, lazy-initialized.
-// Discovers Chrome/Edge via env var → Puppeteer cache → system paths.
+// Discovers Chrome/Edge via env var → Puppeteer cache → system paths and PATH.
 
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import type { NoProxyRule } from "@shared/proxy-settings";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { ValidationError } from "../errors";
@@ -174,57 +174,76 @@ export function browserContextProxyOptions(proxy: string | undefined) {
  * Search order:
  * 1. PUPPETEER_EXECUTABLE_PATH env var
  * 2. Puppeteer cache: ~/.cache/puppeteer/chrome/
- * 3. System Chrome (google-chrome, chromium, etc.)
+ * 3. Stable system Chrome/Chromium/Edge paths and command aliases on PATH
  * 4. Flatpak Chrome/Chromium installations
+ * 5. Preview channels of system browsers
  */
-export function findChromePath(): string | undefined {
+export function findChromePath(options: BrowserPathDiscoveryOptions = {}): string | undefined {
+	const platform = options.platform ?? process.platform;
+	const home = options.home ?? homedir();
+	const env = options.env ?? process.env;
+	const exists = options.exists ?? existsSync;
+	const readDirectory = options.readdir ?? ((path: string) => readdirSync(path, "utf8"));
+	const joinPath = (...parts: string[]) =>
+		platform === "win32" ? win32.join(...parts) : posix.join(...parts);
+
 	// 1. Explicit env var
-	for (const envKey of ["PUPPETEER_EXECUTABLE_PATH"]) {
-		const envPath = process.env[envKey];
-		if (envPath && existsSync(envPath)) {
-			safeLog("info", "Using browser from env var", { source: "environment" });
-			return envPath;
-		}
+	const envPath = env.PUPPETEER_EXECUTABLE_PATH;
+	if (envPath && exists(envPath)) {
+		safeLog("info", "Using browser from env var", { source: "environment" });
+		return envPath;
 	}
 
 	// 2. Scan Puppeteer cache
-	const puppeteerCacheDir =
-		process.env.PUPPETEER_CACHE_DIR ?? join(homedir(), ".cache", "puppeteer");
-	const puppeteerPath = scanPuppeteerCache(puppeteerCacheDir);
+	const puppeteerCacheDir = env.PUPPETEER_CACHE_DIR ?? joinPath(home, ".cache", "puppeteer");
+	const puppeteerPath = scanPuppeteerCache(puppeteerCacheDir, platform, exists, readDirectory);
 	if (puppeteerPath) return puppeteerPath;
 
-	// 3. System Chrome/Edge on common paths
-	for (const { path } of systemBrowsers()) {
-		if (existsSync(path)) {
+	const browsers = systemBrowsers({ platform, home, env, which: options.which });
+	const findSystemBrowser = (preview: boolean) => {
+		for (const browser of browsers) {
+			if (Boolean(browser.preview) !== preview || !exists(browser.path)) continue;
 			safeLog("info", "Found system browser", { source: "system" });
-			return path;
+			return browser.path;
 		}
-	}
+		return undefined;
+	};
 
-	// 4. Flatpak Chrome/Chromium
-	if (process.platform === "linux") {
-		const flatpakPath = scanFlatpakChrome();
+	// 3. Prefer stable system browsers over any preview channel.
+	const stablePath = findSystemBrowser(false);
+	if (stablePath) return stablePath;
+
+	// 4. Stable Flatpak Chrome/Chromium before falling back to preview channels.
+	if (platform === "linux") {
+		const flatpakPath = scanFlatpakChrome(home, env, exists);
 		if (flatpakPath) return flatpakPath;
 	}
 
-	return undefined;
+	// 5. Beta/Dev/Canary are supported fallbacks when no stable browser is available.
+	return findSystemBrowser(true);
 }
 
 /** Scan Puppeteer's cache directory for a Chrome executable. */
-function scanPuppeteerCache(cacheDir: string): string | undefined {
-	const chromeDir = join(cacheDir, "chrome");
-	if (!existsSync(chromeDir)) return undefined;
+function scanPuppeteerCache(
+	cacheDir: string,
+	platform = process.platform,
+	exists: (path: string) => boolean = existsSync,
+	readDirectory: (path: string) => string[] = (path) => readdirSync(path, "utf8"),
+): string | undefined {
+	const joinPath = platform === "win32" ? win32.join : posix.join;
+	const chromeDir = joinPath(cacheDir, "chrome");
+	if (!exists(chromeDir)) return undefined;
 	try {
-		const platforms = readdirSync(chromeDir).sort().reverse();
+		const platforms = readDirectory(chromeDir).sort().reverse();
 		for (const platform of platforms) {
-			const platformDir = join(chromeDir, platform);
+			const platformDir = joinPath(chromeDir, platform);
 			try {
-				const entries = readdirSync(platformDir);
+				const entries = readDirectory(platformDir);
 				for (const entry of entries) {
 					const candidates = [
-						join(platformDir, entry, "chrome.exe"),
-						join(platformDir, entry, "chrome"),
-						join(
+						joinPath(platformDir, entry, "chrome.exe"),
+						joinPath(platformDir, entry, "chrome"),
+						joinPath(
 							platformDir,
 							entry,
 							"Google Chrome for Testing.app",
@@ -233,10 +252,10 @@ function scanPuppeteerCache(cacheDir: string): string | undefined {
 							"Google Chrome for Testing",
 						),
 					];
-					for (const c of candidates) {
-						if (existsSync(c)) {
+					for (const candidate of candidates) {
+						if (exists(candidate)) {
 							safeLog("info", "Found Chrome in Puppeteer cache", { source: "cache" });
-							return c;
+							return candidate;
 						}
 					}
 				}
@@ -251,22 +270,26 @@ function scanPuppeteerCache(cacheDir: string): string | undefined {
 }
 
 /** Scan Flatpak Chrome/Chromium installations. */
-function scanFlatpakChrome(): string | undefined {
-	const xdgDataHome = process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share");
+function scanFlatpakChrome(
+	home = homedir(),
+	env: NodeJS.ProcessEnv = process.env,
+	exists: (path: string) => boolean = existsSync,
+): string | undefined {
+	const xdgDataHome = env.XDG_DATA_HOME ?? posix.join(home, ".local", "share");
 
 	// Flatpak app IDs and their binary paths relative to <install-dir>/current/active/files/
 	const flatpakApps = [
-		{ id: "com.google.Chrome", binary: join("extra", "chrome") },
-		{ id: "org.chromium.Chromium", binary: join("extra", "chromium") },
+		{ id: "com.google.Chrome", binary: posix.join("extra", "chrome") },
+		{ id: "org.chromium.Chromium", binary: posix.join("extra", "chromium") },
 	];
 
 	// Installation roots: user-level first, then system-wide
-	const installRoots = [join(xdgDataHome, "flatpak", "app"), "/var/lib/flatpak/app"];
+	const installRoots = [posix.join(xdgDataHome, "flatpak", "app"), "/var/lib/flatpak/app"];
 
 	for (const root of installRoots) {
 		for (const app of flatpakApps) {
-			const candidate = join(root, app.id, "current", "active", "files", app.binary);
-			if (existsSync(candidate)) {
+			const candidate = posix.join(root, app.id, "current", "active", "files", app.binary);
+			if (exists(candidate)) {
 				safeLog("info", "Found Flatpak Chrome", { source: "flatpak" });
 				return candidate;
 			}
@@ -280,63 +303,239 @@ function scanFlatpakChrome(): string | undefined {
 export interface SystemBrowser {
 	path: string;
 	userDataDir?: string;
+	/** Beta, Dev, or Canary candidate; used only after stable system browsers and Flatpak. */
+	preview?: boolean;
 }
 
-/** Common system Chrome/Edge installations by platform. */
-export function systemBrowsers(): SystemBrowser[] {
-	const home = homedir();
-	switch (process.platform) {
+export interface SystemBrowserDiscoveryOptions {
+	platform?: NodeJS.Platform;
+	home?: string;
+	env?: NodeJS.ProcessEnv;
+	which?: (command: string) => string | null | undefined;
+}
+
+export interface BrowserPathDiscoveryOptions extends SystemBrowserDiscoveryOptions {
+	exists?: (path: string) => boolean;
+	readdir?: (path: string) => string[];
+}
+
+/** Common Chrome/Chromium/Edge installations and command aliases by platform. */
+export function systemBrowsers(options: SystemBrowserDiscoveryOptions = {}): SystemBrowser[] {
+	const platform = options.platform ?? process.platform;
+	const home = options.home ?? homedir();
+	const env = options.env ?? process.env;
+	const which = options.which ?? ((command: string) => Bun.which(command));
+	const joinPath = (...parts: string[]) =>
+		platform === "win32" ? win32.join(...parts) : posix.join(...parts);
+	const candidates: SystemBrowser[] = [];
+	const add = (paths: string[], commands: string[], userDataDir?: string, preview = false) => {
+		const addCandidate = (path: string, profile?: string) =>
+			candidates.push({
+				path,
+				...(profile !== undefined ? { userDataDir: profile } : {}),
+				...(preview ? { preview: true } : {}),
+			});
+		for (const path of paths) addCandidate(path, userDataDir);
+		for (const command of commands) {
+			const path = which(command);
+			if (path) addCandidate(path);
+		}
+	};
+
+	switch (platform) {
 		case "win32": {
-			const programFiles = process.env.PROGRAMFILES ?? "C:\\Program Files";
-			const programFilesX86 = process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
-			const localAppData = process.env.LOCALAPPDATA ?? join(home, "AppData", "Local");
-			const chrome = join(localAppData, "Google", "Chrome", "User Data");
-			const edge = join(localAppData, "Microsoft", "Edge", "User Data");
-			return [
-				{
-					path: join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
-					userDataDir: chrome,
-				},
-				{
-					path: join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
-					userDataDir: chrome,
-				},
-				{
-					path: join(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
-					userDataDir: chrome,
-				},
-				// 只装了 Edge 的机器同样要能驱动浏览器工具
-				{
-					path: join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
-					userDataDir: edge,
-				},
-				{
-					path: join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
-					userDataDir: edge,
-				},
-			];
+			const programFiles = env.PROGRAMFILES ?? "C:\\Program Files";
+			const programFilesX86 = env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
+			const localAppData = env.LOCALAPPDATA ?? joinPath(home, "AppData", "Local");
+			const roots = [...new Set([programFiles, programFilesX86, localAppData])];
+			const addWindows = (
+				vendor: string,
+				installDir: string,
+				binary: string,
+				profileDir: string,
+				commands: string[],
+				preview = false,
+			) =>
+				add(
+					roots.map((root) => joinPath(root, vendor, installDir, "Application", binary)),
+					commands,
+					joinPath(localAppData, vendor, profileDir, "User Data"),
+					preview,
+				);
+
+			addWindows("Google", "Chrome", "chrome.exe", "Chrome", ["chrome.exe", "chrome"]);
+			addWindows("Microsoft", "Edge", "msedge.exe", "Edge", ["msedge.exe", "msedge"]);
+			add(
+				roots.map((root) => joinPath(root, "Chromium", "Application", "chrome.exe")),
+				["chromium.exe", "chromium"],
+			);
+			addWindows("Google", "Chrome Beta", "chrome.exe", "Chrome Beta", ["chrome-beta.exe"], true);
+			addWindows("Microsoft", "Edge Beta", "msedge.exe", "Edge Beta", ["msedge-beta.exe"], true);
+			addWindows("Google", "Chrome Dev", "chrome.exe", "Chrome Dev", ["chrome-dev.exe"], true);
+			addWindows("Microsoft", "Edge Dev", "msedge.exe", "Edge Dev", ["msedge-dev.exe"], true);
+			addWindows("Google", "Chrome SxS", "chrome.exe", "Chrome SxS", ["chrome-canary.exe"], true);
+			addWindows("Microsoft", "Edge SxS", "msedge.exe", "Edge SxS", ["msedge-canary.exe"], true);
+			break;
 		}
 		case "darwin": {
-			const support = join(home, "Library", "Application Support");
-			return [
-				{
-					path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-					userDataDir: join(support, "Google", "Chrome"),
-				},
-				{ path: "/Applications/Chromium.app/Contents/MacOS/Chromium" },
-			];
+			const support = joinPath(home, "Library", "Application Support");
+			const roots = ["/Applications", joinPath(home, "Applications")];
+			const addMac = (
+				app: string,
+				binary: string,
+				userDataDir: string,
+				commands: string[],
+				preview = false,
+			) =>
+				add(
+					roots.map((root) => joinPath(root, app, "Contents", "MacOS", binary)),
+					commands,
+					userDataDir,
+					preview,
+				);
+
+			addMac("Google Chrome.app", "Google Chrome", joinPath(support, "Google", "Chrome"), [
+				"google-chrome",
+				"google-chrome-stable",
+			]);
+			add(
+				roots.map((root) => joinPath(root, "Chromium.app", "Contents", "MacOS", "Chromium")),
+				["chromium"],
+			);
+			addMac("Microsoft Edge.app", "Microsoft Edge", joinPath(support, "Microsoft Edge"), [
+				"microsoft-edge",
+				"microsoft-edge-stable",
+			]);
+			addMac(
+				"Google Chrome Beta.app",
+				"Google Chrome Beta",
+				joinPath(support, "Google", "Chrome Beta"),
+				["google-chrome-beta"],
+				true,
+			);
+			addMac(
+				"Microsoft Edge Beta.app",
+				"Microsoft Edge Beta",
+				joinPath(support, "Microsoft Edge Beta"),
+				["microsoft-edge-beta"],
+				true,
+			);
+			addMac(
+				"Google Chrome Dev.app",
+				"Google Chrome Dev",
+				joinPath(support, "Google", "Chrome Dev"),
+				["google-chrome-dev"],
+				true,
+			);
+			addMac(
+				"Microsoft Edge Dev.app",
+				"Microsoft Edge Dev",
+				joinPath(support, "Microsoft Edge Dev"),
+				["microsoft-edge-dev"],
+				true,
+			);
+			addMac(
+				"Google Chrome Canary.app",
+				"Google Chrome Canary",
+				joinPath(support, "Google", "Chrome Canary"),
+				["google-chrome-canary"],
+				true,
+			);
+			addMac(
+				"Microsoft Edge Canary.app",
+				"Microsoft Edge Canary",
+				joinPath(support, "Microsoft Edge Canary"),
+				["microsoft-edge-canary"],
+				true,
+			);
+			break;
 		}
 		default: {
-			const chrome = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "google-chrome");
-			return [
-				{ path: "/usr/bin/google-chrome", userDataDir: chrome },
-				{ path: "/usr/bin/google-chrome-stable", userDataDir: chrome },
-				{ path: "/usr/bin/chromium" },
-				{ path: "/usr/bin/chromium-browser" },
-				{ path: "/snap/bin/chromium" },
-			];
+			const config = env.XDG_CONFIG_HOME ?? joinPath(home, ".config");
+			const profile = (name: string) => joinPath(config, name);
+			add(
+				[
+					"/usr/bin/google-chrome",
+					"/usr/bin/google-chrome-stable",
+					"/opt/google/chrome/google-chrome",
+				],
+				["google-chrome", "google-chrome-stable"],
+				profile("google-chrome"),
+			);
+			add(
+				["/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"],
+				["chromium", "chromium-browser"],
+			);
+			add(
+				[
+					"/usr/bin/microsoft-edge",
+					"/usr/bin/microsoft-edge-stable",
+					"/opt/microsoft/msedge/microsoft-edge",
+				],
+				["microsoft-edge", "microsoft-edge-stable"],
+				profile("microsoft-edge"),
+			);
+			add(
+				["/usr/bin/google-chrome-beta", "/opt/google/chrome-beta/google-chrome"],
+				["google-chrome-beta"],
+				profile("google-chrome-beta"),
+				true,
+			);
+			add(
+				["/usr/bin/microsoft-edge-beta", "/opt/microsoft/msedge-beta/microsoft-edge"],
+				["microsoft-edge-beta"],
+				profile("microsoft-edge-beta"),
+				true,
+			);
+			add(
+				[
+					"/usr/bin/google-chrome-unstable",
+					"/usr/bin/google-chrome-dev",
+					"/opt/google/chrome-unstable/google-chrome",
+					"/opt/google/chrome-dev/google-chrome",
+				],
+				["google-chrome-unstable", "google-chrome-dev"],
+				profile("google-chrome-unstable"),
+				true,
+			);
+			add(
+				["/usr/bin/microsoft-edge-dev", "/opt/microsoft/msedge-dev/microsoft-edge"],
+				["microsoft-edge-dev"],
+				profile("microsoft-edge-dev"),
+				true,
+			);
+			add(
+				["/opt/google/chrome-canary/google-chrome"],
+				["google-chrome-canary"],
+				profile("google-chrome-canary"),
+				true,
+			);
+			add(
+				["/opt/microsoft/msedge-canary/microsoft-edge"],
+				["microsoft-edge-canary"],
+				profile("microsoft-edge-canary"),
+				true,
+			);
 		}
 	}
+
+	const unique: SystemBrowser[] = [];
+	const seen = new Set<string>();
+	for (const candidate of candidates) {
+		if (seen.has(candidate.path)) continue;
+		seen.add(candidate.path);
+		unique.push(candidate);
+	}
+	return unique;
+}
+
+export function canLaunchHeadedBrowser(
+	platform: NodeJS.Platform,
+	env: { DISPLAY?: string; WAYLAND_DISPLAY?: string },
+): boolean {
+	return (
+		platform === "win32" || platform === "darwin" || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY)
+	);
 }
 
 /** 只有装在系统标准位置的浏览器才有用户的默认 profile；Puppeteer 缓存或自定义路径里的没有。 */
@@ -345,12 +544,13 @@ function userDataDirOf(executablePath: string): string | undefined {
 }
 
 async function launchBrowser(headless: boolean): Promise<PoolEntry> {
-	// Headed mode requires a display server (X11 or Wayland)
+	// Linux headed mode requires a display server; macOS uses the native WindowServer.
 	if (
 		!headless &&
-		process.platform !== "win32" &&
-		!process.env.DISPLAY &&
-		!process.env.WAYLAND_DISPLAY
+		!canLaunchHeadedBrowser(process.platform, {
+			DISPLAY: process.env.DISPLAY,
+			WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+		})
 	) {
 		throw new Error(
 			"Cannot launch headed browser: no DISPLAY or WAYLAND_DISPLAY environment variable found. " +
