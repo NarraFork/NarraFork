@@ -183,8 +183,8 @@ test("the legacy model-history revision moves into narrator_runtime before its c
 		{ id: "legacy-only", rev: 5 },
 		{ id: "side-current", rev: 7 },
 	]);
-	// The current triggers are live: a rename creates the missing row, starting from 0.
-	database.run("UPDATE narrators SET title = 'renamed' WHERE id = 'zero'");
+	// The current triggers are live: a summary creates the missing row, starting from 0.
+	database.run("UPDATE narrators SET context_summary = 'summary' WHERE id = 'zero'");
 	expect(
 		database
 			.query(
@@ -202,7 +202,7 @@ test("the legacy model-history revision moves into narrator_runtime before its c
  * build finds some of these hashes missing and replays them on a current-contract database. The
  * retirement backfills find their source column gone (the values already moved), and the v6, v7
  * and v8 installs would put back older triggers (v6's and v8's name dropped columns); the runner
- * skips the one and restores the current contract after the others. 0285 alone would put v9 back.
+ * skips the one and restores the current contract after the others. 0285 alone would put v9 back, and 0292 alone v10.
  */
 for (const holes of [
 	["0282"],
@@ -215,6 +215,8 @@ for (const holes of [
 	["0284", "0285"],
 	["0285", "0292"],
 	["0292"],
+	["0292", "0298"],
+	["0298"],
 ] as const) {
 	test(`a current-contract database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
 		const journal = readJournal();
@@ -225,7 +227,7 @@ for (const holes of [
 		database.run(
 			"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('kept', 'a', 'now', 'now')",
 		);
-		database.run("UPDATE narrators SET title = 'b' WHERE id = 'kept'");
+		database.run("UPDATE narrators SET context_summary = 'b' WHERE id = 'kept'");
 		const revision = () =>
 			database
 				.query(
@@ -250,13 +252,13 @@ for (const holes of [
 		applyPendingMigrationsByHash(database, folder);
 
 		expect(triggers()).toEqual(installed);
-		expect(triggers().every((name) => name.startsWith("model_history_v10_"))).toBe(true);
+		expect(triggers().every((name) => name.startsWith("model_history_v11_"))).toBe(true);
 		expect(
 			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 		expect(revision()).toEqual({ rev: 1 });
-		// The triggers still work: a rename bumps the runtime row.
-		database.run("UPDATE narrators SET title = 'c' WHERE id = 'kept'");
+		// The triggers still work: a summary bumps the runtime row.
+		database.run("UPDATE narrators SET context_summary = 'c' WHERE id = 'kept'");
 		expect(revision()).toEqual({ rev: 2 });
 		expect(
 			(database.query("SELECT COUNT(*) AS n FROM __drizzle_migrations").get() as { n: number }).n,
@@ -321,7 +323,7 @@ for (const holes of [["0282"], ["0279"], ["0279", "0281", "0282"]] as const) {
 		).not.toContain("output_json");
 		const triggers = modelHistoryTriggers();
 		expect(triggers.length).toBeGreaterThan(0);
-		expect(triggers.every((name) => name.startsWith("model_history_v10_"))).toBe(true);
+		expect(triggers.every((name) => name.startsWith("model_history_v11_"))).toBe(true);
 		expect(
 			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);

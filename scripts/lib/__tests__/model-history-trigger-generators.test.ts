@@ -337,7 +337,7 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 		// And the trigger-only migration replaces v9 with the current contract.
 		db.exec(currentTriggersOnly);
 		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
-		expect(triggers().every((name) => name.startsWith("model_history_v10_"))).toBe(true);
+		expect(triggers().every((name) => name.startsWith("model_history_v11_"))).toBe(true);
 		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 		expect(db.query("SELECT tool_call_id, output_json FROM narrator_tool_outputs").all()).toEqual([
 			{ tool_call_id: "tool", output_json: '"result"' },

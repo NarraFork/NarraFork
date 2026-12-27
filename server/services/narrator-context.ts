@@ -64,7 +64,7 @@ type CompactToolCall = {
 type CompactMessage = Partial<
 	Pick<
 		SenderMessage,
-		"narratorId" | "createdBy" | "creator" | "narrator" | "origin" | "originLabel" | "contentJson"
+		"narratorId" | "createdBy" | "creator" | "origin" | "originLabel" | "contentJson"
 	>
 > & {
 	id: string;

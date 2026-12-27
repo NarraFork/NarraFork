@@ -532,61 +532,26 @@ export function recoverWithCli(dbPath: string): boolean {
 	}
 }
 
-/**
- * Refresh planner statistics with a bounded sample per index.
- * This is still synchronous: sampling is not a wall-time or I/O budget, so record
- * its actual duration instead of assuming multi-GB databases are always cheap.
- */
-export function optimizeDatabase(
-	sqlite: Database,
-	context: { source?: string; tick?: number } = {},
-): void {
-	const operation = "PRAGMA optimize";
-	const startedAt = new Date().toISOString();
-	logger.info("SQLite maintenance started", { operation, ...context, startedAt });
-	const started = performance.now();
-	let success = false;
-	try {
-		sqlite.run("PRAGMA analysis_limit = 1000");
-		sqlite.run("PRAGMA optimize");
-		success = true;
-	} catch (err) {
-		logger.warn("PRAGMA optimize failed", { error: String(err), ...context });
-	} finally {
-		const durationMs = Math.round((performance.now() - started) * 100) / 100;
-		const log = durationMs >= 100 || !success ? logger.warn : logger.info;
-		log("SQLite maintenance completed", {
-			operation,
-			...context,
-			startedAt,
-			durationMs,
-			analysisLimit: 1000,
-			success,
-		});
-	}
-}
-
 /** How often the periodic WAL/statistics upkeep runs. */
 export const WAL_UPKEEP_INTERVAL_MS = 5 * 60 * 1000;
 
 /**
- * Best-effort five-minute checkpoint; every sixth tick also refreshes statistics.
+ * Best-effort five-minute checkpoint; every sixth tick also asks for fresh planner statistics.
  *
- * `checkpoint: false` when the background checkpointer (`db/wal-checkpointer.ts`) owns the WAL:
- * the tick then only refreshes statistics, and the main thread runs no checkpoint of its own.
+ * `checkpoint: false` when the background checkpointer (`db/wal-checkpointer.ts`) owns the WAL: the
+ * main thread then runs no checkpoint of its own. `refreshStatistics` only asks that same thread
+ * (`db/planner-statistics.ts`); this tick never analyzes a table itself.
  */
 export function createWalUpkeepTick(
 	sqlite: Database,
-	options: { checkpoint?: boolean } = {},
+	options: { checkpoint?: boolean; refreshStatistics?: (source: string) => void } = {},
 ): () => void {
 	const checkpoint = options.checkpoint ?? true;
 	let ticks = 0;
 	return () => {
 		const tick = ++ticks;
-		if (!checkpoint) {
-			if (tick % 6 === 0) optimizeDatabase(sqlite, { source: "periodic", tick });
-			return;
-		}
+		if (tick % 6 === 0) options.refreshStatistics?.("periodic");
+		if (!checkpoint) return;
 		const operation = "wal_checkpoint(PASSIVE)";
 		const startedAt = new Date().toISOString();
 		logger.info("SQLite maintenance started", {
@@ -627,9 +592,6 @@ export function createWalUpkeepTick(
 						? Math.max(0, result.log - result.checkpointed)
 						: null,
 			});
-		}
-		if (tick % 6 === 0) {
-			optimizeDatabase(sqlite, { source: "periodic", tick });
 		}
 	};
 }

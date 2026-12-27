@@ -13,12 +13,14 @@ import { createWalCheckpointLoop, walFileBytes } from "./wal-checkpoint-loop";
 import {
 	crashWalCheckpointerForTest,
 	pauseWalCheckpointer,
+	requestPlannerStatistics,
 	resumeWalCheckpointer,
 	runWalCheckpointFallback,
 	startWalCheckpointer,
 	stopWalCheckpointer,
 	walCheckpointerStatus,
 } from "./wal-checkpointer";
+import { activeDbWriters } from "./write-lock-probe";
 
 let root = "";
 let path = "";
@@ -362,6 +364,89 @@ describe("background checkpointer", () => {
 		resumeWalCheckpointer();
 		await waitFor(() => walCheckpointerStatus().healthy);
 		expect(walCheckpointerStatus()).toMatchObject({ paused: false, running: true });
+	});
+
+	/** Rows whose best index only statistics reveal. */
+	function skewed(rows: number): void {
+		main.run("CREATE TABLE s(id INTEGER PRIMARY KEY, x INTEGER, y INTEGER)");
+		main.run("CREATE INDEX s_x ON s(x)");
+		main.run("CREATE INDEX s_y ON s(y)");
+		main.run(
+			"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) INSERT INTO s SELECT i, i, 0 FROM n",
+			[rows],
+		);
+	}
+	const stored = () =>
+		main.query("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'").get()
+			? main.query("SELECT idx FROM sqlite_stat1 WHERE tbl = 's' ORDER BY idx").values().flat()
+			: [];
+
+	test("the thread refreshes the planner statistics; the main connection analyzes nothing", async () => {
+		skewed(5_000);
+		let changed = 0;
+		const statements = spyOn(main, "run");
+		startWalCheckpointer({
+			dbPath: path,
+			connection: () => main,
+			timings: fast,
+			onStatisticsChanged: () => changed++,
+		});
+		await waitFor(() => walCheckpointerStatus().healthy);
+		expect(requestPlannerStatistics("test")).toBe(true);
+		// While it writes, a lock error on the main thread can name it; a second request is dropped.
+		expect(activeDbWriters()).toEqual(["planner-statistics"]);
+		expect(requestPlannerStatistics("test")).toBe(false);
+		await waitFor(() => changed === 1);
+		expect(activeDbWriters()).toEqual([]);
+		expect(stored()).toEqual(["s_x", "s_y"]);
+		const analyzed = statements.mock.calls.filter(([sql]) => /ANALYZE|optimize/i.test(String(sql)));
+		expect(analyzed).toEqual([]);
+		statements.mockRestore();
+
+		// Its own commits are checkpointed too, and the connection refuses other writes again.
+		await waitFor(() => walCheckpointerStatus().lastCheckpoint?.remainingFrames === 0);
+		// Nothing changed since: the next refresh ends without telling anyone.
+		expect(requestPlannerStatistics("test")).toBe(true);
+		await waitFor(() => activeDbWriters().length === 0);
+		expect(changed).toBe(1);
+	});
+
+	test("without the thread a statistics refresh is skipped, never run here", async () => {
+		skewed(100);
+		expect(requestPlannerStatistics("test")).toBe(false);
+		startWalCheckpointer({
+			dbPath: path,
+			connection: () => main,
+			timings: { ...fast, restartMinMs: 60_000 },
+			connectWorker: () => Promise.reject(new Error("thread unavailable")),
+		});
+		await waitFor(() => walCheckpointerStatus().restartScheduled);
+		expect(requestPlannerStatistics("test")).toBe(false);
+		expect(stored()).toEqual([]);
+		expect(activeDbWriters()).toEqual([]);
+	});
+
+	test("stopping or losing the thread during a refresh leaves no lock and no busy writer", async () => {
+		skewed(200_000);
+		startWalCheckpointer({
+			dbPath: path,
+			connection: () => main,
+			timings: { ...fast, restartMinMs: 50 },
+		});
+		await waitFor(() => walCheckpointerStatus().healthy);
+		expect(requestPlannerStatistics("test")).toBe(true);
+		await Bun.sleep(5);
+		await crashWalCheckpointerForTest();
+		expect(activeDbWriters()).toEqual([]);
+		main.run("INSERT INTO t(body) VALUES ('free')");
+		// The restarted thread takes a new request, which finishes what the first one left.
+		await waitFor(() => walCheckpointerStatus().healthy);
+		expect(requestPlannerStatistics("test")).toBe(true);
+		await waitFor(() => stored().length === 2);
+
+		await stopWalCheckpointer();
+		expect(activeDbWriters()).toEqual([]);
+		main.run("INSERT INTO t(body) VALUES ('free')");
 	});
 
 	test("pause and resume are no-ops when no checkpointer was started", async () => {
