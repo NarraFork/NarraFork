@@ -11,7 +11,7 @@
  * its latest run. It depends on the database only, so the runtime can use it without the scheduler.
  */
 import { SCHEDULED_RUN_RESULT_MAX, type ScheduledRunStatus } from "@shared/scheduled-task-run";
-import { and, count, desc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { db } from "../db";
 import { scheduledTaskRuns, scheduledTasks } from "../db/schema";
 import { eventBus } from "../lib/event-bus";
@@ -35,7 +35,14 @@ function cut(text: string, max: number): string {
 	return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
 }
 
-/** The runs a session still owes a receipt. Read at every run end, on the partial open index. */
+export async function scheduledTaskName(taskId: string): Promise<string | undefined> {
+	const [row] = await communicationRead("SELECT name FROM scheduled_tasks WHERE id = ? LIMIT 1", [
+		taskId,
+	]);
+	return row && String(row.name);
+}
+
+/** The runs a session still owes a receipt, without those still in its queue. Read at every run end, on the partial open index. */
 export async function openScheduledRuns(
 	narratorId: string,
 	signal?: AbortSignal,
@@ -43,7 +50,7 @@ export async function openScheduledRuns(
 	const rows = await communicationRead(
 		`SELECT r.id, t.name, substr(t.prompt, 1, ?) AS preview
 		FROM scheduled_task_runs r JOIN scheduled_tasks t ON t.id = r.task_id
-		WHERE r.narrator_id = ? AND r.status = 'running'
+		WHERE r.narrator_id = ? AND r.status = 'running' AND r.started_at IS NOT NULL
 		ORDER BY r.created_at DESC, r.id DESC LIMIT ?`,
 		[PREVIEW_CHARS + 1, narratorId, OPEN_PER_SESSION],
 		{ signal },
@@ -168,6 +175,34 @@ export function recordScheduledRun(
 		);
 	});
 	if (paused || row.status === "failed") announceEnd(row.taskId, row.id, paused);
+}
+
+/**
+ * A session takes a scheduled prompt out of its queue: the run starts now. Until then it is
+ * `running` without a `startedAt`, and the session is not asked for a result.
+ */
+export function startScheduledRun(taskId: string, narratorId: string): void {
+	const now = new Date().toISOString();
+	db.transaction((tx) => {
+		const started = tx
+			.update(scheduledTaskRuns)
+			.set({ startedAt: now, error: null })
+			.where(
+				and(
+					eq(scheduledTaskRuns.narratorId, narratorId),
+					eq(scheduledTaskRuns.status, "running"),
+					eq(scheduledTaskRuns.taskId, taskId),
+					isNull(scheduledTaskRuns.startedAt),
+				),
+			)
+			.returning({ id: scheduledTaskRuns.id })
+			.all();
+		if (started.length > 0)
+			tx.update(scheduledTasks)
+				.set({ lastStatus: "running", lastError: null, updatedAt: now })
+				.where(eq(scheduledTasks.id, taskId))
+				.run();
+	});
 }
 
 /** Tells `scheduled-task-notify.ts`. Ids only: it reads the rows. */

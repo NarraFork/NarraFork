@@ -5,7 +5,7 @@ import { permissionModeSchema } from "../permission-modes";
 import { localeSchema } from "./common";
 
 const runContextEnum = z.enum(["standalone", "project"]);
-const narratorModeEnum = z.enum(["new", "reuse"]);
+const narratorModeEnum = z.enum(["new", "reuse", "existing"]);
 
 export const scheduledTaskCleanupPolicySchema = z.discriminatedUnion("mode", [
 	z.object({ mode: z.literal("none") }),
@@ -28,6 +28,7 @@ const baseFields = {
 	cwd: z.string().max(4096).optional().nullable(),
 	projectId: z.string().max(100).optional().nullable(),
 	narratorMode: narratorModeEnum.optional(),
+	narratorId: z.string().min(1).max(100).optional(),
 	runsLeft: z.number().int().min(1).max(SCHEDULED_RUNS_LEFT_MAX).optional().nullable(),
 	endsOn: z.iso.date().optional().nullable(),
 	cleanupPolicy: scheduledTaskCleanupPolicySchema.optional(),

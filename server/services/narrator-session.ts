@@ -457,6 +457,7 @@ import {
 import { readRecallTurnScope, recoverInterruptedTurns } from "./narrator-turns";
 import { nestedCallHooks } from "./nested-tool-calls";
 import { invalidateRecoveryTarget } from "./recovery-handoff";
+import { scheduledTaskName, startScheduledRun } from "./scheduled-task-runs";
 import {
 	assertSnapshotRevertComplete,
 	isAvailableFilesRestored,
@@ -4139,7 +4140,10 @@ async function feedMessageUnlocked(
 		// A scheduled mailbox null is anonymous, even when the prior run had a user.
 		userId = scheduledTaskId ? (accepted.createdBy ?? null) : (accepted.createdBy ?? userId);
 		if (scheduledTaskId && !origin)
-			origin = { origin: "system", originLabel: formatOriginLabel("scheduledTask") };
+			origin = {
+				origin: "system",
+				originLabel: formatOriginLabel("scheduledTask", await scheduledTaskName(scheduledTaskId)),
+			};
 		rawTextFiles = accepted.textFiles;
 		preBashCommand = accepted.bashCommand;
 		acceptedReferences = accepted.fileReferences ?? [];
@@ -4242,6 +4246,7 @@ async function feedMessageUnlocked(
 	}
 
 	try {
+		if (scheduledTaskId) startScheduledRun(scheduledTaskId, narratorId);
 		active._lastTokenUsage = undefined;
 		active._ttftMs = undefined;
 		active._turnStartedAt = internalOptions?.preserveTurnStart

@@ -11,7 +11,7 @@ import { request } from "./client";
  * anything other than `"standalone"` as a project task, as the server does.
  */
 export type ScheduledTaskRunContext = "standalone" | "project";
-export type ScheduledTaskNarratorMode = "new" | "reuse";
+export type ScheduledTaskNarratorMode = "new" | "reuse" | "existing";
 export type ScheduledTaskLocale = Locale;
 export type ScheduledTaskLastStatus = ScheduledRunStatus;
 
@@ -84,6 +84,8 @@ export interface ScheduledTaskInput {
 	cwd?: string | null;
 	projectId?: string | null;
 	narratorMode?: ScheduledTaskNarratorMode;
+	/** The chosen session, for `existing`. */
+	narratorId?: string;
 	runsLeft?: number | null;
 	endsOn?: string | null;
 	cleanupPolicy?: ScheduledTaskCleanupPolicy;
