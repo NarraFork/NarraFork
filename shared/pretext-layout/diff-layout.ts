@@ -5,6 +5,7 @@ import {
 	walkLineRanges,
 } from "@chenglou/pretext";
 import type { DiffLine } from "./diff-core";
+import { getGraphemeSegmenter } from "./intl-segmenter-fallback";
 import type { ParsedDiffHunk } from "./parse-unified-diff";
 import {
 	FONT_WEIGHT,
@@ -124,19 +125,19 @@ function layoutRow(
 	// pretext normalizes CRLF to LF even in pre-wrap. Keep source UTF-16 offsets.
 	const sourceOffsets: number[] | undefined = content.includes("\r\n") ? [0] : undefined;
 	if (sourceOffsets) {
-		for (let source = 0; source < content.length;) {
+		for (let source = 0; source < content.length; ) {
 			source += content[source] === "\r" && content[source + 1] === "\n" ? 2 : 1;
 			sourceOffsets.push(source);
 		}
 	}
 	const graphemeOffsets = new Map<number, number[]>();
-	let segmenter: Intl.Segmenter | undefined;
+	let segmenter: ReturnType<typeof getGraphemeSegmenter> | undefined;
 	const sourceOffset = ({ segmentIndex, graphemeIndex }: LayoutCursor): number => {
 		let offset = segmentOffsets[segmentIndex] ?? 0;
 		if (graphemeIndex > 0) {
 			let offsets = graphemeOffsets.get(segmentIndex);
 			if (!offsets) {
-				segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+				segmenter ??= getGraphemeSegmenter();
 				const segment = prepared.segments[segmentIndex] ?? "";
 				offsets = Array.from(segmenter.segment(segment), (part) => part.index);
 				offsets.push(segment.length);

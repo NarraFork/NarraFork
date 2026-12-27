@@ -51,6 +51,8 @@
  * acknowledged, so the next `.at(-1)` cannot reach a release unnoticed.
  */
 
+import { installIntlSegmenterFallback } from "@shared/pretext-layout/intl-segmenter-fallback";
+
 /**
  * ToIntegerOrInfinity (ECMA-262 7.1.5) — the coercion every relative-index and
  * length argument in this file runs.
@@ -428,6 +430,7 @@ function installAbortSignalAny(): void {
  * the shims behave like the spec, rather than trusting the import side effect.
  */
 export function installLegacyBrowserPolyfills(): void {
+	installIntlSegmenterFallback();
 	installAt();
 	installFindLast();
 	installObjectHasOwn();
