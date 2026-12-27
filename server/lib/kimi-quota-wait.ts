@@ -6,6 +6,7 @@ import {
 	KIMI_USAGES_STALE_MS,
 	type KimiUsagePayload,
 	type KimiUsageWindow,
+	kimiUsedRatio,
 	refreshKimiUsage,
 } from "./kimi-usage-cache";
 import { logger } from "./logger";
@@ -41,12 +42,8 @@ export const KIMI_QUOTA_RESET_SKEW_MS = 5_000;
  * Longest wait this path will accept. Above it the wall is reported instead of
  * being parked on.
  *
- * A flat day rather than a window-shaped rule, because the resets this must cover
- * are not shaped alike: a 5-hour window is hours away, a weekly window is commonly
- * most of a day away (17h in the case that motivated the number), and a monthly one
- * can be weeks away. One day keeps the weekly case — the one that actually recurs —
- * inside the wait, while still refusing to hold a session for the multi-day resets
- * where the user is better served by an error naming the reset moment.
+ * Covers a 5-hour window or a monthly reset due within a day. Report later
+ * resets to the user rather than keeping the session parked for days.
  *
  * Alongside {@link MAX_QUOTA_WAITS_PER_RUN} this also bounds the worst case of a
  * reset time that keeps resolving to "inside the budget" while never actually
@@ -58,9 +55,8 @@ export const KIMI_QUOTA_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
  * Consecutive quota suspensions allowed within one run (one user turn).
  *
  * Every suspension costs a full history re-upload, so a reset time that repeatedly
- * resolves to "now-ish" must not become a tight replay loop. Three is generous
- * against the real case — one 5-hour window, or one weekly one — while capping the
- * worst case at three times {@link KIMI_QUOTA_MAX_WAIT_MS}.
+ * resolves to "now-ish" must not become a tight replay loop. The worst case
+ * is capped at three times {@link KIMI_QUOTA_MAX_WAIT_MS}.
  */
 export const MAX_QUOTA_WAITS_PER_RUN = 3;
 
@@ -68,7 +64,7 @@ export const MAX_QUOTA_WAITS_PER_RUN = 3;
 const WAIT_CHUNK_MS = 60_000;
 
 /** Which quota bucket a reset belongs to, for logging and the UI label. */
-export type KimiQuotaBucket = "fiveHour" | "weekly" | "monthly" | "other";
+export type KimiQuotaBucket = keyof KimiUsagePayload;
 
 /** A resolved wait, addressed to the provider it belongs to. */
 export interface KimiQuotaWait extends KimiQuotaWaitTarget {
@@ -81,9 +77,7 @@ export interface KimiQuotaWait extends KimiQuotaWaitTarget {
  *
  * Distinct from "not a quota wall" on purpose: the reset instant IS known here, so
  * the caller can tell the user when the allowance returns instead of forwarding an
- * opaque upstream 403. That difference is the entire reason this variant exists —
- * collapsing it into "no result" is what made a real weekly refusal read as a
- * generic provider error.
+ * opaque upstream 403.
  */
 export interface KimiQuotaRefusal {
 	providerId: string;
@@ -139,26 +133,19 @@ function parseResetMs(window: KimiUsageWindow | null | undefined): number | null
 	return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** A window is exhausted only when both numbers are known and the limit is met. */
-function isExhaustedWindow(window: KimiUsageWindow | null | undefined): boolean {
-	if (!window || window.used == null || window.limit == null || window.limit <= 0) return false;
-	return window.used >= window.limit;
-}
-
 /**
  * The window named by the refusal text, if any.
  *
  * Used as a preference rather than a requirement: the error says WHICH limit was
- * hit ("your 5-hour usage limit", or the weekly one), and honoring that window's
+ * hit ("your 5-hour usage limit", or the monthly one), and honoring that window's
  * reset is what makes the eventual retry meaningful. Position-based rather than
- * first-pattern-wins so a message that mentions both ("weekly limit reached, your
+ * first-pattern-wins so a message that mentions both ("monthly limit reached, your
  * 5-hour window resets at …") is read as being about whichever it names first.
  */
 export function bucketNamedByText(text: string): KimiQuotaBucket | null {
 	const lower = text.toLowerCase();
 	const patterns: Array<[KimiQuotaBucket, RegExp]> = [
 		["fiveHour", /5\s*[-\s]?\s*(?:hour|h\b)|five[-\s]?hour|5\s*小时/],
-		["weekly", /week|7\s*[-\s]?day|周/],
 		["monthly", /month|月/],
 	];
 	let best: { bucket: KimiQuotaBucket; index: number } | null = null;
@@ -173,20 +160,10 @@ function listWindows(
 	payload: KimiUsagePayload | null | undefined,
 ): Array<{ bucket: KimiQuotaBucket; window: KimiUsageWindow }> {
 	if (!payload) return [];
-	const named: Array<{ bucket: KimiQuotaBucket; window: KimiUsageWindow | null }> = [
-		{ bucket: "fiveHour", window: payload.fiveHour },
-		{ bucket: "weekly", window: payload.weekly },
-		{ bucket: "monthly", window: payload.monthly },
-	];
 	const out: Array<{ bucket: KimiQuotaBucket; window: KimiUsageWindow }> = [];
-	for (const entry of named) {
-		if (entry.window) out.push({ bucket: entry.bucket, window: entry.window });
-	}
-	// `extraWindows` carry the same fields under a label the parser could not bucket.
-	// Included so an unrecognized-but-real window is still usable as a reset source
-	// instead of making the whole resolution fail.
-	for (const extra of payload.extraWindows ?? []) {
-		out.push({ bucket: "other", window: extra });
+	for (const bucket of ["fiveHour", "monthly"] as const) {
+		const window = payload[bucket];
+		if (window) out.push({ bucket, window });
 	}
 	return out;
 }
@@ -222,7 +199,7 @@ export function selectKimiQuotaResetTarget(
 	}
 
 	const exhausted = future
-		.filter((entry) => isExhaustedWindow(entry.window))
+		.filter((entry) => (kimiUsedRatio(entry.window) ?? 0) >= 1)
 		.sort((a, b) => (parseResetMs(a.window) as number) - (parseResetMs(b.window) as number));
 	const first = exhausted[0];
 	if (!first) return null;
