@@ -12,25 +12,20 @@ import type { AgentConfig, ToolDefinition, ToolResult } from "../types";
  */
 export const switchDeviceTool: ToolDefinition = {
 	name: "SwitchDevice",
-	description:
-		"Change the default execution device for this session's file and command tools " +
-		'(Read/Write/Edit/Glob/Grep/Bash). Pass a device id, or "local" for the NarraFork ' +
-		"server itself. Subsequent tool calls that omit the `device` parameter run on the new " +
-		"default. Use the per-call `device` parameter instead when you only need a single " +
-		"operation on another machine.",
+	description: `Change the default device: the machine this session's file and command tools (Read, Edit, Bash and so on) run on. For a single operation elsewhere, pass that tool's \`device\` parameter instead.`,
 	rawJsonSchema: {
 		type: "object",
 		properties: {
 			device: {
 				type: "string",
-				description: 'The device id to switch to, or "local" for the NarraFork server.',
+				description: 'Device id, or "local" for the NarraFork server',
 			},
 		},
 		required: ["device"],
 		additionalProperties: false,
 	},
 	parameters: z.object({
-		device: z.string().describe('The device id to switch to, or "local".'),
+		device: z.string(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { device } = args as { device: string };

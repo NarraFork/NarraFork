@@ -19,8 +19,8 @@
  * TRUNCATE mode when its thread is terminated with the connection still open. Workers of ours
  * close it first (`lib/worker-runtime/close-connection.ts`).
  *
- * The WAL checkpointer thread is not a writer here: a PASSIVE checkpoint never takes the write
- * lock. Read-only connections (the read pool, model-history and audit workers) cannot take it.
+ * The WAL checkpointer thread is a writer here only while it refreshes the planner statistics
+ * (`planner-statistics.ts`): a PASSIVE checkpoint never takes the write lock. Read-only connections (the read pool, model-history and audit workers) cannot take it.
  *
  * COST
  * ----

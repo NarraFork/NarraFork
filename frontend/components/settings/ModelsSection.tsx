@@ -12,6 +12,7 @@ import {
 	Select,
 	SimpleGrid,
 	Stack,
+	Switch,
 	Text,
 } from "@mantine/core";
 import { autoModelValue, parseAutoModelValue } from "@shared/auto-model";
@@ -480,6 +481,12 @@ export function ModelsSection(props: ModelsSectionProps) {
 								description={t("translationModelDesc")}
 								value={is.translationModel}
 								onChange={is.setTranslationModel}
+							/>
+							<Switch
+								label={t("translateReasoning")}
+								description={t("translateReasoningDesc")}
+								checked={is.translateReasoning}
+								onChange={(e) => is.setTranslateReasoning(e.currentTarget.checked)}
 							/>
 							<RoleModelSelect
 								choices={choices}

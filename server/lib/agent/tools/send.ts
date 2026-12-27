@@ -176,8 +176,11 @@ export const sendTool: ToolDefinition = {
 					kind: "send",
 					// Each entry carries both the real id (for the card's session link)
 					// and a readable label (for what the reader actually sees).
-					targets: result.targets,
-					targetCount: targetCount ?? result.targets.length,
+					// A scheduled task is not a session: a plain chip, as for a person below.
+					targets: result.scheduledTask
+						? [{ label: result.scheduledTask, status: "sent" }]
+						: result.targets,
+					targetCount: result.scheduledTask ? 1 : (targetCount ?? result.targets.length),
 					doInterrupt: raw.doInterrupt ?? false,
 				},
 			};

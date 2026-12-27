@@ -8,6 +8,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import { drainBlockIndex } from "../../../../tests/block-index";
 import { getNarratorWorkerTestDb } from "../../__tests__/narrator-worker-fixture";
 import type { EntitySearchQuery, RecallSearchCursor } from "../types";
 
@@ -29,8 +30,6 @@ ensureFts(sqlite, { skipUncleanShutdownRebuild: true });
 await import("../../narrator-service");
 const { narratorStore } = await import("../../narrator-store");
 const blockSync = await import("../../narrator-block-sync");
-const blockIndex = await import("../../narrator-block-index");
-const { runBlockIndexQueueSlice } = await import("../../../lib/db-worker/block-backfill-query");
 const { createSqliteSearchStore } = await import("../sqlite-store");
 const store = createSqliteSearchStore(
 	async (sql, params) => sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
@@ -83,8 +82,8 @@ beforeAll(async () => {
 	// The step's flat text, which the substring path and snippets read, is written at its seal.
 	await narratorStore.sealStepMeta(step.id, {});
 	blockSync.flushChangedEnvelopes();
-	// The store queues the blocks' search text; the index job writes it.
-	await blockIndex.drainBlockIndexQueue(async (params) => runBlockIndexQueueSlice(sqlite, params));
+	// The store queues the blocks' search text; the index worker writes it.
+	await drainBlockIndex(sqlite);
 	// A legacy envelope: no blocks, only its text (an import the backfill has not converted).
 	sqlite.run(
 		`INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at)
@@ -247,9 +246,7 @@ describe("scoped Recall over the block index", () => {
 		ids.strong = (await narratorStore.appendInput("n1", "quota quota quota exceeded")).id;
 		ids.weak = (await narratorStore.appendInput("n1", "quota once, then the rest")).id;
 		blockSync.flushChangedEnvelopes();
-		await blockIndex.drainBlockIndexQueue(async (params) =>
-			runBlockIndexQueueSlice(sqlite, params),
-		);
+		await drainBlockIndex(sqlite);
 	});
 
 	test("tool input values and output are found through the tool block", async () => {

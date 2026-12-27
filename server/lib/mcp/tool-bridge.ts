@@ -188,7 +188,13 @@ function createMcpToolDefinition(
 						);
 					}
 				}
-				return { output: parts.join("\n\n") || "(no output)", isError: result.isError };
+				return {
+					output: parts.join("\n\n") || "(no output)",
+					isError: result.isError,
+					...(ctx.fromScript &&
+						!result.isError &&
+						result.structuredContent !== undefined && { scriptValue: result.structuredContent }),
+				};
 			} catch (error) {
 				if (ctx.signal.aborted) {
 					return { output: "MCP tool call was aborted by user", isError: true };

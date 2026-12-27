@@ -21,7 +21,10 @@ import { join } from "node:path";
 const RECENT_TABS = readFileSync(join(import.meta.dir, "RecentTabs.tsx"), "utf8");
 const DETAILS = readFileSync(join(import.meta.dir, "RecentTabDetailCard.tsx"), "utf8");
 const PATH_TEXT = readFileSync(join(import.meta.dir, "../common/TruncatedPath.tsx"), "utf8");
-const APPEARANCE = readFileSync(join(import.meta.dir, "../settings/AppearanceSection.tsx"), "utf8");
+const CONVERSATION = readFileSync(
+	join(import.meta.dir, "../settings/ConversationSection.tsx"),
+	"utf8",
+);
 
 describe("recentTabs working-directory display", () => {
 	it("restores only directory subtitles behind the appearance preference", () => {
@@ -36,11 +39,11 @@ describe("recentTabs working-directory display", () => {
 	});
 
 	it("reads and writes the account preference rather than browser-local storage", () => {
-		expect(APPEARANCE).toContain("checked={userPrefs?.recentTabsShowDirectory ?? false}");
-		expect(APPEARANCE).toContain(
+		expect(CONVERSATION).toContain("checked={userPrefs?.recentTabsShowDirectory ?? false}");
+		expect(CONVERSATION).toContain(
 			"updateUserPref.mutate({ recentTabsShowDirectory: e.currentTarget.checked })",
 		);
-		expect(APPEARANCE).not.toContain("narrafork_recent_tabs_show_directory");
+		expect(CONVERSATION).not.toContain("narrafork_recent_tabs_show_directory");
 		expect(RECENT_TABS).not.toContain("narrafork_recent_tabs_show_directory");
 	});
 

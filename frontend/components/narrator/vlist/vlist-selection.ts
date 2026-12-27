@@ -38,6 +38,7 @@ import {
 	MAX_COLLECTED_SELECTED_TEXT_CHARS,
 } from "../message/MessageSelectionCtx";
 import { isNestedRow, nestedRowsByParent } from "../message/nested-rows";
+import { scriptCallBlocks } from "../message/script-call-blocks";
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
 import { groupReasoningRuns } from "../trace/reasoning-segments";
 
@@ -256,6 +257,11 @@ export function buildSelectionIndex(
 			if (isTool) {
 				addSelectionAlias(index, `tc-${block.id}`, entry);
 				addSelectionAlias(index, `sa-${block.id}`, entry);
+				// The calls a script made are part of the script's block.
+				for (const call of scriptCallBlocks(msg, block.tcId)) {
+					addSelectionAlias(index, `tc-${call.id}`, entry);
+					addSelectionAlias(index, `sa-${call.id}`, entry);
+				}
 			}
 		}
 		traversalIndex++;

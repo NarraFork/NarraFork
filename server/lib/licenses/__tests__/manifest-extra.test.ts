@@ -73,6 +73,16 @@ describe("version self-check", () => {
 		expect(texts[purego?.textId ?? ""]).toContain("Apache License");
 		expect(texts[runtime?.textId ?? ""]).toContain("The Go Authors");
 	});
+	test("every module in the executor has an entry of its version", () => {
+		const goMod = readFileSync(join(REPO_ROOT, "executor", "go.mod"), "utf8");
+		const modules = [...goMod.matchAll(/^(?:require )?\t?([\w./-]+\.[\w./-]+) v(\S+)/gm)];
+		expect(modules.length).toBeGreaterThan(5);
+		const versions = new Map(extraEntriesJson().map((entry) => [entry.name, entry.version]));
+		const wrong = modules
+			.filter(([, name, version]) => versions.get(name) !== version)
+			.map(([, name, version]) => `${name} ${version} (entry: ${versions.get(name) ?? "none"})`);
+		expect(wrong).toEqual([]);
+	});
 	test("the Bun entry matches the runtime that gets compiled in", () => {
 		// `bun build --compile` embeds the runtime of the bun executing it, so this — not the
 		// `packageManager` pin — is what a released binary actually contains.

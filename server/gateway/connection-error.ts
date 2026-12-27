@@ -1,4 +1,4 @@
-/** Turns an adapter's raw connection error into a short text that can be shown on a page. */
+/** Turns a platform's raw error or address into a short text for a page or the log. */
 
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import type { PlatformConfigUnion } from "./types";
@@ -15,11 +15,11 @@ const CREDENTIAL_FIELDS = [
 
 export function describeConnectionError(
 	raw: string | undefined,
-	config: PlatformConfigUnion,
+	config: PlatformConfigUnion | undefined,
 ): string | undefined {
 	if (!raw?.trim()) return undefined;
 	let text = raw;
-	for (const value of [...CREDENTIAL_FIELDS.map((field) => config[field]), config.proxy?.url]) {
+	for (const value of [...CREDENTIAL_FIELDS.map((field) => config?.[field]), config?.proxy?.url]) {
 		if (typeof value === "string" && value) text = text.replaceAll(value, "***");
 	}
 	text = redactDiagnosticText(text);

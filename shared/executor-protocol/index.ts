@@ -3,6 +3,7 @@
  * listed here in the order their Go code is generated; new protocol areas (and
  * backend parts that move to Go) add a module here.
  */
+import * as codemode from "./codemode";
 import * as connection from "./connection";
 import * as editor from "./editor";
 import * as exec from "./exec";
@@ -15,6 +16,7 @@ import * as search from "./search";
 import * as session from "./session";
 import * as transfer from "./transfer";
 
+export * from "./codemode";
 export * from "./connection";
 export * from "./editor";
 export * from "./exec";
@@ -87,6 +89,11 @@ export const executorProtocolModules = [
 		features: transfer.TRANSFER_FEATURES,
 		methods: transfer.TRANSFER_METHODS,
 		types: transfer.TRANSFER_TYPES,
+	}),
+	protocolModule("codemode", {
+		constants: { ...codemode.CODE_MODE_FRAME_TYPES, ...codemode.CODE_MODE_ERROR_CODES },
+		methods: {},
+		types: codemode.CODE_MODE_TYPES,
 	}),
 	protocolModule("editor", { features: editor.EDITOR_FEATURES, methods: editor.EDITOR_METHODS }),
 ] as const;

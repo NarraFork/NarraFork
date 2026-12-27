@@ -23,6 +23,7 @@ import {
 } from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
 import type { NarratorCurrentTaskResponse } from "@shared/outline-task-board";
 import type { TeamPersonDecisionEventKind } from "@shared/project-teams";
@@ -209,6 +210,7 @@ import {
 	FOLLOW_DEFAULT_MODEL,
 	getQueueDuringCompaction,
 	normalizeAutoModelValueForSave,
+	resolveCodeMode,
 	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
@@ -457,7 +459,10 @@ import {
 	stopDangerReflectionLoop,
 	takeOverQuestionReflection,
 } from "../services/narrator-permission";
-import { reconstructToolExecutionTarget } from "../services/narrator-persistence";
+import {
+	narratorPersistence,
+	reconstructToolExecutionTarget,
+} from "../services/narrator-persistence";
 import { enterNarratorPlanMode, exitNarratorPlanMode } from "../services/narrator-plan-mode";
 import {
 	answerAsyncQuestion,
@@ -593,7 +598,11 @@ import {
 	resolveSubagentModelForRun,
 	resolveSubagentModelInheritance,
 } from "../services/subagent-model";
-import { resolveTaskBackend, taskSourceForNarrator } from "../services/task-source";
+import {
+	resolveTaskBackend,
+	type TaskBackend,
+	taskSourceForNarrator,
+} from "../services/task-source";
 import {
 	assertCanDriveTeamCoordinator,
 	canDriveTeamCoordinator,
@@ -601,7 +610,7 @@ import {
 } from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
-import { toolCallRowQueryOptions } from "../services/tool-call-output";
+import { messageToolCallsQueryOptions } from "../services/tool-call-output";
 import { getToolEditPreview } from "../services/tool-edit-preview";
 import {
 	parseHistoricalWriteDocumentReference,
@@ -3126,7 +3135,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// Set when a busy `/goal` falls through to the buffer path, so the buffered
 		// response can prompt the UI to show a "queued protected task" toast.
 		let specGoalQueued = false;
-		let specGoalOutline = false;
+		let specGoalBackend: TaskBackend = "spec";
 		let specGoalObjective = "";
 		const cmdResult =
 			canvasAdmission || queuedNewCommand || mixedDocument
@@ -3374,7 +3383,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 										address: outcome.outline.address,
 										locked: outcome.outline.locked,
 									}
-								: {}),
+								: goalBackend === "steps"
+									? { taskBackend: "steps" as const }
+									: {}),
 						},
 						200,
 					);
@@ -3431,7 +3442,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 							bufferedAt: result.accepted.bufferedAt,
 							specGoalQueued: true,
 							objective,
-							...(goalBackend === "outline" ? { taskBackend: "outline" as const } : {}),
+							...(goalBackend === "spec" ? {} : { taskBackend: goalBackend }),
 						},
 						202,
 					);
@@ -3444,7 +3455,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			commandText = rawCommand;
 			specGoalQueued = true;
 			specGoalObjective = objective;
-			specGoalOutline = goalBackend === "outline";
+			specGoalBackend = goalBackend;
 		}
 		let prePromptBashCommand: string | undefined;
 		if (cmdResult.resolved && "expandedPrompt" in cmdResult) {
@@ -3507,6 +3518,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 				compactUsePrimaryModelOverride: normalizeBooleanOverride(
 					narrator.compactUsePrimaryModelOverride,
 				),
+				codeModeOverride: normalizeBooleanOverride(narrator.codeModeOverride),
 				autoContinuationOverride: normalizeAutoContinuationOverride(
 					narrator.autoContinuationOverride,
 				),
@@ -3601,7 +3613,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 						? {
 								specGoalQueued: true,
 								objective: specGoalObjective,
-								...(specGoalOutline ? { taskBackend: "outline" as const } : {}),
+								...(specGoalBackend === "spec" ? {} : { taskBackend: specGoalBackend }),
 							}
 						: {}),
 				},
@@ -5033,6 +5045,17 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/file-edit-preview", async (c) => 
 	return c.json(preview);
 });
 
+// The calls a script made. They are recorded under the session that ran it, which for a
+// fork's inherited history is not the one being viewed.
+narratorRoutes.get("/:id/tool-calls/:toolUseId/script-calls", async (c) => {
+	const row = await narratorService.getToolCallPreviewMetadata(
+		c.req.param("id"),
+		c.req.param("toolUseId"),
+		{ toolCallId: c.req.query("toolCallId"), messageId: c.req.query("messageId") },
+	);
+	return c.json(await narratorPersistence.listNestedCalls(row.narratorId, row.id));
+});
+
 // Get full tool call detail (untruncated inputJson/outputJson). Provider IDs can
 // repeat, so callers may pin the actual tool row or containing message.
 narratorRoutes.get("/:id/tool-calls/:toolUseId/input-document", async (c) => {
@@ -6178,7 +6201,7 @@ narratorRoutes.post("/:id/plan-mode/enter", async (c) => {
 		await db.query.narratorMessages.findFirst({
 			where: eq(narratorMessages.id, msg.id),
 			...bodyColumns(),
-			with: { toolCalls: toolCallRowQueryOptions() },
+			with: { toolCalls: messageToolCallsQueryOptions() },
 		}),
 	);
 	if (fullMsg) {
@@ -6349,6 +6372,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
 		compactUsePrimaryModelOverride?: BooleanOverride;
+		codeModeOverride?: BooleanOverride;
 		autoContinuationOverride?: AutoContinuationOverride;
 		tasksReminderIntervalOverride?: number | null;
 	} = {};
@@ -6369,6 +6393,9 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 			input.compactUsePrimaryModelOverride,
 			"compactUsePrimaryModelOverride",
 		);
+	}
+	if (Object.hasOwn(input, "codeModeOverride")) {
+		updates.codeModeOverride = parseBooleanOverride(input.codeModeOverride, "codeModeOverride");
 	}
 	if (Object.hasOwn(input, "dangerReflectionOverride")) {
 		updates.dangerReflectionOverride = parseDangerReflectionOverride(
@@ -6404,6 +6431,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		!updates.planReflectionAutoApproveOverride &&
 		!updates.questionReflectionOverride &&
 		!updates.compactUsePrimaryModelOverride &&
+		!updates.codeModeOverride &&
 		!updates.dangerReflectionOverride &&
 		!updates.autoContinuationOverride &&
 		!Object.hasOwn(updates, "tasksReminderIntervalOverride")
@@ -6413,6 +6441,21 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
 	await narratorService.updateReflectionOverrides(id, updates);
 	broadcastToNarrator(id, { type: "reflection_overrides_changed", narratorId: id, ...updates });
+	if (updates.codeModeOverride && resolveCodeMode(updates.codeModeOverride)) {
+		const user = c.get("user");
+		const { requestToolDeclarationRebaseline } = await import("../services/tool-loading-service");
+		await requestToolDeclarationRebaseline(
+			id,
+			SCRIPT_TOOL_NAME,
+			await getUserLanguage(user.sub),
+		).catch((error) =>
+			// Without it the tool is declared at the next compaction instead.
+			logger.warn("Could not ask for the Script tool to be declared", {
+				narratorId: id,
+				error: String(error),
+			}),
+		);
+	}
 	// A plan that blocked earlier did so because this switch was off, and only a review can
 	// release it without a click: turning it on is this session asking for exactly that.
 	// Fire-and-forget — a review takes minutes and must not hold the settings write open.
@@ -8357,6 +8400,23 @@ narratorRoutes.get("/:id/message-tasks", async (c) => {
 	const { listAgentMessageTasks } = await import("../services/agent-message-task-view");
 	c.header("Cache-Control", "private, no-store");
 	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));
+});
+
+/** The session's goals and steps, its subagents' and their helpers' (`services/agent-steps.ts`). */
+narratorRoutes.get("/:id/agent-steps", async (c) => {
+	const id = c.req.param("id");
+	if (!getAuthorizedNarratorGate(c, id, "read")) await requireNarratorGateAccess(c, id, "read");
+	const { readAgentStepsTree } = await import("../services/agent-steps");
+	c.header("Cache-Control", "private, no-store");
+	return c.json(await readAgentStepsTree(id, c.req.raw.signal));
+});
+
+/** A person takes a goal of the session back. */
+narratorRoutes.delete("/:id/goals/:goalId", async (c) => {
+	const id = c.req.param("id");
+	if (!getAuthorizedNarratorGate(c, id, "write")) await requireNarratorGateAccess(c, id, "write");
+	const { removeAgentGoal } = await import("../services/agent-steps");
+	return c.json({ removed: await removeAgentGoal(id, c.req.param("goalId")) });
 });
 
 // === Background task routes ===

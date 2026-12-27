@@ -281,9 +281,12 @@ export function FileContextMenu({
 		try {
 			await api.fsReveal(target.absolutePath);
 		} catch (error) {
-			report(error, "fileTree.revealFailed");
+			report(
+				error,
+				platform === "macos" ? "fileTree.revealInFinderFailed" : "fileTree.revealFailed",
+			);
 		}
-	}, [onClose, report, target.absolutePath]);
+	}, [onClose, platform, report, target.absolutePath]);
 
 	const items = useMemo<ContextMenuItem[]>(() => {
 		const list: ContextMenuItem[] = [];
@@ -342,7 +345,7 @@ export function FileContextMenu({
 		if (canReveal) {
 			list.push({
 				key: "reveal",
-				label: t("fileTree.menuReveal"),
+				label: t(platform === "macos" ? "fileTree.menuRevealInFinder" : "fileTree.menuReveal"),
 				icon: <IconFolder size={14} />,
 				dividerBefore: true,
 				onSelect: () => void reveal(),
@@ -358,6 +361,7 @@ export function FileContextMenu({
 		onReference,
 		onRename,
 		paste,
+		platform,
 		remove,
 		reveal,
 		t,

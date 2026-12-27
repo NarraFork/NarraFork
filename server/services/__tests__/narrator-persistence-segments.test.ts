@@ -175,22 +175,21 @@ describe("persisted execution segment identities", () => {
 		);
 	});
 
-	test("internal Reads get real segments under the canonical Eval receipt", async () => {
+	test("a script's calls get real segments under the script's own", async () => {
 		await persist();
 		const [call] = await db.select().from(schema.narratorToolCalls);
 		await db
 			.update(schema.narratorToolCalls)
-			.set({ toolName: "Eval", status: "running" })
+			.set({ toolName: "Script", status: "running" })
 			.where(eq(schema.narratorToolCalls.id, call.id));
-		const result = await narratorPersistence.createInternalRead(
+		const result = await narratorPersistence.createNestedCall(
 			"n",
-			call.toolUseId,
 			{
-				toolCallId: call.id,
-				attempt: call.executionAttempt,
+				toolUseId: call.toolUseId,
+				binding: { toolCallId: call.id, attempt: call.executionAttempt },
 			},
+			"Read",
 			{ file_path: "file" },
-			1,
 		);
 		const [segment] = await db
 			.select()

@@ -1,4 +1,5 @@
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "@shared/i18n-locales";
+import { SCHEDULED_RUNS_LEFT_MAX } from "@shared/scheduled-task-limits";
 import { normalizeRunContext } from "@shared/scheduled-task-run-context";
 import { z } from "zod/v4";
 import type { scheduledTasks } from "../../../db/schema";
@@ -38,9 +39,8 @@ import { SCHEDULED_TASK_ACTIONS } from "./scheduled-task-actions";
 
 // Lazy import: the service pulls in the db + narrator-session graph, and this
 // module is imported by tools/index.ts during registry construction.
-async function getService() {
-	const mod = await import("../../../services/scheduled-task-service");
-	return mod.scheduledTaskService;
+async function loadService() {
+	return await import("../../../services/scheduled-task-service");
 }
 
 /** Hard cap on run-history rows a single call may pull back into context. */
@@ -56,69 +56,67 @@ const narratorModeEnum = z.enum(["new", "reuse"]);
  * the service write an unbounded row.
  */
 const taskFieldsSchema = z.object({
-	name: z.string().min(1).max(200).optional().describe("Human-readable task name."),
+	name: z.string().min(1).max(200).optional(),
 	cronExpr: z
 		.string()
 		.min(1)
 		.max(200)
 		.optional()
 		.describe(
-			'Cron expression, e.g. "0 9 * * *" for 09:00 daily. Seconds field is optional (croner syntax).',
+			'e.g. "0 9 * * *" for 09:00 daily; a leading seconds field is optional. "2027-01-03T07:00:00" runs once',
 		),
 	timezone: z
 		.string()
 		.max(100)
 		.nullable()
 		.optional()
-		.describe('IANA timezone for the cron expression, e.g. "Asia/Shanghai". Null = server local.'),
-	prompt: z
-		.string()
+		.describe('IANA name, e.g. "Asia/Shanghai". null is the server\'s'),
+	runsLeft: z
+		.number()
+		.int()
 		.min(1)
-		.max(50000)
+		.max(SCHEDULED_RUNS_LEFT_MAX)
+		.nullable()
 		.optional()
-		.describe("The prompt injected into the narrator on each run."),
+		.describe("Ends after this many more times"),
+	// Not `z.iso.date()`, which puts its whole pattern into the definition.
+	endsOn: z
+		.string()
+		.refine((day) => z.iso.date().safeParse(day).success, "must be a date, YYYY-MM-DD")
+		.nullable()
+		.optional()
+		.describe("Last day it may run, YYYY-MM-DD"),
+	prompt: z.string().min(1).max(50000).optional().describe("Sent to the session on each run"),
 	systemPrompt: z
 		.string()
 		.max(10000)
 		.nullable()
 		.optional()
-		.describe("Extra system prompt for narrators this task creates."),
-	model: z.string().max(200).nullable().optional().describe("Model override for the run."),
+		.describe("Added to sessions this task creates"),
+	model: z.string().max(200).nullable().optional(),
 	permissionMode: z
 		.enum(PERMISSION_MODES)
 		.optional()
-		.describe(
-			'Permission mode for the spawned narrator. Defaults to "bypassPermissions" because a scheduled run has nobody to answer prompts.',
-		),
-	locale: z.enum(SUPPORTED_LOCALES).optional().describe("Locale of the injected message."),
-	runContext: runContextEnum
-		.optional()
-		.describe(
-			'"standalone" runs in its own session at `cwd`; "project" runs as a session of the project (at `cwd`, else the project directory) and requires projectId.',
-		),
+		.describe("Default bypassPermissions: nobody is there to answer"),
+	locale: z.enum(SUPPORTED_LOCALES).optional(),
+	runContext: runContextEnum.optional().describe("project needs projectId"),
 	cwd: z
 		.string()
 		.max(4096)
 		.nullable()
 		.optional()
 		.describe(
-			"Working directory for the run. Defaults to the project directory for project runs, else the home directory. When `deviceId` names another machine this must be an absolute path on THAT machine, and it is required.",
+			"Default: the project directory, or home when standalone. With deviceId, required: an absolute path on that device",
 		),
 	deviceId: z
 		.string()
 		.max(100)
 		.nullable()
 		.optional()
-		.describe(
-			"Execution device id the run happens on (see the session's available devices). Null/omitted = this server. A remote device requires `cwd` to be an absolute directory on that machine; the device must be online and visible to the task creator.",
-		),
-	projectId: z.string().max(100).nullable().optional().describe("Required for project runContext."),
-	narratorMode: narratorModeEnum
-		.optional()
-		.describe(
-			'"new" creates a fresh narrator per run, "reuse" keeps appending to the same session.',
-		),
-	enabled: z.boolean().optional().describe("Whether the schedule is armed."),
+		.describe("An online device to run on. null: this server"),
+	projectId: z.string().max(100).nullable().optional(),
+	narratorMode: narratorModeEnum.optional().describe("new session per run, or keep adding to one"),
+	enabled: z.boolean().optional(),
 });
 
 type TaskFields = z.infer<typeof taskFieldsSchema>;
@@ -126,34 +124,13 @@ type TaskFields = z.infer<typeof taskFieldsSchema>;
 const parametersSchema = z.object({
 	action: z
 		.enum(SCHEDULED_TASK_ACTIONS)
-		.describe(
-			"list (all tasks) | get (one task) | create | update | enable | disable | delete | " +
-				"run_now (trigger immediately without disturbing the cron cadence) | runs (run history).",
-		),
-	id: z
-		.string()
-		.min(1)
-		.max(100)
-		.optional()
-		.describe("Task id. Required for every action except list and create."),
+		.describe("run_now leaves the schedule alone; runs is the run history"),
+	id: z.string().min(1).max(100).optional().describe("Required except for list and create"),
 	task: taskFieldsSchema
 		.optional()
-		.describe(
-			"Task fields. For create, `name`, `cronExpr` and `prompt` are required. " +
-				"For update, only the fields you pass are changed.",
-		),
-	limit: z
-		.number()
-		.int()
-		.min(1)
-		.max(RUNS_LIMIT_MAX)
-		.optional()
-		.describe(`Max run-history rows for the runs action (default ${RUNS_LIMIT_DEFAULT}).`),
-	cursor: z
-		.string()
-		.max(100)
-		.optional()
-		.describe("Pagination cursor from a previous runs call (`nextCursor`)."),
+		.describe("create needs name, cronExpr and prompt; update only what changes"),
+	limit: z.number().int().min(1).max(RUNS_LIMIT_MAX).optional().describe("runs: default 10"),
+	cursor: z.string().max(100).optional().describe("runs: nextCursor of the previous page"),
 });
 
 /**
@@ -184,6 +161,12 @@ function summarizeTask(task: TaskRow) {
 		cronExpr: task.cronExpr,
 		timezone: task.timezone,
 		nextRunAt: task.nextRunAt,
+		...(task.runsLeft === 0
+			? { ended: true }
+			: task.runsLeft !== null
+				? { runsLeft: task.runsLeft }
+				: {}),
+		...(task.endsOn ? { endsOn: task.endsOn } : {}),
 		lastRunAt: task.lastRunAt,
 		lastStatus: task.lastStatus,
 		...(task.lastError ? { lastError: truncate(task.lastError, 200) } : {}),
@@ -254,12 +237,7 @@ function validateProjectContext(
 export const scheduledTaskTool: ToolDefinition = {
 	name: "ScheduledTask",
 	description:
-		"Manage NarraFork scheduled tasks (cron-driven prompts that launch a narrator unattended). " +
-		"Actions: list, get, create, update, enable, disable, delete, run_now (trigger immediately), " +
-		"runs (run history). A task runs on a cron schedule and injects its prompt into a new or " +
-		"reused narrator, either standalone or as a project session, on this server or on an " +
-		"execution device. Mutating actions require " +
-		"user approval because a scheduled task keeps executing after this session ends.",
+		"Manage scheduled tasks: a cron schedule that starts a session with a prompt and nobody watching, on this server or another device. Each run uses a new session or keeps one, standalone or in a project. Actions that change or start a task need the user's approval, because it keeps running after this session ends.",
 	parameters: parametersSchema,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parametersSchema.safeParse(args);
@@ -272,12 +250,14 @@ export const scheduledTaskTool: ToolDefinition = {
 			return fail(`Error: 'id' is required for the ${action} action.`);
 		}
 
-		const service = await getService();
+		const { scheduledTaskService: service, principalForUser } = await loadService();
 
 		try {
+			// Whoever drives this turn manages their own tasks; an administrator, everyone's.
+			const principal = await principalForUser(ctx.userId ?? "");
 			switch (action) {
 				case "list": {
-					const { tasks, truncated } = await service.list();
+					const { tasks, truncated } = await service.list(principal);
 					if (tasks.length === 0) {
 						return { output: "No scheduled tasks exist.", title: "Scheduled tasks: 0" };
 					}
@@ -299,8 +279,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "get": {
-					const found = await service.get(id as string);
-					if (!found) return fail(`Scheduled task '${id}' not found.`);
+					const found = await service.getManaged(id as string, principal);
 					return jsonOut(`Task: ${found.name}`, detailTask(found));
 				}
 
@@ -335,8 +314,7 @@ export const scheduledTaskTool: ToolDefinition = {
 					if (Object.keys(fields).length === 0) {
 						return fail("Error: update requires at least one field in `task`.");
 					}
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 
 					const scheduleError = validateSchedule(
 						fields.cronExpr,
@@ -364,7 +342,10 @@ export const scheduledTaskTool: ToolDefinition = {
 				case "enable":
 				case "disable": {
 					const enabled = action === "enable";
-					const updated = await service.setEnabled(id as string, enabled);
+					await service.getManaged(id as string, principal);
+					const updated = await service.setEnabled(id as string, enabled, {
+						actorUserId: ctx.userId ?? undefined,
+					});
 					const when = updated.nextRunAt ? ` Next run: ${updated.nextRunAt}.` : "";
 					return {
 						output: `Task "${updated.name}" is now ${enabled ? "enabled" : "disabled"}.${when}`,
@@ -373,8 +354,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "delete": {
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 					await service.delete(id as string);
 					return {
 						output: `Deleted scheduled task "${existing.name}" (${id}). Run history is removed with it.`,
@@ -383,8 +363,7 @@ export const scheduledTaskTool: ToolDefinition = {
 				}
 
 				case "run_now": {
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 					await service.runTask(id as string, { manual: true });
 					// runTask records the outcome on the row; re-read it rather than reporting
 					// "triggered", which would hide a skip (e.g. narrator already running).
@@ -395,14 +374,16 @@ export const scheduledTaskTool: ToolDefinition = {
 					return {
 						output:
 							`Triggered "${existing.name}" manually.\nOutcome: ${status}${narrator}${detail}\n` +
+							(status === "running"
+								? "Use the runs action to read its result once it is done.\n"
+								: "") +
 							`The cron cadence was not disturbed${after?.nextRunAt ? ` (next run: ${after.nextRunAt})` : ""}.`,
 						title: `Ran: ${existing.name} (${status})`,
 					};
 				}
 
 				case "runs": {
-					const existing = await service.get(id as string);
-					if (!existing) return fail(`Scheduled task '${id}' not found.`);
+					const existing = await service.getManaged(id as string, principal);
 					const result = await service.listRuns(id as string, {
 						limit: limit ?? RUNS_LIMIT_DEFAULT,
 						cursor: cursor ?? null,
@@ -420,6 +401,7 @@ export const scheduledTaskTool: ToolDefinition = {
 							startedAt: run.startedAt,
 							durationMs: run.durationMs,
 							narratorId: run.narratorId,
+							...(run.result ? { result: truncate(run.result, 1000) } : {}),
 							...(run.error ? { error: truncate(run.error, 300) } : {}),
 						})),
 						nextCursor: result.nextCursor,

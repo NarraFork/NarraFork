@@ -497,6 +497,71 @@ describe("editAndRegenerate text_file management", () => {
 		expect(readFileSync(String(files[0].filePath), "utf-8")).toBe("hello world");
 	});
 
+	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"defers regeneration: a remote-device session appends into the server-local worktree",
+		async () => {
+			const localWorktree = mkdtempSync(join(tmpdir(), "nf-edit-remote-local-"));
+			seed(localWorktree, [{ type: "text", text: "old" }]);
+			const remoteCwd = "/remote-edit-workspace";
+			db.update(narrators)
+				.set({
+					cwd: remoteCwd,
+					defaultDeviceId: "remote-edit-device",
+					workspaceDirectories: {
+						"remote-edit-device": { cwd: remoteCwd, pathFlavor: "posix" },
+						local: { cwd: localWorktree, pathFlavor: "posix" },
+					},
+				})
+				.where(eq(narrators.id, "n1"))
+				.run();
+			const newFile = new File(["remote hello"], "remote.md", { type: "text/markdown" });
+			await editAndRegenerate("n1", "m1", "new", "en", false, {
+				userId: "attachment-user",
+				revertFiles: false,
+				deferContinuation: true,
+				keepTextFilePaths: [],
+				newTextFiles: [newFile],
+			});
+			const msg = await db.query.narratorMessages.findFirst({
+				where: eq(narratorMessages.id, "m1"),
+			});
+			const files = ((msg?.contentJson as Block[]) ?? []).filter((b) => b.type === "text_file");
+			expect(files).toHaveLength(1);
+			expect(String(files[0]?.filePath).replaceAll("\\", "/")).toContain(
+				join(localWorktree, ".narrafork", "attached").replaceAll("\\", "/"),
+			);
+			expect(readFileSync(String(files[0]?.filePath), "utf-8")).toBe("remote hello");
+		},
+	);
+
+	test("defers regeneration: refuses attaching text files to a legacy chapter session without a directory", async () => {
+		seed("", [{ type: "text", text: "old" }]);
+		db.update(narrators).set({ cwd: null, traits: [] }).where(eq(narrators.id, "n1")).run();
+		const newFile = new File(["should not land in home"], "orphan.md", {
+			type: "text/markdown",
+		});
+		let thrown: unknown;
+		try {
+			await editAndRegenerate("n1", "m1", "new", "en", false, {
+				userId: "attachment-user",
+				revertFiles: false,
+				deferContinuation: true,
+				keepTextFilePaths: [],
+				newTextFiles: [newFile],
+			});
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({
+			statusCode: 409,
+			code: "WORKSPACE_DIRECTORY_REQUIRED",
+		});
+		const msg = await db.query.narratorMessages.findFirst({
+			where: eq(narratorMessages.id, "m1"),
+		});
+		expect(msg?.contentText).toBe("old");
+	});
+
 	test("preserves dimensions on retained image blocks", async () => {
 		const uploadsRoot = mkdtempSync(join(tmpdir(), "nf-edit-retained-image-"));
 		const imageDir = join(uploadsRoot, "n1");

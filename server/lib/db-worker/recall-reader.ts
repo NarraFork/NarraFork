@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { CANVAS_TOOL_NAMES_SQL, isCanvasToolName } from "../../../shared/gen-ui-tool-policy";
 import {
 	isNativeModelContextBlock,
 	modelTextFromContentBlocks,
@@ -522,8 +523,7 @@ export function* recallConversationQueries(
 		const refScope = dialogueRefScope(Boolean(refs.ownOnly));
 		// No outputs, question bodies, answers, plans or UI source in a dialogue preview.
 		// PG's existing projection worker extracts the same keys from bounded TEXT input.
-		const smallInput =
-			"tc.tool_name IN ('AskUserQuestion', 'GenUI') AND octet_length(tc.input_json) <= 16384";
+		const smallInput = `(tc.tool_name = 'AskUserQuestion' OR tc.tool_name IN ${CANVAS_TOOL_NAMES_SQL}) AND octet_length(tc.input_json) <= 16384`;
 		const summary = postgres
 			? `CASE WHEN ${smallInput} THEN tc.input_json END AS recall_summary_input, FALSE AS recall_summary_oversized`
 			: `CASE WHEN ${smallInput} THEN CASE WHEN json_valid(tc.input_json) THEN substr(json_extract(tc.input_json, '$.questions[0].header'), 1, 100) END END AS question_header,
@@ -559,8 +559,8 @@ export function* recallConversationQueries(
 				status: String(tool.status),
 				message_id: String(tool.message_id),
 				summary:
-					name === "GenUI" && tool.action
-						? `GenUI ${String(tool.action).slice(0, 48)}`
+					isCanvasToolName(name) && tool.action
+						? `Canvas ${String(tool.action).slice(0, 48)}`
 						: getToolCallSummary(name, { questions: [{ header: tool.question_header }] }).slice(
 								0,
 								80,
@@ -598,7 +598,7 @@ export function* recallConversationQueries(
 	const toolNameFilter = input.toolNames?.length
 		? ` AND tool_name IN (${input.toolNames.map(() => "?").join(",")})`
 		: "";
-	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")})${toolNameFilter}`;
+	const toolScope = `FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id IN (${ids.map(() => "?").join(",")}) AND NOT is_internal${toolNameFilter}`;
 	const toolScopeParams: RecallQuery["params"] = [
 		...lineageIds,
 		...ids,
@@ -756,7 +756,7 @@ export function readRecallMessage(
 		const end = Math.min(text.length, input.offset + input.maxChars);
 		const rawTools = database
 			.query(
-				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${lineageIds.map(() => "?").join(",")}) AND message_id = ? ORDER BY created_at, id LIMIT 10001`,
+				`SELECT tool_use_id AS toolUseId, tool_name AS toolName, status, ${sqliteToolSummarySelects()} FROM narrator_tool_calls WHERE narrator_id IN (${lineageIds.map(() => "?").join(",")}) AND message_id = ? AND NOT is_internal ORDER BY created_at, id LIMIT 10001`,
 			)
 			.all(...lineageIds, input.messageId) as Record<string, unknown>[];
 		if (rawTools.length > 10000)

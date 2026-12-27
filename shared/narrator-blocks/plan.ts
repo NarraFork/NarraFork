@@ -10,7 +10,7 @@
 
 import { isBrokenToolOutput, outputToText, toolOutputImages } from "../agent-protocol/tool-output";
 import { isClearedToolOutput, isHistoryClearedElement } from "../storage-retention";
-import { type DecodableMessage, INTERNAL_READ_TOOL_USE_PREFIX } from "./decode";
+import { type DecodableMessage, isInternalToolUseId } from "./decode";
 import { type BlockDraft, splitEnvelope } from "./storage";
 import type { CanonicalBlock } from "./types";
 
@@ -56,7 +56,7 @@ export function parseStored(value: string | null): unknown {
 export function adoptedLedger<T extends Pick<PlanLedgerRow, "toolUseId">>(rows: readonly T[]): T[] {
 	const latest = new Map<string, T>();
 	for (const row of rows) {
-		if (row.toolUseId.startsWith(INTERNAL_READ_TOOL_USE_PREFIX)) continue;
+		if (isInternalToolUseId(row.toolUseId)) continue;
 		latest.set(row.toolUseId, row);
 	}
 	return [...latest.values()];
@@ -90,9 +90,9 @@ const INDEX_INPUT_CHARS = 2 * 1024;
 const UNINDEXED_RESULT_TOOLS: ReadonlySet<string> = new Set(["Read", "Grep", "Glob", "StructView"]);
 
 /**
- * Version of {@link blockIndexText}'s rules. The store writes the current rules; existing
- * entries follow once the block index rewrite job (`block-index-rewrite.ts`) has gone over
- * every block, which it does once per version.
+ * Version of {@link blockIndexText}'s rules. New and changed blocks follow the current rules at
+ * once; for a new version the index worker (`services/block-index-core.ts`) goes over every
+ * block again.
  *
  * 2: reasoning is not indexed, a tool's input JSON is cut to {@link INDEX_INPUT_CHARS}, and
  *    the results of {@link UNINDEXED_RESULT_TOOLS} are left out.
@@ -100,9 +100,7 @@ const UNINDEXED_RESULT_TOOLS: ReadonlySet<string> = new Set(["Read", "Grep", "Gl
 export const BLOCK_INDEX_TEXT_VERSION = 2;
 
 /**
- * The text a block is found by (§4.6). The reindex job only fills entries the index lacks,
- * trusting the ones the store wrote; a change to this text bumps
- * {@link BLOCK_INDEX_TEXT_VERSION}, and the rewrite job brings existing entries along.
+ * The text a block is found by (§4.6). A change to it bumps {@link BLOCK_INDEX_TEXT_VERSION}.
  */
 export function blockIndexText(block: CanonicalBlock | null, adoptedOutput?: unknown): string {
 	if (

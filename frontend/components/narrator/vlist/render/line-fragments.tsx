@@ -67,6 +67,7 @@
 
 import { parseAgentReference } from "@shared/agent-reference";
 import type { ReactNode } from "react";
+import type { TextLine } from "../line-join";
 
 /** Shared by React fragments and the escaped static-span painter. Geometry identical. */
 export const LINE_FRAGMENTS_STYLE = {
@@ -93,6 +94,16 @@ export function LineFragments({ children, chip }: { children: ReactNode; chip?: 
 			{children}
 		</span>
 	);
+}
+
+/**
+ * The hyphen shown where a line wrapped on a soft hyphen. The source holds only the invisible
+ * U+00AD, which is in the line's own text, so a copy leaves this one out.
+ */
+export function SoftHyphen({ line }: { line: TextLine }) {
+	return line.hyphen ? (
+		<span style={{ userSelect: "none", WebkitUserSelect: "none" }}>-</span>
+	) : null;
 }
 
 /**

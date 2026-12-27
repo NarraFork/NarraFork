@@ -44,7 +44,7 @@ const platform = hostGoPlatform();
 const unixHost = platform !== null && platform.goos !== "windows";
 
 describe("executor source digest", () => {
-	test("covers module files and non-test Go sources, nothing else", async () => {
+	test("covers module files, non-test Go sources and embedded scripts, nothing else", async () => {
 		const root = await sourceTree();
 		const p = { goos: "linux", goarch: "amd64" } as const;
 		const base = await executorSourceDigest(root, p);
@@ -56,6 +56,11 @@ describe("executor source digest", () => {
 		expect(await executorSourceDigest(root, p)).toBe(base);
 		// A source change, or another platform, does.
 		expect(await executorSourceDigest(root, { goos: "darwin", goarch: "arm64" })).not.toBe(base);
+		// JavaScript in the tree is embedded in the program.
+		const script = join(root, "executor/cmd/narrafork-executor/prelude.js");
+		await writeFile(script, "1");
+		expect(await executorSourceDigest(root, p)).not.toBe(base);
+		await rm(script);
 		await writeFile(
 			join(root, "executor/cmd/narrafork-executor/main.go"),
 			"package main\nfunc main() { println() }\n",

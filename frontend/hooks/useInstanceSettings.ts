@@ -112,6 +112,8 @@ export interface InstanceSettingsState {
 	dangerReflectionRules: CustomDangerRule[];
 	dangerSkipReadOnlyConfirmations: boolean;
 	autoContinuationMode: AutoContinuationMode;
+	/** The file outline replaces Dynamic Spec (`outline.replaceSpec`). */
+	outlineReplacesSpec: boolean;
 	maxTransientRetries: number;
 	maxToolCallsPerResponse: number;
 	silentToolCallThreshold: number;
@@ -137,6 +139,7 @@ export interface InstanceSettingsState {
 	autoCompactKeepPairs: number;
 	compactMaxRetries: number;
 	compactUsePrimaryModel: boolean;
+	codeMode: boolean;
 	queueDuringCompaction: boolean;
 	agentDefaultReasoningEffort: string;
 	/** Models excluded from receiving a reasoning-effort hint. */
@@ -428,6 +431,7 @@ function makeDefaults(): InstanceSettingsState {
 		dangerReflectionRules: [],
 		dangerSkipReadOnlyConfirmations: false,
 		autoContinuationMode: "protectedOnly",
+		outlineReplacesSpec: false,
 		maxTransientRetries: 10,
 		maxToolCallsPerResponse: 32,
 		silentToolCallThreshold: 50,
@@ -442,6 +446,7 @@ function makeDefaults(): InstanceSettingsState {
 		autoCompactKeepPairs: 2,
 		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		compactUsePrimaryModel: false,
+		codeMode: false,
 		queueDuringCompaction: true,
 		agentDefaultReasoningEffort: "",
 		reasoningEffortBlocklist: [],
@@ -508,6 +513,7 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,
 		autoContinuationMode:
 			(settings.agent?.autoContinuationMode as AutoContinuationMode | undefined) ?? "protectedOnly",
+		outlineReplacesSpec: settings.outline?.replaceSpec ?? false,
 		maxTransientRetries: settings.agent?.maxTransientRetries ?? 10,
 		maxToolCallsPerResponse: settings.agent?.maxToolCallsPerResponse ?? 32,
 		silentToolCallThreshold: settings.agent?.silentToolCallThreshold ?? 50,
@@ -522,6 +528,7 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		autoCompactKeepPairs: settings.agent?.autoCompactKeepPairs ?? 2,
 		compactMaxRetries: normalizeCompactRetryLimit(settings.agent?.compactMaxRetries),
 		compactUsePrimaryModel: settings.agent?.compactUsePrimaryModel ?? false,
+		codeMode: settings.agent?.codeMode ?? false,
 		queueDuringCompaction: settings.agent?.queueDuringCompaction ?? true,
 		agentDefaultReasoningEffort: settings.agent?.defaultReasoningEffort ?? "",
 		reasoningEffortBlocklist: settings.agent?.reasoningEffortBlocklist ?? [],
@@ -610,12 +617,14 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			autoCompactKeepPairs: state.autoCompactKeepPairs,
 			compactMaxRetries: state.compactMaxRetries,
 			compactUsePrimaryModel: state.compactUsePrimaryModel,
+			codeMode: state.codeMode,
 			queueDuringCompaction: state.queueDuringCompaction,
 			whitelistDirs: state.globalWhitelistDirs,
 			blacklistDirs: state.globalBlacklistDirs,
 			commandWhitelist: state.globalCommandWhitelist,
 			commandBlacklist: state.globalCommandBlacklist,
 		},
+		outline: { replaceSpec: state.outlineReplacesSpec },
 		requestEvidence: {
 			ringEnabled: state.ringEnabled,
 			ringRequestBytes: state.ringRequestBytes,

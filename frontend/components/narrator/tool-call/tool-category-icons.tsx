@@ -84,6 +84,8 @@ export function categoryIcon(cat: ToolCategory, toolName?: string): ComponentTyp
 			return IconPencil;
 		case "bash":
 			return IconTerminal2;
+		case "script":
+			return IconCode;
 		case "search":
 			return IconSearch;
 		// A tree glyph, not the magnifier: StructView reads a file's shape rather than

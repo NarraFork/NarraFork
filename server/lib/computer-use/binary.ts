@@ -29,9 +29,9 @@ export type MissingComputerUseBinary = {
 export type ComputerUseBinaryResolution = ResolvedComputerUseBinary | MissingComputerUseBinary;
 
 const FIX_SETTING_HINT =
-	"An administrator can fix or clear it in Settings > AI Agent > Safety guards.";
+	"An administrator can fix or clear it in Settings > Agent behavior > Permissions & safety.";
 const FIX_SETTING_HINT_LOWER =
-	"an administrator can fix or clear it in Settings > AI Agent > Safety guards.";
+	"an administrator can fix or clear it in Settings > Agent behavior > Permissions & safety.";
 
 /** Process-local cache, invalidated whenever the configured value or PATH changes. */
 let cached: { key: string; value: ResolvedComputerUseBinary } | null = null;
@@ -157,6 +157,6 @@ export function missingComputerUseBinaryMessage(
 	return (
 		`open-computer-use is not installed. Install it with: ${install}.${authorize} ` +
 		"Alternatively, an administrator can set agent.computerUse.binaryPath to the executable " +
-		`path in Settings > AI Agent > Safety guards. Checked: ${missing.tried.join(", ")}.`
+		`path in Settings > Agent behavior > Permissions & safety. Checked: ${missing.tried.join(", ")}.`
 	);
 }

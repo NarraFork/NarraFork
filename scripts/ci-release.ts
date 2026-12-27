@@ -16,7 +16,7 @@ import {
 	restoreCiReleaseRemoteFrontend,
 } from "./lib/ci-release-build-restore";
 import { assembleReleaseBundle, verifyReleaseBundle } from "./lib/ci-release-bundle";
-import { timeReleasePhase } from "./lib/ci-release-io";
+import { mapReleaseItems, RELEASE_CONCURRENCY, timeReleasePhase } from "./lib/ci-release-io";
 import {
 	assembleMainReleasePeer,
 	buildMainReleasePeer,
@@ -32,7 +32,7 @@ import {
 	validateCiReleasePlan,
 } from "./lib/ci-release-plan";
 import { restoreCiReleaseBundle } from "./lib/ci-release-restore";
-import { CI_RELEASE_TARGETS, type CiReleasePlan } from "./lib/ci-release-types";
+import { CI_RELEASE_TARGETS, type CiReleasePlan, ciReleaseTargets } from "./lib/ci-release-types";
 import { readTargetComponentDependencies } from "./lib/component-release-inputs";
 import { type GhRunner, publishGitHubRelease, runGh } from "./lib/github-release";
 import { selectGitHubBaselines } from "./lib/github-release-baseline";
@@ -130,11 +130,12 @@ function positiveId(value: string): number {
 	return Number(value);
 }
 export function releaseMatrix(plan: CiReleasePlan) {
-	const selected = plan.buildSource?.platforms.map(({ target }) => target);
+	const platforms = plan.buildSource?.platforms;
+	const diagnostic = platforms?.length === 1 ? platforms[0]?.target : undefined;
 	return {
-		include: CI_RELEASE_TARGETS.filter((entry) => !selected || selected.includes(entry.target)).map(
-			(entry) => ({ ...entry, binary: `narrafork-${plan.version}-${entry.suffix}` }),
-		),
+		include: ciReleaseTargets(plan)
+			.filter((entry) => !diagnostic || entry.target === diagnostic)
+			.map((entry) => ({ ...entry, binary: `narrafork-${plan.version}-${entry.suffix}` })),
 	};
 }
 
@@ -244,26 +245,28 @@ async function summary(message: string) {
 		await appendFile(process.env.GITHUB_STEP_SUMMARY, `${message}\n`);
 }
 
-/** Only the exact eight artifacts of this run/attempt may feed an assembled bundle. */
+/** Only the complete target set of this plan and run/attempt may feed an assembled bundle. */
 export async function normalizeMatrixArtifacts(
 	directory: string,
 	kind: "platform" | "smoke",
 	plan: CiReleasePlan,
+	signal?: AbortSignal,
 ) {
 	const entries = await readdir(directory, { withFileTypes: true });
 	const expected = new Map(
-		CI_RELEASE_TARGETS.map(({ target }) => [
+		ciReleaseTargets(plan).map(({ target }) => [
 			`release-${kind}-${target}-${plan.runId}-${plan.runAttempt}`,
 			target,
 		]),
 	);
 	if (entries.length !== expected.size) throw new Error(`Incomplete ${kind} artifact matrix`);
-	for (const entry of entries) {
+	const paths = entries.map((entry) => {
 		const target = expected.get(entry.name);
 		if (!target || !entry.isDirectory() || entry.isSymbolicLink())
 			throw new Error(`Unexpected ${kind} artifact directory`);
-		await rename(join(directory, entry.name), join(directory, target));
-	}
+		return { source: join(directory, entry.name), destination: join(directory, target) };
+	});
+	await mapReleaseItems(paths, signal, ({ source, destination }) => rename(source, destination));
 }
 
 export function assertPrimaryReleaseCheckout(root: string) {
@@ -294,7 +297,9 @@ function githubOptions(plan: CiReleasePlan, distDir: string) {
 		requireBuildRepository: true,
 		componentEvidence: plan.componentEvidence,
 		remoteFrontend: plan.remoteFrontend,
-		platformSuffixes: new Map(CI_RELEASE_TARGETS.map((entry) => [entry.platform, entry.suffix])),
+		platformSuffixes: new Map(
+			ciReleaseTargets(plan).map((entry) => [entry.platform, entry.suffix]),
+		),
 	};
 }
 
@@ -517,13 +522,17 @@ export async function runCiRelease(argv: string[]) {
 				}
 				if (command === "assemble") {
 					const plan = await readPlan(required(values, "plan"));
-					if (plan.buildSource && plan.buildSource.platforms.length !== CI_RELEASE_TARGETS.length)
+					const targetCount = ciReleaseTargets(plan).length;
+					if (plan.buildSource && plan.buildSource.platforms.length !== targetCount)
 						throw new Error("Single-platform diagnostics cannot assemble a release bundle");
 					const platformsDir = resolve(required(values, "platforms-dir"));
 					const smokeDir = resolve(required(values, "smoke-dir"));
 					const bundleDir = resolve(required(values, "bundle-dir"));
-					await normalizeMatrixArtifacts(platformsDir, "platform", plan);
-					await normalizeMatrixArtifacts(smokeDir, "smoke", plan);
+					console.info(
+						`Assembling ${targetCount} platforms, ${plan.baselines.length} patch baselines; up to ${RELEASE_CONCURRENCY} parallel tasks per phase.`,
+					);
+					await normalizeMatrixArtifacts(platformsDir, "platform", plan, signal);
+					await normalizeMatrixArtifacts(smokeDir, "smoke", plan, signal);
 					// Only target source data is read here; build-only never queries component tags/assets.
 					const targetHelperDistribution = await readTargetComponentDependencies({
 						repository: plan.repository,
@@ -547,16 +556,17 @@ export async function runCiRelease(argv: string[]) {
 							}),
 						signal,
 					);
-					const prepared = await prepareUpdateIndexRelease(
-						githubOptions(plan, join(bundleDir, "dist")),
-					);
+					const prepared = await prepareUpdateIndexRelease({
+						...githubOptions(plan, join(bundleDir, "dist")),
+						signal,
+					});
 					await writeIndexPreview(
 						resolve(values["preview-dir"] ?? ".ci-release/index-preview"),
 						prepared,
 						plan.repository,
 					);
 					await summary(
-						`Sealed ${manifest.files.length} assets for ${plan.tag}; eight native smoke results and bounded update-index preview verified. No remote writes.`,
+						`Sealed ${manifest.files.length} assets for ${plan.tag}; ${manifest.smoke.length} native smoke results and bounded update-index preview verified. No remote writes.`,
 					);
 					return;
 				}
@@ -761,7 +771,7 @@ export async function runCiRelease(argv: string[]) {
 				signal.throwIfAborted();
 				const options = githubOptions(publisherPlan, join(destination, "dist"));
 				// Validate the bounded record before making the Release public.
-				const prepared = await prepareUpdateIndexRelease(options);
+				const prepared = await prepareUpdateIndexRelease({ ...options, signal });
 				// A required new peer must be public and read back before NF can become public.
 				await publishMainReleasePeer({
 					root,

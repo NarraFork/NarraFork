@@ -28,46 +28,38 @@ const REQUEST_PERMISSION_RULE_JSON_SCHEMA = {
 		ruleType: {
 			type: "string",
 			enum: ["directoryWhitelist", "directoryBlacklist", "commandWhitelist", "commandBlacklist"],
-			description: "Directory or command rule; it decides which of the fields below are required.",
 		},
 		reason: {
 			type: "string",
-			description: "Why this rule is needed. Required, 1-2000 characters.",
-		},
-		scope: {
-			type: "string",
-			enum: ["narrator"],
-			default: "narrator",
-			description: "Always narrator: this tool cannot create instance-wide rules.",
+			description: "Why the rule is needed",
 		},
 		device: {
 			type: "string",
-			description:
-				"Target device id; omitted means the device this call runs on. Rule evaluation then follows that device's execution boundary.",
+			description: "Default: the device this call runs on",
 		},
 		path: {
 			type: "string",
-			description: "Required for directoryWhitelist and directoryBlacklist.",
+			description: "Required for directory rules",
 		},
 		accessLevel: {
 			type: "string",
 			enum: ["readOnly", "readWrite", "full"],
 			default: "readOnly",
-			description: "directoryWhitelist only.",
+			description: "directoryWhitelist",
 		},
 		denyLevel: {
 			type: "string",
 			enum: ["denyWrite", "denyAll"],
 			default: "denyAll",
-			description: "directoryBlacklist only.",
+			description: "directoryBlacklist",
 		},
 		pattern: {
 			type: "string",
-			description: "Required for commandWhitelist and commandBlacklist.",
+			description: "Required for command rules",
 		},
 		denyPrompt: {
 			type: "string",
-			description: "commandBlacklist only: the reason shown when a command is blocked.",
+			description: "commandBlacklist: what a blocked command is told",
 		},
 	},
 	required: ["ruleType", "reason"],
@@ -87,11 +79,7 @@ export const requestPermissionRuleTool: ToolDefinition = {
 		},
 	},
 	description:
-		"Request one new enabled narrator-only directory/command allow/deny rule with a required reason. " +
-		"This cannot update/delete rules, select all devices, or change another narrator. Omitted device is frozen to this call's current device. " +
-		"Rules never override inherited deny rules, protected paths, catastrophic commands, review or OAuth ceilings. " +
-		"In bypassPermissions with danger reflection on, or with permissionRuleAutoApprove enabled by a human administrator, " +
-		"a strict dedicated reflection decides without waiting for a human; otherwise a human must approve. This is an application guard, not an OS sandbox.",
+		"Ask for one new permission rule for this session: allow or deny a directory or a command. It cannot change or delete rules or reach other sessions, and no rule overrides inherited denials, protected paths or catastrophic-command checks. A person approves it, unless a review decides because of bypassPermissions with danger reflection or the administrator's permissionRuleAutoApprove. Rules are an application guard, not an OS sandbox.",
 	parameters: requestPermissionRuleSchema,
 	rawJsonSchema: REQUEST_PERMISSION_RULE_JSON_SCHEMA,
 	async execute(args, ctx) {

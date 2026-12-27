@@ -104,7 +104,7 @@ async function call(input: Extract<GenUiInput, { action: "create" | "show" }>) {
 			id: messageId,
 			narratorId: "narrator",
 			role: "assistant",
-			contentJson: [{ type: "tool_use", id: toolUseId, name: "GenUI", input }],
+			contentJson: [{ type: "tool_use", id: toolUseId, name: "Canvas", input }],
 			createdAt: now(),
 		})
 		.run();
@@ -117,7 +117,7 @@ async function call(input: Extract<GenUiInput, { action: "create" | "show" }>) {
 			narratorId: "narrator",
 			messageId,
 			toolUseId,
-			toolName: "GenUI",
+			toolName: "Canvas",
 			inputJson: input,
 			status: "running",
 			executionIdentityVersion: 1,
@@ -313,7 +313,7 @@ describe("GenUI ordinary file history", () => {
 			expect(db.select().from(schema.fileAttributions).all()).toMatchObject([
 				{
 					action: "write",
-					toolName: "GenUI",
+					toolName: "Canvas",
 					filePath: ".narrafork/gen_ui/demo-unique/App.tsx",
 				},
 			]);
@@ -423,7 +423,7 @@ describe("GenUI ordinary file history", () => {
 			},
 		]);
 		expect(db.select().from(schema.fileAttributions).all()).toMatchObject([
-			{ toolName: "GenUI", linesRemoved: 0, attributionGrade: "unknown" },
+			{ toolName: "Canvas", linesRemoved: 0, attributionGrade: "unknown" },
 		]);
 		expect(db.select().from(schema.fileChangeBlobs).all()).toEqual([]);
 		expect(db.select().from(schema.fileChangeStorageBudgets).all()).toEqual([]);

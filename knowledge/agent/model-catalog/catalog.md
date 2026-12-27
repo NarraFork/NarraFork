@@ -80,7 +80,7 @@ keywords:
   - routeReason
   - runtime_model_changed
 status: draft
-verified_at: 567af687c
+verified_at: 47f79d7334e1fec5b84fb9219635c40606fa2280
 ---
 # 模型目录
 
@@ -95,6 +95,7 @@ verified_at: 567af687c
 - `resolveEffectiveModelCard` 先按完整绑定查本地快照，已入库用 `resolveSavedModelCard`，不再按当前 Catalog 猜身份。即使目录条目消失也用原基线；非空的实时发现值整层取代保存的发现值。通用查询只用模型自身的通用基线；未入库的新绑定仍按当前目录匹配。
 - `settings/provider.ts:resolveMetaModelForLookup` 展开用途引用，自动模型可取排序首个来源估算窗口；无候选只在跟随摘要时再查默认模型。估算值不是实际请求观测。
 - 内置的 `gpt-6.3-astra` 通用卡与 `gpt-6.3-astra@codex` 渠道卡有不同的上下文窗口，Codex 渠道按渠道卡解析，不能直接套用通用卡的上限。
+- Claude Opus / Sonnet 的 `latest` 别名在本次快照中指向 5.6，固定版本 `5.5` 仍指向旧卡。Copilot 的 `claude-*-5.6` 渠道卡从通用卡继承五档推理和缓存读取单价；`none` 表示关闭推理，不是强度档位。
 - 更新：`checkModelCatalogUpdate` 取分支 revision（带 ETag，上限 1MB），目录版本变了才下载归档（上限 16MB，15s 超时，禁止重定向）；`autoUpdate` 默认 true，开启直接激活，否则存 `pending` 等 `applyModelCatalogUpdate`；`restoreBuiltinModelCatalog` 删除下载文件回到内置。`settings/index.ts` 在非测试环境、且只在服务主线程启动 `startModelCatalogDailyCheck`（函数自身也拒绝在 Worker 线程启动）：每小时检查，距上次检查满 24 小时才真正请求。
 - `POST /api/model-catalog/models` 批量描述最多 1000 个模型。`modelContextWindow` 取通用覆盖或模型基线，不借用某个来源的窗口。`editor: true` 只接受一个非空、最长 1024 字符的具体值，缓存键独立；另给出编辑修订 `overrideRevision`、跳过两层本地覆盖的来源基线 `automatic`、声明限制 `limits` 与可切换协议。已保存身份（含独立本地模型）或目录强匹配可编辑通用参数，并取得不含渠道和发现值的 `modelAutomatic`。
 - `PUT /api/model-catalog/overrides` 对已入库目标核对 `expectedRevision`（库修订与覆盖修订）和当前归属；过期或目标不符报 409 `MODEL_OVERRIDE_CONFLICT`。`setModelOverride` 的 `model` 键用模型 ID，`connection` 键用完整绑定，传 `null` 清除该层。默认强度须符合本层或继承来的档位；`none` 由能否关闭单独决定，兼容旧列表里的 `none`。

@@ -20,6 +20,7 @@ import {
 	getDbWorkerPoolStats,
 	resetDbWorkerPoolForTest,
 	resumeDbWorkerPool,
+	retireDbReadWorkers,
 	runEphemeralReadTask,
 	runReadTask,
 	runTrackedEphemeralReadTask,
@@ -160,6 +161,60 @@ describe("owned ephemeral readers", () => {
 			expect({ spawned, tasks, terminated }).toEqual({ spawned: 1, tasks: 2, terminated: 0 });
 			expect(getDbWorkerPoolStats().tracked).toBe(1);
 		} finally {
+			spawn.mockRestore();
+			setDbWorkerSpecifiersForTest(null);
+		}
+	});
+
+	test("retired readers finish their read and close; the next reads get new ones", async () => {
+		const workers: { exit: () => void; terminated: boolean; reply?: () => void }[] = [];
+		class HeldWorker extends EventEmitter {
+			postMessage(message: DbWorkerInbound) {
+				if (message.type !== "task") return;
+				workers.at(-1)!.reply = () =>
+					this.emit("message", {
+						type: "result",
+						requestId: message.requestId,
+						result: { metadata: { kind: "missing" }, bytes: 0, chunks: 0 },
+						durationMs: 0,
+					});
+			}
+		}
+		const spawn = spyOn(WorkerHandle, "thread").mockImplementation(() => {
+			const worker = new HeldWorker();
+			const exit = Promise.withResolvers<number>();
+			const entry: (typeof workers)[number] = { exit: () => exit.resolve(0), terminated: false };
+			workers.push(entry);
+			queueMicrotask(() => worker.emit("message", { type: "ready" }));
+			return new WorkerHandle(worker as unknown as NodeWorker, exit.promise, () => {
+				entry.terminated = true;
+				entry.exit();
+			});
+		});
+		setDbWorkerSpecifiersForTest(["held-entry"]);
+		const read = () =>
+			consumeReadDomainTask(
+				db,
+				"composerDocument",
+				{ narratorId: "n1", messageId: "missing", blockReads: false },
+				() => {},
+			);
+		try {
+			const first = read();
+			while (!workers[0]?.reply) await Bun.sleep(1);
+			retireDbReadWorkers();
+			await Bun.sleep(10);
+			expect(workers[0].terminated).toBe(false);
+			workers[0].reply?.();
+			expect(await first).toMatchObject({ metadata: { kind: "missing" } });
+
+			const second = read();
+			while (!workers[1]?.reply) await Bun.sleep(1);
+			workers[1].reply?.();
+			expect(await second).toMatchObject({ metadata: { kind: "missing" } });
+			expect(workers.map((worker) => worker.terminated)).toEqual([true, false]);
+		} finally {
+			for (const worker of workers) worker.exit();
 			spawn.mockRestore();
 			setDbWorkerSpecifiersForTest(null);
 		}

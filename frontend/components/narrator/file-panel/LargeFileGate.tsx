@@ -286,13 +286,17 @@ export function LargeFileLocationActions({
 						void api.fsReveal(revealDirectory).catch((error: unknown) => {
 							notifications.show({
 								color: "red",
-								title: t("largeFile.revealFailed"),
+								title: t(
+									platform === "macos"
+										? "largeFile.revealInFinderFailed"
+										: "largeFile.revealFailed",
+								),
 								message: error instanceof Error ? error.message : String(error),
 							});
 						});
 					}}
 				>
-					{t("largeFile.revealInExplorer")}
+					{t(platform === "macos" ? "largeFile.revealInFinder" : "largeFile.revealInExplorer")}
 				</Button>
 			)}
 		</Group>

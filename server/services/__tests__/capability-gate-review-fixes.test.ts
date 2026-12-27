@@ -19,7 +19,7 @@ import { localBackend } from "../../lib/agent/execution/registry";
 import { executeTool } from "../../lib/agent/tool-executor";
 import { toolRegistry } from "../../lib/agent/tool-registry";
 import { bashTool } from "../../lib/agent/tools/bash";
-import { genUiTool } from "../../lib/agent/tools/gen-ui";
+import { canvasTool } from "../../lib/agent/tools/gen-ui";
 import { writeTool } from "../../lib/agent/tools/write";
 import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../../lib/agent/types";
 import { generateId } from "../../lib/id";
@@ -56,7 +56,7 @@ const { materializeLegacyDelegations } = await import("../legacy-delegation-mate
 const skillBody = mock(async () => ({ output: "skill ran" }));
 toolRegistry.register(writeTool);
 toolRegistry.register(bashTool);
-toolRegistry.register(genUiTool);
+toolRegistry.register(canvasTool);
 toolRegistry.register({
 	name: "Skill",
 	description: "fixture",
@@ -83,7 +83,7 @@ beforeEach(async () => {
 	root = await actor();
 	writeSpy = spyOn(localBackend, "writeFileBytes");
 	execSpy = spyOn(localBackend, "execCommand");
-	uiSpy = spyOn(genUiTool, "execute");
+	uiSpy = spyOn(canvasTool, "execute");
 });
 afterEach(async () => {
 	writeSpy.mockRestore();

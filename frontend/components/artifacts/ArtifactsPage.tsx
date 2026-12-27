@@ -53,8 +53,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } 
 import { useTranslation } from "react-i18next";
 import { watchArtifactThumbnail } from "./artifact-thumbnails";
 import { AddFileForm, ContinueForm } from "./ArtifactForms";
-import { ArtifactPreview } from "./ArtifactPreview";
 import { ArtifactFilters, type Filters } from "./ArtifactSelectors";
+import { PrivatePreview } from "./PrivatePreview";
 import { ShareForm } from "./ShareForm";
 import classes from "./ArtifactsPage.module.css";
 
@@ -189,18 +189,6 @@ function ArtifactRow({ item, show }: { item: Artifact; show: (dialog: Dialog) =>
 			)}
 		</Group>
 	);
-}
-
-function PrivatePreview({ item }: { item: Artifact }) {
-	const reader = useMemo(
-		() => ({
-			content: (signal: AbortSignal) => api.getArtifactContent(item.id, signal),
-			download: (signal: AbortSignal, budget?: number) =>
-				api.downloadArtifact(item.id, signal, budget),
-		}),
-		[item.id],
-	);
-	return <ArtifactPreview reader={reader} allowProjectKit={!item.received} />;
 }
 
 export function ArtifactsPage() {
@@ -369,7 +357,9 @@ function Library() {
 				size={dialog?.kind === "preview" ? "90%" : "md"}
 			>
 				<Fragment key={selection?.key}>
-					{dialog?.kind === "preview" && selection?.opened && <PrivatePreview item={dialog.item} />}
+					{dialog?.kind === "preview" && selection?.opened && (
+						<PrivatePreview id={dialog.item.id} allowProjectKit={!dialog.item.received} />
+					)}
 					{dialog?.kind === "add" && <AddFileForm onClose={close} />}
 					{dialog?.kind === "share" && <ShareForm item={dialog.item} onClose={close} />}
 					{dialog?.kind === "continue" && <ContinueForm item={dialog.item} onClose={close} />}

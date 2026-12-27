@@ -14,7 +14,7 @@ import {
 	users,
 } from "@server/db/schema";
 import { localBackend } from "@server/lib/agent/execution/registry";
-import { genUiTool } from "@server/lib/agent/tools/gen-ui";
+import { canvasTool } from "@server/lib/agent/tools/gen-ui";
 import { createGenUiRoutes } from "@server/routes/gen-ui";
 import { canvasHref } from "@shared/canvas";
 import {
@@ -429,7 +429,7 @@ test("the real tool keeps one decision across redisplays, canonical URLs and leg
 		const path = await localBackend.resolvePathIdentity(
 			input.action === "show" ? ref.directory : join(cwd, GEN_UI_DIRECTORY),
 		);
-		const result = await genUiTool.execute(input, {
+		const result = await canvasTool.execute(input, {
 			narratorId,
 			userId,
 			cwd,

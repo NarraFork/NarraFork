@@ -95,7 +95,7 @@ describe("project settings panel", () => {
 		expect(html).toContain("original-source");
 		expect(html).toContain("compatibility.readOnly");
 		expect(html).toContain('href="/projects/original/settings"');
-		for (const path of ["/settings/workspace", "/settings/devices", "/knowledge"])
+		for (const path of ["/settings/environment", "/settings/devices", "/knowledge"])
 			expect(html).toContain(`href="${path}"`);
 		// The editors live on the settings page now, not in dialogs here.
 		expect(html).not.toContain("data-access-source");

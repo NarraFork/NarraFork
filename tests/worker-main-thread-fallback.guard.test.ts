@@ -147,10 +147,17 @@ describe("worker execution isolation policy", () => {
 			"server/services/narrator-block-backfill.ts": [
 				"runBlockBackfillSlice",
 				"runBlockVerifySlice",
-				"runBlockReindexSlice",
 				"runBlockProjectionSlice",
 			],
-			"server/services/narrator-block-index.ts": ["runBlockIndexQueueSlice"],
+			"server/services/narrator-block-index.ts": [
+				"openSearchIndex",
+				"applyBlockIndexChanges",
+				"fillSearchIndex",
+				"clearRetiredBlockIndex",
+				"readBlockIndexFill",
+				"readBlockIndexChanges",
+				"replaceBlockIndexRow",
+			],
 			"server/lib/fs-scan-worker/client.ts": ["measureDirectoryTrees"],
 			"frontend/lib/shiki-token-worker-client.ts": [
 				"codeToTokens",

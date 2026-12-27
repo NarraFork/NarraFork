@@ -4,7 +4,7 @@ import type { ToolDefinition } from "../types";
 export const switchWorkingDirectoryTool: ToolDefinition = {
 	name: "SwitchWorkingDirectory",
 	description:
-		"Switch the working directory of this ordinary primary narrator. Supply the current workspace revision and a unique requestId. Non-Git directories are supported. A remote target needs `target.deviceId` and an absolute path in that device's own grammar: the device verifies the directory exists, and the directory is recorded for that device. This is a strict serial barrier: after a successful change the current pass ends; only the next pass uses the new cwd, skills and permissions. Already started background tools, subagents and terminals retain their original targets. Consult the current workspace context for the authoritative revision and switching support.",
+		"Change this primary session's working directory (cwd) to another folder, on this machine or another device. It need not be a Git repository. Take the revision from the current workspace context, which also says whether switching is supported. A successful switch ends the current pass: the next one uses the new directory, skills and permissions. Background tools, subagents and terminals already running stay where they are.",
 	parameters: switchWorkingDirectorySchema,
 	async execute(args, ctx) {
 		if (!ctx.switchWorkingDirectory)

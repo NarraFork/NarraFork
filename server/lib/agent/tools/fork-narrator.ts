@@ -13,76 +13,35 @@ export const forkNarratorTool: ToolDefinition = {
 	name: "ForkNarrator",
 	description: baseDescription,
 	parameters: z.object({
-		mode: z
-			.enum(["fresh", "fork"])
-			.describe(
-				'"fresh" = new narrator with no history; "fork" = inherit current conversation history',
-			),
-		message: z.string().describe("The initial message to send to the new narrator"),
-		title: z.string().optional().describe("Title for the new independent narrator"),
-		inheritMode: z
-			.enum(["full", "compressed"])
-			.optional()
-			.describe(
-				'Only used when mode="fork". "full" = share message refs (default); "compressed" = AI-generated summary',
-			),
-		worktreeSource: z
-			.enum(FORK_WORKTREE_SOURCES)
-			.optional()
-			.describe(
-				"Deprecated and rejected. Use the explicit CreateWorktree resource tool to create filesystem resources.",
-			),
-		commitSha: z
-			.string()
-			.min(1)
-			.optional()
-			.describe(
-				"Deprecated and rejected. Use the explicit CreateWorktree resource tool to select a commit.",
-			),
-		model: z
-			.string()
-			.optional()
-			.describe(
-				"Override the model for the new narrator. Consult the current model context for available models.",
-			),
+		mode: z.enum(["fresh", "fork"]),
+		message: z.string(),
+		title: z.string().optional(),
+		inheritMode: z.enum(["full", "compressed"]).optional(),
+		worktreeSource: z.enum(FORK_WORKTREE_SOURCES).optional(),
+		commitSha: z.string().min(1).optional(),
+		model: z.string().optional(),
 	}),
 	rawJsonSchema: {
 		type: "object" as const,
 		properties: {
 			mode: {
-				description:
-					'"fresh" = new narrator with no history; "fork" = inherit current conversation history',
 				type: "string",
 				enum: ["fresh", "fork"],
 			},
 			message: {
-				description: "The initial message to send to the new narrator",
+				description: "What the new session should do",
 				type: "string",
 			},
 			title: {
-				description: "Title for the new independent narrator",
 				type: "string",
 			},
 			inheritMode: {
-				description:
-					'Only used when mode="fork". "full" = share message refs (default); "compressed" = AI-generated summary',
+				description: "fork: full (default), or an AI summary of the history",
 				type: "string",
 				enum: ["full", "compressed"],
 			},
-			worktreeSource: {
-				description:
-					"Deprecated and rejected. Use the explicit CreateWorktree resource tool to create filesystem resources.",
-				type: "string",
-				enum: [...FORK_WORKTREE_SOURCES],
-			},
-			commitSha: {
-				description:
-					"Deprecated and rejected. Use the explicit CreateWorktree resource tool to select a commit.",
-				type: "string",
-			},
 			model: {
-				description:
-					"Override the model for the new narrator. Consult the current model context for available models.",
+				description: "Default: this session's. See the model list in the system prompt",
 				type: "string",
 			},
 		},

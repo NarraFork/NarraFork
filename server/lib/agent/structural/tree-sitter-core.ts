@@ -170,7 +170,7 @@ export const treeSitterProvider: StructureProvider = {
 			case "not-installed":
 				return (
 					`The ${entry.label} grammar is not installed, so this result is heuristic. ` +
-					`Install it under Settings → Structural Parsing for exact structure.`
+					`Install it under Settings → Environment → Code language support for exact structure.`
 				);
 			case "load-failed":
 				throw new Error("Structural grammar runtime could not be loaded");

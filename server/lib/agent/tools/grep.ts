@@ -290,6 +290,7 @@ export const grepTool: ToolDefinition = {
 					output: `${notePrefix}No matches found`,
 					title: pattern,
 					metadata: { matches: 0, truncated: false, usedFallback },
+					...(ctx.fromScript && { scriptValue: [] }),
 				};
 			}
 
@@ -298,6 +299,7 @@ export const grepTool: ToolDefinition = {
 					output: `${notePrefix}No matches found`,
 					title: pattern,
 					metadata: { matches: 0, truncated: false, usedFallback },
+					...(ctx.fromScript && { scriptValue: [] }),
 				};
 			}
 
@@ -331,6 +333,7 @@ export const grepTool: ToolDefinition = {
 					output: `${notePrefix}No matches found`,
 					title: pattern,
 					metadata: { matches: 0, truncated: false, usedFallback },
+					...(ctx.fromScript && { scriptValue: [] }),
 				};
 			}
 
@@ -353,6 +356,9 @@ export const grepTool: ToolDefinition = {
 			return {
 				output: notePrefix + output + suffix.join(""),
 				title: pattern,
+				// A script must not take a cut list for the whole one.
+				...(ctx.fromScript &&
+					(outputTruncatedByBytes ? { isError: true } : { scriptValue: lines })),
 				metadata: {
 					matches: rawLines.length,
 					truncated: truncated || outputTruncatedByBytes,

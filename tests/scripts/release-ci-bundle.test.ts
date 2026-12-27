@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { releaseMatrix, runCiRelease } from "../../scripts/ci-release";
 import {
 	computeBinaryMetadataFromBuffer,
 	formatMetadataJson,
@@ -25,8 +35,10 @@ import {
 	type CiReleasePlan,
 	type CiReleaseSmokeResult,
 } from "../../scripts/lib/ci-release-types";
+import { generateZstdPatchToFile } from "../../server/lib/zstd-patch";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
+import { UPDATE_INDEX_FILE, type UpdateIndexRelease } from "../../shared/update-index-types";
 import { remoteReleaseFixture } from "./remote-frontend-release.fixture";
 
 const roots: string[] = [];
@@ -72,6 +84,22 @@ function phaseRecords(): PhaseRecord[] {
 		const record = JSON.parse(message);
 		return record.event === "release.phase" ? [record as PhaseRecord] : [];
 	});
+}
+
+function phasePeak(records: PhaseRecord[], first: string, last = first) {
+	const active = new Set<string | undefined>();
+	let peak = 0;
+	for (const record of records) {
+		if (record.phase === first && record.state === "start") {
+			active.add(record.platform);
+			peak = Math.max(peak, active.size);
+		}
+		if (record.phase === last && record.state === "end") {
+			expect(active.delete(record.platform)).toBe(true);
+		}
+	}
+	expect(active.size).toBe(0);
+	return peak;
 }
 
 function expectPairedPhases(records: PhaseRecord[]) {
@@ -134,19 +162,24 @@ function expectPairedPhases(records: PhaseRecord[]) {
 	}
 }
 
-async function fixture(declareHelpers = false) {
+async function fixture(
+	declareHelpers = false,
+	recovery?: Pick<CiReleasePlan, "version" | "commit" | "buildSource">,
+) {
 	const root = await mkdtemp(join(tmpdir(), "nf-ci-bundle-test-"));
 	roots.push(root);
+	const version = recovery?.version ?? "2.0.0";
 	const plan: CiReleasePlan = {
 		schemaVersion: 1,
 		repository: "NarraFork/NarraFork",
-		tag: "v2.0.0",
-		version: "2.0.0",
-		commit: "a".repeat(40),
+		tag: `v${version}`,
+		version,
+		commit: recovery?.commit ?? "a".repeat(40),
+		...(recovery ? { defaultBranch: "main", buildSource: recovery.buildSource } : {}),
 		workflowCommit: "b".repeat(40),
 		bunVersion: CI_RELEASE_BUN,
 		channel: "stable",
-		changelog: { version: "2.0.0", date: "2026-10-08", en: "Release", "zh-CN": "发布" },
+		changelog: { version, date: "2026-10-08", en: "Release", "zh-CN": "发布" },
 		runId: 1,
 		runAttempt: 1,
 		baselines: [],
@@ -155,6 +188,8 @@ async function fixture(declareHelpers = false) {
 	const smokeDir = join(root, "smoke");
 	const bundleDir = join(root, "bundle");
 	for (const target of CI_RELEASE_TARGETS) {
+		if (plan.buildSource && !plan.buildSource.platforms.some((p) => p.target === target.target))
+			continue;
 		const directory = join(platformsDir, target.target);
 		const smokeDirectory = join(smokeDir, target.target);
 		await mkdir(directory, { recursive: true });
@@ -163,6 +198,7 @@ async function fixture(declareHelpers = false) {
 		const bytes = Buffer.from(`new-${target.platform}-binary-content\n`.repeat(1024));
 		const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
 			version: plan.version,
+			repository: plan.defaultBranch ? plan.repository : undefined,
 			platformId: target.platform,
 			target: `bun-${target.target}`,
 			commit: plan.commit.slice(0, 12),
@@ -175,6 +211,7 @@ async function fixture(declareHelpers = false) {
 		await writeFile(join(directory, `${name}.metadata.json`), formatMetadataJson(metadata));
 		const smoke: CiReleaseSmokeResult = {
 			schemaVersion: 1,
+			repository: plan.defaultBranch ? plan.repository : undefined,
 			target: target.target,
 			commit: plan.commit,
 			version: plan.version,
@@ -218,34 +255,77 @@ async function fixtureSnapshot(f: Awaited<ReturnType<typeof fixture>>) {
 	);
 }
 
-async function baseline(f: Awaited<ReturnType<typeof fixture>>) {
-	const bytes = Buffer.from("old-linux-x64-binary-content\n".repeat(1024));
-	const name = "narrafork-1.0.0-linux-x64";
+function baselineAsset(
+	{ platform, suffix, target }: (typeof CI_RELEASE_TARGETS)[number],
+	index: number,
+	version: string,
+) {
+	const bytes = Buffer.from(`old-${platform}-binary-content\n`.repeat(1024));
+	const name = `narrafork-${version}-${suffix}`;
 	const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
-		version: "1.0.0",
-		platformId: "linux-x64",
-		target: "bun-linux-x64",
+		version,
+		platformId: platform,
+		target: `bun-${target}`,
 		commit: "c".repeat(40),
 		buildDate: "2026-10-01T00:00:00.000Z",
 	});
 	const sidecar = formatMetadataJson(metadata);
 	const base: CiReleaseBaseline = {
 		releaseId: 1,
-		version: "1.0.0",
-		platform: "linux-x64",
-		binaryAsset: { id: 2, name, size: bytes.length },
-		metadataAsset: { id: 3, name: `${name}.metadata.json`, size: Buffer.byteLength(sidecar) },
+		version,
+		platform,
+		binaryAsset: { id: 2 + 2 * index, name, size: bytes.length },
+		metadataAsset: {
+			id: 3 + 2 * index,
+			name: `${name}.metadata.json`,
+			size: Buffer.byteLength(sidecar),
+		},
 		metadataSha256: createHash("sha256").update(sidecar).digest("hex"),
 		metadata,
 	};
-	f.plan.baselines.push(base);
+	return { base, bytes, sidecar };
+}
+
+async function baseline(
+	f: Awaited<ReturnType<typeof fixture>>,
+	targets: readonly (typeof CI_RELEASE_TARGETS)[number][] = [CI_RELEASE_TARGETS[0]],
+	version = "1.0.0",
+) {
+	const assets = new Map<number, Buffer | string>();
+	const binaryIds = new Set<number>();
+	for (const [index, target] of targets.entries()) {
+		const { base, bytes, sidecar } = baselineAsset(target, index, version);
+		f.plan.baselines.push(base);
+		assets.set(base.binaryAsset.id, bytes);
+		assets.set(base.metadataAsset.id, sidecar);
+		binaryIds.add(base.binaryAsset.id);
+	}
 	const downloaded: number[] = [];
 	const downloadAsset: ReleaseAssetDownloader = async (options) => {
 		downloaded.push(options.assetId);
-		await writeFile(options.outputPath, options.assetId === 2 ? bytes : sidecar, { flag: "wx" });
+		const asset = assets.get(options.assetId);
+		if (!asset) throw new Error(`Unexpected baseline asset ID ${options.assetId}`);
+		await writeFile(options.outputPath, asset, { flag: "wx" });
 	};
 	f.options.dependencies = { downloadAsset };
-	return { base, bytes, downloaded };
+	return { base: f.plan.baselines[0], downloaded, downloadAsset, binaryIds };
+}
+
+// Only the gate opens a stage; the timeout makes a missing peer fail instead of hanging the suite.
+function gate(label: string) {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	return {
+		open: resolve,
+		async wait() {
+			const timeout = Promise.withResolvers<never>();
+			const timer = setTimeout(() => timeout.reject(new Error(`Waiting for ${label}`)), 2000);
+			try {
+				await Promise.race([promise, timeout.promise]);
+			} finally {
+				clearTimeout(timer);
+			}
+		},
+	};
 }
 
 async function changeManifest(
@@ -642,6 +722,132 @@ describe("immutable eight-platform CI bundle", () => {
 		);
 		expect(await verifyReleaseBundle(f.options.bundleDir)).toEqual(manifest);
 	});
+	test("overlaps four real patch pipelines and seals canonical smoke, file and checksum order", async () => {
+		const f = await fixture();
+		const { binaryIds, downloadAsset } = await baseline(f, CI_RELEASE_TARGETS);
+		const fourDownloads = gate("four concurrent binary downloads");
+		const threeGenerators = gate("three generators alongside the remaining download");
+		const fourGenerators = gate("four concurrent patch generators");
+		let downloads = 0;
+		let generators = 0;
+		f.options.dependencies = {
+			downloadAsset: async (options) => {
+				if (binaryIds.has(options.assetId)) {
+					const order = ++downloads;
+					if (order === 4) fourDownloads.open();
+					await fourDownloads.wait();
+					// A pool with separate download and generation waves would deadlock here.
+					if (order === 1) await threeGenerators.wait();
+				}
+				await downloadAsset(options);
+			},
+			generatePatch: async (options) => {
+				if (++generators === 3) threeGenerators.open();
+				if (generators === 4) fourGenerators.open();
+				await fourGenerators.wait();
+				return generateZstdPatchToFile(options);
+			},
+		};
+		const manifest = await assembleReleaseBundle(f.options);
+		const records = phaseRecords();
+		expectPairedPhases(records);
+		expect(phasePeak(records, "baseline.binary.download")).toBe(4);
+		expect(phasePeak(records, "baseline.patch.generate")).toBe(4);
+		expect(phasePeak(records, "baseline.sidecar.download", "baseline.scratch.cleanup")).toBe(4);
+		for (const peak of [
+			phasePeak(records, "platform.read"),
+			phasePeak(records, "platform.stage.binary.copy", "platform.stage.binary.hash"),
+			phasePeak(records, "bundle.verify.platform.read"),
+		]) {
+			expect(peak).toBeGreaterThan(1);
+			expect(peak).toBeLessThanOrEqual(4);
+		}
+
+		// Verification rebuilds smoke from the targets: check the persisted order as well.
+		const sealed = JSON.parse(await readFile(join(f.options.bundleDir, "manifest.json"), "utf8"));
+		expect(sealed).toEqual(manifest);
+		expect(manifest.smoke.map((entry) => entry.target)).toEqual(
+			CI_RELEASE_TARGETS.map((entry) => entry.target),
+		);
+		const prefix = `narrafork-${f.plan.version}-`;
+		const binaries = CI_RELEASE_TARGETS.map(({ suffix }) => prefix + suffix);
+		const sums = `${prefix}SHA256SUMS`;
+		const report = `${prefix}checksums.txt`;
+		expect(manifest.files.map((file) => file.name)).toEqual(
+			[
+				sums,
+				report,
+				...binaries.flatMap((name) => {
+					const patch = `${name}.from-1.0.0.zstd-patch`;
+					return [name, `${name}.metadata.json`, patch, `${patch}.meta.json`];
+				}),
+			].sort(),
+		);
+		const dist = join(f.options.bundleDir, "dist");
+		const sorted = binaries.sort((a, b) => a.localeCompare(b));
+		const hashes = await readFile(join(dist, sums), "utf8");
+		const checksums = await readFile(join(dist, report), "utf8");
+		expect(
+			hashes
+				.trim()
+				.split("\n")
+				.map((line) => line.split("  ")[1]),
+		).toEqual(sorted);
+		expect(checksums.split("\n").filter((line) => line.startsWith(prefix))).toEqual(sorted);
+	});
+	test("first patch failure aborts and joins siblings before cleanup without starting queued baselines", async () => {
+		const f = await fixture();
+		const { binaryIds, downloadAsset } = await baseline(f, CI_RELEASE_TARGETS);
+		const snapshot = await fixtureSnapshot(f);
+		const failure = new Error("original generation failure");
+		const peersReady = gate("one download and two generators listening for abort");
+		let waiting = 0;
+		let joined = 0;
+		async function sibling(signal: AbortSignal | undefined, path: string): Promise<never> {
+			if (!signal) throw new Error("Missing peer cancellation signal");
+			const aborted = gate("sibling cancellation");
+			signal.addEventListener("abort", () => aborted.open(), { once: true });
+			if (++waiting === 3) peersReady.open();
+			await aborted.wait();
+			// Simulate the last async write of a cancelled child. Scratch must still exist.
+			await writeFile(path, "partial output", { flag: "wx" });
+			joined++;
+			throw new Error("late sibling failure");
+		}
+		let downloads = 0;
+		let generators = 0;
+		f.options.dependencies = {
+			downloadAsset: async (options) => {
+				if (binaryIds.has(options.assetId) && ++downloads === 1)
+					return sibling(options.signal, options.outputPath);
+				await downloadAsset(options);
+			},
+			generatePatch: async (options) => {
+				if (++generators > 1) return sibling(options.signal, options.patchOutputPath);
+				await peersReady.wait();
+				throw failure;
+			},
+		};
+		await expect(assembleReleaseBundle(f.options)).rejects.toBe(failure);
+		expect(joined).toBe(3);
+		const records = phaseRecords();
+		expectPairedPhases(records);
+		const started = records.filter(
+			(r) => r.phase === "baseline.sidecar.download" && r.state === "start",
+		);
+		expect(started).toHaveLength(4);
+		const cleanup = records.findIndex(
+			(r) => r.phase === "bundle.staging.cleanup" && r.state === "start",
+		);
+		expect(cleanup).toBeGreaterThan(0);
+		const cleaned = records
+			.slice(0, cleanup)
+			.filter((r) => r.phase === "baseline.scratch.cleanup" && r.status === "success");
+		expect(cleaned.map((r) => r.platform).sort()).toEqual(started.map((r) => r.platform).sort());
+		expect(records.some((r) => r.phase === "bundle.seal.rename")).toBe(false);
+		expect((await readdir(f.root)).sort()).toEqual(["platforms", "smoke"]);
+		expect(await fixtureSnapshot(f)).toEqual(snapshot);
+	});
 	test("bad downloaded base or sidecar is fatal; there is no full-only fallback", async () => {
 		for (const assetId of [2, 3]) {
 			const f = await fixture();
@@ -870,6 +1076,187 @@ describe("immutable helper dependencies in release bundles", () => {
 			delete manifest.helperDistribution;
 		});
 		await expect(verifyReleaseBundle(f.options.bundleDir)).rejects.toThrow("declaration mismatch");
+	});
+});
+
+describe("v0.11.0 seven-platform recovery", () => {
+	const targets = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
+	const targetNames = targets.map(({ target }) => target);
+	function sevenPlatformFixture(declareHelpers = false) {
+		return fixture(declareHelpers, {
+			version: "0.11.0",
+			commit: "bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb",
+			buildSource: {
+				runId: 51799935674,
+				runAttempt: 1,
+				workflowCommit: "fbd98b4fb2614a61998f88a23229221ea897ffd6",
+				controlArtifact: {
+					id: 900,
+					digest: "sha256:46f85e4478d676a5f73a6db108bb18fdab56bca29850555e19b3ddd9299636ed",
+					size: 1000,
+				},
+				platforms: targets.map(({ target }, index) => ({
+					target,
+					artifact: { id: 901 + index, digest: `sha256:${"e".repeat(64)}`, size: 1000 },
+				})),
+			},
+		});
+	}
+
+	test("assembles exact attempt directories, verifies the full-only seal and previews only those binaries", async () => {
+		const { root, plan, options } = await sevenPlatformFixture();
+		const { platformsDir, smokeDir, bundleDir } = options;
+		const matrix = releaseMatrix(plan).include;
+		expect(matrix.map(({ target }) => target)).toEqual(targetNames);
+		for (const [kind, dir] of [
+			["platform", platformsDir],
+			["smoke", smokeDir],
+		] as const) {
+			for (const target of targetNames) {
+				await rename(
+					join(dir, target),
+					join(dir, `release-${kind}-${target}-${plan.runId}-${plan.runAttempt}`),
+				);
+			}
+		}
+		const planFile = join(root, "plan.json");
+		const preview = join(root, "preview");
+		await writeFile(planFile, JSON.stringify(plan));
+		// Only the target dependency lookup crosses the network boundary in this CLI path.
+		await withFakeGh(
+			`if (process.argv.slice(2).join(" ") !== "api repos/${plan.repository}/git/trees/${plan.commit}") process.exit(7);
+			console.log(JSON.stringify({truncated:false,tree:[]}));`,
+			async () => {
+				const previous = process.env.GITHUB_STEP_SUMMARY;
+				process.env.GITHUB_STEP_SUMMARY = join(root, "summary");
+				try {
+					await runCiRelease([
+						"assemble",
+						`--plan=${planFile}`,
+						`--platforms-dir=${platformsDir}`,
+						`--smoke-dir=${smokeDir}`,
+						`--bundle-dir=${bundleDir}`,
+						`--preview-dir=${preview}`,
+					]);
+				} finally {
+					if (previous === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+					else process.env.GITHUB_STEP_SUMMARY = previous;
+				}
+			},
+		);
+		const sealed = await verifyReleaseBundle(bundleDir, plan);
+		expect(sealed.smoke.map(({ target }) => target)).toEqual(targetNames);
+		expect(sealed.plan.buildSource).toEqual(plan.buildSource);
+		const names = matrix.map(({ binary }) => binary).sort();
+		const sums = `narrafork-${plan.version}-SHA256SUMS`;
+		expect(sealed.files.map(({ name }) => name)).toEqual(
+			[
+				...names.flatMap((name) => [name, `${name}.metadata.json`]),
+				sums,
+				`narrafork-${plan.version}-checksums.txt`,
+			].sort(),
+		);
+		const hashes = await readFile(join(bundleDir, "dist", sums), "utf8");
+		expect(
+			hashes
+				.trim()
+				.split("\n")
+				.map((line) => line.split("  ")[1])
+				.sort(),
+		).toEqual(names);
+		const release: UpdateIndexRelease = JSON.parse(
+			await readFile(join(preview, "release.json"), "utf8"),
+		);
+		expect(release.files.map(({ name }) => name).sort()).toEqual(names);
+		expect(JSON.parse(await readFile(join(preview, UPDATE_INDEX_FILE), "utf8")).releases).toEqual([
+			release,
+		]);
+		expect(await readFile(join(root, "summary"), "utf8")).toContain("7 native smoke results");
+		for (const phase of ["platform.read", "bundle.verify.platform.read"]) {
+			expect(phasePeak(phaseRecords(), phase)).toBe(4);
+		}
+	});
+
+	test("seals real patches, helper pins and both frozen remote assets without inventing a missing target", async () => {
+		const f = await sevenPlatformFixture(true);
+		if (!f.plan.buildSource) throw new Error("fixture missing build source");
+		f.plan.remoteFrontend = REMOTE_FRONTEND_CAPABILITY;
+		f.plan.buildSource.remoteFrontend = { id: 990, digest: `sha256:${"f".repeat(64)}`, size: 1000 };
+		const remote = await remoteReleaseFixture(f.root, f.plan);
+		const { downloaded } = await baseline(f, targets, "0.10.0");
+		const sealed = await assembleReleaseBundle({
+			...f.options,
+			remoteFrontendDir: remote.directory,
+		});
+		expect(downloaded).toHaveLength(14);
+		expect(sealed.files.filter(({ name }) => name.endsWith(".zstd-patch"))).toHaveLength(7);
+		expect(sealed.files).toHaveLength(32);
+		expect(sealed.files.some(({ name }) => name.includes("macos-arm64"))).toBe(false);
+		expect(sealed.helperDistribution).toEqual(f.options.targetHelperDistribution);
+		expect(await verifyReleaseBundle(f.options.bundleDir)).toEqual(sealed);
+	});
+
+	test("rejects an extra build, an excluded baseline and a missing native smoke before sealing", async () => {
+		const f = await sevenPlatformFixture();
+		const extra = join(f.options.platformsDir, "darwin-arm64");
+		await mkdir(extra);
+		await expect(assembleReleaseBundle(f.options)).rejects.toThrow("build platforms");
+		await rm(extra, { recursive: true });
+		const excluded = CI_RELEASE_TARGETS.find(({ target }) => target === "darwin-arm64");
+		if (!excluded) throw new Error("fixture missing darwin-arm64");
+		f.plan.baselines.push(baselineAsset(excluded, 0, "0.10.0").base);
+		await expect(assembleReleaseBundle(f.options)).rejects.toThrow(/baseline/i);
+		f.plan.baselines = [];
+		await rm(join(f.options.smokeDir, "darwin-x64"), { recursive: true });
+		await expect(assembleReleaseBundle(f.options)).rejects.toThrow("smoke platforms");
+		await expect(readdir(f.options.bundleDir)).rejects.toThrow();
+	});
+
+	test("cannot re-label the seal as fresh, forge its control digest or replace a smoke target", async () => {
+		const f = await sevenPlatformFixture();
+		const { bundleDir } = f.options;
+		const seal = await assembleReleaseBundle(f.options);
+		const source = f.plan.buildSource;
+		await expect(
+			verifyReleaseBundle(bundleDir, { ...f.plan, defaultBranch: undefined }),
+		).rejects.toThrow("defaultBranch");
+		if (!source) throw new Error("fixture missing build source");
+		for (const buildSource of [
+			undefined,
+			{
+				...source,
+				controlArtifact: { ...source.controlArtifact, digest: `sha256:${"0".repeat(64)}` },
+			},
+		]) {
+			const forged = { ...f.plan, buildSource };
+			expect(releaseMatrix(forged).include).toHaveLength(8);
+			await changeManifest(f, (manifest) => {
+				manifest.plan = forged;
+			});
+			await expect(verifyReleaseBundle(bundleDir)).rejects.toThrow();
+		}
+		await changeManifest(f, (manifest) => {
+			manifest.plan = seal.plan;
+			manifest.smoke = manifest.smoke.map((entry) =>
+				entry.target === "darwin-x64" ? { ...entry, target: "darwin-arm64" } : entry,
+			);
+		});
+		await expect(verifyReleaseBundle(bundleDir)).rejects.toThrow("smoke platforms");
+	});
+
+	test("rejects an excluded binary even when listed and correctly hashed in the manifest", async () => {
+		const f = await sevenPlatformFixture();
+		await assembleReleaseBundle(f.options);
+		const name = `narrafork-${f.plan.version}-macos-arm64`;
+		const path = join(f.options.bundleDir, "dist", name);
+		await writeFile(path, "unexpected");
+		const identity = await hashReleaseFile(path);
+		await changeManifest(f, (manifest) => {
+			manifest.files.push({ name, ...identity });
+		});
+		await expect(verifyReleaseBundle(f.options.bundleDir)).rejects.toThrow(
+			"allowed release assets",
+		);
 	});
 });
 

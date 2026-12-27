@@ -7,6 +7,7 @@ import type { UsageHistoryStats } from "@frontend/types/usage-history";
 import type { AgentCapabilityPatch, AgentCapabilityView } from "@shared/agent-capabilities";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
 import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
+import type { AgentStepsResponse } from "@shared/agent-steps";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
@@ -1133,6 +1134,7 @@ export const narratorsApi = {
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 		questionReflectionOverride?: "inherit" | "on" | "off";
 		compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
+		codeModeOverride?: "inherit" | "on" | "off";
 		autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 		behaviorFenceIntervalOverride?: number | null;
 		behaviorFenceAttachOverride?: "inherit" | "on" | "off";
@@ -1403,6 +1405,31 @@ export const narratorsApi = {
 			{ signal },
 		);
 	},
+	/** The calls a Script made, oldest first. */
+	getScriptCalls: (
+		narratorId: string,
+		toolUseId: string,
+		toolCallId?: string,
+		signal?: AbortSignal,
+	) =>
+		request<{
+			calls: Array<{
+				toolCallId: string;
+				toolUseId: string;
+				toolName: string;
+				status: string;
+				durationMs: number | null;
+				errorMessage: string | null;
+				inputPreview: string | null;
+				createdAt: string;
+			}>;
+			truncated: boolean;
+		}>(
+			`/narrators/${encodeURIComponent(narratorId)}/tool-calls/${encodeURIComponent(toolUseId)}/script-calls${
+				toolCallId ? `?toolCallId=${encodeURIComponent(toolCallId)}` : ""
+			}`,
+			{ signal },
+		),
 	getToolEditPreview: (
 		narratorId: string,
 		toolUseId: string,
@@ -1651,6 +1678,15 @@ export const narratorsApi = {
 		request<AgentMessageTaskPage>(
 			`/narrators/${encodeURIComponent(narratorId)}/message-tasks${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
 			{ signal, maxResponseBytes: 160 * 1024 },
+		),
+	listAgentSteps: (narratorId: string, signal?: AbortSignal) =>
+		request<AgentStepsResponse>(`/narrators/${encodeURIComponent(narratorId)}/agent-steps`, {
+			signal,
+		}),
+	removeAgentGoal: (narratorId: string, goalId: string) =>
+		request<{ removed: boolean }>(
+			`/narrators/${encodeURIComponent(narratorId)}/goals/${encodeURIComponent(goalId)}`,
+			{ method: "DELETE" },
 		),
 	getPendingAgentMessages: (narratorId: string, signal?: AbortSignal) =>
 		request<PendingAgentMessagesPage>(
@@ -2132,6 +2168,7 @@ export const narratorsApi = {
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
 			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
+			codeModeOverride?: "inherit" | "on" | "off";
 			autoContinuationOverride?: "inherit" | "always" | "blockStop" | "protectedOnly" | "off";
 			tasksReminderIntervalOverride?: number | null;
 		},

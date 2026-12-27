@@ -28,6 +28,8 @@
  * `projection/turns.ts`.
  */
 
+import { CANVAS_TOOL_NAME, LEGACY_CANVAS_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+
 /** The intersection of the name alphabets accepted by OpenAI/Anthropic/Gemini. */
 export const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -63,9 +65,19 @@ export function isBashToolName(name: string): boolean {
 /**
  * Map a legacy tool name onto its canonical name. Unknown names pass through
  * untouched — this is an alias table, not a validator.
+ *
+ * Use it wherever a stored name decides something about a current tool: loaded and
+ * disabled tools, capability ceilings, hook matchers and resumed calls keep the name
+ * they were saved with.
  */
 export function canonicalizeToolName(name: string): string {
-	return LEGACY_BASH_TOOL_NAMES.has(name) ? BASH_TOOL_NAME : name;
+	if (LEGACY_BASH_TOOL_NAMES.has(name)) return BASH_TOOL_NAME;
+	return name === LEGACY_CANVAS_TOOL_NAME ? CANVAS_TOOL_NAME : name;
+}
+
+/** {@link canonicalizeToolName} over a stored list, dropping the duplicates it creates. */
+export function canonicalizeToolNames(names: readonly string[]): string[] {
+	return [...new Set(names.map(canonicalizeToolName))];
 }
 
 /**

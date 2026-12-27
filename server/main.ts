@@ -322,7 +322,7 @@ if (activeDatabaseBackend === "sqlite") {
 
 // Track event-loop stalls early so blocking operations are visible in logs/diagnostics.
 startEventLoopMonitor();
-// Who blocked the main thread: off unless Settings > Server switches it on.
+// Who blocked the main thread: off unless Settings > Maintenance & diagnostics switches it on.
 const applyMainThreadProfilerSettings = () =>
 	void mainThreadProfiler.configure(settings.diagnostics?.mainThreadProfiler);
 applyMainThreadProfilerSettings();
@@ -344,11 +344,14 @@ void inspectApplicationDataDirectory(getNarraforkHome())
 				...status.details,
 			});
 		} else if (status.status !== "ok") {
-			logger.warn("Application data directory needs attention; check Settings > Storage", {
-				status: status.status,
-				canRepair: status.canRepair,
-				...status.details,
-			});
+			logger.warn(
+				"Application data directory needs attention; check Settings > Maintenance & diagnostics",
+				{
+					status: status.status,
+					canRepair: status.canRepair,
+					...status.details,
+				},
+			);
 		}
 	})
 	.catch((error) => {
@@ -571,7 +574,7 @@ if (isProd) {
 				throw new Error("Embedded frontend index is unavailable in this build");
 			}
 			// Local backend-only launches use Vite for navigation, but still serve
-			// their frozen brand/GenUI assets. Never borrow a checkout's dist.
+			// their frozen brand/Canvas assets. Never borrow a checkout's dist.
 			logger.info("Serving frontend from embedded assets", { hasIndex: !!indexPath });
 
 			// Serve exact-match embedded files
@@ -2170,16 +2173,6 @@ async function performGracefulShutdown(
 			tracker.markDrainComplete();
 		}
 		await step("databaseStartup.drain", () => databaseStartup.drain(), budget.businessRemaining());
-
-		// Sandboxed host-tool callers stop before their outline/editor/compute dependencies.
-		await step(
-			"programmaticServices.close",
-			() =>
-				import("./lib/agent/programmatic/service").then((owner) =>
-					owner.closeProgrammaticServices(),
-				),
-			155_000,
-		);
 
 		// Finish startup replay and commit live editor text before closing their dependencies.
 		const outlineLiveClose = trackOutlineLiveDatabaseWork(

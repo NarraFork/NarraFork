@@ -23,6 +23,7 @@ import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/
 import { Fragment, useMemo } from "react";
 import { MediaAttachment } from "../../message/MediaAttachment";
 import type { ContentBlock } from "../../narrator-panel-types";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import {
 	IMGGEN_GROUP_GAP,
 	IMGGEN_ICON_SIZE,
@@ -361,12 +362,14 @@ function HeaderInlineView({
 	const lines = useMemo(() => {
 		const out: Array<{
 			fragments: Array<{ text: string; font: string; className: string; gapBefore: number }>;
+			join: string | undefined;
 		}> = [];
 		// Re-materialize at the same width the measure layer used.
 		const width = Math.max(1, lineWidth);
 		walkRichInlineLineRanges(block.flow, width, (range) => {
 			const line = materializeRichInlineLineRange(block.flow, range);
 			out.push({
+				join: richLineJoin(block.flow, range.end),
 				fragments: line.fragments.map((f) => ({
 					text: f.text,
 					font: block.fonts[f.itemIndex] ?? "",
@@ -384,6 +387,7 @@ function HeaderInlineView({
 				<div
 					// lines are a stable ordered list
 					key={lineIndex}
+					{...lineJoinProps(line.join)}
 					style={{
 						position: "absolute",
 						left: 0,

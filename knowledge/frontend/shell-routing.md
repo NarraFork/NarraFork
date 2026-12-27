@@ -39,6 +39,7 @@ anchors:
   - frontend/lib/legacy-browser-polyfills.ts
   - frontend/lib/pinch-zoom-guard.ts
   - frontend/lib/settings-nav.ts
+  - frontend/hooks/useScrollToHash.ts
   - frontend/lib/smooth-scroll.ts
   - frontend/lib/standalone-window.ts
   - frontend/routes/__root.tsx
@@ -99,7 +100,8 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 - 懒加载与错误隔离：`lib/lazy-with-retry.ts:lazyWithRetry` 只对“动态 import 取模块失败”（`Failed to fetch` 等消息）重试，默认再试 1 次、间隔 250ms，模块求值抛的错不重试；`lib/dom-mutation-guard.ts` 在 import 时给 `Node.prototype.removeChild/insertBefore` 打补丁（父节点不符时 `removeChild` 原样返回、`insertBefore` 退成 `appendChild`），防浏览器翻译插件改乱 DOM 后 React 崩溃；`lib/legacy-browser-polyfills.ts` 给旧 Safari 补内建方法，`lib/legacy-builtins.guard.test.ts` 扫 `frontend/` 与 `shared/`，用了清单里没有 shim 的禁用内建方法（构建目标 `es2020`/`safari14` 只降语法不补运行时）就失败。
 - 手势与历史：`lib/pinch-zoom-guard.ts` 拦截浏览器标签页里 Safari 仍会触发的多指缩放；`lib/history-state.ts`/`history-entry.ts` 管应用自己的 history 哨兵条目（`useMobileDrawerHistory` 用它让返回键先关抽屉），`AppHistoryState` 也声明应用写在历史项 state 上的标记（如 `botMonitorFromChat`、团队访问的 `teamArrival`，见[团队面板与审批](../collaboration/teams/page.md)）；`components/nav/HeaderPullToRefresh.tsx` 只在头部识别下拉刷新手势。
 - 侧栏宽度：`hooks/useResizableNav.ts` 让拖拽帧直接改 DOM 属性，已落定的宽度才进 React；`components/nav-width-isolation.guard.test.ts` 读 `AuthenticatedAppLayout.tsx` 源码，要求 `useNavWidth()` 只能在外壳的薄包装里调用，上移会让每个拖拽帧重渲整个侧栏。
-- 设置导航：`lib/settings-nav.ts` 是设置页桌面侧栏与手机选择页共用的唯一清单（分组 `personal`/`enhancements`/`instance`），`ADMIN_PATHS` 列出需要管理员的路径，注释要求与 `instance` 分组保持一致（`settings-nav.test.ts` 覆盖）。
+- 设置导航：`lib/settings-nav.ts` 是设置页桌面侧栏与手机选择页共用的唯一清单，分六组：`personal`（只影响自己）、`ai`、`network`、`access`、`system`、`status`（只看运行情况，不改设置）。`ADMIN_PATHS` 列出需要管理员的路径：除 `personal` 外的全部，只有 `environment`（人人能下载语法包）和 `about`（版本号）例外，这两页自己对非管理员藏起实例配置；`getSettingsNavGroups(isAdmin)` 滤掉看不到的页和空组（`settings-nav.test.ts` 覆盖）。
+- 设置页的旧地址（`profile`、`security`、`integrations`、`connected-apps`、`server`、`workspace`、`grammars`）各留一个只做跳转的路由文件。`hooks/useScrollToHash.ts` 在设置布局里滚到地址锚点对应的卡片，等懒加载的内容出现，最多 3 秒。
 - 学习与旧教程：`/learn`（`routes/learn.tsx`）读 `GET /api/learning`、`/api/learning/search`、`/api/learning/:id`（`server/routes/learning.ts`，内容来自 `shared/learning-content.ts`，`lang` 查询参数选语言）；`/tutorial` 与 `/tutorial/$lessonId` 前端只是重定向到 `/learn`，`/api/tutorial/*` 一律抛 `TUTORIAL_REMOVED`（410）。
 - 初始设置向导：`hooks/useSetupWizardGuard.ts` 对管理员且 `setupWizardCompleted === false` 的情形拦住动作并触发打开向导，非管理员永远放行；`useSetupAssistant.ts` 把缺失系统依赖的安装委托给一个“Setup Assistant”叙述者，调用方必须显式传授权级别（`full`/`default`），仅管理员可用。
 
@@ -116,7 +118,7 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 - 加侧栏导航项：在 `shared/nav-layout.ts:CUSTOMIZABLE_NAV_IDS` 加 id，`nav-items.tsx` 的 `Record<CustomizableNavId, …>` 会在编译期要求补展示项；服务端校验器从同一列表派生，不用另改；`hooks/nav-layout.test.ts` 覆盖合并规则（漏项会静默丢失，所以逻辑拆成纯函数测）。
 - 按服务器开关隐藏一个侧栏项：把它加进 `useNavLayout` 的 `hidden` 集合，不要从布局里删；保存走 `restoreWithheldNavEntries`，否则用户一重排就丢了它的位置。
 - 加页面：新建 `frontend/routes/` 下文件，在 `lib/i18n.ts:getRouteNamespaces` 登记命名空间；`tests/frontend/app-shell-i18n-namespaces.test.ts` 断言登录后路径都含外壳命名空间。`routeTree.gen.ts` 不入库，不要手改。
-- 加设置页：只改 `lib/settings-nav.ts`；需要管理员的同时进 `ADMIN_PATHS`。
+- 加设置页：只改 `lib/settings-nav.ts`；`personal` 以外的同时进 `ADMIN_PATHS`。挪走或改名一个设置页时给旧地址留跳转，并搜一遍文案里写死的「设置 > …」。
 - 往 `App.tsx` 加导出：只能是组件，`lib/app-hmr-boundary.test.ts` 守着；入口副作用放 `main.tsx`，且 polyfill 保持第一个 import。
 - 用了新的运行时内建方法：先看 `legacy-builtins.guard.test.ts:GUARDED_BUILTINS`（每项要么已 shim 要么禁用），必要时补进 `legacy-browser-polyfills.ts`。
 - 改侧栏宽度相关：读 `components/nav-width-isolation.guard.test.ts`。

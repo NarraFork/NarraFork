@@ -1,4 +1,4 @@
-import { Avatar, Button, FileButton, Group, Stack } from "@mantine/core";
+import { Avatar, Button, FileButton, Group, Stack, Text } from "@mantine/core";
 import { IconTrash, IconUpload } from "@tabler/icons-react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -42,7 +42,8 @@ export function ProfileSection({
 				) : (
 					<Avatar size={80} />
 				)}
-				<Stack gap="xs">
+				<Stack gap="xs" align="flex-start">
+					{currentUser && <Text fw={600}>{currentUser.username}</Text>}
 					<FileButton onChange={handleAvatarFileSelected} accept="image/png,image/jpeg,image/webp">
 						{(props) => (
 							<Button {...props} variant="light" size="xs" leftSection={<IconUpload size={14} />}>

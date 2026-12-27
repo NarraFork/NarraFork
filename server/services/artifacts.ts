@@ -1,14 +1,18 @@
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { activeDatabaseBackend, db } from "@server/db";
 import { artifactChunks, artifacts, narratorQuestions } from "@server/db/schema";
+import { type ExecutionBackend, LOCAL_DEVICE_ID } from "@server/lib/agent/execution/backend";
 import { resolveBackend } from "@server/lib/agent/execution/registry";
 import { withDbRetry } from "@server/lib/db-resilience";
 import { AppError } from "@server/lib/errors";
 import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";
+import { getUploadsDir } from "@server/lib/uploads";
 import {
 	type AddFileArtifact,
 	type Artifact,
 	ARTIFACT_FILE_BYTES,
+	ARTIFACT_LARGE_FILE_BYTES,
 	type ArtifactFormat,
 	type ArtifactPatch,
 } from "@shared/artifacts";
@@ -16,8 +20,15 @@ import { type CanvasRef, isCanvasRef } from "@shared/canvas";
 import { GEN_UI_DIRECTORY, type GenUiFileReference, type GenUiPreview } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import { classifySharePreview } from "@shared/share-preview";
+import type { WorkspaceContext } from "@shared/workspace-context";
 import { and, eq, or, sql } from "drizzle-orm";
 import { artifactPublications } from "./artifacts-admission";
+import {
+	discardStagedFile,
+	isLargeArtifactFile,
+	type StagedFile,
+	stageLargeFile,
+} from "./artifacts-files";
 import { assertArtifactHandoff } from "./artifacts-handoff";
 import {
 	accessArtifact,
@@ -43,7 +54,7 @@ import { buildGenUiPreview, getPreviewSources } from "./gen-ui/preview";
 import { isArtifactStorageError } from "./gen-ui/publication-error";
 import type { NarratorPrincipal } from "./narrator-acl";
 
-export { listArtifacts } from "./artifacts-store";
+export { listArtifacts, searchSessionArtifacts } from "./artifacts-store";
 export { createArtifactHandoff, readArtifactHandoff } from "./artifacts-handoff";
 
 type Author = { userId: string; narratorId: string; signal?: AbortSignal };
@@ -198,7 +209,7 @@ async function deliver({
 			input.assertCurrent?.();
 		} catch {
 			throw new AppError(
-				"Canvas authorization changed; retry the operation",
+				"Authorization changed; retry the operation",
 				403,
 				"ARTIFACT_PERMISSION_CHANGED",
 			);
@@ -497,41 +508,122 @@ export function filePresentation(name: string): { format: ArtifactFormat; mime: 
 		return { format: "document", mime };
 	return { format: "other", mime };
 }
-export async function addFileArtifact(input: Enrollment & AddFileArtifact): Promise<Artifact> {
-	return publishFor(input.userId, undefined, input.signal, async (signal) => {
-		const { narratorId, userId } = input;
-		const source = sourceFor(narratorId, principalFor(userId));
-		const { workspaceContextService } = await import("./workspace-context-service");
-		const { fileReferenceService } = await import("./file-reference-service");
-		const workspace = structuredClone(await workspaceContextService.get(narratorId));
-		const { deviceId } = workspace;
-		const backend = resolveBackend({ requested: deviceId });
-		const { paths } = backend;
-		const generation = backend.runtimeGeneration;
-		const root = await workspaceRoot(backend, workspace, signal);
-		const path = paths.resolve(workspace.cwd, input.path);
-		const relative = paths.relative(root, path).replaceAll("\\", "/");
-		// Do not turn a generic file mark into a read of a credential or internal canvas directory.
-		if (
-			!paths.contains(root, path) ||
-			paths.equals(root, path) ||
-			paths.contains(paths.resolve(root, GEN_UI_DIRECTORY), path) ||
-			/(^|\/)(?:\.git|\.narrafork|\.env(?:\.[^/]*)?|\.npmrc|\.netrc|\.ssh|\.aws)(\/|$)|\.(?:key|pem|p12|pfx)$/i.test(
-				relative,
-			)
+type FileSource = {
+	backend: ExecutionBackend;
+	deviceId: string;
+	/** Canonical; every read is pinned to it. */
+	path: string;
+	authorize(signal: AbortSignal): Promise<void>;
+};
+/** The session workspace is the only place a path can name a deliverable. */
+async function workspaceFile(
+	input: Author & { path: string },
+	workspace: WorkspaceContext,
+	signal: AbortSignal,
+): Promise<FileSource> {
+	const { fileReferenceService } = await import("./file-reference-service");
+	const { deviceId } = workspace;
+	const backend = resolveBackend({ requested: deviceId });
+	const { paths } = backend;
+	const root = await workspaceRoot(backend, workspace, signal);
+	const path = paths.resolve(workspace.cwd, input.path);
+	const relative = paths.relative(root, path).replaceAll("\\", "/");
+	// Do not turn a generic file mark into a read of a credential or internal canvas directory.
+	if (
+		!paths.contains(root, path) ||
+		paths.equals(root, path) ||
+		paths.contains(paths.resolve(root, GEN_UI_DIRECTORY), path) ||
+		/(^|\/)(?:\.git|\.narrafork|\.env(?:\.[^/]*)?|\.npmrc|\.netrc|\.ssh|\.aws)(\/|$)|\.(?:key|pem|p12|pfx)$/i.test(
+			relative,
 		)
-			throw new AppError("Choose a deliverable inside the session workspace", 403, "ARTIFACT_PATH");
-		const authorize = async () => {
+	)
+		throw new AppError("Choose a deliverable inside the session workspace", 403, "ARTIFACT_PATH");
+	return {
+		backend,
+		deviceId,
+		path,
+		async authorize(signal) {
 			const [target] = await fileReferenceService.resolveFileReferences(
-				narratorId,
-				userId,
+				input.narratorId,
+				input.userId,
 				[{ deviceId, path }],
 				signal,
 			);
 			if (!target || !paths.equals(target.path, path)) throw changed();
 			await checkedIdentity(backend, path, signal);
-		};
-		await authorize();
+		},
+	};
+}
+/**
+ * ImageGen stores its results in the uploads of the session that asked, outside any workspace.
+ * Accept exactly that shape, and only from the same session family; null for any other path.
+ */
+async function generatedImage(
+	input: Author & { path: string },
+	rootId: string,
+	signal: AbortSignal,
+): Promise<FileSource | null> {
+	if (!isAbsolute(input.path)) return null;
+	const directory = dirname(resolve(input.path));
+	const name = basename(input.path);
+	if (
+		dirname(directory) !== resolve(getUploadsDir()) ||
+		!/^[\w-]+_\d+\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(name)
+	)
+		return null;
+	const assertOwner = () => {
+		const owner = sourceFor(basename(directory), principalFor(input.userId));
+		if (owner.rootId !== rootId) throw unavailable();
+	};
+	assertOwner();
+	const backend = resolveBackend({ requested: LOCAL_DEVICE_ID });
+	const parent = await backend.resolvePathIdentity(directory, { signal, timeoutMs: 10_000 });
+	const path = backend.paths.resolve(parent.canonicalPath, name);
+	return {
+		backend,
+		deviceId: LOCAL_DEVICE_ID,
+		path,
+		async authorize(signal) {
+			assertOwner();
+			await checkedIdentity(backend, path, signal);
+		},
+	};
+}
+export async function addFileArtifact(
+	input: Enrollment &
+		AddFileArtifact & {
+			/** Agents may also save what ImageGen made in their own session family. */
+			generatedImages?: boolean;
+		},
+): Promise<Artifact> {
+	const first = await publishFile(input);
+	if (!("copy" in first)) return first;
+	// Copying can take minutes and a publication slot lasts 30 seconds, so copy in between.
+	// Everything is authorized again on the second pass.
+	const staged = await stageLargeFile(first.copy, `user:${input.userId}`, input.signal);
+	try {
+		const result = await publishFile(input, staged);
+		if ("copy" in result) throw changed();
+		return result;
+	} finally {
+		await discardStagedFile(staged);
+	}
+}
+function publishFile(
+	input: Parameters<typeof addFileArtifact>[0],
+	staged?: StagedFile,
+): Promise<Artifact | { copy: { backend: ExecutionBackend; path: string; bytes: number } }> {
+	return publishFor(input.userId, undefined, input.signal, async (signal) => {
+		const { narratorId, userId } = input;
+		const source = sourceFor(narratorId, principalFor(userId));
+		const { workspaceContextService } = await import("./workspace-context-service");
+		const workspace = structuredClone(await workspaceContextService.get(narratorId));
+		const { backend, deviceId, path, authorize } =
+			(input.generatedImages && (await generatedImage(input, source.rootId, signal))) ||
+			(await workspaceFile(input, workspace, signal));
+		const { paths } = backend;
+		const generation = backend.runtimeGeneration;
+		await authorize(signal);
 		const key = resourceKey("file", source.rootId, deviceId, paths.identityKey(path));
 		const name = paths.basename(path);
 		if (!name || name.length > 255 || /[\p{C}\\/]/u.test(name)) throw unavailable();
@@ -539,22 +631,28 @@ export async function addFileArtifact(input: Enrollment & AddFileArtifact): Prom
 		const previous = targetFor(input, key, format);
 		const stat = await backend.statFile(path, { signal, timeoutMs: 10_000 });
 		if (!stat?.isFile) throw unavailable();
-		if (stat.size > ARTIFACT_FILE_BYTES)
-			throw new AppError("File exceeds 16 MiB", 413, "ARTIFACT_TOO_LARGE");
-		const file = await backend.readFileBytes(path, {
-			signal,
-			timeoutMs: 15_000,
-			expectedResolvedPath: path,
-			maxBytes: ARTIFACT_FILE_BYTES,
-		});
+		const bytes = stat.size;
+		if (bytes > ARTIFACT_LARGE_FILE_BYTES)
+			throw new AppError("File exceeds 500 MiB", 413, "ARTIFACT_TOO_LARGE");
+		if (staged && staged.bytes !== bytes) throw changed();
+		if (!staged && isLargeArtifactFile(bytes)) return { copy: { backend, path, bytes } };
+		const file = staged
+			? undefined
+			: await backend.readFileBytes(path, {
+					signal,
+					timeoutMs: 15_000,
+					expectedResolvedPath: path,
+					maxBytes: ARTIFACT_FILE_BYTES,
+				});
 		if (
-			file.truncated ||
-			!file.resolvedPath ||
-			!paths.equals(path, file.resolvedPath) ||
-			file.bytes.byteLength !== stat.size
+			file &&
+			(file.truncated ||
+				!file.resolvedPath ||
+				!paths.equals(path, file.resolvedPath) ||
+				file.bytes.byteLength !== bytes)
 		)
 			throw changed();
-		await authorize();
+		await authorize(signal);
 		if (
 			resolveBackend({ requested: deviceId }).runtimeGeneration !== generation ||
 			(await workspaceContextService.get(narratorId)).contextKey !== workspace.contextKey
@@ -569,8 +667,9 @@ export async function addFileArtifact(input: Enrollment & AddFileArtifact): Prom
 			format,
 			defaultTitle: name,
 			body: () => ({
-				content: { kind: "file", name, mime, bytes: file.bytes.byteLength },
-				download: file.bytes,
+				content: { kind: "file", name, mime, bytes },
+				download: file?.bytes,
+				file: staged,
 			}),
 		});
 	});

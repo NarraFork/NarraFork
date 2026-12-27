@@ -80,6 +80,7 @@ mock.module("../LanguageSwitcher", () => ({
 	),
 }));
 const { AppearanceSection } = await import("./AppearanceSection");
+const { ConversationSection } = await import("./ConversationSection");
 const { AppearanceCustomSyncSwitch, AppearanceSyncControl, AppearanceSwitch } =
 	await import("./AppearanceSyncControl");
 const i18n = createInstance();
@@ -208,26 +209,27 @@ function section() {
 	} as unknown as AppearanceSectionProps["updateUserPref"];
 	const setBoolean = () => {};
 	return (
-		<AppearanceSection
-			userPrefs={{}}
-			updateUserPref={updateUserPref}
-			oledMode={false}
-			setOledMode={setBoolean}
-			isFullscreen={false}
-			setIsFullscreen={setBoolean}
-			wakeLock={false}
-			setWakeLock={setBoolean}
-			advancedAnim={true}
-			setAdvancedAnim={setBoolean}
-			blurInMs={400}
-			setBlurInMs={() => {}}
-			streamTokenMs={320}
-			setStreamTokenMs={() => {}}
-			centeredColumn={false}
-			setCenteredColumn={setBoolean}
-			lodAltGesture={true}
-			setLodAltGesture={setBoolean}
-		/>
+		<>
+			<AppearanceSection
+				userPrefs={{}}
+				updateUserPref={updateUserPref}
+				oledMode={false}
+				setOledMode={setBoolean}
+				isFullscreen={false}
+				setIsFullscreen={setBoolean}
+				wakeLock={false}
+				setWakeLock={setBoolean}
+				advancedAnim={true}
+				setAdvancedAnim={setBoolean}
+				blurInMs={400}
+				setBlurInMs={() => {}}
+				streamTokenMs={320}
+				setStreamTokenMs={() => {}}
+				centeredColumn={false}
+				setCenteredColumn={setBoolean}
+			/>
+			<ConversationSection userPrefs={{}} updateUserPref={updateUserPref} />
+		</>
 	);
 }
 
@@ -340,7 +342,7 @@ describe("Appearance sync controls", () => {
 		expect(container.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
 	});
 
-	test("full appearance section renders exactly one icon for every visible registered preference", async () => {
+	test("the appearance and session pages together render one icon for every visible registered preference", async () => {
 		await render(section());
 		const keys = [...container.querySelectorAll("[data-appearance-sync]")].map((button) =>
 			button.getAttribute("data-appearance-sync"),

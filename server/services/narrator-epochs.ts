@@ -471,9 +471,14 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	// coming back needs no notice. Notices are the model's latest input, so writing them for a
 	// restart's transient disconnects made a session answer its own tool churn.
 	const reconnecting = rawDrift.unloads.filter((name) => input.reconnecting?.(name) ?? false);
-	const drift = reconnecting.length
-		? { ...rawDrift, unloads: rawDrift.unloads.filter((name) => !reconnecting.includes(name)) }
-		: rawDrift;
+	// Decision tools only run inside their own review. A session that is no longer offered some
+	// has nothing to be told, and what the epoch declared stays declared until the next one.
+	const drift = {
+		...rawDrift,
+		unloads: rawDrift.unloads.filter(
+			(name) => !reconnecting.includes(name) && !toolRegistry.get(name)?.reflectionOnly,
+		),
+	};
 	const additionsPolicy = classifyToolAdditions(epoch, drift.loads);
 	const byName = new Map(candidates.map((tool) => [tool.name, tool]));
 	const additions: ToolDefinitionSnapshot[] = [];

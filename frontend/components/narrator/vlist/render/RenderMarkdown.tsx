@@ -19,12 +19,7 @@
  * shell can rewrite layout spacers.
  */
 
-import {
-	layoutWithLines,
-	materializeLineRange,
-	prepareWithSegments,
-	walkLineRanges,
-} from "@chenglou/pretext";
+import { prepareWithSegments } from "@chenglou/pretext";
 import {
 	materializeRichInlineLineRange,
 	walkRichInlineLineRanges,
@@ -53,6 +48,7 @@ import {
 	MermaidViewRowScopeContext,
 } from "../../markdown/mermaid-view-state";
 import { getKatexRuntime, subscribeKatexPaint } from "../katex-runtime";
+import { layoutTextLines, lineJoinProps, richLineJoin } from "../line-join";
 import { MEASURE_MARKDOWN_CODE_PADDING } from "../measure/measure-markdown";
 import { pretextLineMetrics } from "../measure/pretext-metrics";
 import { MARKDOWN_CONSTANTS } from "../parse-markdown";
@@ -89,6 +85,7 @@ import {
 	LINE_FRAGMENTS_STYLE,
 	lineChipAttribute,
 	LineFragments,
+	SoftHyphen,
 } from "./line-fragments";
 import { MarkdownLineFragments } from "./MarkdownLineFragments";
 import { staticInlineMarkupCache } from "./static-inline-markup";
@@ -520,14 +517,7 @@ function MarkdownSourceBody({
 		if (!limited) return null;
 		const prepared = preparedText ?? prepareWithSegments(text, font, { whiteSpace: "pre-wrap" });
 		const maxLines = Math.max(1, Math.ceil(height / lineHeight));
-		const ranges: Parameters<typeof materializeLineRange>[1][] = [];
-		walkLineRanges(prepared, width, (range) => {
-			if (direction === "tail") {
-				ranges.push(range);
-				if (ranges.length > maxLines) ranges.shift();
-			} else if (ranges.length < maxLines) ranges.push(range);
-		});
-		return ranges.map((range) => materializeLineRange(prepared, range).text);
+		return layoutTextLines(prepared, width, { maxLines, from: direction });
 	}, [limited, text, width, height, direction, font, lineHeight, preparedText]);
 	let cursor = 0;
 	const rawLineAttrs = (line: string, exact: boolean) => {
@@ -550,6 +540,8 @@ function MarkdownSourceBody({
 		<div
 			data-vlist-markdown-source={plainText ? undefined : true}
 			data-vlist-plain-text={plainText ? true : undefined}
+			// One body: its lines never merge with another body of the same row in a copy.
+			data-vlist-inline-block={plainText ? true : undefined}
 			{...(plainText ? { [MD_BODY_ATTR]: "" } : {})}
 			style={{
 				position: "relative",
@@ -581,11 +573,13 @@ function MarkdownSourceBody({
 							// bounded visual source lines
 							key={index}
 							data-vlist-source-line
-							{...(direction === "head" ? rawLineAttrs(line, false) : undefined)}
+							{...(direction === "head" ? rawLineAttrs(line.text, false) : undefined)}
 							data-vlist-line={plainText ? true : undefined}
+							{...lineJoinProps(line.join, plainText ? "" : "\n")}
 							style={{ height: lineHeight, whiteSpace: "pre" }}
 						>
-							{line}
+							{line.text}
+							<SoftHyphen line={line} />
 						</div>
 					))
 				: observeSourceRanges
@@ -934,6 +928,7 @@ function TableCellView({
 			if (maxHeight !== undefined && out.length * lineHeight >= maxHeight) return;
 			const line = materializeRichInlineLineRange(flow, range);
 			out.push({
+				join: richLineJoin(flow, range.end),
 				fragments: line.fragments.map((f) => ({
 					text: f.text,
 					font: cell.fonts[f.itemIndex] ?? "",
@@ -956,12 +951,13 @@ function TableCellView({
 		align === "center" ? "center" : align === "right" ? "flex-end" : "flex-start";
 
 	return (
-		<div style={{ position: "absolute", left, top, width }}>
+		<div data-vlist-table-cell style={{ position: "absolute", left, top, width }}>
 			{lines.map((line, lineIndex) => (
 				<div
 					// lines are a stable ordered list
 					key={lineIndex}
 					data-vlist-line
+					{...lineJoinProps(line.join, "")}
 					style={{
 						position: "absolute",
 						left: 0,
@@ -1046,6 +1042,8 @@ interface InlineFragment {
 
 interface InlineLine {
 	fragments: InlineFragment[];
+	/** Source up to the next line (see line-join.ts). */
+	join: string | undefined;
 }
 
 function InlineBlockView({
@@ -1095,6 +1093,7 @@ function InlineBlockView({
 			if (index < skip || out.length >= maxLines) return;
 			const line = materializeRichInlineLineRange(flow, range);
 			out.push({
+				join: richLineJoin(flow, range.end),
 				fragments: line.fragments.map((f) => {
 					const globalStart = offset;
 					offset += f.text.length;
@@ -1189,7 +1188,7 @@ function InlineBlockView({
 				// Marks the boundary of ONE logical inline block (a paragraph, heading or
 				// list item). The `data-vlist-line` children inside it are VISUAL lines
 				// produced by soft wrapping, which the source had no newline for — the copy
-				// handler (vlist-copy-text.ts) needs this boundary to tell "same paragraph,
+				// handler (content/selection-copy-text.ts) needs this boundary to tell "same paragraph,
 				// wrapped" from "next paragraph".
 				data-vlist-inline-block
 				// Anchor target for a same-document `[x](#…)` link (see
@@ -1245,6 +1244,7 @@ function InlineBlockView({
 							// lines are a stable ordered list
 							key={lineIndex}
 							data-vlist-line
+							{...lineJoinProps(line.join, "")}
 							style={{
 								position: "absolute",
 								left: block.contentLeft,
@@ -1608,14 +1608,8 @@ function CodeBlockView({
 	// MEASURE_MARKDOWN_CODE_PADDING.x is a module constant — padX is stable.
 	const innerWidth = Math.max(1, boxWidth - padX * 2);
 	const lines = useMemo(() => {
-		if (!frame.renderLimited)
-			return layoutWithLines(block.prepared, innerWidth, block.lineHeight).lines;
-		const out: ReturnType<typeof materializeLineRange>[] = [];
 		const maxLines = Math.max(0, Math.ceil((frame.height - langTop) / block.lineHeight));
-		walkLineRanges(block.prepared, innerWidth, (range) => {
-			if (out.length < maxLines) out.push(materializeLineRange(block.prepared, range));
-		});
-		return out;
+		return layoutTextLines(block.prepared, innerWidth, frame.renderLimited ? { maxLines } : {});
 	}, [block, innerWidth, frame.renderLimited, frame.height, langTop]);
 	// Absolute children are laid out against the PADDING box, so the geometry a
 	// full-bleed child spans is the frame minus the border on each side.
@@ -1705,6 +1699,7 @@ function CodeBlockView({
 					// code lines are a stable ordered list
 					key={lineIndex}
 					data-vlist-code-line
+					{...lineJoinProps(line.join)}
 					style={{
 						position: "absolute",
 						left: 0,
@@ -1737,6 +1732,7 @@ function CodeBlockView({
 					}}
 				>
 					<TokenText text={line.text} tokens={tokenLines?.[lineIndex]} />
+					<SoftHyphen line={line} />
 				</div>
 			))}
 			<CaretFiller top={linesBottom} height={innerBoxHeight - linesBottom} width={innerBoxWidth} />

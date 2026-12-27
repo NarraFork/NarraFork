@@ -146,13 +146,21 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 											void api.fsReveal(revealDirectory).catch((error: unknown) => {
 												notifications.show({
 													color: "red",
-													title: t("dockTabs.revealFailed"),
+													title: t(
+														platform === "macos"
+															? "dockTabs.revealInFinderFailed"
+															: "dockTabs.revealFailed",
+													),
 													message: error instanceof Error ? error.message : t("unknownError"),
 												});
 											});
 										}}
 									>
-										{t("dockTabs.revealInExplorer")}
+										{t(
+											platform === "macos"
+												? "dockTabs.revealInFinder"
+												: "dockTabs.revealInExplorer",
+										)}
 									</Menu.Item>
 									<Menu.Divider />
 								</>

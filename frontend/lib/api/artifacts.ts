@@ -1,4 +1,5 @@
 import { readBoundedBlob } from "@frontend/lib/bounded-blob";
+import { artifactStreamUrl } from "@frontend/lib/public-artifact-api";
 import {
 	type AddFileArtifact,
 	type Artifact,
@@ -10,6 +11,7 @@ import {
 	type ArtifactPatch,
 	type ArtifactQuery,
 	type ArtifactShare,
+	type ArtifactStream,
 	type CreateArtifactShare,
 	type CreatedArtifactShare,
 	isArtifactThumbnailMime,
@@ -76,6 +78,17 @@ export const artifactsApi = {
 		if (!blob.size) throw new Error("EMPTY_THUMBNAIL");
 		return blob;
 	},
+	/** Files over the download limit: an address with its own short-lived credential. */
+	openArtifactStream: async (id: string, signal: AbortSignal) =>
+		artifactStreamUrl(
+			await request<ArtifactStream>(`${path(id)}/stream`, {
+				method: "POST",
+				signal,
+				cache: "no-store",
+				redirect: "error",
+				maxResponseBytes: 4096,
+			}),
+		),
 	downloadArtifact: async (id: string, signal: AbortSignal, budget = ARTIFACT_FILE_BYTES) => {
 		const res = await authorizedFetch(`/api${path(id)}/download`, {
 			signal,

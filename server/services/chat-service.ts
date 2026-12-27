@@ -35,6 +35,7 @@ import {
 	chatRooms,
 	narratorPublicShares,
 	narrators,
+	projects,
 	users,
 } from "@server/db/schema";
 import { readQuery, readQueryFirst, type ReadQueryOptions } from "@server/db/worker-read";
@@ -63,6 +64,7 @@ import { hotSafe } from "@server/lib/hot-safe";
 import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";
 import { isBotNarrator } from "@server/lib/narrator-utils";
+import { getHome } from "@server/lib/platform";
 import type { Locale } from "@server/lib/prompt-i18n";
 import type { TextFileRef } from "@server/lib/uploads";
 import {
@@ -75,6 +77,8 @@ import type { PublicDiscussionMessage, PublicDiscussionPage } from "@shared/publ
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { readDbAll } from "../db/worker-read";
+import { resolveNarratorLocalCwd } from "./narrator-cwd";
+import { resolveNarratorProjectId } from "./narrator-project";
 import { PUBLIC_SHARE_LIMITS } from "./public-narrator-share-limits";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2407,7 +2411,15 @@ export async function materializeAttachmentsForNarrator(
 	const narrator = await readQuery(
 		db.query.narrators.findFirst({
 			where: eq(narrators.id, input.narratorId),
-			columns: { ...NARRATOR_ACL_COLUMNS, cwd: true },
+			columns: {
+				...NARRATOR_ACL_COLUMNS,
+				cwd: true,
+				defaultDeviceId: true,
+				workspaceRevision: true,
+				workspaceContext: true,
+				workspaceDirectories: true,
+				traits: true,
+			},
 		}),
 		{ executionPolicy: "worker-required" },
 	);
@@ -2430,6 +2442,17 @@ export async function materializeAttachmentsForNarrator(
 	if (!narrator.cwd) {
 		throw new ValidationError("This narrator has no working directory to attach files to");
 	}
+	const projectId = await resolveNarratorProjectId(narrator);
+	const project = projectId
+		? await readQuery(
+				db.query.projects.findFirst({
+					where: eq(projects.id, projectId),
+					columns: { gitPath: true },
+				}),
+				{ executionPolicy: "worker-required" },
+			)
+		: undefined;
+	const cwd = resolveNarratorLocalCwd(narrator, project?.gitPath, getHome());
 
 	const rows = await readQuery(
 		db.query.chatAttachments.findMany({
@@ -2451,7 +2474,7 @@ export async function materializeAttachmentsForNarrator(
 	for (const row of rows) {
 		try {
 			files.push(
-				await copyChatAttachmentToWorktree(narrator.cwd, {
+				await copyChatAttachmentToWorktree(cwd, {
 					roomId: row.roomId,
 					storedName: row.storedName,
 					filename: row.filename,

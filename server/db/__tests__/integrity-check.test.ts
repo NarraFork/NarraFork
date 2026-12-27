@@ -78,6 +78,13 @@ describe("index-only findings", () => {
 					"malformed inverted index for FTS5 table main.knowledge_entries_fts",
 			),
 		).toEqual(["narrator_blocks_fts", "knowledge_entries_fts"]);
+		// One the index worker is clearing: nothing reads it, so there is nothing to rebuild.
+		const clearing =
+			'fts5: checksum mismatch for table "narrator_blocks_fts_old"; malformed inverted index for FTS5 table main.narrator_blocks_fts_old2';
+		expect(ftsIndexFindings(clearing)).toEqual([]);
+		expect(
+			ftsIndexFindings(`${clearing}; malformed inverted index for FTS5 table main.narrators_fts`),
+		).toEqual(["narrators_fts"]);
 	});
 
 	test("anything else leaves the database itself suspect", () => {

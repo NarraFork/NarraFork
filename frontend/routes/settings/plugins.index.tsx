@@ -31,6 +31,7 @@ import { useConfirmDialog } from "../../components/common/confirm-dialog-context
 import { isPluginsDisabledError, localizePluginError } from "../../components/plugins-admin/errors";
 import { PluginInstallModal } from "../../components/plugins-admin/PluginInstallModal";
 import { PluginStatusBadge } from "../../components/plugins-admin/PluginStatusBadge";
+import { IntegrationAttention } from "../../components/settings/IntegrationAttention";
 import {
 	pluginKeys,
 	useDisablePlugin,
@@ -149,6 +150,7 @@ function SettingsPluginsPage() {
 					</Button>
 				</Group>
 			</Group>
+			<IntegrationAttention kind="plugin_attention" />
 
 			{pluginsDisabled && (
 				<Alert

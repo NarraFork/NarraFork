@@ -19,6 +19,7 @@ export type PromptKey =
 	| "dangerReflectionRuntime"
 	| "dangerReflectionDecision"
 	| "dangerReflectionRuleDecision"
+	| "dangerReflectionPackageCheck"
 	| "dangerReflectionCorrection"
 	| "exitPlanReflection"
 	| "exitPlanReflectionAutoCompact";
@@ -315,6 +316,18 @@ A valid decision ends reflection immediately. If the first response is invalid, 
 	dangerReflectionRuleDecision: {
 		en: `Permission rule request: you have only one response. Call exactly one native decision tool. No text fallback or correction is accepted.`,
 		"zh-CN": `权限规则申请只有一次回复机会。必须且只能调用一个原生决策工具，不接受文本决策或第二次纠正。`,
+	},
+	dangerReflectionPackageCheck: {
+		en: `Package check: the command downloads {packages} by name and runs it. Before you may confirm, the conversation must already show, from command or page output rather than from memory or an assistant's claim:
+- Identity: the registry entry for this exact name (publisher, source repository, description) is the tool the task needs. A familiar name is not evidence, and a name that is missing from the registry can be taken by anyone.
+- Contents: what the version to be run contains, meaning its install scripts and the file it executes, with nothing unrelated to its purpose.
+- Version: the command names the exact version that was checked, such as name@1.2.3.
+If any of these is missing, use DangerCancel and say in reason what is missing and how to get it without running the package: npm view <name> for the registry entry, npm pack <name>@<version> and reading the unpacked files for the contents. If the project has its own tool for the job, name that instead.`,
+		"zh-CN": `包核验：这个命令会按名字下载 {packages} 并立即执行。只有会话里已经有下面这些证据才能确认，而且证据要来自命令或网页的输出，不能凭记忆或助手自己的说法：
+- 身份：registry 上这个确切名字的条目（发布者、源码仓库、描述）就是任务需要的那个工具。名字眼熟不算证据；registry 上没有的名字，任何人都能抢注。
+- 内容：将要运行的版本里有什么，包括它的安装脚本和实际执行的文件，没有与用途无关的内容。
+- 版本：命令写明了核验过的确切版本，例如 name@1.2.3。
+缺任何一项都调用 DangerCancel，并在 reason 里说明缺什么、怎样在不运行这个包的前提下补上：用 npm view <包名> 看 registry 条目，用 npm pack <包名>@<版本> 下载后解包阅读内容。项目自带同类工具时，直接指出改用它。`,
 	},
 	dangerReflection: {
 		en: `Danger reflection pause: a risky tool call is pending and has NOT executed yet.

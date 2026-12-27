@@ -7,7 +7,6 @@ import {
 	Modal,
 	Paper,
 	Stack,
-	Switch,
 	Table,
 	Text,
 	TextInput,
@@ -30,7 +29,6 @@ import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { UserAclModal } from "../../components/knowledge/UserAclModal";
 import { CreateUserModal } from "../../components/settings/CreateUserModal";
-import { RegistrationCodesSection } from "../../components/settings/RegistrationCodesSection";
 import { useCurrentUser, useLogout } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import { formatLocaleDate } from "../../lib/intl-format";
@@ -44,6 +42,7 @@ const SETTINGS_USERS_QUERY_GC_TIME_MS = 60_000;
 function SettingsUsersPage() {
 	const { data: user } = useCurrentUser();
 	const { t } = useTranslation("common");
+	const { t: ts } = useTranslation("settings");
 	const { t: tk } = useTranslation("knowledge");
 	const confirm = useConfirmDialog();
 	const qc = useQueryClient();
@@ -58,13 +57,6 @@ function SettingsUsersPage() {
 	const { data: users, isLoading: usersLoading } = useQuery({
 		queryKey: ["admin", "users"],
 		queryFn: api.listUsers,
-		enabled: user?.role === "admin",
-		gcTime: SETTINGS_USERS_QUERY_GC_TIME_MS,
-	});
-
-	const { data: settings } = useQuery({
-		queryKey: ["admin", "settings"],
-		queryFn: api.getSettings,
 		enabled: user?.role === "admin",
 		gcTime: SETTINGS_USERS_QUERY_GC_TIME_MS,
 	});
@@ -84,11 +76,6 @@ function SettingsUsersPage() {
 				message: t("userSessionsRevoked", { username: target.username }),
 			});
 		},
-	});
-
-	const updateAdminSettings = useMutation({
-		mutationFn: api.updateAdminSettings,
-		onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "settings"] }),
 	});
 
 	const updateUser = useMutation({
@@ -127,25 +114,7 @@ function SettingsUsersPage() {
 
 	return (
 		<Stack>
-			<Title order={3}>{t("adminUsersDesc")}</Title>
-
-			<Paper withBorder p="md">
-				<Stack>
-					<Title order={4}>{t("registrationSettings")}</Title>
-					<Switch
-						label={t("registrationOpen")}
-						description={t("registrationOpenDescription")}
-						checked={settings?.auth?.registrationOpen ?? true}
-						onChange={(e) =>
-							updateAdminSettings.mutate({
-								registrationOpen: e.currentTarget.checked,
-							})
-						}
-					/>
-				</Stack>
-			</Paper>
-
-			<RegistrationCodesSection />
+			<Title order={3}>{ts("usersSection")}</Title>
 
 			<Paper withBorder p="md">
 				<Stack>

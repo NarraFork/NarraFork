@@ -414,6 +414,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"SQLite integrity probe verdicts and corruption result codes",
 	],
 	[
+		"server/db/planner-statistics.ts",
+		"planner-statistics refresh; `ANALYZE`, `sqlite_stat1` and the page cache are SQLite's own",
+	],
+	[
 		"server/db/wal-checkpointer.ts",
 		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
 	],
@@ -494,7 +498,12 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"frontend/lib/api/misc.ts": ["vacuum"],
 	// The two backend adapters below hold what used to be inline in `server/db/index.ts`. The
 	// capabilities did not move out of the codebase, they moved BEHIND a port.
-	"server/db/backend/sqlite-lifecycle.ts": ["driver", "connectionModule", "sqliteCli"],
+	"server/db/backend/sqlite-lifecycle.ts": [
+		"sqliteCatalog",
+		"driver",
+		"connectionModule",
+		"sqliteCli",
+	],
 	"server/db/backend/sqlite-maintenance.ts": ["driver", "pragma", "errorCode", "vacuum"],
 	"server/db/connection.ts": ["driver", "pragma"],
 	"server/db/immediate-transactions.ts": ["driver"],
@@ -514,6 +523,14 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
 	"server/db/integrity-protocol.ts": ["errorCode"],
 	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
+	"server/db/planner-statistics.ts": [
+		"driver",
+		"pragma",
+		"pragmaFn",
+		"sqliteCatalog",
+		"rowid",
+		"indexHint",
+	],
 	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
 	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
@@ -721,7 +738,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"indexHint",
 	],
 	// Its reindex reads which blocks the block index already has, by rowid.
-	"server/lib/db-worker/block-backfill-query.ts": ["driver", "rowid", "sqliteCatalog", "fts5"],
+	"server/lib/db-worker/block-backfill-query.ts": ["driver", "rowid"],
 	// Operations addressed by block id resolve to element ranges from block rows.
 	"server/services/narrator-block-targets.ts": ["handle", "json1"],
 	// Message protocol v2 (§8): a page's envelopes read their block rows' layouts.
@@ -820,18 +837,21 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// One-time sharded rowid walk that stores old execution targets in the compact form
 	// (SQLite-only; PostgreSQL rows keep their full values).
 	"server/services/execution-plan-compaction.ts": ["driver", "handle", "rowid"],
-	// The block index rewrite: FTS5 `deletemerge`/`merge` commands and their total_changes() check,
-	// on the rewrite worker's own connection.
-	"server/services/block-index-rewrite-core.ts": [
+	// The search index file, on the index worker's own connections: FTS5 commands and their
+	// total_changes() check, rowid writes, PRAGMA synchronous.
+	"server/services/block-index-core.ts": [
 		"driver",
-		"fts5",
+		"connectionModule",
+		"pragma",
+		"insertOr",
 		"sessionFn",
 		"rowid",
 		"errorCode",
 	],
-	"server/services/block-index-rewrite-worker.ts": ["driver", "connectionModule", "pragma"],
-	// Starts the rewrite worker on the database file; reads its progress on the main connection.
-	"server/services/block-index-rewrite.ts": ["handle", "connectionModule"],
+	"server/services/block-index-worker.ts": ["driver", "connectionModule", "pragma"],
+	// The file's FTS5 table and its pairing with the main database (SQLite-only, like search in it).
+	"server/db/search-index-store.ts": ["driver", "sqliteCatalog", "fts5", "glob"],
+	"server/lib/db-worker/search-index-attach.ts": ["driver", "pragma"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],

@@ -307,19 +307,19 @@ export const ERROR_CATALOG = {
 	DB_BUSY_HELD_BY_PROGRAMS: {
 		status: 503,
 		code: "DB_BUSY",
-		en: "The database is busy: another program held its write lock for about {seconds} s, so this action could not be completed. Programs that had the database open: {programs}. Close any that should not use NarraFork's data and try again. To report it, copy the lock diagnostics in Settings > Storage.",
+		en: "The database is busy: another program held its write lock for about {seconds} s, so this action could not be completed. Programs that had the database open: {programs}. Close any that should not use NarraFork's data and try again. To report it, copy the lock diagnostics in Settings > Maintenance & diagnostics.",
 	},
 	/** As `DB_BUSY_HELD_BY_PROGRAMS`, when the other processes could not be listed. */
 	DB_BUSY_HELD_OUTSIDE: {
 		status: 503,
 		code: "DB_BUSY",
-		en: "The database is busy: a program outside NarraFork held its write lock for about {seconds} s, so this action could not be completed. Backup, sync or antivirus tools, or a second NarraFork, can do this when they use NarraFork's data folder. Try again in a few seconds. To report it, copy the lock diagnostics in Settings > Storage.",
+		en: "The database is busy: a program outside NarraFork held its write lock for about {seconds} s, so this action could not be completed. Backup, sync or antivirus tools, or a second NarraFork, can do this when they use NarraFork's data folder. Try again in a few seconds. To report it, copy the lock diagnostics in Settings > Maintenance & diagnostics.",
 	},
 	/** As `DB_BUSY_HELD_BY_PROGRAMS`, when one of NarraFork's own background writers held it. */
 	DB_BUSY_HELD_IN_PROCESS: {
 		status: 503,
 		code: "DB_BUSY",
-		en: "The database is busy: NarraFork's own background task ({writers}) held its write lock for about {seconds} s, so this action could not be completed. Try again in a few seconds. To report it, copy the lock diagnostics in Settings > Storage.",
+		en: "The database is busy: NarraFork's own background task ({writers}) held its write lock for about {seconds} s, so this action could not be completed. Try again in a few seconds. To report it, copy the lock diagnostics in Settings > Maintenance & diagnostics.",
 	},
 	TOKEN_INVALID: {
 		status: 401,

@@ -888,6 +888,54 @@
 			"prevId": "4fb283c0-1977-473a-9871-bbe0e7f631e1",
 			"version": "7",
 			"snapshotDigest": "dd9e52ecb646b319a745b15bb96b06b73af4f0af54b5c1dca7a79fac568b3289"
+		},
+		{
+			"idx": 111,
+			"tag": "0111_narrator_steps",
+			"id": "3199e329-3640-4b1b-8101-df75d9e7e77d",
+			"prevId": "40348bff-0a62-429a-a91e-e165a8821bc2",
+			"version": "7",
+			"snapshotDigest": "081df6b8654b798c6b4e2755811d2466795fcd42d857b544de96292e2883bb13"
+		},
+		{
+			"idx": 112,
+			"tag": "0112_code_mode_override",
+			"id": "0c025dcf-8084-497c-b0ff-ec2029d69391",
+			"prevId": "3199e329-3640-4b1b-8101-df75d9e7e77d",
+			"version": "7",
+			"snapshotDigest": "e9d1a123bdd120f5508e3d0f990e766350eb8494efafbbd9195f14d8229a25e4"
+		},
+		{
+			"idx": 113,
+			"tag": "0113_block_index_changes",
+			"id": "4e2633a5-32ff-4d5e-9a18-c5443ab82c3e",
+			"prevId": "0c025dcf-8084-497c-b0ff-ec2029d69391",
+			"version": "7",
+			"snapshotDigest": "b5244c5668a543250cb15751f993c577f948942305004eacc72aae01556541fb"
+		},
+		{
+			"idx": 114,
+			"tag": "0114_scheduled_run_receipt",
+			"id": "3e434dc1-dbc0-45a4-ac09-255f83b2c429",
+			"prevId": "4e2633a5-32ff-4d5e-9a18-c5443ab82c3e",
+			"version": "7",
+			"snapshotDigest": "7bdd4705caf6f254f600db7517456592dbcf4be68f26db911d22128d114bb84c"
+		},
+		{
+			"idx": 115,
+			"tag": "0115_title-bumps-nobody",
+			"id": "bb3d6401-e302-4d67-b4fb-f6e30e485255",
+			"prevId": "3e434dc1-dbc0-45a4-ac09-255f83b2c429",
+			"version": "7",
+			"snapshotDigest": "959137406e6e8a043c207c62e85238ca39bd9c233eb06ed66928505823b64b71"
+		},
+		{
+			"idx": 116,
+			"tag": "0116_scheduled_task_limits",
+			"id": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
+			"prevId": "bb3d6401-e302-4d67-b4fb-f6e30e485255",
+			"version": "7",
+			"snapshotDigest": "da3354f122e9bb25156d5d79a44fbb75c3f6cdb523fbbdd46fa9fb2dc1f08f82"
 		}
 	]
 }

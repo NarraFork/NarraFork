@@ -92,38 +92,27 @@ function formatTeamValidationError(error: z.ZodError, input: unknown): string {
 }
 
 export const teamToolParameters = z.object({
-	action: z
-		.enum(TEAM_TOOL_ACTIONS)
-		.describe(
-			"work.list | work.create | work.update | work.review | work.ready | work.merged | work.cancel | brief | checkin | cleanup | lock.assign | lock.release | lock.status",
-		),
-	item: z
-		.string()
-		.min(1)
-		.max(64)
-		.optional()
-		.describe(
-			"Work item id (work.update, work.review, work.ready, work.merged, work.cancel, cleanup).",
-		),
+	action: z.enum(TEAM_TOOL_ACTIONS),
+	item: z.string().min(1).max(64).optional().describe("Work item id"),
 	title: z
 		.string()
 		.min(1)
 		.max(TEAM_WORK_TITLE_MAX_LENGTH)
 		.optional()
-		.describe("work.create: the item's title (also names its branch)."),
+		.describe("work.create: also names the branch"),
 	branchHint: z
 		.string()
 		.max(TEAM_WORK_BRANCH_HINT_MAX_LENGTH)
 		.optional()
 		.describe(
-			'work.create: a few English words for the branch (e.g. "login unit tests"); give them when the title is not in English, since only ASCII words name a branch.',
+			'work.create: a few English words for the branch, e.g. "login unit tests". Needed when the title is not in English',
 		),
 	dependsOn: z
 		.array(z.string().min(1).max(64))
 		.max(TEAM_WORK_DEPENDENCIES_MAX)
 		.optional()
 		.describe(
-			"work.create / work.update: ids (from work.list) of items of this team this one waits for to merge. A reminder, not a gate: the item may start at any time, and you get a note when a merge leaves it waiting for nothing. They may be made from another base, but bringing this item's own base in brings only that base, so such a dependency's change reaches it only once it is in this item's base. work.update replaces the whole list ([] clears it) and only while the item is queued.",
+			"work.create, work.update: ids of items to wait for. work.update replaces the list ([] clears it), only while the item is queued. A dependency on another base reaches this item only once it is in this item's base",
 		),
 	base: z
 		.string()
@@ -131,13 +120,13 @@ export const teamToolParameters = z.object({
 		.max(TEAM_BRANCH_MAX_LENGTH)
 		.optional()
 		.describe(
-			"work.create: the branch the item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it (that item, while unfinished, is added to dependsOn). Not a tag, commit id or HEAD. work.update: move an unfinished item to another base (off a stacked branch, the dependency the stacking added is dropped); only the record changes, so have its worker git merge --no-ff the new base.",
+			"work.create: a local branch, origin/<branch> (as last fetched) or another item's branch to stack on (added to dependsOn while unfinished), instead of the team's base. The item merges back into it. Not a tag, commit or HEAD. work.update: the new base",
 		),
 	verdict: z
 		.enum(TEAM_REVIEW_VERDICTS)
 		.optional()
 		.describe(
-			'work.review: "blocker" when an issue would cause a wrong result, data loss, a security problem or a clear regression; else "clear" (style, naming and optional refactors are suggestions).',
+			'work.review: "blocker" for a wrong result, data loss, a security problem or a clear regression; otherwise "clear"',
 		),
 	findings: z
 		.number()
@@ -145,70 +134,64 @@ export const teamToolParameters = z.object({
 		.min(0)
 		.max(100_000)
 		.optional()
-		.describe("work.review: how many issues the review reported."),
+		.describe("work.review: number of issues"),
 	summary: z
 		.string()
 		.max(TEAM_REVIEW_SUMMARY_MAX_LENGTH)
 		.optional()
 		.describe(
-			"work.review: the findings in a few short lines (each blocking issue; for a clear round, what was checked). People read it in the team panels.",
+			"work.review: the findings in a few short lines; for a clear round, what was checked",
 		),
 	reviewer: z
 		.string()
 		.max(200)
 		.optional()
-		.describe("work.review: the reviewing subagent's id or alias."),
+		.describe("work.review: the reviewing subagent's id or alias"),
 	commit: z
 		.string()
 		.min(7)
 		.max(64)
 		.optional()
-		.describe(
-			"work.merged: the commit that is now in the base (default: the item's branch tip); for a squash merge, the squash commit.",
-		),
+		.describe("work.merged: default the item's branch tip. For a squash merge, the squash commit"),
 	pr: z
 		.union([z.number().int().positive(), z.string().min(1).max(300)])
 		.optional()
-		.describe("work.merged: the pull request it was merged through (number or URL), recorded."),
-	reason: z.string().max(500).optional().describe("work.cancel: why, in one line."),
+		.describe("work.merged: pull request number or URL"),
+	reason: z.string().max(500).optional().describe("work.cancel: one line"),
 	text: z
 		.string()
 		.max(8192)
 		.optional()
-		.describe("brief: the new team brief (at most 4 KB; omit to read it)."),
+		.describe("brief: the new text, at most 4 KB. Omit to read it"),
 	minutes: z
 		.number()
 		.int()
 		.min(TEAM_CHECKIN_MIN_MINUTES)
 		.max(TEAM_CHECKIN_MAX_MINUTES)
 		.optional()
-		.describe("checkin: wake this session after this many minutes (replaces a pending check-in)."),
-	note: z.string().max(500).optional().describe("checkin: a note to read when woken."),
+		.describe("checkin: replaces a pending one"),
+	note: z.string().max(500).optional().describe("checkin: what to read when woken"),
 	force: z
 		.boolean()
 		.optional()
 		.describe(
-			"cleanup: ONLY after a person explicitly agreed to lose the work a refusal reported; requires confirmedLoss.",
+			"cleanup: only after a person agreed to lose what the refusal reported. Needs confirmedLoss",
 		),
 	confirmedLoss: confirmedLossSchema
 		.optional()
-		.describe("cleanup with force: copy details.loss from the refused cleanup exactly."),
+		.describe("cleanup with force: details.loss from the refusal, exactly"),
 	path: z
 		.string()
 		.min(1)
 		.max(TEAM_EXCLUSIVE_PATH_MAX_LENGTH)
 		.optional()
-		.describe(
-			"lock.assign / lock.release: one of the project's exclusive paths (as lock.status lists it), or a path under exactly one of them.",
-		),
+		.describe("lock.assign, lock.release: a path from lock.status, or one under it"),
 	holder: z
 		.string()
 		.min(1)
 		.max(200)
 		.optional()
-		.describe(
-			'lock.assign: the running member of your team that will hold the lock: a subagent\'s id or alias, or "self" for you.',
-		),
+		.describe('lock.assign: a running subagent\'s id or alias, or "self"'),
 });
 
 type TeamInput = z.infer<typeof teamToolParameters>;
@@ -601,18 +584,23 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 
 export const teamTool: ToolDefinition = {
 	name: TEAM_TOOL_NAME,
-	description:
-		"Team coordinator only: manage the team's work items, brief and check-ins. " +
-		"work.list lists items (with dependsOn and blockedBy, the dependencies not merged yet, pullRequest when the server opened one for the item earlier, and mergeFrom when the ref its worker merges to bring its base in is not the base shown); work.create makes an item with its own branch and worktree from the commit the team's base branch, or base, names now (never fetched: for origin/<branch>, git fetch first when you need the latest; a local base moves only when someone updates it, never by a fetch, so to follow origin use base origin/<branch>; the result reports the start commit and its time, and originAhead when origin's branch is ahead of a local base): base is another branch, origin/<branch> or another item's branch to stack on it, optionally with dependsOn: items it waits for to merge, a reminder only (it may start at any time; when a merge leaves it waiting for nothing, you get a note); " +
-		"work.update replaces a queued item's dependsOn, or moves an unfinished item to another base (record only: its worker merges the new base in); " +
-		"work.review records one advisory review round (verdict, findings, a short summary of them, reviewer) for people to read; it never changes the item's state; " +
-		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
-		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +
-		"to bring the base into an item's branch, have its worker merge it with a merge commit in the item's worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase; " +
-		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch). Authorized, idle worktrees with no losses may be removed directly. Forced cleanup always requires human approval of the exact loss; never bypass a refusal; " +
-		"brief reads or replaces the team brief every subagent follows; " +
-		"checkin schedules one wake-up of this session after N minutes; " +
-		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the helper subagents it starts (not a work item's worker: a lock you hold does not let your workers write) may change paths under an exclusive path; with no holder every agent write there is refused.",
+	description: `For the team coordinator: manage work items, the team brief, check-ins and exclusive paths.
+
+Work items; each has its own branch and worktree:
+- work.list: every item. blockedBy lists dependencies not merged yet; mergeFrom is the ref to merge when that is not the base shown.
+- work.create: starts from the commit the team's base, or \`base\`, names now. Nothing is fetched: for the latest origin/<branch>, git fetch first. A local base does not follow origin; originAhead in the result says it is behind. dependsOn is a reminder only: the item may start at any time, and you get a note when a merge leaves it waiting for nothing.
+- work.update: replaces a queued item's dependsOn, or moves an unfinished item to another base. Only the record changes; its worker merges the new base in.
+- work.review: records one advisory review round for people to read. The item's state does not change.
+- work.ready: marks an item done; no review is required. Refused while its worktree has uncommitted changes. warnings.knowledge lists knowledge nodes and source files the branch left uncovered, for the worker to fix.
+- work.merged: records that the item was merged into its base with git or gh. Refused (TEAM_WORK_ITEM_NOT_IN_BASE) until the commit is in the project repository's local base branch or origin/<base>, so git fetch first; also refused for a commit the branch already had when the item was created.
+- work.cancel: stops tracking an item.
+- cleanup: removes a merged or cancelled item's worktree, never its branch. An idle one with nothing to lose can go directly; a forced cleanup needs a person's approval of the exact loss. Never work around a refusal.
+
+To bring the base into an item's branch, its worker makes a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase.
+
+- brief: reads or replaces the team brief every subagent follows.
+- checkin: wakes this session once, after \`minutes\`.
+- lock.status, lock.assign, lock.release: the project's exclusive paths, which only a person can define. Agents may write under one only if they hold it or are helper subagents the holder started; your lock does not cover your workers, and with no holder every agent write there is refused. lock.assign gives a path to a running member or moves it, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it.`,
 	parameters: teamToolParameters,
 	formatValidationError: formatTeamValidationError,
 	async execute(args, ctx): Promise<ToolResult> {

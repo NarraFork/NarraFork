@@ -38,7 +38,7 @@
 	"workspace.denial.fix.narrator": "Disable or remove it to restore Git, or change it to “No Write” to keep Git read-only.",
 	"workspace.denial.fix.parent": "It comes from the parent narrator: disable it, remove it or change it to “No Write” in the parent’s Path Rules.",
 	"workspace.denial.fix.project": "It comes from the project: disable it, remove it or change it to “No Write” under Blacklist Directories in the project settings.",
-	"workspace.denial.fix.global": "It comes from the global settings: an administrator can disable it, remove it or change it to “No Write” under Settings > AI Agent > Global Blacklist Directories.",
+	"workspace.denial.fix.global": "It comes from the global settings: an administrator can disable it, remove it or change it to “No Write” under Settings > Agent behavior > Global Blacklist Directories.",
 	"workspace.denial.fix.unknown": "Ask the narrator’s owner or an administrator to change it.",
 	"workspace.openRules": "Open path rules",
 	"workspace.openProjectSettings": "Open project settings",

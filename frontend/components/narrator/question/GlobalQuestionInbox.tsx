@@ -19,6 +19,7 @@ import {
 	UnstyledButton,
 } from "@mantine/core";
 import type { GenUiRequestReceipt } from "@shared/gen-ui-request";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { isOutlinePlanInput, outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { parsePlanTree } from "@shared/outline-plan-tree";
@@ -351,7 +352,7 @@ function HumanAttentionReview({
 	const pendingOnly = attention.awaitingFormReceipt && !item.canAct;
 	const source = !outline
 		? t("humanAttentionSource", {
-				tool: item.toolName === "GenUI" ? t("genUi.title") : item.toolName,
+				tool: isCanvasToolName(item.toolName) ? t("genUi.title") : item.toolName,
 				narrator,
 			})
 		: item.outline?.sessionHidden
@@ -898,7 +899,7 @@ function HumanAttentionForm({
 		(!summary.toolUseId || !item.toolUseId || summary.toolUseId === item.toolUseId) &&
 		(summary.assignmentVersion === undefined ||
 			summary.assignmentVersion === item.assignmentVersion);
-	if (summary.source === "question" && summary.toolName === "GenUI") {
+	if (summary.source === "question" && isCanvasToolName(summary.toolName)) {
 		if (!sameIdentity && !attention.awaitingFormReceipt) {
 			return <Text size="sm">{t("humanAttentionGone")}</Text>;
 		}

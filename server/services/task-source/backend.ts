@@ -18,13 +18,13 @@
 import { eventBus } from "@server/lib/event-bus";
 import { hotOnce, hotSafe } from "@server/lib/hot-safe";
 import { catalogError } from "../../lib/errors";
-import { isOutlineEnabled } from "../outline/feature";
-import type { TaskBackend } from "./types";
+import { isOutlineEnabled, isSpecReplaced } from "../outline/feature";
+import type { StoredTaskBackend, TaskBackend } from "./types";
 
 /** The session a narrator's tasks belong to, as cached. */
 export interface TaskSession {
 	/** The session's `task_backend` column (a subagent's root's), whatever the switch says. */
-	backend: TaskBackend;
+	backend: StoredTaskBackend;
 	subagent: boolean;
 	/** The narrator itself, or a subagent's root; null when that root is not known. */
 	sessionNarratorId: string | null;
@@ -87,11 +87,14 @@ if (hotOnce("narrafork.taskBackend.listeners")) {
 
 /**
  * The narrator's task backend: its session's column, `spec` for a narrator that does not exist,
- * and `spec` for everyone while the outline is switched off (see `resolveTaskBackend`).
+ * and no `outline` while the outline is switched off (see `resolveTaskBackend`). `steps` is never
+ * stored: it is what a session that would use Dynamic Spec uses while the file outline replaces it
+ * (`isSpecReplaced`).
  */
 export async function readTaskBackend(narratorId: string): Promise<TaskBackend> {
-	if (!isOutlineEnabled()) return "spec";
-	return (await readTaskSession(narratorId))?.backend ?? "spec";
+	if (isOutlineEnabled() && (await readTaskSession(narratorId))?.backend === "outline")
+		return "outline";
+	return isSpecReplaced() ? "steps" : "spec";
 }
 
 /** Sessions whose Dynamic Spec is being imported into the outline right now, and when it ends. */
@@ -153,9 +156,16 @@ export async function waitForSpecImport(narratorId: string, maxMs = 10_000): Pro
 export async function assertSpecWritable(
 	narratorId: string,
 	path: string,
-	options: { pluginSop?: boolean } = {},
+	options: { pluginSop?: boolean; person?: boolean } = {},
 ): Promise<void> {
 	if (path === "behavior_fence" && options.pluginSop === true) return;
+	// While the file outline replaces Dynamic Spec the fence stays where it is, for people only.
+	if (
+		path === "behavior_fence" &&
+		options.person === true &&
+		(await readTaskBackend(narratorId)) === "steps"
+	)
+		return;
 	// The import reads the session's Dynamic Spec and moves the session only when what it read is
 	// still what is there: a write in between would be left behind (outline P2 PR 12b).
 	if (specImports.has(narratorId)) throw catalogError("SPEC_IMPORT_IN_PROGRESS");
@@ -167,7 +177,9 @@ export async function assertSpecWritable(
  * its tasks are not there, and an empty answer would read as an idle session.
  */
 export async function assertSpecTasksUsed(narratorId: string): Promise<void> {
-	if ((await readTaskBackend(narratorId)) === "outline") {
+	const backend = await readTaskBackend(narratorId);
+	if (backend === "steps") throw catalogError("SPEC_IN_OUTLINE_SESSION");
+	if (backend === "outline") {
 		// A session the import moved: the refusal says its old files are read-only and where
 		// their content is now (outline P2 PR 12b2); same code, so callers behave the same.
 		const session = await readTaskSession(narratorId).catch(() => null);

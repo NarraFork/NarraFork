@@ -1,5 +1,6 @@
 import { type ToolProvider, toolRegistry } from "../tool-registry";
 import type { ToolDefinition } from "../types";
+import { artifactTool } from "./artifact";
 import { askUserQuestionTool } from "./ask-user-question";
 import { bashTool } from "./bash";
 import { browserTool } from "./browser";
@@ -7,7 +8,6 @@ import { computerUseTool } from "./computer-use";
 import { contextBriefTool } from "./context-ask";
 import { dangerCancelTool, dangerConfirmTool } from "./danger-reflection";
 import { editTool } from "./edit";
-import { evalTool } from "./eval";
 import {
 	exitPlanConfirmAndCompactTool,
 	exitPlanConfirmTool,
@@ -15,7 +15,7 @@ import {
 	planReviewTool,
 } from "./exit-plan-reflection";
 import { forkNarratorTool } from "./fork-narrator";
-import { genUiTool } from "./gen-ui";
+import { canvasTool } from "./gen-ui";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
 import { hookAdminTool } from "./hook-admin";
@@ -40,9 +40,11 @@ import { recallTool } from "./recall";
 import { requestPermissionRuleTool } from "./request-permission-rule";
 import { scheduledTaskTool } from "./scheduled-task";
 import { scheduledTaskAdminTool } from "./scheduled-task-admin";
+import { scriptTool } from "./script";
 import { sendTool } from "./send";
 import { shareFileTool } from "./share-file";
 import { skillTool } from "./skill";
+import { stepsTool } from "./steps";
 import { stopTool } from "./stop";
 import { structSedTool } from "./struct-sed";
 import { structViewTool } from "./struct-view";
@@ -66,10 +68,10 @@ import { writeTool } from "./write";
  * can check membership without touching module-level tool definitions in TDZ.
  */
 const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
-	"Eval",
 	"Terminal",
 	"ShareFile",
-	"GenUI",
+	"Canvas",
+	"Artifact",
 	"ImageGen",
 	"Notification",
 	"Recall",
@@ -112,10 +114,10 @@ let optionalToolsCache: ReadonlyMap<string, ToolDefinition> | null = null;
 function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 	if (optionalToolsCache) return optionalToolsCache;
 	optionalToolsCache = new Map<string, ToolDefinition>([
-		["Eval", evalTool],
 		["Terminal", terminalTool],
 		["ShareFile", shareFileTool],
-		["GenUI", genUiTool],
+		["Canvas", canvasTool],
+		["Artifact", artifactTool],
 		["ImageGen", imageGenTool],
 		["Notification", notificationTool],
 		["Recall", recallTool],
@@ -216,12 +218,14 @@ const coreProvider: ToolProvider = {
 			grepTool,
 			structViewTool,
 			structSedTool,
+			scriptTool,
 			webSearchTool,
 			enterPlanModeTool,
 			exitPlanModeTool,
 			agentTool,
 			watchTool,
 			sendTool,
+			stepsTool,
 			teamTool,
 			askUserQuestionTool,
 			skillTool,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	createChunkFrame,
 	decodeChunkFrame,
 	encodeChunkFrame,
 	isChunkFrame,
@@ -18,6 +19,20 @@ describe("chunk frame codec", () => {
 		expect(decoded).not.toBeNull();
 		expect(decoded?.header.transferId).toBe("tx_abc");
 		expect(decoded?.header.chunkIndex).toBe(42);
+		expect(Array.from(decoded?.payload ?? [])).toEqual(Array.from(payload));
+	});
+
+	test("createChunkFrame fills a payload slice in place, byte-identical to encodeChunkFrame", () => {
+		const payload = new Uint8Array([1, 2, 3, 4, 250]);
+		const expected = encodeChunkFrame({ transferId: "tx_inplace", chunkIndex: 9 }, payload);
+		const { frame, payload: target } = createChunkFrame(
+			{ transferId: "tx_inplace", chunkIndex: 9 },
+			payload.length,
+		);
+		target.set(payload);
+		expect(Array.from(frame)).toEqual(Array.from(expected));
+		const decoded = decodeChunkFrame(frame);
+		expect(decoded?.header.chunkIndex).toBe(9);
 		expect(Array.from(decoded?.payload ?? [])).toEqual(Array.from(payload));
 	});
 

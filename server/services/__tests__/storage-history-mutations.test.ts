@@ -10,6 +10,7 @@ import {
 	type StorageHistoryCandidate,
 } from "@shared/storage-retention";
 import { drizzle } from "drizzle-orm/bun-sqlite";
+import { drainBlockIndex } from "../../../tests/block-index";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
 import { setStoredToolOutput } from "../../../tests/tool-output";
@@ -42,9 +43,6 @@ const bodies = await import("../narrator-body-writes");
 const { settings } = await import("../../lib/settings");
 const pool = await import("../../lib/db-worker/pool");
 const { runStorageHistoryBody } = await import("../../lib/db-worker/storage-history-query");
-const { runBlockIndexQueueSlice } = await import("../../lib/db-worker/block-backfill-query");
-const readIndex: import("../narrator-block-index").IndexQueueReader = async (params) =>
-	runBlockIndexQueueSlice(sqlite, params);
 const { clearStorageHistoryCandidate } = await import("../storage-history-mutations");
 const { toTurns } = await import("../../lib/agent/projection/turns");
 (await import("../../db/fts")).ensureFts(sqlite, { wasClean: true });
@@ -58,6 +56,20 @@ const read = spyOn(pool, "runReadTask").mockImplementation(async (_path, params)
 	return result as never;
 });
 const OLD = "2026-01-01T00:00:00.000Z";
+const indexRows = (term: string) =>
+	sqlite
+		.query<{ rowid: number }, [string]>(
+			"SELECT rowid FROM narrator_blocks_fts WHERE narrator_blocks_fts MATCH ?",
+		)
+		.all(term);
+/** What search finds of them: an entry whose block was cleared since is skipped. */
+const find = (term: string) =>
+	indexRows(term).filter(
+		({ rowid }) =>
+			!sqlite
+				.query("SELECT 1 FROM narrator_block_index_changes WHERE hidden = 1 AND block_rowid = ?")
+				.get(rowid),
+	);
 const AT = "2026-10-01T00:00:00.000Z";
 const CUTOFF = "2026-09-01T00:00:00.000Z";
 
@@ -455,11 +467,9 @@ describe("retention payload references", () => {
 		).toHaveLength(0);
 	});
 
-	test("body cleanup removes old FTS and asset associations, and in-flight index results cannot restore them", async () => {
+	test("body cleanup removes asset associations, and the old text from search at once", async () => {
 		const id = await user();
-		const index = await import("../narrator-block-index");
-		const query = await import("../../lib/db-worker/block-backfill-query");
-		await index.drainBlockIndexQueue(readIndex);
+		await drainBlockIndex(sqlite);
 		const oldBlock = sqlite
 			.query<{ id: string }, [string]>("SELECT id FROM narrator_blocks WHERE message_id = ?")
 			.get(id);
@@ -468,27 +478,15 @@ describe("retention payload references", () => {
 			"INSERT INTO narrator_block_assets (block_id,asset_id,role) VALUES (?, 'old-asset', 'input_file')",
 			[oldBlock.id],
 		);
-		index.queueBlockIndex(oldBlock.id);
-		const stale = query.runBlockIndexQueueSlice(sqlite, {
-			kind: "blockIndexQueueSlice",
-			maxBlocks: 20,
-			maxIndexChars: 100000,
-			budgetMs: 1000,
-		});
-		expect(stale.entries.length).toBeGreaterThan(0);
+		expect(find("private")).toHaveLength(1);
 		expect((await clear(id)).cleared).toBe(true);
 		expect(
 			sqlite.query("SELECT 1 FROM narrator_block_assets WHERE asset_id = 'old-asset'").all(),
 		).toHaveLength(0);
-		expect(
-			sqlite.query("SELECT 1 FROM narrator_block_index_queue WHERE block_id = ?").all(oldBlock.id),
-		).toHaveLength(0);
-		expect(await index.drainBlockIndexQueue(async () => stale)).toBe(0);
-		expect(
-			sqlite
-				.query("SELECT 1 FROM narrator_blocks_fts WHERE narrator_blocks_fts MATCH 'private'")
-				.all(),
-		).toHaveLength(0);
+		// Out of the results at once, out of the index with the next slice.
+		expect(find("private")).toEqual([]);
+		await drainBlockIndex(sqlite);
+		expect(indexRows("private")).toEqual([]);
 	});
 });
 
@@ -574,15 +572,7 @@ describe("atomic storage history retention", () => {
 
 	test("tool cleanup preserves state/name and degrades the entire model call/result pair", async () => {
 		const { id, messageId } = await tool();
-		const index = await import("../narrator-block-index");
-		const query = await import("../../lib/db-worker/block-backfill-query");
-		await index.drainBlockIndexQueue(readIndex);
-		const stale = query.runBlockIndexQueueSlice(sqlite, {
-			kind: "blockIndexQueueSlice",
-			maxBlocks: 10,
-			maxIndexChars: 100000,
-			budgetMs: 1000,
-		});
+		await drainBlockIndex(sqlite);
 		expect((await clear(id, true)).cleared).toBe(true);
 		const call = sqlite
 			.query(
@@ -623,7 +613,6 @@ describe("atomic storage history retention", () => {
 				items: [{ kind: "text", blockId: envelope.blocks[0]?.id, text: "[Tool details cleared]" }],
 			},
 		]);
-		expect(stale.entries).toBeDefined();
 		expect(await clear(id, true)).toEqual({ cleared: false, retained: false });
 	});
 

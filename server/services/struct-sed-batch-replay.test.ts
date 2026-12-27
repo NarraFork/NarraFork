@@ -43,11 +43,69 @@ describe("batch replay", () => {
 		).toBe("b\nc\ne\n");
 	});
 
-	// The recorded input admits only SCALAR fields, so an `operations` array was refused at
-	// write time — every batched write failed with "must contain only JSON scalar fields" and
-	// the batch feature only ever worked in dry run. Operations now travel as one JSON string
-	// each (`op1`, `op2`…) with `operations` holding the count.
-	test("replays the scalar recorded shape a real batched write produces", () => {
+	test("replays the recorded shape a real batched write produces", () => {
+		// L1 grows, so a top-down replay would misplace the L4 delete.
+		expect(
+			applyToolCall(
+				FIVE,
+				call({
+					operations: JSON.stringify({
+						version: 2,
+						operations: [
+							{ command: "replace", resolvedStartLine: 1, resolvedEndLine: 1, content: "x\ny" },
+							{ command: "delete", resolvedStartLine: 4, resolvedEndLine: 4 },
+						],
+					}),
+				}),
+			),
+		).toBe("x\ny\nb\nc\ne\n");
+	});
+
+	test.each([
+		["broken JSON", "[{"],
+		["not a list", '{"command":"delete"}'],
+		["a non-object entry", '[{"command":"delete","resolvedStartLine":1,"resolvedEndLine":1},null]'],
+		["an empty list", "[]"],
+		["an empty current batch", '{"version":2,"operations":[]}'],
+		["no list", '{"version":2}'],
+		["a newer version", '{"version":3,"operations":[{"command":"delete"}]}'],
+	])("an unreadable recorded batch diverges: %s", (_name, operations) => {
+		expect(() => applyToolCall(FIVE, call({ operations }))).toThrow(ReplayDivergedError);
+	});
+
+	// Move 1 after 4, delete 2. Without a version the delete ran first and the block landed one
+	// line too low. That is what is on disk, so a revert has to rebuild exactly that.
+	const mixed = [
+		{
+			command: "move",
+			resolvedStartLine: 1,
+			resolvedEndLine: 1,
+			resolvedToStartLine: 4,
+			resolvedToEndLine: 4,
+			placement: "after",
+		},
+		{ command: "delete", resolvedStartLine: 2, resolvedEndLine: 2 },
+	];
+	test.each([
+		[
+			"the current shape",
+			{ operations: JSON.stringify({ version: 2, operations: mixed }) },
+			"c d a e",
+		],
+		["a bare JSON list", { operations: JSON.stringify(mixed) }, "c d e a"],
+		[
+			"one field per operation",
+			{ operations: 2, op1: JSON.stringify(mixed[0]), op2: JSON.stringify(mixed[1]) },
+			"c d e a",
+		],
+		["an array", { operations: mixed }, "c d e a"],
+	])("a mixed move replays to what was written then: %s", (_name, input, expected) => {
+		expect(applyToolCall(FIVE, call(input))).toBe(`${expected.replaceAll(" ", "\n")}\n`);
+	});
+
+	// Written until the batch limit was raised: `operations` holds the count and each operation
+	// is its own JSON string (`op1`, `op2`…).
+	test("replays the older one-field-per-operation shape", () => {
 		expect(
 			applyToolCall(
 				FIVE,

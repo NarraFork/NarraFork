@@ -40,7 +40,7 @@ export const diskSafetySettingsSchema = z
 	})
 	.partial();
 
-/** Settings > Server: the main-thread profiler, off unless switched on. */
+/** Settings > Maintenance & diagnostics: the main-thread profiler, off unless switched on. */
 export const diagnosticsSettingsSchema = z
 	.object({
 		mainThreadProfiler: z

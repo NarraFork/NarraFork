@@ -46,6 +46,7 @@ import { AppError } from "../errors";
 import { isModelProtocol, type ModelProtocol } from "../settings/types";
 import type { ProviderAdapter } from "./provider";
 import { effectiveModelProfile } from "./provider-model-metadata";
+import { canonicalizeToolName, canonicalizeToolNames } from "./tool-name";
 import { resolveToolJsonSchema, toolRegistry } from "./tool-registry";
 import type { ResolvedToolDefinition, ToolDefinition } from "./types";
 
@@ -328,7 +329,7 @@ export function classifyToolAdditions(
 	if (!epoch?.prefix || (epoch.strategy && epoch.strategy !== "replace_tools")) {
 		return { allowed: [...names], blocked: [] };
 	}
-	const declared = new Set(epoch.baseToolNames ?? epoch.toolNames);
+	const declared = new Set(canonicalizeToolNames(epoch.baseToolNames ?? epoch.toolNames));
 	const allowed: string[] = [];
 	const blocked: string[] = [];
 	for (const name of names) (declared.has(name) ? allowed : blocked).push(name);
@@ -581,16 +582,19 @@ export function deriveToolLoadingState(
  * What the current set says that the epoch's frozen set and its notices do not: tools
  * loaded or unloaded without a notice row. Only meaningful for a frozen epoch; the
  * runtime writes the difference as notices before the request (§7.7).
+ *
+ * An epoch frozen before a tool was renamed still declares the old name, and a call to it
+ * runs the renamed tool. That is not a change of the set, so it writes no notice.
  */
 export function toolLoadingDrift(
 	messages: readonly DbMessage[],
 	state: ToolLoadingState,
 ): { loads: string[]; unloads: string[] } {
-	const expected = new Set(state.base);
+	const expected = new Set(canonicalizeToolNames([...state.base]));
 	for (const message of epochRows(messages, state.epochMarkerId)) {
 		const event = toolLoadingEventOf(message, state.eventTools ?? state.managed);
 		if (!event) continue;
-		for (const name of event.tools) {
+		for (const name of event.tools.map(canonicalizeToolName)) {
 			if (event.kind === "load") expected.add(name);
 			else expected.delete(name);
 		}

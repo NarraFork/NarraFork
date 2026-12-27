@@ -18,7 +18,7 @@ anchors:
   - frontend/lib/api/oauth-grants.ts
   - frontend/routes/admin/oauth-apps.tsx
   - frontend/routes/oauth/authorize.tsx
-  - frontend/routes/settings/connected-apps.tsx
+  - frontend/components/settings/ConnectedAppsSection.tsx
   - frontend/routes/settings/oauth-apps.tsx
   - frontend/lib/oauth-permission-mode.ts
 keywords:
@@ -76,7 +76,7 @@ NarraFork 自带一个 OAuth 2.0 授权服务器：管理员登记第三方应�
 ## 前端
 - `routes/oauth/authorize.tsx`：授权同意页（调 `GET/POST /api/oauth/authorize`）。
 - `routes/settings/oauth-apps.tsx` + `lib/api/oauth-apps.ts`：管理员管理应用（scope 勾选、策略、导入导出）。`OAUTH_APP_AVAILABLE_SCOPES` 与 `OAUTH_APP_PERMISSION_MODES` 在前端另有一份。权限模式的名称与说明在 `lib/oauth-permission-mode.ts`，叫法和会话里的 `perm_*` 一致，`bypassPermissions` 用红色；不认识的模式显示原名。`routes/admin/oauth-apps.tsx` 只是跳转到 `/settings/oauth-apps`。
-- `routes/settings/connected-apps.tsx` + `lib/api/oauth-grants.ts`：用户查看并撤销自己的授权。
+- `components/settings/ConnectedAppsSection.tsx`（账户与安全页）+ `lib/api/oauth-grants.ts`：用户查看并撤销自己的授权。
 
 ## 从哪读起
 - `server/lib/oauth-provider.ts`：授权码、令牌签发与校验。

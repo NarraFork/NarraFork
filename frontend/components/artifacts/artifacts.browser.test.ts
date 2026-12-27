@@ -206,21 +206,45 @@ browserTest(
 					return Response.json(Object.assign(items[0], body, { revision: "photo-version-2" }));
 				}
 				if (path === "/artifacts/report/content" || path === "/artifacts/item-3/content") {
-					const pdf = path === "/artifacts/report/content";
+					const report = path === "/artifacts/report/content";
 					return Response.json({
 						kind: "file",
-						title: pdf ? "Weekly report" : "Release notes",
+						title: report ? "Weekly report" : "Release notes",
 						description: "",
-						name: pdf ? "report.pdf" : "notes.txt",
-						mime: pdf ? "application/pdf" : "text/plain",
+						name: report ? "report.docx" : "notes.txt",
+						mime: report ? "application/octet-stream" : "text/plain",
 						bytes: 800_000,
 					});
 				}
 				if (path === "/artifacts/report/download") {
 					downloadStarted.resolve();
 					await releaseDownload.promise;
-					return new Response("%PDF", { headers: { "Content-Type": "application/pdf" } });
+					return new Response("docx");
 				}
+				if (path === "/artifacts/film/content")
+					return Response.json({
+						kind: "file",
+						title: "Film",
+						description: "",
+						name: "film.mp4",
+						mime: "video/mp4",
+						bytes: 300 * 1024 * 1024,
+					});
+				if (path === "/artifacts/film/stream" && request.method === "POST")
+					return Response.json({ ticket: "t".repeat(43), expiresAt: now });
+				if (path === `/public/artifact-files/${"t".repeat(43)}`)
+					return new Response("", { headers: { "Content-Type": "video/mp4" } });
+				if (path === "/artifacts/handbook/content")
+					return Response.json({
+						kind: "file",
+						title: "Handbook",
+						description: "",
+						name: "handbook.pdf",
+						mime: "application/pdf",
+						bytes: 8,
+					});
+				if (path === "/artifacts/handbook/download")
+					return new Response("%PDF-1.4", { headers: { "Content-Type": "application/pdf" } });
 				if (path === "/artifacts/login/content") return Response.json(content);
 				if (path === "/artifacts/login/canvas") return Response.json({ canvas: items[0].canvas });
 				if (path === "/artifacts" && request.method === "GET") {
@@ -265,7 +289,7 @@ browserTest(
 						);
 					return Response.json({
 						handoffId: "reference-one",
-						prompt: 'Canvas({"action":"artifact"})',
+						prompt: 'Artifact {"action":"read"}',
 					});
 				}
 				if (path === "/artifacts" && request.method === "POST") return Response.json(items[1]);
@@ -298,7 +322,11 @@ browserTest(
 				console.error(error);
 			});
 			// A row update must not lock another item's preview or close it on completion.
-			items.unshift({ ...prototype, id: "photo", title: "Photo", format: "image", canvas: null });
+			items.unshift(
+				{ ...prototype, id: "photo", title: "Photo", format: "image", canvas: null },
+				{ ...prototype, id: "handbook", title: "Handbook", format: "document", canvas: null },
+				{ ...prototype, id: "film", title: "Film", format: "video", canvas: null },
+			);
 			await page.goto(`${base}/artifacts`);
 			const thumbnail = 'button[aria-label="Open Photo"] img';
 			await page.waitForFunction(
@@ -323,6 +351,39 @@ browserTest(
 					revoke(url);
 				};
 			});
+			// A PDF opens in place. A `sandbox` here would leave the browser's viewer blank.
+			await page.click('button[aria-label="Open Handbook"]');
+			const viewer = await page.waitForSelector('[role="dialog"] iframe[title="handbook.pdf"]');
+			expect(
+				await viewer!.evaluate((frame) => ({
+					src: frame.getAttribute("src")?.slice(0, 5),
+					sandbox: frame.hasAttribute("sandbox"),
+					fills: frame.getBoundingClientRect().height > innerHeight / 2,
+				})),
+			).toEqual({ src: "blob:", sandbox: false, fills: true });
+			expect(await page.$eval('[role="dialog"]', (el) => el.textContent)).toContain("Download");
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			// A large file is never held in the page: the browser plays and saves it by itself.
+			await page.evaluate(() => {
+				new MutationObserver(() => {
+					const video = document.querySelector("video");
+					if (video) document.body.dataset.video = video.getAttribute("src") ?? "";
+				}).observe(document.body, { childList: true, subtree: true });
+			});
+			await page.click('button[aria-label="Open Film"]');
+			const address = `/nf/api/public/artifact-files/${"t".repeat(43)}`;
+			const saving = await page.waitForSelector('[role="dialog"] a[target="_blank"]');
+			expect(await saving!.evaluate((link) => link.getAttribute("href"))).toBe(
+				`${address}?download=1`,
+			);
+			expect(await page.evaluate(() => document.body.dataset.video)).toBe(address);
+			// This fixture sends no playable video, so the preview says what to do instead.
+			await page.waitForFunction(() => document.body.innerText.includes("No preview available"));
+			expect(requests.some((r) => r.path === "/artifacts/film/download")).toBe(false);
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			requests.length = 0;
 			await page.click('button[aria-label="Actions for Photo"]');
 			await click(page, "Keep for long-term use");
 			await usageStarted.promise;
@@ -353,7 +414,7 @@ browserTest(
 			await page.waitForSelector('[role="dialog"]', { hidden: true });
 			await page.click('button[aria-label="Open Weekly report"]');
 			await click(page, "Download");
-			await page.waitForFunction(() => document.body.dataset.download === "report.pdf");
+			await page.waitForFunction(() => document.body.dataset.download === "report.docx");
 			const secondUrl = await page.$eval(thumbnail, (img) => img.getAttribute("src"));
 			await page.evaluate(() => {
 				const key = "narrafork_token";
@@ -376,7 +437,7 @@ browserTest(
 				auth: "Bearer second-account",
 			});
 			expect(await page.$('[role="dialog"]')).toBeNull();
-			items.shift();
+			items.splice(0, 3);
 			requests.length = 0;
 			for (const width of [1440, 390]) {
 				await page.setViewport({ width, height: width === 390 ? 844 : 900 });
@@ -565,7 +626,9 @@ browserTest(
 			await click(page, "Continue editing");
 			await page.waitForSelector('[role="dialog"]');
 			await snapshot(page, "continue-dark-390");
-			expect(await page.$eval('[role="dialog"]', (el) => el.textContent)).toContain("/load canvas");
+			expect(await page.$eval('[role="dialog"]', (el) => el.textContent)).toContain(
+				"/load artifact",
+			);
 			for (const [code, expected] of [
 				["ARTIFACT_HANDOFF_OWNER", "owned by the artifact owner"],
 				["ARTIFACT_UNAVAILABLE", "choose a writable session"],
@@ -582,8 +645,8 @@ browserTest(
 			]);
 			expect(page.url()).toBe(`${base}/narrators/session-one?view=monitor`);
 			const draft = await page.evaluate(() => sessionStorage.getItem("draft"));
-			expect(draft).toContain("Use Canvas to update the original artifact");
-			expect(draft).toContain("Canvas: login/reference-one");
+			expect(draft).toContain("update the original, not a copy");
+			expect(draft).toContain("Artifact: login/reference-one");
 			expect(draft).not.toContain("action");
 			expect(
 				requests.filter((r) => r.method === "POST").every((r) => r.path.startsWith("/artifacts")),
@@ -630,8 +693,8 @@ browserTest(
 						click(page, "打开草稿", '[role="dialog"] button'),
 					]);
 					const translatedDraft = await page.evaluate(() => sessionStorage.getItem("draft"));
-					expect(translatedDraft).toContain("请用 Canvas 修改并更新原产物");
-					expect(translatedDraft).toContain("Canvas: login/reference-one");
+					expect(translatedDraft).toContain("请用 Artifact 工具读取并更新原产物");
+					expect(translatedDraft).toContain("Artifact: login/reference-one");
 					expect(translatedDraft).not.toContain("/load");
 				}
 			}

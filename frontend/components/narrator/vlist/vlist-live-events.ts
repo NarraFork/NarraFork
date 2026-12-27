@@ -22,6 +22,7 @@
  */
 
 import type { SubagentToolCallHeader } from "@frontend/lib/api";
+import type { ScriptCallEvent } from "@frontend/lib/api/types";
 import {
 	handoffStreamingEditOrigin,
 	type StreamingEditOrigin,
@@ -33,6 +34,7 @@ import {
 import {
 	type LivePatch,
 	patchReflection,
+	patchScriptCall,
 	patchSendDeliveryTargets,
 	patchToolCallFields,
 	type SubagentActivityUpdate,
@@ -172,6 +174,11 @@ export function sendDeliveryResolvedPatch(opts: {
 			opts.toolCallBinding,
 			opts.targetCount,
 		);
+}
+
+/** `script_call` → the call's own row, which `buildMessageMaterials` shows after its script. */
+export function scriptCallPatch(event: ScriptCallEvent): LivePatch {
+	return (messages) => patchScriptCall(messages, event);
 }
 
 export function awaitAgentResolvedPatch(opts: {

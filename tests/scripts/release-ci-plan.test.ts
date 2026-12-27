@@ -12,7 +12,11 @@ import {
 import {
 	CI_RELEASE_BUN,
 	CI_RELEASE_REPOSITORY,
+	CI_RELEASE_TARGETS,
 	CI_RELEASE_WORKFLOW,
+	type CiReleasePlan,
+	ciReleaseTargets,
+	DEFERRED_MAC,
 } from "../../scripts/lib/ci-release-types";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { MAX_RELEASE_BINARY_BYTES } from "../../shared/release-patch";
@@ -900,6 +904,69 @@ describe("CI release plan trust boundary", () => {
 });
 
 describe("original build provenance plan contract", () => {
+	test("only the exact official source identity and seven specific targets qualify", () => {
+		const { tag, version, runId, runAttempt, workflowCommit: origin, controlDigest } = DEFERRED_MAC;
+		const platforms = CI_RELEASE_TARGETS.map(({ target }, index) => ({
+			target,
+			artifact: { id: 10 + index, digest: `sha256:${"a".repeat(64)}`, size: 100 },
+		}));
+		const seven = platforms.filter(({ target }) => target !== "darwin-arm64");
+		const source = {
+			runId,
+			runAttempt,
+			workflowCommit: origin,
+			controlArtifact: { id: 1, digest: controlDigest, size: 100 },
+			platforms: seven,
+		};
+		const plan: CiReleasePlan = {
+			schemaVersion: 1,
+			repository: CI_RELEASE_REPOSITORY,
+			tag,
+			version,
+			commit: DEFERRED_MAC.commit,
+			workflowCommit,
+			bunVersion: CI_RELEASE_BUN,
+			channel: "stable",
+			changelog: { ...changelog, version },
+			runId: 123,
+			runAttempt: 1,
+			baselines: [],
+			buildSource: source,
+		};
+		expect(ciReleaseTargets(validateCiReleasePlan(plan)).map(({ target }) => target)).toEqual(
+			seven.map(({ target }) => target),
+		);
+		expect(CI_RELEASE_TARGETS).toHaveLength(8);
+		for (const buildSource of [
+			undefined,
+			{ ...source, platforms },
+			{ ...source, platforms: seven.slice(0, 1) },
+		]) {
+			expect(ciReleaseTargets(validateCiReleasePlan({ ...plan, buildSource }))).toEqual(
+				CI_RELEASE_TARGETS,
+			);
+		}
+		for (const changed of [
+			{ repository: "Fork/NarraFork" },
+			{ commit },
+			{ version: "0.12.0", tag: "v0.12.0", changelog: { ...changelog, version: "0.12.0" } },
+			...[
+				{ runId: runId + 1 },
+				{ runAttempt: runAttempt + 1 },
+				{ workflowCommit },
+				{ controlArtifact: { ...source.controlArtifact, digest: `sha256:${"b".repeat(64)}` } },
+				{ platforms: seven.slice(1) },
+				{ platforms: [...seven.slice(1), seven[1]] },
+				...seven.map(({ target }) => ({
+					platforms: platforms.filter((item) => item.target !== target),
+				})),
+			].map((change) => ({ buildSource: { ...source, ...change } })),
+		]) {
+			const invalid = { ...plan, ...changed };
+			expect(ciReleaseTargets(invalid)).toEqual(CI_RELEASE_TARGETS);
+			expect(() => validateCiReleasePlan(invalid)).toThrow("target set");
+		}
+	});
 	test("separates product, build and re-verification identities without allowing ambiguous target sets", async () => {
 		const state = fixture();
 		const base = await createCiReleasePlan({

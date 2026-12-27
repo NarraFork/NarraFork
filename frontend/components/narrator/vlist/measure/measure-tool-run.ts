@@ -382,6 +382,10 @@ export interface TraceItemData {
 	 * the renderer reads it to bind no toggle.
 	 */
 	pinnedOpen?: boolean;
+	/** Steps to the right (a script's calls). Height-neutral. */
+	indent?: number;
+	/** Set on a line for several calls: whether the rows after it are shown. Height-neutral. */
+	groupOpen?: boolean;
 }
 
 /** Trace payload. maxVisible + header labels default per variant. */
@@ -580,6 +584,8 @@ export interface MeasuredTraceRow {
 	 * the two can be paired across a level change. See `TraceItemData.unitId`.
 	 */
 	unitId?: string;
+	/** Steps to the right (a script's calls). Height-neutral. */
+	indent?: number;
 }
 
 /**
@@ -891,7 +897,7 @@ export function measureCollapsibleTrace(
 		const expandable = isExpandable(item);
 		// A drilled-in row reports `expanded` too, so the renderer draws the open
 		// chevron and paints the body box for either kind of revealed content.
-		const expanded = body != null || cardMeasured != null;
+		const expanded = body != null || cardMeasured != null || item.groupOpen === true;
 		// Header morph target (drilled-in rows only). The card is drawn at the row
 		// block's origin across the FULL row width, so its header row sits at
 		// `border + padding` inside the block. Pure restatement of the card chrome —
@@ -968,6 +974,7 @@ export function measureCollapsibleTrace(
 			...(item.textSource ? { textSource: item.textSource } : {}),
 			unitId: item.unitId,
 			...(item.pinnedOpen === true ? { pinnedOpen: true } : {}),
+			...(item.indent ? { indent: item.indent } : {}),
 		};
 	});
 

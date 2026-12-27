@@ -19,6 +19,7 @@ anchors:
   - server/services/__tests__/terminal-worktree-cleanup.test.ts
   - server/websocket/__tests__/terminal-session-revalidation.test.ts
   - server/services/__tests__/terminal-executor-session.test.ts
+  - frontend/components/terminal/TerminalTabBar.tsx
 keywords:
   - 终端
   - /ws/terminal
@@ -71,6 +72,7 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - WebSocket 协议：客户端 `subscribe/unsubscribe/input/resize/create/kill/rename`，服务端 `output/exit/error/scrollback/bufferState/created/killed/renamed`，消息体经 `terminalWsMessageSchema` 校验，订阅和创建都要通过 `terminal-access` 的权限判断（`websocket/terminal-ws.ts`）。
 - 谁能使用某个终端（跟随叙述者 ACL、独立终端只属创建者与管理员）由 `terminal-access.ts` 判断，规则见 [访问控制](../security/acl.md)。
 - 终端的 REST 管理在 `routes/terminals.ts`（列表、树、创建、改名、删除、进程列表、视图状态）。
+- 关闭标签前只在有命令还在跑时询问：`GET /api/terminals/:id/processes` 给每个进程标 `job`（`dtach-service.ts:ProcessSnapshot.isShellJob`），`TerminalTabBar.tsx` 只看它，不数进程、不认进程名。依据是 shell 作业控制：提示符下启动的命令（前台或 `&`）有自己的进程组、在同一个终端上；插件常驻的助手进程留在 shell 的进程组，或有自己的终端/会话；启动文件里用 `&` 拉起的后台作业靠启动时间（shell 启动后 3 秒内）排除。没有控制终端时没有作业控制，任何子孙进程都算。Windows 没有进程组：走 PowerShell 时任何子孙进程都算，有 Git Bash 时它的 `ps` 不支持这些列，进程列表为空、不询问。
 - `terminal-service.ts` 的数据库读取都经读 Worker（`readQuery`，`worker-required`），Worker 不可用时这些调用直接失败，不回退主线程；写入仍在主线程。
 - 本机终端从启动 PTY 前到终端行写入完成一直持有 `withWorkspaceAdmission`，不能与正在退役的目录重叠。工作树预检和 `cleanupForWorktree` 共用 `terminalsForWorktree`：登记终端按资源 ID 匹配，其他终端只查本机，按 id 分页扫描（每页 500、最多 40 页），不会关闭远程同名目录的 shell。扫不完报 409 `WORKTREE_REMOVAL_TERMINAL_SCAN_INCOMPLETE`；关闭前数量与预检不符时，报 `WORKTREE_REMOVAL_CHANGED` 而不关闭任何终端。见 [会话 worktree](../git/worktrees.md)。
 - 用户终端的 shell 环境会恢复被 NarraFork 清空的环境代理变量（`envWithAmbientProxy`）。
@@ -89,6 +91,7 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - 改缓冲：`buffer-manager.test.ts`（含 "durable read anchors"）；快照锚点的行号依赖快照按行原样恢复 normal 缓冲，改序列化方式要重新验证；订阅回放的读取游标和布局快照有数量/字节上限，别去掉。`streamSeq` 只能记 xterm 已解析的位置，否则重启续读会重复或漏掉输出。
 - 删除叙述者（`narrator-service.ts:remove`）在同一事务里给它带执行器会话的终端行写停止记录（`executor_session_cleanups`，端点为设备或 `local-executor`）再删行，提交后 `terminalService.releaseDeletedTerminals` 停止读取并删缓冲、逐个 `stopExecutorSession`；执行器不在线时记录保留到它回来。
 - 改本机执行器终端：`terminal-executor-session.test.ts` 的 local 分组（创建、恢复、不可用与打开失败时回退、只走执行器时报错且不留缓冲、设置关闭、pid）；用真执行器的端到端在 `terminal-local-executor.integration.ts`（需要 Go，由 executor 工作流显式运行）。测试 preload 把 `workspace.localExecutor` 关掉，免得普通测试拉起真执行器进程。
+- 改关闭前的询问：`server/terminal/shell-jobs.test.ts`（真 bash／zsh，几种方式起的助手进程不算、旁边的命令算；没装 zsh 时跳过 zsh 用例）。
 - 改执行器会话终端：`remote-session.test.ts`（断线续读、输入只执行一次、缺口先于提示、打开回复丢失后接管）、`terminal-executor-session.test.ts`（启动续读、关闭只脱离、离线停止的持久化与重试、退出先落盘再释放、缺口暂存输出在退出前写回、关闭先记停止再标记退出、创建分支）；不变量：执行器会话只在本地最终状态落盘后才释放，清理记录只在执行器确认后删除。协议两端要和 `executor/internal/session/` 一致，见 [设备与远程执行](../remote/devices.md)。
 - 新增终端 REST 路由要经 `terminal-access.ts` 判断权限，不要只看登录。
 

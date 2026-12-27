@@ -77,8 +77,6 @@ const LONG_READ_KINDS: ReadonlySet<DbReadTaskParams["kind"]> = new Set([
 	"revertSelectionBody",
 	"blockBackfillSlice",
 	"blockVerifySlice",
-	"blockReindexSlice",
-	"blockIndexQueueSlice",
 	"blockProjectionSlice",
 	"displayPageMessages",
 	"selectChunks",

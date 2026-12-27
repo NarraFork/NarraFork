@@ -959,7 +959,7 @@ function restoreOpenForms(
 		) HAVING count(*) > ${MAX_IMPORT_FORMS} OR sum(bytes) > ${1024 * 1024}`);
 	if (overBudget.get()) {
 		logger.warn(
-			`Import kept GenUI forms as history: more than ${MAX_IMPORT_FORMS} forms or 1 MiB of definitions`,
+			`Import kept Canvas forms as history: more than ${MAX_IMPORT_FORMS} forms or 1 MiB of definitions`,
 		);
 		return false;
 	}
@@ -1018,7 +1018,7 @@ function restoreOpenForms(
 			definition = JSON.parse(row.definition);
 			validateGenUiRequestDefinition(definition);
 			const { version: _, ...fields } = definition;
-			// These two fields belong to the ledger, not the arguments seen by GenUI.
+			// These two fields belong to the ledger, not the arguments seen by Canvas.
 			const stored = JSON.parse(row.input);
 			if (!stored || typeof stored !== "object" || Array.isArray(stored)) continue;
 			delete stored.__geminiThoughtSignature;

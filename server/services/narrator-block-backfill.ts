@@ -11,11 +11,10 @@
  *     it is flipped without rows instead, and the store's sync builds them.
  *   - `verify` then walks block-format envelopes and records any whose rows do not
  *     assemble to its stored content in `narrator_block_diagnostics`, re-syncing it.
- *   - `reindex` (P3c) then rewrites every block-format envelope's block search index text.
- *     A db-worker computes it as the sync would (rows assembled, planned with the ledger);
- *     the main thread only writes it, for envelopes unchanged since the read, and syncs the
- *     rare changed one itself. The envelope index retires once it has completed
- *     (`ensureFts`), which also starts it over when the block index has to be cleared.
+ *   - `reindex` (P3c) records that every block-format envelope's blocks are in the search
+ *     index. The index worker puts them there as it fills the index file
+ *     (`narrator-block-index.ts`); this only waits for it. The envelope index retires once it
+ *     has completed (`ensureFts`), which also starts it over when the block index is lost.
  *
  * Two projection jobs run one at a time (P3b, §10.4). `clear` starts automatically once
  * convert/verify/reindex complete; `restore` remains available for explicit rollback:
@@ -40,19 +39,15 @@
 
 import * as database from "../db";
 import { getDbPath } from "../db/connection";
-import { replaceBlockIndexRow, replaceBlockIndexText } from "../db/fts";
 import {
 	type BackfillEnvelope,
 	type BlockBackfillSliceParams,
 	type BlockBackfillSliceResult,
 	type BlockProjectionSliceParams,
 	type BlockProjectionSliceResult,
-	type BlockReindexSliceParams,
-	type BlockReindexSliceResult,
 	type BlockVerifySliceParams,
 	type BlockVerifySliceResult,
 	ledgerFingerprint,
-	type ReindexEnvelope,
 	rowsSignature,
 } from "../lib/db-worker/block-backfill-query";
 import { runReadTask } from "../lib/db-worker/pool";
@@ -63,20 +58,19 @@ import { logger } from "../lib/logger";
 import { hasRowsOnlyBodies } from "../lib/narrator-bodies";
 import { saveSettings, settings } from "../lib/settings";
 import {
-	blockIndexRewritePending,
-	runBlockIndexRewriteSlice,
-	stopBlockIndexRewrite,
-} from "./block-index-rewrite";
+	isBlockIndexFilled,
+	onBlockIndexFilled,
+	queueBlockIndex,
+	stopBlockIndexWorker,
+} from "./narrator-block-index";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
 	DROP_PROJECTION_SQL,
 	onDeferredProjectionClear,
 	oweProjectionClear,
-	reindexEnvelope,
 	resyncFromColumn,
 	rowsOnlyWrites,
 	syncEnvelopeNow,
-	watchSyncs,
 } from "./narrator-block-sync";
 
 /** The admin-started jobs that drop or write back envelopes' projections (P3b). */
@@ -89,8 +83,8 @@ const MIN_SLICE_ENVELOPES = 1;
 const MAX_SLICE_SOURCE_BYTES = 4 * 1024 * 1024;
 const SLICE_BUDGET_MS = 1_000;
 /**
- * A write transaction should stay under this, commit included. Past it, a slice written in
- * one transaction halves the next slice, and `reindex` halves its index text per transaction.
+ * A write transaction should stay under this, commit included. Past it, the next slice is
+ * halved.
  */
 const APPLY_TARGET_MS = 50;
 /**
@@ -101,29 +95,16 @@ const APPLY_TARGET_MS = 50;
 const APPLY_PACE_FACTOR = 3;
 const MAX_PACE_MS = 30_000;
 const WORKER_TIMEOUT_MS = 30_000;
-/** Index text one reindex slice computes; the main thread writes it in short transactions. */
-const REINDEX_SLICE_INDEX_CHARS = 256 * 1024;
-/**
- * Index text one reindex transaction writes, sized by how long the last one took. FTS5
- * tokenizes as rows are written but flushes the segment, and does the merge work it owes for
- * it, at commit: about nine tenths of the time, roughly proportional to the text written.
- */
-const REINDEX_TX_CHARS = { initial: 32 * 1024, min: 4 * 1024, max: 256 * 1024 };
 const SLOW_LOG_INTERVAL_MS = 60_000;
 
 /** Production slices use a db-worker; unit tests may explicitly inject a reader. */
 export interface SliceReader {
 	backfill(params: BlockBackfillSliceParams): Promise<BlockBackfillSliceResult>;
 	verify(params: BlockVerifySliceParams): Promise<BlockVerifySliceResult>;
-	reindex(params: BlockReindexSliceParams): Promise<BlockReindexSliceResult>;
 }
 
 async function readInWorker<T>(
-	params:
-		| BlockBackfillSliceParams
-		| BlockVerifySliceParams
-		| BlockReindexSliceParams
-		| BlockProjectionSliceParams,
+	params: BlockBackfillSliceParams | BlockVerifySliceParams | BlockProjectionSliceParams,
 ): Promise<T> {
 	return await runReadTask<T>(getDbPath(), params, { timeoutMs: WORKER_TIMEOUT_MS });
 }
@@ -131,7 +112,6 @@ async function readInWorker<T>(
 const workerReader: SliceReader = {
 	backfill: (params) => readInWorker(params),
 	verify: (params) => readInWorker(params),
-	reindex: (params) => readInWorker(params),
 };
 
 /** Production projections use a db-worker; unit tests may explicitly inject a reader. */
@@ -185,8 +165,8 @@ export async function stopBlockBackgroundJobs(options: {
 		...legacyBackgroundJobs.active,
 		...backgroundJobs.active,
 		...(projection.upgrade ? [projection.upgrade] : []),
-		// A rewrite step ends at its next transaction; then its worker exits.
-		stopBlockIndexRewrite(),
+		// Its step ends at the next transaction; then its worker exits.
+		stopBlockIndexWorker(),
 	];
 	options.signal?.throwIfAborted();
 	await new Promise<void>((resolve, reject) => {
@@ -208,15 +188,13 @@ export async function stopBlockBackgroundJobs(options: {
 }
 
 const state = hotSafe("narrator-block-backfill:state", () => ({
+	started: false,
 	running: false,
 	sliceEnvelopes: MAX_SLICE_ENVELOPES,
 }));
 
 /** When the jobs' next write transaction may start. */
 const pace = hotSafe("narrator-block-backfill:pace", () => ({ notBefore: 0 }));
-const reindexBudget = hotSafe("narrator-block-backfill:reindex-budget", () => ({
-	chars: REINDEX_TX_CHARS.initial,
-}));
 
 /** Back to how a fresh process paces and sizes the jobs. */
 export function resetBlockJobPacingForTests(): void {
@@ -227,7 +205,6 @@ export function resetBlockJobPacingForTests(): void {
 		backgroundJobs.stopping = false;
 	}
 	pace.notBefore = 0;
-	reindexBudget.chars = REINDEX_TX_CHARS.initial;
 	state.sliceEnvelopes = MAX_SLICE_ENVELOPES;
 }
 
@@ -401,7 +378,7 @@ function applyEnvelope(envelope: BackfillEnvelope): Applied {
 		);
 		for (const [assetId, role] of block.assets) addAsset.run(id, assetId, role);
 		if (block.kind === "tool" && block.wireId) bindLedger.run(id, envelope.id, block.wireId);
-		if (block.indexText) replaceBlockIndexText(database.sqlite, id, block.indexText);
+		if (block.phase !== "open") queueBlockIndex(id);
 	}
 	// Last: the flip queues a sync, which these rows already are.
 	database.sqlite
@@ -507,138 +484,9 @@ async function verifySlice(reader: SliceReader): Promise<void> {
 		});
 }
 
-/** How far a reindex slice's writes have got: an envelope, and a block of it. */
-interface ReindexPosition {
-	envelope: number;
-	block: number;
-}
-
 /**
- * One slice of `reindex`: a db-worker computes the index text the next envelopes' blocks lack
- * (entries the store wrote are right as they are); the main thread writes it a block at a
- * time, in transactions that end at their index text budget (`REINDEX_TX_CHARS`) or past
- * `APPLY_TARGET_MS` and are paced like every job's, so an envelope with megabytes of tool
- * output spans several. The cursor moves past an envelope once all of it is written; a
- * restart redoes a partial one.
- */
-async function reindexSlice(reader: SliceReader): Promise<void> {
-	const job = jobState("reindex");
-	// Before the read: a sync the worker cannot have seen is recorded from here on.
-	const watch = watchSyncs();
-	try {
-		const slice = await reader.reindex({
-			kind: "blockReindexSlice",
-			afterRowid: job.cursor,
-			maxEnvelopes: MAX_SLICE_ENVELOPES,
-			maxSourceBytes: MAX_SLICE_SOURCE_BYTES,
-			maxIndexChars: REINDEX_SLICE_INDEX_CHARS,
-			budgetMs: SLICE_BUDGET_MS,
-		});
-		const at: ReindexPosition = { envelope: 0, block: 0 };
-		let cursor = job.cursor;
-		do {
-			await applyTurn();
-			const budget = reindexBudget.chars;
-			const started = performance.now();
-			const written = database.sqlite.transaction(() => {
-				// Paused, or sent back to the start, while this slice was being written.
-				const current = jobState("reindex");
-				if (current.paused || current.complete || current.cursor !== cursor) return null;
-				const done = writeReindexed(slice.envelopes, at, watch.synced, started, budget);
-				if (done.envelopes > 0) cursor = slice.envelopes[at.envelope - 1].rowid;
-				const complete = slice.done && at.envelope === slice.envelopes.length;
-				if (complete) cursor = slice.lastRowid;
-				advance("reindex", cursor, done.envelopes, complete);
-				return done;
-			})();
-			if (!written) return;
-			const elapsedMs = performance.now() - started;
-			paceAfter(elapsedMs);
-			// Sized by the whole transaction, its commit included; grown only by one that used
-			// its budget.
-			if (elapsedMs > APPLY_TARGET_MS)
-				reindexBudget.chars = Math.max(REINDEX_TX_CHARS.min, Math.floor(budget / 2));
-			else if (elapsedMs < APPLY_TARGET_MS / 2 && written.indexChars >= budget)
-				reindexBudget.chars = Math.min(REINDEX_TX_CHARS.max, Math.ceil(budget * 1.25));
-			// One well past the target: a merge fell due at its commit, or one block or one
-			// envelope's sync took that long.
-			if (elapsedMs > 2 * APPLY_TARGET_MS)
-				noteSlow("reindex", elapsedMs, { ...written, nextChars: reindexBudget.chars });
-		} while (at.envelope < slice.envelopes.length);
-	} finally {
-		watch.stop();
-	}
-}
-
-/**
- * Write a reindex slice's text from `at` on, inside the caller's transaction, until done, at
- * `maxChars` of index text, or past `APPLY_TARGET_MS` (at least one block or envelope each
- * time). An envelope synced or queued since the read began, or whose rows moved, is synced
- * here instead, which computes the same text from what it holds now (rare: only envelopes
- * written while the slice was read or written). Every envelope is checked again in each
- * transaction that writes some of it.
- */
-function writeReindexed(
-	envelopes: ReindexEnvelope[],
-	at: ReindexPosition,
-	synced: ReadonlySet<string>,
-	started: number,
-	maxChars: number,
-): { envelopes: number; blocks: number; indexChars: number; resynced: number } {
-	const rows = database.sqlite.prepare(
-		"SELECT rowid, id, revision FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal",
-	);
-	const queued = database.sqlite.prepare(
-		"SELECT 1 FROM narrator_block_sync_queue WHERE message_id = ?",
-	);
-	// A block owed its text is the index queue's to write, from what it holds then.
-	const owed = database.sqlite.prepare(
-		"SELECT 1 FROM narrator_block_index_queue WHERE block_id = ?",
-	);
-	const done = { envelopes: 0, blocks: 0, indexChars: 0, resynced: 0 };
-	const spent = () =>
-		done.envelopes + done.blocks > 0 &&
-		(done.indexChars >= maxChars || performance.now() - started > APPLY_TARGET_MS);
-	while (at.envelope < envelopes.length && !spent()) {
-		const envelope = envelopes[at.envelope];
-		const current = rows.all(envelope.id) as Array<{ rowid: number; id: string; revision: number }>;
-		const asRead =
-			!envelope.resync &&
-			!synced.has(envelope.id) &&
-			!queued.get(envelope.id) &&
-			current.length === envelope.blocks.length &&
-			current.every((row, ordinal) => {
-				const block = envelope.blocks[ordinal];
-				return row.rowid === block.rowid && row.id === block.id && row.revision === block.revision;
-			});
-		if (asRead) {
-			// Only the entries the index lacks, in rowid order: FTS5 flushes its pending terms
-			// whenever a write goes back.
-			const blocks = envelope.blocks
-				.filter((block): block is typeof block & { text: string } => block.text !== null)
-				.sort((a, b) => a.rowid - b.rowid);
-			while (at.block < blocks.length && !spent()) {
-				const block = blocks[at.block++];
-				if (owed.get(block.id)) continue;
-				replaceBlockIndexRow(database.sqlite, block.rowid, block.text);
-				done.blocks++;
-				done.indexChars += block.text.length;
-			}
-			if (at.block < blocks.length) break;
-		} else {
-			reindexEnvelope(envelope.id);
-			done.resynced++;
-		}
-		at.envelope++;
-		at.block = 0;
-		done.envelopes++;
-	}
-	return done;
-}
-
-/**
- * Run one slice of whichever job has work: convert first, then verify, then reindex, then the
- * block index rewrite (`block-index-rewrite.ts`).
+ * Run one slice of whichever job has work: convert first, then verify, then reindex, which is
+ * over once the index file is filled (`narrator-block-index.ts`).
  * Returns whether a slice ran (false when all are complete or paused).
  */
 export async function runBlockJobSlice(reader: SliceReader = workerReader): Promise<boolean> {
@@ -657,15 +505,9 @@ export async function runBlockJobSlice(reader: SliceReader = workerReader): Prom
 		return true;
 	}
 	const reindex = jobState("reindex");
-	if (reindex.paused) return false;
-	if (!reindex.complete) {
-		await reindexSlice(reader);
-		return true;
-	}
-	// Then existing entries follow the current index text rules, once per version, on the
-	// rewrite worker's own connection (`block-index-rewrite.ts`): never on this thread.
-	if (blockIndexRewritePending()) return await runBlockIndexRewriteSlice();
-	return false;
+	if (reindex.paused || reindex.complete || !isBlockIndexFilled()) return false;
+	advance("reindex", verify.cursor, 0, true);
+	return true;
 }
 
 /**
@@ -728,6 +570,7 @@ export function startBlockBackfill(
 		return;
 	}
 	if (backgroundJobs.stopping || !hasSchema()) return;
+	state.started = true;
 	if (state.running) return;
 	resumeSingleCopyUpgrade();
 	// Resume an interrupted pass without resetting its durable cursor. A completed pass stays
@@ -951,6 +794,10 @@ function deferProjectionClear(messageId: string): void {
 }
 
 onDeferredProjectionClear(deferProjectionClear);
+// The reindex job waited for this, unless the jobs have not been started yet.
+onBlockIndexFilled(() => {
+	if (state.started && !jobState("reindex").complete) startBlockBackfill();
+});
 
 async function clearSlice(read: ProjectionReader): Promise<void> {
 	const job = jobState("clear");

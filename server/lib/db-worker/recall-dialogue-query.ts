@@ -1,3 +1,4 @@
+import { CANVAS_TOOL_NAMES } from "../../../shared/gen-ui-tool-policy";
 import type { RecallCursor, RecallPagination } from "../recall-contract";
 import type { RecallQuery, RecallQueryRows } from "./recall-effective-refs";
 import type { RecallConversationInput } from "./recall-reader";
@@ -5,7 +6,7 @@ import { recallDialogueTextSql } from "./recall-sender";
 
 // Count raw refs, not matches: even a conversation consisting entirely of tools is pageable.
 const SCAN_PER_DIRECTION = 512;
-export const DIALOGUE_TOOLS = "'AskUserQuestion', 'GenUI', 'ExitPlanMode'";
+export const DIALOGUE_TOOLS = `'AskUserQuestion', ${CANVAS_TOOL_NAMES.map((name) => `'${name}'`).join(", ")}, 'ExitPlanMode'`;
 
 /** Keep the common, materialized case on (narrator_id, message_id), including reverse links. */
 export function dialogueRefScope(ownOnly: boolean) {
@@ -79,7 +80,7 @@ export function* dialoguePage(
 				CASE WHEN m.id IS NULL THEN false
 				WHEN ${recallDialogueTextSql(postgres)} THEN true
 				WHEN m.role = 'assistant' AND coalesce(m.origin, 'assistant') = 'assistant' THEN
-					EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.message_id = m.id
+					EXISTS (SELECT 1 FROM narrator_tool_calls tc WHERE tc.message_id = m.id AND NOT tc.is_internal
 						AND tc.narrator_id IN (${sources}) AND tc.tool_name IN (${DIALOGUE_TOOLS}))
 				WHEN m.role = 'user' AND m.origin = 'user' THEN ${dialogueQuestionSql(ownOnly, sources)} IS NOT NULL
 				ELSE false END AS visible

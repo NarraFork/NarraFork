@@ -22,6 +22,7 @@ import {
 	CI_RELEASE_TARGETS,
 	CI_RELEASE_WORKFLOW,
 	type CiReleasePlan,
+	ciReleaseTargets,
 } from "./ci-release-types";
 import {
 	collectComponentReleaseEvidence,
@@ -288,6 +289,7 @@ export function validateCiReleasePlan(value: unknown): CiReleasePlan {
 		)
 			throw new Error("Invalid component evidence version/tag identity");
 	}
+	const releaseTargets = ciReleaseTargets(plan);
 	if (plan.buildSource) {
 		const source = plan.buildSource;
 		const targets = new Set(source.platforms.map(({ target }) => target));
@@ -302,7 +304,7 @@ export function validateCiReleasePlan(value: unknown): CiReleasePlan {
 			throw new Error("Missing or invalid frozen remote frontend build artifact");
 		if (
 			source.runId === plan.runId ||
-			![1, CI_RELEASE_TARGETS.length].includes(source.platforms.length) ||
+			![1, releaseTargets.length].includes(source.platforms.length) ||
 			targets.size !== source.platforms.length ||
 			artifactIds.size !== source.platforms.length ||
 			artifactIds.has(source.controlArtifact.id) ||
@@ -315,7 +317,7 @@ export function validateCiReleasePlan(value: unknown): CiReleasePlan {
 	for (const base of plan.baselines) {
 		if (base.metadata.helperDistribution !== undefined)
 			parseHelperDistributionDependencies(base.metadata.helperDistribution);
-		const target = CI_RELEASE_TARGETS.find((item) => item.platform === base.platform);
+		const target = releaseTargets.find((item) => item.platform === base.platform);
 		const key = `${base.platform}/${base.version}`;
 		if (
 			!target ||

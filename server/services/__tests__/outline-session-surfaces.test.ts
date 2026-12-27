@@ -141,6 +141,8 @@ describe("system prompt: the task section", () => {
 		expect(zh).not.toContain("系统会把任务放回待办");
 		expect(taskSectionFor("spec", "primary")).toBe("spec");
 		expect(taskSectionFor("spec", "subagent")).toBe("spec");
+		expect(taskSectionFor("steps", "primary")).toBe("steps");
+		expect(taskSectionFor("steps", "subagent")).toBe("subagentSteps");
 		expect(taskSectionFor("outline", "primary")).toBe("outline");
 		expect(taskSectionFor("outline", "subagent")).toBe("none");
 	});

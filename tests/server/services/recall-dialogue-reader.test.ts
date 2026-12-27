@@ -82,7 +82,7 @@ async function checkHistory(page: typeof read) {
 			questionDecidedBy: "original-user",
 			answerMessageId: "e",
 		},
-		{ tool_use_id: "ui-use", summary: "GenUI request" },
+		{ tool_use_id: "ui-use", summary: "Canvas request" },
 		{ tool_use_id: "plan-use", summary: "Plan ready", permissionDecidedBy: "reflection" },
 	]);
 	expect(JSON.stringify(all)).not.toMatch(/answer-json|private-source|private-plan/);

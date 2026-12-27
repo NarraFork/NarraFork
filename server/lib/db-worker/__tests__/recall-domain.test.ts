@@ -19,7 +19,7 @@ beforeEach(() => {
 	);
 	database.run("CREATE TABLE narrator_message_refs(narrator_id TEXT,message_id TEXT,seq INTEGER)");
 	database.run(
-		"CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,duration_ms INTEGER,error_message TEXT,created_at TEXT,narrator_id TEXT,message_id TEXT)",
+		"CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,duration_ms INTEGER,error_message TEXT,created_at TEXT,narrator_id TEXT,message_id TEXT,is_internal INTEGER NOT NULL DEFAULT 0)",
 	);
 	database.run("INSERT INTO narrators VALUES ('n1','First','model'),('n2','Second','model')");
 	database.run(
@@ -40,7 +40,7 @@ beforeEach(() => {
 	database.run("ALTER TABLE narrator_messages ADD COLUMN author_narrator_id TEXT");
 	database.run("ALTER TABLE narrator_messages ADD COLUMN narrator_id TEXT");
 	database.run(
-		"INSERT INTO narrator_tool_calls VALUES ('t1','use1','Bash','completed',?,12,NULL,'2026-01-01','n1','shared'),('t2','use2','Bash','completed',?,13,NULL,'2026-01-01','n2','shared')",
+		"INSERT INTO narrator_tool_calls VALUES ('t1','use1','Bash','completed',?,12,NULL,'2026-01-01','n1','shared',0),('t2','use2','Bash','completed',?,13,NULL,'2026-01-01','n2','shared',0)",
 		[JSON.stringify({ command: "pwd" }), JSON.stringify({ command: "private" })],
 	);
 	resetDbWorkerPoolForTest();

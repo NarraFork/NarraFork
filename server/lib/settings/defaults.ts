@@ -45,6 +45,7 @@ export const DEFAULTS: NarraForkSettings = {
 	},
 	outline: {
 		enabled: false,
+		replaceSpec: false,
 		// Owner decision 2026-11-12: "auto" once the import state, the model's notice, the admin
 		// tools and the read-only line on the old files exist (outline P2 PR 12b2).
 		specImport: "auto",
@@ -138,6 +139,7 @@ export const DEFAULTS: NarraForkSettings = {
 		compactMaxRetries: DEFAULT_COMPACT_RETRY_LIMIT,
 		queueDuringCompaction: true,
 		compactUsePrimaryModel: false,
+		codeMode: false,
 		contextThresholds: cloneDefaultContextThresholds(),
 	},
 	workspace: {
@@ -442,6 +444,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "boolean",
 		valid: "true / false，默认 false",
 	},
+	"outline.replaceSpec": {
+		desc: "大纲系统（文件版）替换 Dynamic Spec 的开关，默认关闭，设置页「Agent」里可以打开。打开后所有还在用 spec:// 的会话（包括已有的）从下一次请求起改用步骤清单和目标：会话用 Steps 工具列步骤，/goal 变成会话必须办结的目标，知识写进仓库文件；会话不能再读写 spec://，行为边界仍由人在面板里写。会话里没做完的 spec 任务会在第一次使用时带过来，spec:// 的数据保留不改，关掉开关就恢复原样。和 outline.enabled（旧的块大纲）无关。",
+		type: "boolean",
+		valid: "true / false，默认 false",
+	},
 	"outline.specImport": {
 		desc: "大纲开关打开后，还在用 Dynamic Spec（spec://）记任务的旧会话怎样导入大纲。导入把会话当前的 spec 文件、任务和行为边界写进会话的大纲空间，逐条核对后把会话改成用大纲记任务；Dynamic Spec 的数据保留不删。auto（默认）：在会话下一次开始运行前（小会话）和后台在会话空闲时导入，也可以在 Spec 面板点「现在导入」；manual：只在 Spec 面板点「现在导入」（或管理员在设置页「大纲导入」重导）时导入；off：不导入。导入的状态、需要处理的会话、按会话重导和退回见设置页「大纲导入」。",
 		type: "string",
@@ -552,7 +559,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "number",
 	},
 	"devices.transferVerify": {
-		desc: '文件传输的整文件校验策略。"sha256" 仅在上传方向（服务器→设备）做端到端强校验；下载方向（设备→服务器）依赖传输层可靠性 + 精确字节数校验（crc32c 为逐块尽力校验，不触发重传）。',
+		desc: '文件传输的整文件校验策略。"sha256" 仅在上传方向（服务器→设备）做端到端强校验；下载方向（设备→服务器）依赖传输层可靠性 + 精确字节数校验。',
 		type: "string",
 		valid: '"crc32c" | "sha256" | "none"',
 	},
@@ -861,6 +868,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "叙述者正在进行上下文压缩时，新发送的用户消息是否排队等压缩完成后再执行。开启时消息进入队列（可编辑、可取消），压缩结束后自动开始该轮次；关闭时立即发送，与压缩并发。无论开关如何，用户都可以在发送菜单中选择插队立即执行。",
 		type: "boolean",
 		valid: "true / false，默认 true",
+	},
+	"agent.codeMode": {
+		desc: "程序化工具调用的默认开关。开启后叙述者多一个 Script 工具：模型写一段 JavaScript，在脚本里批量调用其他工具，只把脚本打印的内容带回上下文；脚本里的每个调用仍单独走权限审批。叙述者可单独覆盖此默认值。",
+		type: "boolean",
+		valid: "true / false，默认 false",
 	},
 	"agent.compactUsePrimaryModel": {
 		desc: "使用当前会话的主模型进行上下文压缩：通过复用主模型最近一次请求的 prompt 缓存前缀分叉生成摘要，在复用缓存的同时获得主模型的高质量压缩结果。不可复用时自动回退到摘要模型。叙述者可单独覆盖此默认值。",

@@ -54,7 +54,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 启停（`gateway.ts`）：`start`、`stop`、`reload` 排队逐个执行，`shutdown` 不排队。`reload(platforms?)` 先读新配置（读失败则运行中的网关不变），再由服务端对比新旧配置：没启动、总开关或任何全局项有变、没给 `platforms`，都完整停止再启动；否则只重连有变化的平台和 `platforms` 列出的平台。总开关关闭或没有启用的平台时停止，`started` 为 false。
 - 连接状态：每个启用的平台有一条 `PlatformRuntime`，状态类型在 `shared/gateway-status.ts`。凭据不全不连接（`missing_credentials`）；一次连接最多等 30 秒（`timeout`）；失败的适配器立即断开，之后新建适配器重试，间隔从 5 秒加倍到 60 秒，共 10 次。只有当前适配器的消息会处理。平台给的错误经 `connection-error.ts` 去掉凭据和地址路径后才返回给页面。状态只反映最近一次连接的结果，不跟踪连上之后的掉线。
 - 飞书只连 open.feishu.cn；SDK 的 `start()` 不等连接完成，是否连上看 `onReady`/`onError`。
-- 代理：Telegram、飞书、微信、QQ 的收发都走平台代理，飞书的 REST 与事件长连接共用一个代理 agent。Slack、Discord 只有 REST 经 `outboundFetch` 走平台代理，收消息的长连接直连：Bun 下它们用的是全局 `WebSocket`，SDK 的代理选项不起作用。下载用户发来的图片（`convertImages`）用消息所属平台的代理；微信扫码用卡片上当前的选择，随 `qr-start` 提交，不必先保存。
+- 代理：Telegram、飞书、微信、QQ 的收发都走平台代理，飞书的 REST 与事件长连接共用一个代理 agent。Slack、Discord 只有 REST 经 `outboundFetch` 走平台代理，收消息的长连接直连：Bun 下它们用的是全局 `WebSocket`，SDK 的代理选项不起作用。下载用户发来的图片（`convertImages`）用消息所属平台的代理，日志里只记主机和状态码；平台报错先经 `describeConnectionError` 再写日志；微信扫码用卡片上当前的选择，随 `qr-start` 提交，不必先保存。
 - 流式回发：`stream-consumer.ts` 监听该叙述者的 `narrator:ws_broadcast` 事件，累积文本增量，周期性编辑同一条 IM 消息，工具边界处收尾并另起一条，带限流自适应退避；只在 `streaming` 不为 false（默认开）且平台适配器支持编辑（`supportsEdit`）时启用。
 - 路由：`/api/gateway` 的 `status`、`reload`、`sessions`（GET 列表、DELETE `:id`）、`weixin/qr-start`、`weixin/qr-poll`，整组只给管理员（`requireAdmin`）；`status` 与 `reload` 都返回各平台状态和配置归属者 `configOwner`；webhook 入口 `POST /api/gateway/webhook` 在 `app.ts` 中公开挂载，靠 HMAC-SHA256 签名校验而非会话令牌（`platforms/webhook.ts`），总开关或 Webhook 自己的开关关闭时返回 404。`GET /sessions` 与 webhook 入口查映射走读 Worker（`worker-required`，带请求 signal；`routes/gateway.ts:handleWebhookRequest`）；webhook 映射指向团队叙述者时返回 409 `TEAM_SESSION_NOT_FROM_IM`。
 
@@ -65,8 +65,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 测试：`server/gateway/__tests__/`（重载、飞书与 Discord 适配器、stream-consumer 中止、worker 准入、微信媒体等）、`server/routes/__tests__/gateway-routes.test.ts`。
 
 ## 前端
-- `frontend/routes/settings/gateway.tsx` + `components/settings/GatewaySection.tsx`：网关设置页（平台开关、凭据、重载、微信扫码），在「实例管理」分组、只给管理员。读写当前管理员偏好里的网关配置（`PATCH /api/user-preferences` 的 `gatewayConfig` 只接受管理员）；当前管理员不是 `configOwner` 时提示并停用保存。没保存过的权限模式只显示成「逐项询问」，不写进配置（`frontend/lib/gateway-config.ts`）。
-- `frontend/routes/settings/integrations.tsx` 与 `frontend/lib/api/integrations.ts` 是"集成"汇总页（OAuth 应用、插件、设备），其中没有网关内容，不属于本节点。
+- `frontend/routes/settings/gateway.tsx` + `components/settings/GatewaySection.tsx`：网关设置页（平台开关、凭据、重载、微信扫码），在「账号与应用」分组、只给管理员。读写当前管理员偏好里的网关配置（`PATCH /api/user-preferences` 的 `gatewayConfig` 只接受管理员）；当前管理员不是 `configOwner` 时提示并停用保存。没保存过的权限模式只显示成「逐项询问」，不写进配置（`frontend/lib/gateway-config.ts`）。
 
 ## 改它时
 - 加一个 IM 平台：`server/gateway/types.ts` 的 `GATEWAY_PLATFORMS` 与配置类型、`config.ts` 的环境变量读取、`gateway.ts` 里 `createAdapter` 的 `switch` 与 `REQUIRED_CREDENTIALS`、`platforms/` 下继承 `BaseAdapter` 的适配器（`connect` 失败时把原因写进 `lastError`，`disconnect` 要能收拾连到一半的状态）、前端 `gatewayProxyScope_*` 文案；`routes/gateway.ts` 的 reload 用 `GATEWAY_PLATFORMS` 过滤平台名。

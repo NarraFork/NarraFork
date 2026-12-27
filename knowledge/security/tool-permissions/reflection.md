@@ -23,6 +23,8 @@ keywords:
   - TaskReflectConfirm
   - dangerReflectionOverride
   - 危险反思
+  - 包核验
+  - dangerReflectionPackageCheck
   - 自定义危险反思规则
   - dangerReflectionRules
   - classifyDanger
@@ -57,7 +59,7 @@ keywords:
   - startAutomaticPlanReflectionForNarrator
   - planReflectionAutoApproveOverride
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 073ede5ce611953b153c4e4acc524f2f6526c108
 ---
 # 反思门
 
@@ -67,6 +69,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 - `RemoveWorktree` 实际删除与 `Team cleanup` 走[审批流程](flow.md)的专用判定，不进入危险反思，也不能消费缓存的确认令牌；自定义危险规则不能代替审批。
 - 危险反思：`classifyDanger` 给操作定严重度，`shouldTriggerDangerReflection` 按等级 off/light/standard/strict（对应阈值 high/medium/low，`dangerReflectionThreshold`）决定是否暂停；叙述者可有 `dangerReflectionOverride`。
 - 自定义危险反思规则：`matchCustomDangerRule` 用正则匹配 Bash 命令文本或其他工具名。`withCustomDanger` 取更高等级，同级保留内置判定。自定义规则胜出时，反思标题使用配置的提示，详情保留命中文本和内置证据，不写入正则源码或规则名（旧配置可能用正则前缀作名称）。恢复旧暂停时，`stripLegacyCustomDangerPattern` 只移除带自定义来源标记、详情以「规则」「命中」成对开头的首条正则。
+- 下载并执行的包：`bunx`、`npx`、`npm exec`、`pnpm dlx` 等按名字运行的包，本地没装时固定为 high（所有开启的等级都会暂停），包名放在 `DangerInfo.packages`。提示词因此多一段 `dangerReflectionPackageCheck`：会话里已有工具输出证明包的身份、内容和确切版本才能确认，否则取消并说明怎样核验。合并其他风险时要保留 `packages`（`withPackageDownload`、`withCustomDanger`）。用户在命令白名单里放行的命令不触发这项反思。判断是否已安装见[命令与终端工具](../../agent/tools/shell.md)。
 - 暂停期间 Agent 只能调用 `DangerConfirm` 或 `DangerCancel`（`reflectionOnly` 工具，`lib/agent/tools/danger-reflection.ts`）；确认令牌 TTL 5 分钟（`narrator-permission.ts:DANGER_CONFIRMATION_TTL_MS`）。没有活跃暂停时调用这两个工具只返回错误提示。
 - 取值：`lib/boolean-override.ts` 的 `DANGER_REFLECTION_LEVEL_VALUES`（off/light/standard/strict）与叙述者覆盖值（inherit/on/及各等级）。
 - 危险说明文字：服务端写英文，前端用 `shared/danger-copy.ts` 查表、`frontend/lib/localize-danger-copy.ts` 按 i18n 键显示，未知文本原样显示。

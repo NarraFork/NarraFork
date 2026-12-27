@@ -11,4 +11,4 @@ export function isComputerUseEnabled(): boolean {
 
 export const COMPUTER_USE_DISABLED_MESSAGE =
 	"ComputerUse is turned off on this server, so nothing was sent to the desktop. An administrator " +
-	'can turn on "Allow ComputerUse to control the host desktop" in Settings > AI Agent > Safety guards.';
+	'can turn on "Allow ComputerUse to control the host desktop" in Settings > Agent behavior > Permissions & safety.';

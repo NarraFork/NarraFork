@@ -297,7 +297,7 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
 									size="xs"
 									variant="default"
 									component={Link}
-									to="/settings/workspace"
+									to="/settings/environment"
 									style={{ flexShrink: 0 }}
 								>
 									{t("compatibility.workspaceContainers")}

@@ -44,7 +44,7 @@ export const terminalsApi = {
 	}) => request<ApiEntity>("/terminals", { method: "POST", body: JSON.stringify(data) }),
 	getTerminal: (id: string) => request<ApiEntity>(`/terminals/${id}`),
 	getTerminalProcesses: (id: string) =>
-		request<{ pid: number; command: string }[]>(`/terminals/${id}/processes`),
+		request<{ pid: number; command: string; job: boolean }[]>(`/terminals/${id}/processes`),
 	deleteTerminal: (id: string) => request<ApiEntity>(`/terminals/${id}`, { method: "DELETE" }),
 	renameTerminal: (id: string, name: string) =>
 		request<ApiEntity>(`/terminals/${id}`, {

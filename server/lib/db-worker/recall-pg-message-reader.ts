@@ -99,7 +99,7 @@ export function readRecallMessagePg(
 				`WITH tool_source AS MATERIALIZED (
 			SELECT tool_use_id AS "toolUseId", tool_name AS "toolName", status, created_at, id,
 			coalesce(octet_length(input_json::text), 0)::bigint AS input_bytes
-			FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id=${messageParam} ORDER BY created_at,id LIMIT 10001
+			FROM narrator_tool_calls WHERE narrator_id IN (${lineagePlaceholders}) AND message_id=${messageParam} AND NOT is_internal ORDER BY created_at,id LIMIT 10001
 		), totals AS (
 			SELECT count(*) AS count,coalesce(sum((octet_length("toolUseId")::bigint + 2*octet_length("toolName")::bigint + octet_length(status))*6+128),0) AS bytes FROM tool_source
 		), budgeted AS (

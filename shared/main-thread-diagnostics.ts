@@ -1,6 +1,6 @@
 /**
  * What the main-thread profiler (`server/services/main-thread-profiler.ts`) reports through
- * `GET /api/diagnostics/main-thread` and Settings > Server.
+ * `GET /api/diagnostics/main-thread` and Settings > Maintenance & diagnostics.
  *
  * Meant to be copied into a bug report: function names, route patterns, WebSocket message
  * types, narrator ids and normalised SQL with literals replaced. Never request bodies, bound

@@ -4,6 +4,7 @@ import { Alert, Box, NavLink, Text } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { IconChevronRight, IconShieldLock, IconWand } from "@tabler/icons-react";
 import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
 
@@ -16,8 +17,8 @@ function SettingsIndex() {
 		getInitialValueInEffect: false,
 	});
 
-	// Desktop: redirect to profile as before
-	if (!isMobile) return <Navigate to="/settings/profile" replace />;
+	// Desktop: open the first page
+	if (!isMobile) return <Navigate to="/settings/account" replace />;
 
 	// Mobile: show navigation list
 	return <MobileSettingsNav />;
@@ -34,7 +35,7 @@ function MobileSettingsNav() {
 	// Shared with the desktop sidebar (`routes/settings.tsx`). This list used to be
 	// a second hand-maintained copy and silently dropped gateway / devices /
 	// execution-log; both surfaces must render from `settings-nav`.
-	const { personal, enhancements, instance } = getSettingsNavGroups();
+	const navGroups = getSettingsNavGroups(isAdmin);
 
 	const renderNavItem = (item: SettingsNavItem) => (
 		<NavLink
@@ -50,47 +51,41 @@ function MobileSettingsNav() {
 
 	return (
 		<Box px="xs" py="sm">
-			<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pb={4}>
-				{t("personalGroup")}
-			</Text>
-			{personal.map(renderNavItem)}
-
-			<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="md" pb={4}>
-				{t("enhancementsGroup")}
-			</Text>
-			{enhancements.map(renderNavItem)}
-
-			{isAdmin && (
-				<>
-					<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="md" pb={4}>
-						{t("instanceGroup")}
-					</Text>
-					{instance.map(renderNavItem)}
-					<NavLink
-						label={t("wizardReopen")}
-						leftSection={<IconWand size={20} />}
-						onClick={openSetupWizard}
-						variant="subtle"
-						mt="md"
-					/>
-				</>
-			)}
-			{!isAdmin && (
-				<>
-					<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="md" pb={4}>
-						{t("instanceGroup")}
-					</Text>
-					<Alert
-						color="gray"
-						variant="light"
-						icon={<IconShieldLock size={18} />}
-						title={t("instanceAdminOnlyTitle")}
-						mx="sm"
-						mt={4}
+			{navGroups.map((group, index) => (
+				<Fragment key={group.id}>
+					<Text
+						size="xs"
+						fw={700}
+						c="dimmed"
+						tt="uppercase"
+						px="sm"
+						pt={index === 0 ? undefined : "md"}
+						pb={4}
 					>
-						<Text size="xs">{t("instanceAdminOnlyHint")}</Text>
-					</Alert>
-				</>
+						{t(group.labelKey)}
+					</Text>
+					{group.items.map(renderNavItem)}
+				</Fragment>
+			))}
+			{isAdmin ? (
+				<NavLink
+					label={t("wizardReopen")}
+					leftSection={<IconWand size={20} />}
+					onClick={openSetupWizard}
+					variant="subtle"
+					mt="md"
+				/>
+			) : (
+				<Alert
+					color="gray"
+					variant="light"
+					icon={<IconShieldLock size={18} />}
+					title={t("instanceAdminOnlyTitle")}
+					mx="sm"
+					mt="md"
+				>
+					<Text size="xs">{t("instanceAdminOnlyHint")}</Text>
+				</Alert>
 			)}
 		</Box>
 	);

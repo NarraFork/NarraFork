@@ -1,7 +1,7 @@
+import { isPrivateCardToolName } from "@shared/artifact-tool";
 import {
 	GEN_UI_PUBLIC_SUMMARY,
 	GEN_UI_PUBLIC_SUMMARY_CODE,
-	isGenUiToolName,
 	publicGenUiSummary,
 } from "@shared/gen-ui-public";
 import { isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
@@ -64,13 +64,13 @@ export function rememberPublicToolIdentity(narratorId: string, identity: PublicT
 		].some((value) => value != null && value.length > 256)
 	)
 		return;
-	const value = isGenUiToolName(identity.toolName) ? "private" : "public";
+	const value = isPrivateCardToolName(identity.toolName) ? "private" : "public";
 	cache(keyFor(narratorId, identity), value);
 	cache(keyFor(narratorId, { toolUseId: identity.toolUseId }), value);
 }
 
 function toolIdentity(narratorId: string, identity: PublicToolIdentity): Identity {
-	if (isGenUiToolName(identity.toolName)) return "private";
+	if (isPrivateCardToolName(identity.toolName)) return "private";
 	if (!identity.toolUseId || identity.toolUseId.length > 256) return "unknown";
 	const key = keyFor(narratorId, identity);
 	const cached = identities.get(key);
@@ -105,7 +105,7 @@ function toolIdentity(narratorId: string, identity: PublicToolIdentity): Identit
 				.limit(MAX_IDENTITY_CANDIDATES + 1)
 				.all();
 		}
-		const result: Identity = rows.some((row) => isGenUiToolName(row.toolName))
+		const result: Identity = rows.some((row) => isPrivateCardToolName(row.toolName))
 			? "private"
 			: rows.length > 0 && rows.length <= MAX_IDENTITY_CANDIDATES
 				? "public"
@@ -208,7 +208,8 @@ function payloadIdentities(payload: unknown) {
 		}
 		if (!object(value)) return;
 		const identity = identityFor(value);
-		if (identity?.toolCallId && !isGenUiToolName(identity.toolName)) ids.add(identity.toolCallId);
+		if (identity?.toolCallId && !isPrivateCardToolName(identity.toolName))
+			ids.add(identity.toolCallId);
 		for (const key of CONTAINERS) {
 			if (object(value[key]) || Array.isArray(value[key]))
 				collect(value[key], depth + 1, childPosition(position, value, key));
@@ -290,11 +291,11 @@ export function projectPublicNarratorPayload<T>(narratorId: string, payload: T):
 	let redactedTools = 0;
 	const decisions = new Map<string, Identity>();
 	const classify = (identity: PublicToolIdentity, scope: string): Identity => {
-		if (isGenUiToolName(identity.toolName)) return "private";
+		if (isPrivateCardToolName(identity.toolName)) return "private";
 		if (identity.toolCallId) {
 			const row = toolRows.get(identity.toolCallId);
 			if (row?.toolUseId === identity.toolUseId)
-				return isGenUiToolName(row.toolName) ? "private" : "public";
+				return isPrivateCardToolName(row.toolName) ? "private" : "public";
 		}
 		// Without a durable PK, a dispatcher-selected name is the strongest
 		// available identity (e.g. a streamed call not yet inserted in SQLite).
@@ -336,8 +337,8 @@ export function projectPublicNarratorPayload<T>(narratorId: string, payload: T):
 		if (!object(value)) return value;
 		const localScope = typeof value.narratorId === "string" ? value.narratorId : scope;
 		if (
-			isGenUiToolName(value.toolName) ||
-			(value.type === "tool_use" && isGenUiToolName(value.name))
+			isPrivateCardToolName(value.toolName) ||
+			(value.type === "tool_use" && isPrivateCardToolName(value.name))
 		) {
 			redactedTools++;
 			return publicGenUiSummary(value);
@@ -443,7 +444,7 @@ export function projectPublicNarratorEvent<T extends { type: string }>(
 		if (
 			event.type === "leaked_tool_call_notice" &&
 			Array.isArray(value.toolNames) &&
-			value.toolNames.some(isGenUiToolName)
+			value.toolNames.some(isPrivateCardToolName)
 		)
 			return null;
 		const identity =

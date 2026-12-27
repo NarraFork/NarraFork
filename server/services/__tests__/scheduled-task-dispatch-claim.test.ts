@@ -7,7 +7,7 @@
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
-import { scheduledTasks } from "../../db/schema";
+import { scheduledTasks, users } from "../../db/schema";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 const { db, sqlite, ready } = getRuntimeTestDb();
@@ -27,6 +27,7 @@ function seedTask(id: string, fields: { enabled?: boolean; nextRunAt?: string | 
 			enabled: fields.enabled ?? true,
 			cronExpr: "0 3 * * *",
 			prompt: "run",
+			createdBy: "u",
 			nextRunAt: fields.nextRunAt === undefined ? PAST : fields.nextRunAt,
 			createdAt: PAST,
 			updatedAt: PAST,
@@ -46,10 +47,11 @@ let launched: string[];
 
 beforeEach(() => {
 	cleanDb(sqlite);
+	db.insert(users).values({ id: "u", username: "u", passwordHash: "x", createdAt: PAST }).run();
 	launched = [];
 	spyOn(scheduledTaskService, "launchNarrator").mockImplementation(async (task) => {
 		launched.push(task.id);
-		return { status: "success", narratorId: null };
+		return { status: "running", narratorId: null };
 	});
 });
 afterEach(() => mock.restore());
@@ -65,7 +67,7 @@ describe("automatic scheduled-task dispatch", () => {
 		await Promise.all(due.map((task) => scheduledTaskService.runTask(task.id)));
 		expect(launched).toEqual(["due"]);
 		const after = row("due");
-		expect(after.lastStatus).toBe("success");
+		expect(after.lastStatus).toBe("running");
 		expect(after.nextRunAt !== null && after.nextRunAt > new Date().toISOString()).toBe(true);
 	});
 
@@ -107,6 +109,6 @@ describe("automatic scheduled-task dispatch", () => {
 		seedTask("manual", { enabled: false, nextRunAt: null });
 		await scheduledTaskService.runTask("manual", { manual: true });
 		expect(launched).toEqual(["manual"]);
-		expect(row("manual")).toEqual({ nextRunAt: null, lastStatus: "success" });
+		expect(row("manual")).toEqual({ nextRunAt: null, lastStatus: "running" });
 	});
 });

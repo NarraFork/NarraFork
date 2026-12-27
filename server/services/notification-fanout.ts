@@ -42,6 +42,7 @@ import {
 	getRecentTabUserIdsForNarrator,
 	getRecentTabUserIdsForNarratorByRecency,
 } from "./recent-tabs-service";
+import { notifyScheduledRunEnded, type ScheduledRunEndedEvent } from "./scheduled-task-notify";
 import { readTeamMemberIds } from "./teams/team-members";
 import { teamIdOfNarrator } from "./teams/team-membership";
 
@@ -476,11 +477,16 @@ export function initNotificationFanout(): void {
 			}
 		});
 	};
+	const runEnded = (event: ScheduledRunEndedEvent) => {
+		guard("scheduled_task:run_ended", () => notifyScheduledRunEnded(event));
+	};
+	eventBus.on("scheduled_task:run_ended", runEnded);
 	eventBus.on("chat:message_created", created);
 	eventBus.on("chat:room_read", read);
 	eventBus.on("chat:message_deleted", deleted);
 	eventBus.on("narrator:permission_request", permission);
 	subscriptions.dispose = () => {
+		eventBus.off("scheduled_task:run_ended", runEnded);
 		eventBus.off("chat:message_created", created);
 		eventBus.off("chat:room_read", read);
 		eventBus.off("chat:message_deleted", deleted);

@@ -31,6 +31,7 @@
  */
 
 import { normalizeFileReferenceContext } from "@shared/file-reference-context";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import type { ModelTraceResultBlock } from "@shared/modeltrace-result";
 import { type PlanTreeView, planTreeViewSignature } from "@shared/outline-plan-tree";
 import { prepareModelTraceResult } from "./measure/measure-modeltrace-result";
@@ -354,7 +355,7 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 		if (typeof d[key] === "string") rev += `|${key}:${textSignature(d[key])}`;
 	}
 	// A GenUI action may arrive after the first argument chunk, before it has a body.
-	if (d.toolName === "GenUI") rev += `|ui:${textSignature(String(d.summary ?? ""))}`;
+	if (isCanvasToolName(d.toolName)) rev += `|ui:${textSignature(String(d.summary ?? ""))}`;
 	if (d.contentRole === "auxiliary") {
 		rev += `|aux:${String(d.sourceStatus ?? "")}:${textSignature(String(d.toolName ?? ""))}:${textSignature(String(d.summary ?? ""))}:${String(d.category ?? "")}`;
 		rev += `|at:${JSON.stringify(d.target ?? null)}`;
@@ -400,6 +401,9 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 	// keyed because an earlier sibling finishing is the ONLY event that clears it
 	// while this call's own status stays `initializing`.
 	if (d.queuedBehindUpstream === true) rev += "|tq:1";
+	if (typeof d.indent === "number") rev += `|ind:${d.indent}`;
+	// A line for several calls counts them in its summary, and more join while it is shown.
+	if (typeof d.stoodFor === "number") rev += `|for:${d.summary}:${d.durationMs}`;
 	// `+N -N` line counts. Height-neutral (a nowrap span in the fixed header row),
 	// keyed for the same reason `timeoutMs` is: it is PAINTED from
 	// the cached payload and can APPEAR while nothing else in the key moves. Two such
@@ -653,6 +657,8 @@ function traceRevision(d: Record<string, unknown>, textSignature: TextSignature)
 		if (typeof r.reflectionStatus === "string") rev += `|trs:${r.reflectionStatus}`;
 		// Same reason as the card-level `|tq:1` above: painted from the cached payload.
 		if (r.queuedBehindUpstream === true) rev += "|trq:1";
+		if (typeof r.indent === "number") rev += `|tri:${r.indent}`;
+		if (typeof r.groupOpen === "boolean") rev += `|trg:${r.groupOpen}`;
 		// Per-row `+N -N`, keyed for the same reason the card-level one above is.
 		rev += diffStatsRevision(r.diffStats);
 		// The row's duration is height-neutral but PAINTED from the cached payload, so

@@ -57,8 +57,10 @@ import {
 	workspaces,
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import type { ExecutionBackend } from "../lib/agent/execution/backend";
+import { bindSessionWorkspaceCwd } from "../lib/agent/execution/path-resolve";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
-import { resolveBackend } from "../lib/agent/execution/registry";
+import { LOCAL_DEVICE_ID, resolveBackend } from "../lib/agent/execution/registry";
 import {
 	KNOWLEDGE_KIND_PRELOAD_TOOLS,
 	KNOWLEDGE_KIND_PRELOAD_TOOLS_ADMIN,
@@ -478,6 +480,8 @@ export interface CreateNarratorInput {
 	questionReflectionOverride?: BooleanOverride;
 	/** 主模型上下文压缩的三态覆盖；inherit = 跟随 settings.agent.compactUsePrimaryModel。 */
 	compactUsePrimaryModelOverride?: BooleanOverride;
+	/** Whether this session may run scripts that call tools; inherit = settings.agent.codeMode. */
+	codeModeOverride?: BooleanOverride;
 	autoContinuationOverride?: AutoContinuationOverride;
 	behaviorFenceIntervalOverride?: number | null;
 	behaviorFenceAttachOverride?: BooleanOverride;
@@ -548,6 +552,7 @@ interface CreateSubagentInput {
 	planReflectionAutoApproveOverride?: BooleanOverride;
 	questionReflectionOverride?: BooleanOverride;
 	compactUsePrimaryModelOverride?: BooleanOverride;
+	codeModeOverride?: BooleanOverride;
 	model?: string;
 	reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	systemPrompt?: string;
@@ -1026,6 +1031,29 @@ export function interruptManualBash(narratorId: string): boolean {
 	return true;
 }
 
+/**
+ * Backend for a direct command (`/bash`, `runBashFirst`) on a session's execution target.
+ *
+ * Direct commands bypass the agent executor, so they repeat its two steps here: the
+ * target (local or remote) must still be authorized for this session and the acting
+ * user, and a remote backend is bound to the session's directory on that device from
+ * the session's workspace context.
+ */
+async function resolveDirectCommandBackend(
+	narratorId: string,
+	deviceId: string | null,
+	userId: string | null | undefined,
+): Promise<ExecutionBackend | undefined> {
+	const { assertSessionExecutionDevice } = await import("./narrator-session");
+	await assertSessionExecutionDevice(narratorId, deviceId, userId);
+	if (!deviceId || deviceId === LOCAL_DEVICE_ID) return undefined;
+	const { workspaceContextService } = await import("./workspace-context-service");
+	return bindSessionWorkspaceCwd(
+		resolveBackend({ sessionDefault: deviceId }),
+		await workspaceContextService.get(narratorId),
+	);
+}
+
 export async function handleBashCommand(
 	narratorId: string,
 	command: string,
@@ -1034,6 +1062,13 @@ export async function handleBashCommand(
 	options?: { skipUserMessage?: boolean; signal?: AbortSignal },
 ): Promise<{ type: "bash"; id: string; output: string; isError: boolean }> {
 	const narrator = await narratorService.getById(narratorId);
+	const active = activeNarrators.get(narratorId);
+	const defaultDeviceId = narrator.workspaceContext
+		? (narrator.defaultDeviceId ?? null)
+		: (active?._defaultDeviceId ?? narrator.defaultDeviceId ?? null);
+	const remoteDeviceId =
+		defaultDeviceId && defaultDeviceId !== LOCAL_DEVICE_ID ? defaultDeviceId : null;
+	const actingUserId = userId ?? active?._currentUserId ?? null;
 	const cwd = narrator.cwd ?? process.cwd();
 
 	// 1. Persist and broadcast the user-visible /bash command immediately.
@@ -1180,6 +1215,11 @@ export async function handleBashCommand(
 			toolUseId,
 			executionStartedAt,
 		});
+		const sessionBackend = await resolveDirectCommandBackend(
+			narratorId,
+			remoteDeviceId,
+			actingUserId,
+		);
 		result = await bashTool.execute(toolInput, {
 			narratorId,
 			cwd,
@@ -1187,6 +1227,20 @@ export async function handleBashCommand(
 			locale: "en",
 			requestPermission: async () => ({ behavior: "allow" as const }),
 			currentToolUseId: toolUseId,
+			defaultDeviceId: remoteDeviceId,
+			// A direct command runs on exactly the authorized session device; any other
+			// target would skip the gate above.
+			...(sessionBackend
+				? {
+						resolveBackend: (device?: string) => {
+							if (device !== undefined && device !== remoteDeviceId)
+								throw new ValidationError(
+									`Direct commands run on the session device "${remoteDeviceId}", not "${device}".`,
+								);
+							return sessionBackend;
+						},
+					}
+				: {}),
 			emitOutput: (output) => {
 				broadcastToNarrator(narratorId, {
 					type: "tool_output",
@@ -1307,13 +1361,20 @@ export type SpecForkCarryover = "card" | "clear";
  * parent. Failures are swallowed: spec carryover must never break a fork.
  */
 async function applySpecForkCarryover(
+	parentNarratorId: string,
 	childNarratorId: string,
 	carryover: SpecForkCarryover,
 ): Promise<void> {
 	try {
 		// A fork of an outline session keeps its tasks in the outline: there are no spec tasks to
 		// clear or offer a card for (and clearing them would be refused).
-		if ((await readTaskBackend(childNarratorId)) === "outline") return;
+		const backend = await readTaskBackend(childNarratorId);
+		if (backend === "outline") return;
+		if (backend === "steps") {
+			const { forkAgentSteps } = await import("./agent-steps");
+			await forkAgentSteps(parentNarratorId, childNarratorId, carryover === "clear");
+			return;
+		}
 		if (carryover === "clear") {
 			await specVfsService.clearSpecTasks(childNarratorId);
 			return;
@@ -1350,7 +1411,7 @@ async function insertSpecClearedCarryoverCard(narratorId: string): Promise<void>
 	try {
 		// An outline session's tasks are not in Dynamic Spec (outline P2 PR 12a): a card would
 		// point at spec tasks it does not use (and reading them would create a spec namespace).
-		if ((await readTaskBackend(narratorId)) === "outline") return;
+		if ((await readTaskBackend(narratorId)) !== "spec") return;
 		const summary = await specVfsService.summarizeSpecTasks(narratorId);
 		if (summary.total <= 0) return;
 		await narratorPersistence.persistDisplayMessage(narratorId, "", [
@@ -1752,6 +1813,7 @@ export async function prepareNarratorCreation(
 			dangerReflectionOverride: input.dangerReflectionOverride ?? "inherit",
 			questionReflectionOverride: input.questionReflectionOverride ?? "inherit",
 			compactUsePrimaryModelOverride: input.compactUsePrimaryModelOverride ?? "inherit",
+			codeModeOverride: input.codeModeOverride ?? "inherit",
 			autoContinuationOverride: input.autoContinuationOverride ?? "inherit",
 			behaviorFenceIntervalOverride: input.behaviorFenceIntervalOverride ?? null,
 			behaviorFenceAttachOverride: input.behaviorFenceAttachOverride ?? "inherit",
@@ -2218,6 +2280,7 @@ export const narratorService = {
 										"dangerReflectionOverride",
 										"questionReflectionOverride",
 										"compactUsePrimaryModelOverride",
+										"codeModeOverride",
 										"autoContinuationOverride",
 										"behaviorFenceIntervalOverride",
 										"behaviorFenceAttachOverride",
@@ -2257,6 +2320,8 @@ export const narratorService = {
 											input.compactUsePrimaryModelOverride ??
 											parent.compactUsePrimaryModelOverride ??
 											"inherit",
+										codeModeOverride:
+											input.codeModeOverride ?? parent.codeModeOverride ?? "inherit",
 										autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
 										behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
 										behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
@@ -3120,6 +3185,7 @@ export const narratorService = {
 								"dangerReflectionOverride",
 								"questionReflectionOverride",
 								"compactUsePrimaryModelOverride",
+								"codeModeOverride",
 								"autoContinuationOverride",
 								"behaviorFenceIntervalOverride",
 								"behaviorFenceAttachOverride",
@@ -3158,6 +3224,7 @@ export const narratorService = {
 								dangerReflectionOverride: parent.dangerReflectionOverride ?? "inherit",
 								questionReflectionOverride: parent.questionReflectionOverride ?? "inherit",
 								compactUsePrimaryModelOverride: parent.compactUsePrimaryModelOverride ?? "inherit",
+								codeModeOverride: parent.codeModeOverride ?? "inherit",
 								autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
 								behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
 								behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
@@ -3235,7 +3302,7 @@ export const narratorService = {
 			});
 
 			await specVfsService.forkSpecNamespace(parentNarratorId, newNarrator.id);
-			await applySpecForkCarryover(newNarrator.id, "card");
+			await applySpecForkCarryover(parentNarratorId, newNarrator.id, "card");
 			// An outline fork gets its parent's behavior page (outline plan PR 4); never rejects.
 			const { copyOutlineBehaviorPage } = await import("./task-source/outline-behavior");
 			await copyOutlineBehaviorPage(parentNarratorId, newNarrator.id);
@@ -3363,6 +3430,7 @@ export const narratorService = {
 								"dangerReflectionOverride",
 								"questionReflectionOverride",
 								"compactUsePrimaryModelOverride",
+								"codeModeOverride",
 								"autoContinuationOverride",
 								"behaviorFenceIntervalOverride",
 								"behaviorFenceAttachOverride",
@@ -3405,6 +3473,7 @@ export const narratorService = {
 								dangerReflectionOverride: parent.dangerReflectionOverride ?? "inherit",
 								questionReflectionOverride: parent.questionReflectionOverride ?? "inherit",
 								compactUsePrimaryModelOverride: parent.compactUsePrimaryModelOverride ?? "inherit",
+								codeModeOverride: parent.codeModeOverride ?? "inherit",
 								autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
 								behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
 								behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
@@ -3729,7 +3798,7 @@ export const narratorService = {
 				}
 				for (let attempt = 1; attempt <= maxRetries; attempt++) {
 					try {
-						await applySpecForkCarryover(id, opts?.specCarryover ?? "card");
+						await applySpecForkCarryover(parentNarratorId, id, opts?.specCarryover ?? "card");
 						break;
 					} catch (err) {
 						const isLast = attempt === maxRetries;

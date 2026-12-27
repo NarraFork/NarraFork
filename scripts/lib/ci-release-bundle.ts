@@ -29,7 +29,9 @@ import {
 	copyReleaseFile,
 	downloadReleaseAsset,
 	hashReleaseFile,
+	mapReleaseItems,
 	readReleaseText,
+	RELEASE_CONCURRENCY,
 	type ReleaseAssetDownloader,
 	type ReleasePhaseDetails,
 	timeReleasePhase,
@@ -41,6 +43,7 @@ import {
 	type CiReleaseManifest,
 	type CiReleasePlan,
 	type CiReleaseSmokeResult,
+	ciReleaseTargets,
 } from "./ci-release-types";
 import { publishGitHubRelease } from "./github-release";
 import { validateBaselineMetadata } from "./github-release-baseline";
@@ -90,9 +93,8 @@ const manifestSchema = z
 					})
 					.strict(),
 			)
-			.min(18)
 			.max(52),
-		smoke: z.array(smokeSchema).length(8),
+		smoke: z.array(smokeSchema).max(CI_RELEASE_TARGETS.length),
 	})
 	.strict();
 
@@ -144,14 +146,16 @@ function assertIdentity(
 		throw new Error(`Release size/hash mismatch: ${context}`);
 }
 
-function validateBaselines(plan: CiReleasePlan): void {
-	if (plan.buildSource && plan.buildSource.platforms.length !== CI_RELEASE_TARGETS.length)
+function validateBundlePlan(value: unknown) {
+	const plan = validateCiReleasePlan(value);
+	const targets = ciReleaseTargets(plan);
+	if (plan.buildSource && plan.buildSource.platforms.length !== targets.length)
 		throw new Error("Single-platform diagnostics cannot become a release bundle");
-	if (plan.baselines.length > 16) throw new Error("Baseline count limit exceeded");
+	if (plan.baselines.length > targets.length * 2) throw new Error("Baseline count limit exceeded");
 	const seen = new Set<string>();
 	const counts = new Map<string, number>();
 	for (const baseline of plan.baselines) {
-		const target = CI_RELEASE_TARGETS.find((entry) => entry.platform === baseline.platform);
+		const target = targets.find((entry) => entry.platform === baseline.platform);
 		if (!target || compareReleaseVersions(baseline.version, plan.version) >= 0)
 			throw new Error("Invalid baseline version/platform");
 		const key = `${baseline.platform}:${baseline.version}`;
@@ -184,6 +188,7 @@ function validateBaselines(plan: CiReleasePlan): void {
 			size: baseline.binaryAsset.size,
 		});
 	}
+	return { plan, targets };
 }
 
 function validateSmoke(
@@ -236,7 +241,7 @@ async function readBinary(
 	const raw = await timeReleasePhase(
 		"platform.metadata.read",
 		details,
-		() => readReleaseText(join(directory, `${name}.metadata.json`), CI_METADATA_LIMIT),
+		() => readReleaseText(join(directory, `${name}.metadata.json`), CI_METADATA_LIMIT, signal),
 		signal,
 	);
 	const identity = await hashBundleFile(
@@ -273,7 +278,7 @@ async function readBinary(
 }
 
 function patchName(plan: CiReleasePlan, baseline: CiReleaseBaseline): string {
-	const target = CI_RELEASE_TARGETS.find((entry) => entry.platform === baseline.platform);
+	const target = ciReleaseTargets(plan).find((entry) => entry.platform === baseline.platform);
 	if (!target) throw new Error("Invalid baseline platform");
 	return `narrafork-${plan.version}-${target.suffix}.from-${baseline.version}.zstd-patch`;
 }
@@ -315,10 +320,14 @@ async function verifyBundle(
 	expectedPlan: CiReleasePlan | undefined,
 	signal: AbortSignal,
 ): Promise<CiReleaseManifest> {
+	const expected = expectedPlan === undefined ? undefined : validateCiReleasePlan(expectedPlan);
 	return timeReleasePhase(
 		"bundle.verify",
-		{ version: expectedPlan?.version, targetCount: CI_RELEASE_TARGETS.length },
-		() => verifyBundleContents(bundleDir, expectedPlan, signal),
+		{
+			version: expected?.version,
+			targetCount: expected && ciReleaseTargets(expected).length,
+		},
+		() => verifyBundleContents(bundleDir, expected, signal),
 		signal,
 	);
 }
@@ -335,14 +344,21 @@ async function verifyBundleContents(
 		"bundle root entries",
 	);
 	const parsed = manifestSchema.parse(
-		JSON.parse(await readReleaseText(join(bundleDir, "manifest.json"))),
+		JSON.parse(await readReleaseText(join(bundleDir, "manifest.json"), CI_TEXT_LIMIT, signal)),
 	);
-	const plan = validateCiReleasePlan(parsed.plan);
-	validateBaselines(plan);
+	const { plan, targets } = validateBundlePlan(parsed.plan);
+	// Every target needs a binary and sidecar, plus the two unified checksum files.
+	const minimumFiles = targets.length * 2 + 2 + (plan.remoteFrontend ? 2 : 0);
+	if (parsed.files.length < minimumFiles) throw new Error("Incomplete bundle assets");
+	assertSameNames(
+		parsed.smoke.map((entry) => entry.target),
+		targets.map((entry) => entry.target),
+		"smoke platforms",
+	);
 	if (expectedPlan) {
-		const expected = validateCiReleasePlan(expectedPlan);
 		for (const key of [
 			"repository",
+			"defaultBranch",
 			"tag",
 			"version",
 			"commit",
@@ -358,7 +374,7 @@ async function verifyBundleContents(
 			"remoteFrontend",
 			"remotePeer",
 		] as const) {
-			if (!isDeepStrictEqual(plan[key], expected[key]))
+			if (!isDeepStrictEqual(plan[key], expectedPlan[key]))
 				throw new Error(`Bundle expected target identity mismatch: ${key}`);
 		}
 	}
@@ -368,7 +384,8 @@ async function verifyBundleContents(
 	if (new Set(listedNames).size !== listedNames.length)
 		throw new Error("Duplicate manifest filenames");
 	assertSameNames(names, listedNames, "bundle assets");
-	let total = 0;
+	const total = parsed.files.reduce((sum, file) => sum + file.size, 0);
+	if (total > CI_BUNDLE_LIMIT) throw new Error("Bundle byte limit exceeded");
 	const hashDetails: ReleasePhaseDetails = {
 		version: plan.version,
 		fileCount: parsed.files.length,
@@ -377,32 +394,23 @@ async function verifyBundleContents(
 		"bundle.verify.assets.hash",
 		hashDetails,
 		async () => {
-			for (const file of parsed.files) {
-				total += file.size;
-				if (total > CI_BUNDLE_LIMIT) throw new Error("Bundle byte limit exceeded");
+			await mapReleaseItems(parsed.files, signal, async (file, signal) => {
 				assertIdentity(
 					await hashReleaseFile(join(dist, file.name), assetLimit(file.name), signal),
 					file,
 					file.name,
 				);
-			}
+			});
 			hashDetails.outputBytes = total;
 		},
 		signal,
 	);
 	const allowed = new Set<string>();
-	const binaries: BinaryMetadata[] = [];
-	const smoke: CiReleaseSmokeResult[] = [];
-	assertSameNames(
-		parsed.smoke.map((entry) => entry.target),
-		CI_RELEASE_TARGETS.map((entry) => entry.target),
-		"smoke platforms",
-	);
-	await timeReleasePhase(
+	const platforms = await timeReleasePhase(
 		"bundle.verify.platforms.read",
-		{ version: plan.version, targetCount: CI_RELEASE_TARGETS.length },
-		async () => {
-			for (const target of CI_RELEASE_TARGETS) {
+		{ version: plan.version, targetCount: targets.length },
+		() =>
+			mapReleaseItems(targets, signal, async (target, signal) => {
 				const details = { platform: target.platform, version: plan.version };
 				const binary = await timeReleasePhase(
 					"bundle.verify.platform.read",
@@ -410,27 +418,28 @@ async function verifyBundleContents(
 					() => readBinary(dist, plan, target, signal),
 					signal,
 				);
-				binaries.push(binary);
-				allowed.add(binary.name);
-				allowed.add(`${binary.name}.metadata.json`);
-				smoke.push(
-					await timeReleasePhase(
-						"bundle.verify.smoke.verify",
-						details,
-						() =>
-							validateSmoke(
-								parsed.smoke.find((entry) => entry.target === target.target),
-								plan,
-								target,
-								binary,
-							),
-						signal,
-					),
+				const smoke = await timeReleasePhase(
+					"bundle.verify.smoke.verify",
+					details,
+					() =>
+						validateSmoke(
+							parsed.smoke.find((entry) => entry.target === target.target),
+							plan,
+							target,
+							binary,
+						),
+					signal,
 				);
-			}
-		},
+				return { binary, smoke };
+			}),
 		signal,
 	);
+	const binaries = platforms.map(({ binary }) => binary);
+	const smoke = platforms.map(({ smoke }) => smoke);
+	for (const binary of binaries) {
+		allowed.add(binary.name);
+		allowed.add(`${binary.name}.metadata.json`);
+	}
 	const helperDistribution = validateBundleHelperDistribution(binaries);
 	validateCiComponentDependencies(plan, helperDistribution);
 	const recordedDependencies =
@@ -444,21 +453,23 @@ async function verifyBundleContents(
 	allowed.add(sums);
 	allowed.add(report);
 	if (
-		(await readReleaseText(join(dist, sums))) !== formatSha256Sums(binaries) ||
-		(await readReleaseText(join(dist, report))) !== formatChecksumsReport(plan.version, binaries)
+		(await readReleaseText(join(dist, sums), CI_TEXT_LIMIT, signal)) !==
+			formatSha256Sums(binaries) ||
+		(await readReleaseText(join(dist, report), CI_TEXT_LIMIT, signal)) !==
+			formatChecksumsReport(plan.version, binaries)
 	)
 		throw new Error("Unified checksum content mismatch");
-	for (const baseline of plan.baselines) {
+	await mapReleaseItems(plan.baselines, signal, async (baseline, signal) => {
 		const name = patchName(plan, baseline);
 		const metadataName = `${name}.meta.json`;
-		if (!names.includes(name) && !names.includes(metadataName)) continue;
+		if (!names.includes(name) && !names.includes(metadataName)) return;
 		if (!names.includes(name) || !names.includes(metadataName))
 			throw new Error("Unpaired bundle patch");
 		const binary = binaries.find((entry) => entry.platform === baseline.platform);
 		const patch = parsed.files.find((entry) => entry.name === name);
 		if (!binary || !patch) throw new Error("Patch platform missing");
 		const meta = validateReleasePatchMetadata(
-			JSON.parse(await readReleaseText(join(dist, metadataName), CI_METADATA_LIMIT)),
+			JSON.parse(await readReleaseText(join(dist, metadataName), CI_METADATA_LIMIT, signal)),
 			{
 				fromVersion: baseline.version,
 				toVersion: plan.version,
@@ -476,7 +487,7 @@ async function verifyBundleContents(
 			throw new Error("Patch baseline identity/size mismatch");
 		allowed.add(name);
 		allowed.add(metadataName);
-	}
+	});
 	if (plan.remoteFrontend) {
 		const remote = remoteFrontendArtifactNames(plan.version);
 		allowed.add(remote.archive);
@@ -509,10 +520,9 @@ async function verifyBundleContents(
 				repository: plan.repository,
 				commit: plan.commit,
 				remoteFrontend: plan.remoteFrontend,
-				platformSuffixes: new Map(
-					CI_RELEASE_TARGETS.map((entry) => [entry.platform, entry.suffix]),
-				),
+				platformSuffixes: new Map(targets.map((entry) => [entry.platform, entry.suffix])),
 				dryRun: true,
+				signal,
 			}),
 		signal,
 	);
@@ -534,6 +544,7 @@ async function addPatch(
 	dist: string,
 	temporary: string,
 	signal: AbortSignal,
+	fail: (reason: unknown) => void,
 ): Promise<void> {
 	signal.throwIfAborted();
 	const download = options.dependencies?.downloadAsset ?? downloadReleaseAsset;
@@ -572,7 +583,7 @@ async function addPatch(
 					sidecar.size !== baseline.metadataAsset.size ||
 					sidecar.sha256 !== baseline.metadataSha256 ||
 					!isDeepStrictEqual(
-						JSON.parse(await readReleaseText(sidecarPath, CI_METADATA_LIMIT)),
+						JSON.parse(await readReleaseText(sidecarPath, CI_METADATA_LIMIT, signal)),
 						baseline.metadata,
 					)
 				)
@@ -685,11 +696,15 @@ async function addPatch(
 			"baseline.patch.metadata.write",
 			metadataDetails,
 			async () => {
-				await writeFile(join(dist, `${name}.meta.json`), metadataText, { flag: "wx" });
+				await writeFile(join(dist, `${name}.meta.json`), metadataText, { flag: "wx", signal });
 				metadataDetails.outputBytes = Buffer.byteLength(metadataText);
 			},
 			signal,
 		);
+	} catch (error) {
+		// Stop other downloads and zstd processes before waiting for scratch cleanup.
+		fail(error);
+		throw error;
 	} finally {
 		await timeReleasePhase(
 			"baseline.scratch.cleanup",
@@ -700,25 +715,24 @@ async function addPatch(
 	}
 }
 
-/** Produces an all-eight-platform bundle atomically; never reuses an existing output. */
+/** Atomically seal every required target in the plan; never reuse an existing output. */
 export async function assembleReleaseBundle(
 	options: AssembleReleaseBundleOptions,
 ): Promise<CiReleaseManifest> {
+	const { plan, targets } = validateBundlePlan(options.plan);
 	return timeReleasePhase(
 		"bundle.assemble",
-		{
-			version: options.plan?.version,
-			targetCount: CI_RELEASE_TARGETS.length,
-			baselineCount: options.plan?.baselines?.length,
-		},
-		() => assembleBundle(options),
+		{ version: plan.version, targetCount: targets.length, baselineCount: plan.baselines.length },
+		() => assembleBundle({ ...options, plan }, targets),
 		options.signal,
 	);
 }
 
-async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<CiReleaseManifest> {
-	const plan = validateCiReleasePlan(options.plan);
-	validateBaselines(plan);
+async function assembleBundle(
+	options: AssembleReleaseBundleOptions,
+	targets: ReturnType<typeof ciReleaseTargets>,
+): Promise<CiReleaseManifest> {
+	const { plan } = options;
 	const signal = AbortSignal.any([
 		AbortSignal.timeout(120 * 60 * 1000),
 		...(options.signal ? [options.signal] : []),
@@ -733,54 +747,49 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
+	const targetNames = targets.map((entry) => entry.target);
 	assertSameNames(
-		await directoryEntries(options.platformsDir, 9),
-		CI_RELEASE_TARGETS.map((entry) => entry.target),
+		await directoryEntries(options.platformsDir, targets.length + 1),
+		targetNames,
 		"build platforms",
 	);
 	assertSameNames(
-		await directoryEntries(options.smokeDir, 9),
-		CI_RELEASE_TARGETS.map((entry) => entry.target),
+		await directoryEntries(options.smokeDir, targets.length + 1),
+		targetNames,
 		"smoke platforms",
 	);
-	const binaries: BinaryMetadata[] = [];
-	const smoke: CiReleaseSmokeResult[] = [];
-	for (const target of CI_RELEASE_TARGETS) {
-		signal.throwIfAborted();
+	const platforms = await mapReleaseItems(targets, signal, async (target, signal) => {
 		const details = { platform: target.platform, version: plan.version };
-		await timeReleasePhase(
+		return timeReleasePhase(
 			"platform.read",
 			details,
 			async () => {
 				const directory = join(options.platformsDir, target.target);
+				const smokeDirectory = join(options.smokeDir, target.target);
 				// Diagnostics may coexist, but only these explicit artifact names are ever consumed.
 				await directoryEntries(directory, 32);
-				await directoryEntries(join(options.smokeDir, target.target), 32);
+				await directoryEntries(smokeDirectory, 32);
 				const binary = await readBinary(directory, plan, target, signal);
-				binaries.push(binary);
-				smoke.push(
-					await timeReleasePhase(
-						"platform.smoke.verify",
-						details,
-						async () =>
-							validateSmoke(
-								JSON.parse(
-									await readReleaseText(
-										join(options.smokeDir, target.target, "smoke.json"),
-										CI_METADATA_LIMIT,
-									),
-								),
-								plan,
-								target,
-								binary,
-							),
-						signal,
-					),
+				const smoke = await timeReleasePhase(
+					"platform.smoke.verify",
+					details,
+					async () => {
+						const raw = await readReleaseText(
+							join(smokeDirectory, "smoke.json"),
+							CI_METADATA_LIMIT,
+							signal,
+						);
+						return validateSmoke(JSON.parse(raw), plan, target, binary);
+					},
+					signal,
 				);
+				return { target, binary, smoke };
 			},
 			signal,
 		);
-	}
+	});
+	const binaries = platforms.map(({ binary }) => binary);
+	const smoke = platforms.map(({ smoke }) => smoke);
 	const helperDistribution = validateBundleHelperDistribution(binaries);
 	validateCiComponentDependencies(plan, helperDistribution);
 	if (Object.hasOwn(options, "targetHelperDistribution")) {
@@ -799,13 +808,16 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 		}
 	}
 	const fullBytes = binaries.reduce((sum, entry) => sum + entry.size, 0);
-	const maxBase = Math.max(0, ...plan.baselines.map((entry) => entry.metadata.size));
-	const maxFull = Math.max(...binaries.map((entry) => entry.size));
-	const patchBudget = plan.baselines.reduce((sum, baseline) => {
+	let patchBudget = 0;
+	const scratch = plan.baselines.map((baseline) => {
 		const binary = binaries.find((entry) => entry.platform === baseline.platform);
 		if (!binary) throw new Error("Missing baseline platform");
-		return sum + Math.min(MAX_RELEASE_PATCH_BYTES, binary.size);
-	}, 0);
+		patchBudget += Math.min(MAX_RELEASE_PATCH_BYTES, binary.size);
+		// The old binary, zstd output and restored binary coexist until verification.
+		// Allow 1/256 expansion for incompressible input plus overhead and the sidecar.
+		const patchScratch = binary.size + Math.ceil(binary.size / 256) + CI_TEXT_LIMIT;
+		return baseline.metadata.size + patchScratch + binary.size;
+	});
 	const outputBudget =
 		fullBytes +
 		patchBudget +
@@ -813,9 +825,12 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 		(plan.remoteFrontend
 			? REMOTE_FRONTEND_ARCHIVE_MAX_BYTES + REMOTE_FRONTEND_MANIFEST_MAX_BYTES
 			: 0);
-	// Account for both generation scratch and the publisher's second complete snapshot.
-	const required =
-		Math.max(outputBudget * 2, outputBudget + maxBase + maxFull * 2) + CI_DISK_RESERVE;
+	// The largest simultaneous scratch sets and the publisher copy are disjoint phases.
+	const scratchBudget = scratch
+		.sort((a, b) => b - a)
+		.slice(0, RELEASE_CONCURRENCY)
+		.reduce((a, b) => a + b, 0);
+	const required = outputBudget + Math.max(outputBudget, scratchBudget) + CI_DISK_RESERVE;
 	const disk = await statfs(parent);
 	if (disk.bavail * disk.bsize < required)
 		throw new Error("Insufficient disk space for bundle and 4 GiB reserve");
@@ -823,9 +838,7 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 	try {
 		const dist = join(staging, "dist");
 		await mkdir(dist);
-		for (const target of CI_RELEASE_TARGETS) {
-			const binary = binaries.find((entry) => entry.platform === target.platform);
-			if (!binary) throw new Error("Missing platform binary");
+		await mapReleaseItems(platforms, signal, async ({ target, binary }, signal) => {
 			const details = { platform: target.platform, version: plan.version };
 			await timeReleasePhase(
 				"platform.stage.binary.copy",
@@ -864,7 +877,7 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 				},
 				signal,
 			);
-		}
+		});
 		await writeFile(
 			join(dist, `narrafork-${plan.version}-SHA256SUMS`),
 			formatSha256Sums(binaries),
@@ -875,8 +888,9 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 			formatChecksumsReport(plan.version, binaries),
 			{ flag: "wx" },
 		);
-		for (const baseline of plan.baselines)
-			await addPatch(options, baseline, binaries, dist, staging, signal);
+		await mapReleaseItems(plan.baselines, signal, (baseline, signal, fail) =>
+			addPatch(options, baseline, binaries, dist, staging, signal, fail),
+		);
 		if (plan.remoteFrontend) {
 			if (!options.remoteFrontendDir)
 				throw new Error("Declared remote frontend artifact is missing");
@@ -897,28 +911,25 @@ async function assembleBundle(options: AssembleReleaseBundleOptions): Promise<Ci
 				},
 				signal,
 			);
-			for (const name of names)
-				await copyReleaseFile(
-					join(options.remoteFrontendDir, name),
-					join(dist, name),
-					assetLimit(name),
-					signal,
-				);
+			const remoteDir = options.remoteFrontendDir;
+			await mapReleaseItems(names, signal, (name, signal) =>
+				copyReleaseFile(join(remoteDir, name), join(dist, name), assetLimit(name), signal),
+			);
 		} else if (options.remoteFrontendDir)
 			throw new Error("Historical plan cannot acquire a new remote frontend");
-		const files: CiReleaseManifest["files"] = [];
 		const hashDetails: ReleasePhaseDetails = { version: plan.version };
-		await timeReleasePhase(
+		const files = await timeReleasePhase(
 			"bundle.manifest.hash",
 			hashDetails,
 			async () => {
-				for (const name of await directoryEntries(dist, 53))
-					files.push({
-						name,
-						...(await hashReleaseFile(join(dist, name), assetLimit(name), signal)),
-					});
-				hashDetails.fileCount = files.length;
-				hashDetails.outputBytes = files.reduce((sum, file) => sum + file.size, 0);
+				const names = await directoryEntries(dist, 53);
+				const records = await mapReleaseItems(names, signal, async (name, signal) => ({
+					name,
+					...(await hashReleaseFile(join(dist, name), assetLimit(name), signal)),
+				}));
+				hashDetails.fileCount = records.length;
+				hashDetails.outputBytes = records.reduce((sum, file) => sum + file.size, 0);
+				return records;
 			},
 			signal,
 		);

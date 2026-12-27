@@ -175,9 +175,9 @@ export async function handleSsoCallback(c: Context) {
 	if (pending.linkUserId) {
 		const result = await ssoService.linkIdentity(pending.linkUserId, provider, claims);
 		if (!result.ok) {
-			return redirectToApp(c, "/settings/security?sso_error=already_linked_other");
+			return redirectToApp(c, "/settings/account?sso_error=already_linked_other");
 		}
-		return redirectToApp(c, "/settings/security?sso_linked=1");
+		return redirectToApp(c, "/settings/account?sso_linked=1");
 	}
 
 	// Login flow: resolve or provision the user, then hand back a one-time code.

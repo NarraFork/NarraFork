@@ -1,7 +1,13 @@
 import type { Database } from "bun:sqlite";
-import { BLOCK_INDEX_TEXT_VERSION } from "@shared/narrator-blocks/plan";
 import { logger } from "../lib/logger";
 import { MAX_REPORT_DETAIL_CHARS, MAX_REPORT_FINDINGS } from "./integrity-protocol";
+import {
+	createBlockIndexTable,
+	disownSearchIndex,
+	readSearchIndexLink,
+	retireMainBlockIndex,
+	setBlockIndexInFile,
+} from "./search-index-store";
 
 const CLEAN_SHUTDOWN_MARKER = 0x4e465243; // "NFRC" = NarraFork Clean
 
@@ -79,6 +85,9 @@ export const FTS_INDEX_TABLES = [
  * finding. A report made only of such findings needs those indexes rebuilt, not the database
  * recovered. Anything else returns null, the database itself being suspect: a finding naming
  * no managed index, or a report cut at its limit, whose dropped findings could be anything.
+ *
+ * A block index the index worker is clearing (`narrator_blocks_fts_old`) can fail the check while
+ * it goes; nothing reads it, so it needs no rebuild and is left out (an empty list: nothing to do).
  */
 export function ftsIndexFindings(details: string): string[] | null {
 	const findings = details.split("; ").filter((finding) => finding.length > 0);
@@ -87,6 +96,7 @@ export function ftsIndexFindings(details: string): string[] | null {
 	const tables = new Set<string>();
 	for (const finding of findings) {
 		if (!/fts5/i.test(finding)) return null;
+		if (/(^|[^A-Za-z0-9_])narrator_blocks_fts_old\d*([^A-Za-z0-9_]|$)/.test(finding)) continue;
 		const named = FTS_INDEX_TABLES.filter((table) =>
 			new RegExp(`(^|[^A-Za-z0-9_])${table}([^A-Za-z0-9_]|$)`).test(finding),
 		);
@@ -130,11 +140,9 @@ const KNOWLEDGE_ENTRIES_FTS_UPDATE_VERSION = 2;
 export const BLOCK_INDEX_MAX_CHARS = 256 * 1024;
 
 /**
- * Create the block search index (docs/BLOCK_STORAGE-DESIGN.md §4.6, D6): trigram, keyed by the
- * block row's rowid, contentless — its text is a function of the block and its adopted ledger
- * result that the store computes when it writes the block, so no copy is stored. Rows are
- * removed by rowid, which needs `contentless_delete` (SQLite 3.43+); an older system SQLite
- * gets an ordinary FTS5 table instead, which supports the same statements.
+ * Create the block search index (docs/BLOCK_STORAGE-DESIGN.md §4.6, D6) in the main database,
+ * unless it has one. Only until the index has moved to its own file (search-index-store.ts); a
+ * new installation goes through the same move, with nothing to carry over.
  *
  * Returns whether the table was created by this call.
  */
@@ -143,48 +151,18 @@ function createBlockIndex(sqlite: Database): boolean {
 		.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'narrator_blocks_fts'")
 		.get();
 	if (exists) return false;
-	try {
-		sqlite.run(`
-			CREATE VIRTUAL TABLE narrator_blocks_fts USING fts5(
-				text, content='', contentless_delete=1, tokenize='trigram'
-			)
-		`);
-	} catch (error) {
-		logger.info("SQLite lacks contentless_delete; the block index stores its text", {
-			error: String(error),
-		});
-		sqlite.run("CREATE VIRTUAL TABLE narrator_blocks_fts USING fts5(text, tokenize='trigram')");
-	}
-	markBlockIndexTextCurrent(sqlite);
+	createBlockIndexTable(sqlite);
 	return true;
-}
-
-/** `maintenance_jobs` rows of the pass that brings old entries to the current text rules. */
-export const BLOCK_INDEX_REWRITE_JOB = `block_index_rewrite_v${BLOCK_INDEX_TEXT_VERSION}`;
-export const BLOCK_INDEX_MERGE_JOB = `block_index_merge_v${BLOCK_INDEX_TEXT_VERSION}`;
-
-/**
- * The block index is empty (just created, or cleared for the reindex job to refill): every
- * entry it gets is written with the current text rules, so the rewrite pass for this version
- * has nothing to do (`block-index-rewrite.ts`).
- */
-function markBlockIndexTextCurrent(sqlite: Database): void {
-	const jobs = sqlite
-		.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'maintenance_jobs'")
-		.get();
-	if (!jobs) return;
-	const now = new Date().toISOString();
-	for (const job of [BLOCK_INDEX_REWRITE_JOB, BLOCK_INDEX_MERGE_JOB])
-		sqlite
-			.prepare(
-				`INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, 0, 1, ?)
-				 ON CONFLICT(job) DO UPDATE SET complete = 1, updated_at = excluded.updated_at`,
-			)
-			.run(job, now);
 }
 
 /** Connections known to carry the block index; the helpers below are no-ops elsewhere. */
 const blockIndexPresent = new WeakMap<Database, boolean>();
+
+/** Rename the main database's block index out of use, once search reads the index file. */
+export function retireBlockIndex(sqlite: Database): void {
+	retireMainBlockIndex(sqlite);
+	blockIndexPresent.set(sqlite, false);
+}
 
 export function hasBlockIndex(sqlite: Database): boolean {
 	let present = blockIndexPresent.get(sqlite);
@@ -198,26 +176,10 @@ export function hasBlockIndex(sqlite: Database): boolean {
 }
 
 /**
- * Set the searchable text of one block, replacing what it had; empty text leaves it
- * unsearchable. Synchronous and transaction-agnostic: the store calls it inside the
- * transaction that writes the block (a step's seal, a tool's settlement, an edit). A block
- * that does not exist (yet) is not indexed.
- */
-export function replaceBlockIndexText(sqlite: Database, blockId: string, text: string): void {
-	if (!hasBlockIndex(sqlite)) return;
-	removeBlockIndexText(sqlite, blockId);
-	if (!text) return;
-	sqlite
-		.query(
-			"INSERT INTO narrator_blocks_fts(rowid, text) SELECT rowid, ? FROM narrator_blocks WHERE id = ?",
-		)
-		.run(text.slice(0, BLOCK_INDEX_MAX_CHARS), blockId);
-}
-
-/**
- * Set the searchable text of a block by its row's rowid, which the caller has checked (the
- * reindex job, which also writes in rowid order: FTS5 flushes its pending terms whenever a
- * write goes back to a lower rowid).
+ * Set the searchable text of a block by its row's rowid, replacing what it had; empty text leaves
+ * it unsearchable. On either connection: the index file's, or the main database's until its index
+ * has moved. Write in rowid order: FTS5 flushes its pending terms whenever a write goes back to a
+ * lower rowid.
  */
 export function replaceBlockIndexRow(sqlite: Database, rowid: number, text: string): void {
 	if (!hasBlockIndex(sqlite)) return;
@@ -228,28 +190,65 @@ export function replaceBlockIndexRow(sqlite: Database, rowid: number, text: stri
 		.run(rowid, text.slice(0, BLOCK_INDEX_MAX_CHARS));
 }
 
-/**
- * Make one block unsearchable (it reopened, or it is about to be deleted). Deleting a block
- * row removes its index text by itself (`narrator_blocks_fts_delete`), cascades included.
- */
-export function removeBlockIndexText(sqlite: Database, blockId: string): void {
+/** {@link replaceBlockIndexRow} for a block by its id, on the main database (test fixtures). */
+export function replaceBlockIndexText(sqlite: Database, blockId: string, text: string): void {
 	if (!hasBlockIndex(sqlite)) return;
-	sqlite
-		.query(
-			"DELETE FROM narrator_blocks_fts WHERE rowid = (SELECT rowid FROM narrator_blocks WHERE id = ?)",
-		)
-		.run(blockId);
+	const row = sqlite.query("SELECT rowid FROM narrator_blocks WHERE id = ?").get(blockId) as {
+		rowid: number;
+	} | null;
+	if (row) replaceBlockIndexRow(sqlite, row.rowid, text);
 }
 
-/** The block index writer `narrator-block-sync` registers, bound to one connection. */
-export function blockIndexWriter(sqlite: Database): {
-	write(blockId: string, text: string): void;
-	drop(blockId: string): void;
-} {
-	return {
-		write: (blockId, text) => replaceBlockIndexText(sqlite, blockId, text),
-		drop: (blockId) => removeBlockIndexText(sqlite, blockId),
-	};
+/**
+ * Record block changes for the index worker (`narrator_block_index_changes`, schema.ts):
+ *   - a deleted block row, cascades included. Its rowid can be reused by the next insert, so its
+ *     entry is hidden from then on;
+ *   - whatever a version up to 0.11 queues, should one run on this database for a while.
+ *
+ * Returns whether the triggers were all there before. SQLite drops a table's triggers with it, so
+ * a missing one means a migration rebuilt `narrator_blocks` and its rowids may have moved.
+ */
+function installBlockChangeTriggers(sqlite: Database): boolean {
+	const names = [
+		"narrator_blocks_index_delete",
+		"narrator_block_index_queue_insert",
+		"narrator_block_index_queue_update",
+	];
+	const present = sqlite
+		.prepare(
+			`SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN (${names
+				.map(() => "?")
+				.join(", ")})`,
+		)
+		.get(...names) as { n: number };
+	if (present.n === names.length) return true;
+	const queued = `INSERT INTO narrator_block_index_changes (block_rowid)
+			SELECT rowid FROM narrator_blocks WHERE id = NEW.block_id;`;
+	sqlite.transaction(() => {
+		sqlite.run(`
+			CREATE TRIGGER IF NOT EXISTS narrator_blocks_index_delete AFTER DELETE ON narrator_blocks BEGIN
+				INSERT INTO narrator_block_index_changes (block_rowid, hidden) VALUES (OLD.rowid, 1);
+			END
+		`);
+		sqlite.run(`
+			CREATE TRIGGER IF NOT EXISTS narrator_block_index_queue_insert
+			AFTER INSERT ON narrator_block_index_queue BEGIN
+				${queued}
+			END
+		`);
+		sqlite.run(`
+			CREATE TRIGGER IF NOT EXISTS narrator_block_index_queue_update
+			AFTER UPDATE ON narrator_block_index_queue BEGIN
+				${queued}
+			END
+		`);
+		// What was queued before the triggers existed.
+		sqlite.run(`
+			INSERT INTO narrator_block_index_changes (block_rowid)
+			SELECT b.rowid FROM narrator_block_index_queue q JOIN narrator_blocks b ON b.id = q.block_id
+		`);
+	})();
+	return false;
 }
 
 /** Refill the rowid-bound draft index without relying on FTS5's external-content rebuild command. */
@@ -316,7 +315,6 @@ function repairBlockIndex(sqlite: Database, corrupt: boolean): boolean {
 		.get();
 	if (!deleteTrigger) {
 		sqlite.run("DELETE FROM narrator_blocks_fts");
-		markBlockIndexTextCurrent(sqlite);
 		logger.info("Block FTS index cleared before restoring its missing delete trigger");
 		return true;
 	}
@@ -340,7 +338,10 @@ function hasBackfillJobs(sqlite: Database): boolean {
 		.get();
 }
 
-/** Start the reindex job over (`narrator-block-backfill.ts`): every block regains its text. */
+/**
+ * Start the reindex over: every block regains its text as the index worker fills the index file
+ * (`narrator-block-index.ts`), which the `reindex` job row then records.
+ */
 function restartReindex(sqlite: Database): void {
 	if (!hasBackfillJobs(sqlite)) return;
 	sqlite
@@ -493,14 +494,34 @@ export function ensureFts(
 				)
 				.get() as { c: number }
 		).c === 1;
-	const blockIndexCreated = hasNarratorBlocks && createBlockIndex(sqlite);
-	if (hasNarratorBlocks) blockIndexPresent.set(sqlite, true);
+	const hasBlockChanges =
+		hasNarratorBlocks &&
+		!!sqlite
+			.prepare(
+				"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'narrator_block_index_changes'",
+			)
+			.get();
+	const searchIndex = hasBlockChanges ? readSearchIndexLink(sqlite) : null;
+	if (hasBlockChanges) {
+		if (!installBlockChangeTriggers(sqlite) && searchIndex) disownSearchIndex(sqlite);
+		// Copied to the changes by now. Nothing reads the old queue any more.
+		if (sqlite.prepare("SELECT 1 FROM narrator_block_index_queue LIMIT 1").get())
+			sqlite.run("DELETE FROM narrator_block_index_queue");
+	}
+	// Once search reads the index file, the main database keeps no block index: one found here is
+	// an older version's, which ran since. What it wrote is among the changes.
+	const blockIndexInFile = !!searchIndex?.inFile;
+	setBlockIndexInFile(blockIndexInFile);
+	if (blockIndexInFile) sqlite.transaction(() => retireBlockIndex(sqlite))();
+	const hasMainBlockIndex = hasNarratorBlocks && !blockIndexInFile;
+	const blockIndexCreated = hasMainBlockIndex && createBlockIndex(sqlite);
+	if (hasMainBlockIndex) blockIndexPresent.set(sqlite, true);
 	const repairedContentIndexes = new Set<string>();
 	// Its text is computed by the store, so a lost block index cannot be rebuilt here: it is
 	// emptied, the reindex job starts over, and the envelope index stays (or comes back) until
 	// that job has completed.
 	if (
-		hasNarratorBlocks &&
+		hasMainBlockIndex &&
 		!blockIndexCreated &&
 		repairBlockIndex(sqlite, corruptIndexes.has("narrator_blocks_fts"))
 	) {
@@ -508,7 +529,16 @@ export function ensureFts(
 		restartReindex(sqlite);
 	}
 	// P3c: once every block's index text has been rewritten, search reads the block index alone.
-	const retireEnvelopeIndex = hasNarratorBlocks && reindexComplete(sqlite);
+	// It never comes back for an index file being rebuilt: refilling it reads every message before
+	// the server listens. Search finds what the file has so far.
+	const envelopeIndexGone =
+		blockIndexInFile &&
+		!sqlite
+			.prepare(
+				"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'narrator_messages_fts'",
+			)
+			.get();
+	const retireEnvelopeIndex = hasNarratorBlocks && (envelopeIndexGone || reindexComplete(sqlite));
 	envelopeIndexRetired = retireEnvelopeIndex;
 	if (retireEnvelopeIndex) dropEnvelopeIndex(sqlite);
 	const envelopeIndex = retireEnvelopeIndex ? [] : ["narrator_messages_fts"];
@@ -764,10 +794,11 @@ export function ensureFts(
 		END
 	`);
 
-	// --- Sync trigger: narrator_blocks (the store writes the text; deletes clean up here) ---
+	// --- Sync trigger: narrator_blocks, while its index is still in this database ---
 	// A deleted block's rowid can be reused by the next insert, so its text must leave the
-	// index with it, including blocks removed by the envelope's ON DELETE CASCADE.
-	if (hasNarratorBlocks) {
+	// index with it, including blocks removed by the envelope's ON DELETE CASCADE. An index in a
+	// file of its own has `installBlockChangeTriggers` instead.
+	if (hasMainBlockIndex) {
 		sqlite.run(`
 			CREATE TRIGGER IF NOT EXISTS narrator_blocks_fts_delete AFTER DELETE ON narrator_blocks BEGIN
 				DELETE FROM narrator_blocks_fts WHERE rowid = OLD.rowid;

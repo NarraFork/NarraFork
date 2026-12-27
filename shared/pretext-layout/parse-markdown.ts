@@ -34,6 +34,7 @@ import {
 	normalizeAgentReferenceLabel,
 	parseAgentReference,
 } from "../agent-reference";
+import { ARTIFACT_LINK_PREFIX, parseArtifactHref } from "../artifact-tool";
 import { CANVAS_LINK_PREFIX, parseCanvasHref } from "../canvas";
 import { prepareMarkdownEmphasis, stripEmphasisSentinel } from "../markdown-emphasis-compat";
 import { fileLinkLineSuffix, localFileHref, parseLocalFilePath } from "../markdown-file-path";
@@ -1869,6 +1870,7 @@ function parseHref(href: string | null | undefined): string | null {
 	// regex passes keeps the common link on one string scan.
 	const probe = trimmed.includes("&") ? decodeCharacterReferences(trimmed) : trimmed;
 	if (probe.startsWith(CANVAS_LINK_PREFIX)) return parseCanvasHref(probe) ? probe : null;
+	if (probe.startsWith(ARTIFACT_LINK_PREFIX)) return parseArtifactHref(probe) ? probe : null;
 	if (isAgentReference(probe)) {
 		const id = parseAgentReference(probe);
 		return id ? agentReferenceMarker(id) : null;

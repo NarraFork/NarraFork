@@ -207,20 +207,37 @@ export interface ChunkFrameHeader {
 	chunkIndex: number;
 }
 
+const chunkFrameEncoder = new TextEncoder();
+const chunkFrameDecoder = new TextDecoder();
+
+/**
+ * Allocate a chunk frame with an uninitialized payload region of `payloadLength`
+ * bytes, returned alongside that region as a slice of the frame itself.
+ *
+ * The upload loop reads a chunk straight into `payload`, so the bytes are copied
+ * once by the disk read instead of once into the frame. The layout is identical
+ * to what {@link encodeChunkFrame} produces.
+ */
+export function createChunkFrame(
+	header: ChunkFrameHeader,
+	payloadLength: number,
+): { frame: Uint8Array; payload: Uint8Array } {
+	const headerBytes = chunkFrameEncoder.encode(JSON.stringify(header));
+	if (headerBytes.length > 0xffff) throw new Error("chunk frame header too large");
+	const frame = new Uint8Array(4 + headerBytes.length + payloadLength);
+	const view = new DataView(frame.buffer);
+	frame[0] = TRANSFER_FRAME_MAGIC;
+	frame[1] = TRANSFER_FRAME_TYPE_CHUNK;
+	view.setUint16(2, headerBytes.length, true);
+	frame.set(headerBytes, 4);
+	return { frame, payload: frame.subarray(4 + headerBytes.length) };
+}
+
 /** Encode a binary chunk frame. Returns a Uint8Array ready for ws.send. */
 export function encodeChunkFrame(header: ChunkFrameHeader, payload: Uint8Array): Uint8Array {
-	const headerJson = JSON.stringify(header);
-	const headerBytes = new TextEncoder().encode(headerJson);
-	if (headerBytes.length > 0xffff) throw new Error("chunk frame header too large");
-	const total = 2 + 2 + headerBytes.length + payload.length;
-	const out = new Uint8Array(total);
-	const view = new DataView(out.buffer);
-	out[0] = TRANSFER_FRAME_MAGIC;
-	out[1] = TRANSFER_FRAME_TYPE_CHUNK;
-	view.setUint16(2, headerBytes.length, true);
-	out.set(headerBytes, 4);
-	out.set(payload, 4 + headerBytes.length);
-	return out;
+	const { frame, payload: target } = createChunkFrame(header, payload.length);
+	target.set(payload);
+	return frame;
 }
 
 /** Quick check whether a binary message is a transfer chunk frame. */
@@ -241,7 +258,7 @@ export function decodeChunkFrame(
 	const headerBytes = bytes.subarray(4, 4 + headerLen);
 	let header: ChunkFrameHeader;
 	try {
-		header = JSON.parse(new TextDecoder().decode(headerBytes));
+		header = JSON.parse(chunkFrameDecoder.decode(headerBytes));
 	} catch {
 		return null;
 	}

@@ -1,3 +1,4 @@
+import { CANVAS_TOOL_NAMES_SQL } from "../../shared/gen-ui-tool-policy";
 // 快照构建与导入校验子进程的协议：flag、环境变量、表清单。
 //
 // 与 integrity-protocol 同构：父进程按 flag 自 spawn，本进程只读源库、只写目标库，
@@ -15,6 +16,7 @@ export class InvalidArtifactArchiveError extends Error {}
  * 导入会读的表（外加 settings 里的 providers）。快照只带它们。
  * 新表不会自动进来：要跨机迁移就必须加进这里，并在 `applyImport` 里 `copyTable`。
  * project_knowledge_* 只是仓库文件的搜索索引，打开浏览页时会按文件重建，不带。
+ * narrator_steps 是会话正在做的步骤和目标，只在大纲系统开关打开时使用，暂不带。
  * 工作树登记及 narrator_worktree_retirements 只保护本机检出，不能带到另一台机器或重放。
  */
 export const SNAPSHOT_TABLES = {
@@ -36,7 +38,7 @@ export const SNAPSHOT_TABLES = {
 		"narrator_messages",
 		"narrator_message_refs",
 		"narrator_tool_calls",
-		// Only eligible open GenUI definitions, never answers or execution credentials.
+		// Only eligible open Canvas form definitions, never answers or execution credentials.
 		"narrator_questions",
 		// `body_rows_only = 1` 时正文只在块行里，content_json 是空数组。
 		"narrator_blocks",
@@ -68,7 +70,7 @@ export const PORTABLE_OPEN_FORM_SQL = `
 		json_type(n.runtime_registration_json, '$.run.scheduledTaskId') IS NULL
 		AND json_type(n.runtime_registration_json, '$.controller') IS NULL
 		AND json_type(n.runtime_registration_json, '$.run.deliverTo') IS NULL END)
-	AND m.role = 'assistant' AND c.tool_name = 'GenUI' AND c.tool_use_id = q.tool_use_id
+	AND m.role = 'assistant' AND c.tool_name IN ${CANVAS_TOOL_NAMES_SQL} AND c.tool_use_id = q.tool_use_id
 	AND c.status = 'success' AND c.execution_identity_version = 1 AND c.execution_attempt >= 1
 	AND c.execution_origin_tool_call_id IS NULL AND c.output_cleared = 0
 	AND c.is_internal = 0 AND c.is_file_history_checkpoint = 0`;

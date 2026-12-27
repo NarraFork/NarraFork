@@ -38,7 +38,7 @@ import { cpuProfiler } from "./cpu-profiler";
 
 /*
  * "Who blocked the main thread": the always-on sampler plus entry timing, switched on in
- * Settings > Server (`diagnostics.mainThreadProfiler`, off by default).
+ * Settings > Maintenance & diagnostics (`diagnostics.mainThreadProfiler`, off by default).
  *
  * When the event-loop monitor sees a stall of at least the threshold, the sampler's current window
  * is closed early and the stall gets a record: the stacks the sampler saw during it, the measured

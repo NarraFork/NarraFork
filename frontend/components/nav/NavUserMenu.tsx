@@ -47,7 +47,7 @@ export function NavUserMenu({ onLogout }: NavUserMenuProps) {
 				</Menu.Label>
 				<Menu.Item
 					leftSection={<IconSettings size={14} />}
-					onClick={() => navigate({ to: "/settings/profile" })}
+					onClick={() => navigate({ to: "/settings/account" })}
 				>
 					{t("profile")}
 				</Menu.Item>

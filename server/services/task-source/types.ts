@@ -25,7 +25,13 @@ import type { SpecContinuationCause } from "../turn-continuation-decisions";
  * the session space, claims, derived waiting). Stored per session (`narrators.task_backend`);
  * a subagent follows its root (design D31).
  */
-export type TaskBackend = "spec" | "outline";
+export type StoredTaskBackend = "spec" | "outline";
+
+/**
+ * Where they are read from now: `steps` (`steps.ts`) in place of `spec` while the file outline
+ * replaces Dynamic Spec.
+ */
+export type TaskBackend = StoredTaskBackend | "steps";
 
 /**
  * The four task states readers see.

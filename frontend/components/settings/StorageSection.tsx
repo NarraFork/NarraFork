@@ -95,10 +95,24 @@ function getDatabaseBreakdown(category?: StorageCategoryResult): DatabaseStorage
 	return details as DatabaseStorageBreakdown;
 }
 
-/** The prefix snapshot store file set beside the main database; 0 from servers that predate it. */
-function prefixSnapshotStoreBytes(details: DatabaseStorageBreakdown | null): number {
-	const store = details?.prefixSnapshotStore;
-	return store ? store.mainBytes + store.walBytes + store.shmBytes : 0;
+/** The file sets beside the main database that hold something; none from servers that predate them. */
+function separateStores(details: DatabaseStorageBreakdown | null) {
+	const bytes = (store: DatabaseStorageBreakdown["searchIndexStore"]) =>
+		store ? store.mainBytes + store.walBytes + store.shmBytes : 0;
+	return [
+		{
+			bytes: bytes(details?.searchIndexStore),
+			line: "storageDatabaseSearchIndexStore",
+			title: "storageDatabaseUsageSearchIndexStore",
+			stats: "storageDatabaseUsageSearchIndexStoreStats",
+		},
+		{
+			bytes: bytes(details?.prefixSnapshotStore),
+			line: "storageDatabasePrefixSnapshotStore",
+			title: "storageDatabaseUsagePrefixSnapshotStore",
+			stats: "storageDatabaseUsagePrefixSnapshotStoreStats",
+		},
+	].filter((store) => store.bytes > 0);
 }
 
 function isNarratorSample(
@@ -767,11 +781,10 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 					wal: formatBytes(details.walBytes),
 					shm: formatBytes(details.shmBytes),
 				});
-				const storeBytes = prefixSnapshotStoreBytes(details);
-				if (storeBytes <= 0) return files;
-				return `${files} · ${t("storageDatabasePrefixSnapshotStore", {
-					size: formatBytes(storeBytes),
-				})}`;
+				const stores = separateStores(details).map((store) =>
+					t(store.line, { size: formatBytes(store.bytes) }),
+				);
+				return [files, ...stores].join(" · ");
 			}
 			case "uploads": {
 				const dirs = t("storageNarratorDirs", { count: Number(d.narratorDirs ?? 0) });
@@ -851,7 +864,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		databaseDetails?.categories?.filter((category) => category.totalBytes > 0) ?? [];
 	const databaseTopTables =
 		databaseDetails?.topTables?.filter((table) => table.totalBytes > 0) ?? [];
-	const databasePrefixSnapshotStoreBytes = prefixSnapshotStoreBytes(databaseDetails);
+	const databaseStores = separateStores(databaseDetails);
 	const databaseRows = databaseDetails
 		? [
 				{
@@ -1347,8 +1360,14 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 																		</Group>
 																	</Paper>
 																))}
-																{databasePrefixSnapshotStoreBytes > 0 && (
-																	<Paper p="xs" radius="sm" bg={NESTED_ROW_BG} withBorder>
+																{databaseStores.map((store) => (
+																	<Paper
+																		key={store.title}
+																		p="xs"
+																		radius="sm"
+																		bg={NESTED_ROW_BG}
+																		withBorder
+																	>
 																		<Group
 																			justify="space-between"
 																			align="flex-start"
@@ -1357,18 +1376,18 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 																		>
 																			<div style={{ flex: 1, minWidth: 0 }}>
 																				<Text size="sm" fw={500}>
-																					{t("storageDatabaseUsagePrefixSnapshotStore")}
+																					{t(store.title)}
 																				</Text>
 																				<Text size="xs" c="dimmed">
-																					{t("storageDatabaseUsagePrefixSnapshotStoreStats")}
+																					{t(store.stats)}
 																				</Text>
 																			</div>
 																			<Badge variant="light" color="blue">
-																				{formatBytes(databasePrefixSnapshotStoreBytes)}
+																				{formatBytes(store.bytes)}
 																			</Badge>
 																		</Group>
 																	</Paper>
-																)}
+																))}
 															</Stack>
 															{databaseTopTables.length > 0 && (
 																<Text size="xs" c="dimmed">

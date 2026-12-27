@@ -4,9 +4,17 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
+import { ARTIFACT_TOOL_NAME, isArtifactReadAction } from "@shared/artifact-tool";
 import { givenSendText, isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
-import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import {
+	CANVAS_TOOL_NAME,
+	CANVAS_TOOL_NAMES,
+	isCanvasToolName,
+	isGenUiReadAction,
+	LEGACY_CANVAS_TOOL_NAME,
+} from "@shared/gen-ui-tool-policy";
+import { isNestedToolUseId, SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import type { ProgressSnapshot } from "@shared/progress-phase";
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
@@ -57,6 +65,7 @@ import {
 	type SubagentDecisionDirectory,
 	subagentDecisionDirectory,
 } from "../lib/agent/execution/subagent-directory";
+import type { PathExists } from "../lib/agent/package-runners";
 import {
 	getPendingPlanReflectionRunner,
 	type PendingPlanReflectionRunner,
@@ -369,8 +378,12 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 			return typeof input.destinationPath === "string" ? [input.destinationPath] : [];
 		case "RemoveWorktree":
 		case "ShareFile":
-		case "GenUI":
+		case CANVAS_TOOL_NAME:
+		case LEGACY_CANVAS_TOOL_NAME:
 			return typeof input.path === "string" ? [input.path] : [];
+		// A read's path names a file inside the artifact, not one on disk.
+		case ARTIFACT_TOOL_NAME:
+			return input.action === "save" && typeof input.path === "string" ? [input.path] : [];
 		case "Glob":
 		case "Grep":
 			return typeof input.path === "string" ? [input.path] : [];
@@ -1290,13 +1303,25 @@ export function resolvePermissionDecision(
 
 	// A display is still a read here. Carry the same restriction through final admission
 	// so a preview cannot implicitly publish, even in relaxed plan mode.
-	if (toolName === "GenUI" && (effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)) {
+	if (
+		isCanvasToolName(toolName) &&
+		(effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)
+	) {
 		if (!isGenUiReadAction(input)) {
 			if (meta)
 				meta.blacklistReason = "Creating or changing a Canvas requires an implementation session.";
 			return "deny";
 		}
 		if (meta) meta.genUiPreviewOnly = true;
+	}
+	if (
+		toolName === ARTIFACT_TOOL_NAME &&
+		!isArtifactReadAction(input) &&
+		(effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)
+	) {
+		if (meta)
+			meta.blacklistReason = "Saving or changing an artifact requires an implementation session.";
+		return "deny";
 	}
 
 	// A tool allowlist must not turn a read-only/strict-plan session into an
@@ -1640,9 +1665,12 @@ const ALWAYS_ALLOW_TOOLS = [
 	"WebSearch",
 	"Watch",
 	"Stop",
+	"Steps",
 	"Question",
 	"Skill",
 	"LearningGuide",
+	// A script does nothing itself: each tool it calls is decided on its own.
+	SCRIPT_TOOL_NAME,
 	// SwitchDevice only changes which device subsequent file/command tool calls default
 	// to — it never reads, writes, or executes anything itself. Its own execute() already
 	// validates the target against the session's authorized/online device set (or local
@@ -1670,7 +1698,8 @@ const ACCEPT_EDITS_AUTO_ALLOW = [
 	"Glob",
 	"Grep",
 	"StructView",
-	"GenUI",
+	...CANVAS_TOOL_NAMES,
+	ARTIFACT_TOOL_NAME,
 ];
 
 /** Tools that don't modify the project worktree — safe to auto-allow in readOnly mode. */
@@ -1715,7 +1744,8 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
 	if (toolName === "Notification") return input.action === "list_channels";
 	if (toolName === "ModelRouting") return isModelRoutingReadAction(input.action);
-	if (toolName === "GenUI") return isGenUiReadAction(input);
+	if (isCanvasToolName(toolName)) return isGenUiReadAction(input);
+	if (toolName === ARTIFACT_TOOL_NAME) return isArtifactReadAction(input);
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
@@ -3250,7 +3280,7 @@ function buildPlanModeSoftDenyDanger(
 		...(typeof input.command === "string" ? [`Command: ${input.command}`] : []),
 		...(baseDanger?.details ?? []),
 	];
-	return danger(
+	const relaxed = danger(
 		baseDanger?.summary ?? "Plan mode is about to be relaxed for a non-planning tool call.",
 		[
 			"The narrator is still in plan mode, but this approval will enable relaxed plan mode so edit-capable tools can run.",
@@ -3265,6 +3295,7 @@ function buildPlanModeSoftDenyDanger(
 		details,
 		baseDanger?.severity ?? "medium",
 	);
+	return baseDanger?.packages ? { ...relaxed, packages: baseDanger.packages } : relaxed;
 }
 
 function getGitSubcommand(tokens: string[]): { sub?: string; args: string[] } {
@@ -3521,6 +3552,52 @@ function isUncertainShellDangerPattern(pattern: string): boolean {
 
 function shellDangerPatternSeverity(patterns: string[]): DangerSeverity {
 	return patterns.length > 0 && patterns.every(isUncertainShellDangerPattern) ? "medium" : "high";
+}
+
+/** A package fetched by name and run at once: the name says nothing about whose code it is. */
+function classifyPackageDownload(
+	bashAnalysis: BashAnalysis | undefined,
+	compiledPolicy: CompiledExecutionPolicy,
+): DangerInfo | null {
+	const packages = bashAnalysis?.packageDownloads;
+	if (
+		!bashAnalysis ||
+		!packages?.length ||
+		areUnsafeCommandsWhitelistedForDanger(bashAnalysis, compiledPolicy.commandWhitelist)
+	)
+		return null;
+	return {
+		...danger(
+			"The command downloads a package that is not installed here and runs it.",
+			[
+				"A package is found by name only: it may be unrelated to the intended tool, or published by anyone who took the name.",
+				"Its code runs at once with this session's access to files, credentials and the network.",
+			],
+			[
+				"Use the project's own scripts or an installed tool.",
+				"Check the package's identity and contents first, then run that exact version.",
+			],
+			packages.map((spec) => `Package: ${spec}`),
+			"high",
+		),
+		packages,
+	};
+}
+
+/** Keep the package check when the same command has another, more severe risk. */
+function withPackageDownload(base: DangerInfo | null, download: DangerInfo | null) {
+	if (!base || !download) return base ?? download;
+	const [first, second] =
+		dangerSeverityRank(base.severity) > dangerSeverityRank(download.severity)
+			? [base, download]
+			: [download, base];
+	return {
+		...first,
+		consequences: [...first.consequences, second.summary, ...second.consequences],
+		saferAlternatives: [...first.saferAlternatives, ...second.saferAlternatives],
+		details: [...(first.details ?? []), ...(second.details ?? [])],
+		packages: download.packages,
+	};
 }
 
 function classifyShellDanger(
@@ -3867,6 +3944,7 @@ function withCustomDanger(
 		consequences: [...custom.consequences, builtin.summary, ...builtin.consequences],
 		saferAlternatives: [...custom.saferAlternatives, ...builtin.saferAlternatives],
 		details: [...(custom.details ?? []), ...(builtin.details ?? [])],
+		...(builtin.packages && { packages: builtin.packages }),
 	};
 }
 
@@ -3888,13 +3966,16 @@ function classifyToolDanger(
 			executionContext,
 		);
 	if (isBashToolName(toolName))
-		return classifyShellDanger(
-			input,
-			cwd,
-			bashAnalysis,
-			policy,
-			skipReadOnlyConfirmations,
-			executionContext,
+		return withPackageDownload(
+			classifyShellDanger(
+				input,
+				cwd,
+				bashAnalysis,
+				policy,
+				skipReadOnlyConfirmations,
+				executionContext,
+			),
+			classifyPackageDownload(bashAnalysis, policy),
 		);
 
 	if (toolName === "SwitchWorkingDirectory") {
@@ -4379,7 +4460,11 @@ export async function shouldAutoAllowSendWithinScope(
 			if (sendSelectors(input).length || givenSendText(input.task)) return false;
 			const { assignedTaskSender } = await import("./agent-message-task-view");
 			const id = await assignedTaskSender(narratorId, resolve, options.signal);
-			if (!id) return false;
+			if (!id) {
+				// The result of work a scheduled task gave it reaches no other session.
+				const { scheduledRunOf } = await import("./scheduled-task-runs");
+				return (await scheduledRunOf(narratorId, resolve, options.signal)) !== null;
+			}
 			address = { ...input, id };
 		}
 		const targets = await resolveSendTargetsForPermission(narratorId, caller, address, options);
@@ -5205,6 +5290,15 @@ function permissionPrimaryPath(
 	return undefined;
 }
 
+/** Whether bunx/npx would find a package installed is a question about the target machine. */
+function packagePathLookup(
+	context: ExecutionTargetContext | null | undefined,
+	signal?: AbortSignal,
+): PathExists | undefined {
+	if (!context) return undefined;
+	return async (path) => (await context.backend.statFile(path, { signal })) !== null;
+}
+
 export async function canonicalizeShellAnalysisPaths(
 	analysis: BashAnalysis,
 	context: ExecutionTargetContext,
@@ -5607,121 +5701,81 @@ export function createOAuthTaskControlFence(
 	};
 }
 
-/** Server-owned audit metadata is not execution input, but only real Eval children may omit it. */
-function captureFinalInternalReadAuthority(call: {
+/**
+ * A call a script made may run only for that script: the exact attempt that is still running
+ * and whose own start was approved. Returns the facts so they are part of the fence, and null
+ * for any other call.
+ */
+function captureFinalNestedCallAuthority(call: {
 	id: string;
 	narratorId: string;
 	messageId: string;
 	toolUseId: string;
-	toolName: string;
 	attempt: number;
 	executionSegmentId: string | null;
-	persistedInput: string | null;
+	isInternal: boolean;
 }) {
-	if (call.toolName !== "Read") return null;
-	let input: Record<string, unknown> | undefined;
-	if (call.persistedInput !== null) {
-		try {
-			input = JSON.parse(call.persistedInput);
-		} catch {
-			finalPermissionDeny("invalid persisted input");
-		}
-	}
-	const internalId = /^internal_read_[A-Za-z0-9_-]{21}$/.test(call.toolUseId);
-	const hasMetadata = !!input && Object.hasOwn(input, "__internalRead");
-	if (!internalId && !hasMetadata) return null;
-	const metadata = input?.__internalRead;
+	const nested = isNestedToolUseId(call.toolUseId);
+	if (!nested && !call.isInternal) return null;
+	if (!nested || !call.isInternal || !call.executionSegmentId)
+		finalPermissionDeny("untrusted nested tool call");
+	const segment = (id: string) =>
+		db
+			.select({
+				id: fileChangeExecutionSegments.id,
+				narratorId: fileChangeExecutionSegments.narratorId,
+				parentSegmentId: fileChangeExecutionSegments.parentSegmentId,
+				sourceToolCallId: fileChangeExecutionSegments.sourceToolCallId,
+				sourceExecutionAttempt: fileChangeExecutionSegments.sourceExecutionAttempt,
+			})
+			.from(fileChangeExecutionSegments)
+			.where(eq(fileChangeExecutionSegments.id, id))
+			.get();
+	const own = segment(call.executionSegmentId);
+	const parentSegment = own?.parentSegmentId ? segment(own.parentSegmentId) : undefined;
+	const parent = parentSegment?.sourceToolCallId
+		? db
+				.select({
+					id: narratorToolCalls.id,
+					narratorId: narratorToolCalls.narratorId,
+					messageId: narratorToolCalls.messageId,
+					toolName: narratorToolCalls.toolName,
+					attempt: narratorToolCalls.executionAttempt,
+					version: narratorToolCalls.executionIdentityVersion,
+					origin: narratorToolCalls.executionOriginToolCallId,
+					executionSegmentId: narratorToolCalls.executionSegmentId,
+					status: narratorToolCalls.status,
+					startedAt: narratorToolCalls.executionStartedAt,
+					decidedBy: narratorToolCalls.permissionDecidedBy,
+					decidedAt: narratorToolCalls.permissionDecidedAt,
+				})
+				.from(narratorToolCalls)
+				.where(eq(narratorToolCalls.id, parentSegment.sourceToolCallId))
+				.get()
+		: undefined;
 	if (
-		!internalId ||
-		!metadata ||
-		typeof metadata !== "object" ||
-		Array.isArray(metadata) ||
-		Object.keys(metadata).sort().join(",") !== "parentAttempt,parentToolCallId,sequence" ||
-		!("parentToolCallId" in metadata) ||
-		typeof metadata.parentToolCallId !== "string" ||
-		!("parentAttempt" in metadata) ||
-		!Number.isSafeInteger(metadata.parentAttempt) ||
-		(metadata.parentAttempt as number) < 1 ||
-		!("sequence" in metadata) ||
-		!Number.isSafeInteger(metadata.sequence) ||
-		(metadata.sequence as number) < 1 ||
-		!call.executionSegmentId
-	) {
-		finalPermissionDeny("untrusted internal Read audit metadata");
-	}
-	// Three indexed single-row reads, no parent input/output body and no unbounded lineage walk.
-	const childSegment = db
-		.select({
-			id: fileChangeExecutionSegments.id,
-			narratorId: fileChangeExecutionSegments.narratorId,
-			parentSegmentId: fileChangeExecutionSegments.parentSegmentId,
-			sourceToolCallId: fileChangeExecutionSegments.sourceToolCallId,
-			sourceExecutionAttempt: fileChangeExecutionSegments.sourceExecutionAttempt,
-		})
-		.from(fileChangeExecutionSegments)
-		.where(eq(fileChangeExecutionSegments.id, call.executionSegmentId))
-		.get();
-	const parent = db
-		.select({
-			id: narratorToolCalls.id,
-			narratorId: narratorToolCalls.narratorId,
-			messageId: narratorToolCalls.messageId,
-			toolName: narratorToolCalls.toolName,
-			attempt: narratorToolCalls.executionAttempt,
-			version: narratorToolCalls.executionIdentityVersion,
-			origin: narratorToolCalls.executionOriginToolCallId,
-			executionSegmentId: narratorToolCalls.executionSegmentId,
-			status: narratorToolCalls.status,
-			startedAt: narratorToolCalls.executionStartedAt,
-			operationId: narratorToolCalls.fileChangeOperationId,
-			decidedBy: narratorToolCalls.permissionDecidedBy,
-			decidedAt: narratorToolCalls.permissionDecidedAt,
-		})
-		.from(narratorToolCalls)
-		.where(eq(narratorToolCalls.id, metadata.parentToolCallId))
-		.get();
-	if (
-		!childSegment ||
-		childSegment.narratorId !== call.narratorId ||
-		childSegment.sourceToolCallId !== call.id ||
-		childSegment.sourceExecutionAttempt !== call.attempt ||
+		!own ||
+		own.narratorId !== call.narratorId ||
+		own.sourceToolCallId !== call.id ||
+		own.sourceExecutionAttempt !== call.attempt ||
+		!parentSegment ||
+		parentSegment.narratorId !== call.narratorId ||
 		!parent ||
 		parent.narratorId !== call.narratorId ||
 		parent.messageId !== call.messageId ||
-		parent.toolName !== "Eval" ||
-		parent.attempt !== metadata.parentAttempt ||
+		parent.toolName !== SCRIPT_TOOL_NAME ||
+		parent.attempt !== parentSegment.sourceExecutionAttempt ||
 		parent.version !== 1 ||
 		parent.origin !== null ||
+		parent.executionSegmentId !== parentSegment.id ||
 		parent.status !== "running" ||
 		!parent.startedAt ||
-		parent.operationId !== null ||
 		!parent.decidedAt ||
-		!["auto", "user", "reflection"].includes(parent.decidedBy ?? "") ||
-		!parent.executionSegmentId ||
-		childSegment.parentSegmentId !== parent.executionSegmentId
+		!["auto", "user", "reflection"].includes(parent.decidedBy ?? "")
 	) {
-		finalPermissionDeny("internal Read parent execution receipt is stale or untrusted");
+		finalPermissionDeny("the script that made this call is not running");
 	}
-	const parentSegment = db
-		.select({
-			id: fileChangeExecutionSegments.id,
-			narratorId: fileChangeExecutionSegments.narratorId,
-			sourceToolCallId: fileChangeExecutionSegments.sourceToolCallId,
-			sourceExecutionAttempt: fileChangeExecutionSegments.sourceExecutionAttempt,
-		})
-		.from(fileChangeExecutionSegments)
-		.where(eq(fileChangeExecutionSegments.id, parent.executionSegmentId))
-		.get();
-	if (
-		!parentSegment ||
-		parentSegment.narratorId !== call.narratorId ||
-		parentSegment.sourceToolCallId !== parent.id ||
-		parentSegment.sourceExecutionAttempt !== parent.attempt
-	) {
-		finalPermissionDeny("internal Read parent segment does not prove the Eval attempt");
-	}
-	// Recapture this whole receipt on every synchronous final fence assertion.
-	return { metadata, childSegment, parent, parentSegment };
+	return { own, parentSegment, parent };
 }
 
 /** Settings influencing approval outside the merged directory and command rules. */
@@ -5782,6 +5836,7 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			toolUseId: narratorToolCalls.toolUseId,
 			toolName: narratorToolCalls.toolName,
 			executionSegmentId: narratorToolCalls.executionSegmentId,
+			isInternal: narratorToolCalls.isInternal,
 			attempt: narratorToolCalls.executionAttempt,
 			version: narratorToolCalls.executionIdentityVersion,
 			origin: narratorToolCalls.executionOriginToolCallId,
@@ -5853,7 +5908,7 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			modelRoutingPreapproved = true;
 		}
 	}
-	const internalReadAuthority = captureFinalInternalReadAuthority(call);
+	const nestedCallAuthority = captureFinalNestedCallAuthority(call);
 	const policy = executionPolicyRepository.loadNow(check.narratorId);
 	// The global save counter invalidates caches, but is not an authorization fact. Compare
 	// the merged rules themselves, including the verified trust mark (a non-JSON symbol).
@@ -5868,7 +5923,7 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			stableJson({
 				narrator,
 				call,
-				internalReadAuthority,
+				nestedCallAuthority,
 				policyFacts,
 				trustedBoundaries,
 				approvalSettings,
@@ -5879,7 +5934,6 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 	return {
 		narrator,
 		call,
-		internalReadAuthority,
 		policy,
 		approvalSettings,
 		modelRoutingPreapproved,
@@ -6037,11 +6091,6 @@ export async function recheckFinalToolExecutionPermission(
 		} catch {
 			finalPermissionDeny("invalid persisted input");
 		}
-		if (before.internalReadAuthority) {
-			// Only the authenticated server audit field is omitted; every execution field stays bound.
-			const { __internalRead: _audit, ...executionInput } = persisted as Record<string, unknown>;
-			persisted = executionInput;
-		}
 		if (stableJson(persisted) !== stableJson(check.input))
 			finalPermissionDeny("approved input changed");
 	} else if (
@@ -6097,6 +6146,7 @@ export async function recheckFinalToolExecutionPermission(
 			cwd,
 			resolvePermissionShellType(context?.backend),
 			context?.paths ?? localPathSemantics,
+			packagePathLookup(context, check.signal),
 		);
 		if (context) analysis = await canonicalizeShellAnalysisPaths(analysis, context, check.signal);
 		if (analysis.commands.length === 0)
@@ -6229,7 +6279,8 @@ export async function recheckFinalToolExecutionPermission(
 					analysis.dangerousPatterns.length > 0 ||
 					analysis.hasEnvInjection)) ||
 			([
-				"GenUI",
+				...CANVAS_TOOL_NAMES,
+				ARTIFACT_TOOL_NAME,
 				"ModelRouting",
 				"Notification",
 				"ScheduledTask",
@@ -6714,6 +6765,7 @@ export async function handlePermission(
 				shellCwd,
 				shellType,
 				executionContext?.paths ?? localPathSemantics,
+				packagePathLookup(executionContext, signal),
 			);
 			if (executionContext) {
 				bashAnalysis = await canonicalizeShellAnalysisPaths(bashAnalysis, executionContext, signal);
@@ -7667,6 +7719,14 @@ export async function handlePermission(
 		decisionReason = getToolMessage("computerUseSwitchReason", locale);
 	if (bashAnalysis && !bashAnalysis.allWhitelisted) {
 		const parts: string[] = [];
+		if (bashAnalysis.packageDownloads?.length) {
+			const packages = bashAnalysis.packageDownloads.join(", ");
+			parts.push(
+				locale === "zh-CN"
+					? `本地没有安装 ${packages}，会从 registry 下载同名的包并立即执行，请先确认它是谁发布的`
+					: `Not installed here: ${packages}. It will be downloaded from the registry by name and run; check who publishes it first`,
+			);
+		}
 		if (bashAnalysis.nonWhitelisted.length > 0) {
 			parts.push(`Commands requiring approval: ${bashAnalysis.nonWhitelisted.join(", ")}`);
 		}
@@ -9407,7 +9467,8 @@ export function reprocessPendingAgentPermissions(
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
 				(toolName === COMPUTER_USE_TOOL && !isReadOnlyCall(toolName, input)) ||
-				(toolName === "GenUI" && !isGenUiReadAction(input)));
+				(toolName === ARTIFACT_TOOL_NAME && !isArtifactReadAction(input)) ||
+				(isCanvasToolName(toolName) && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}
 	// Bound the number of simultaneous status writes. A person or abort may have won

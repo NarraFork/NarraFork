@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { canonicalizeToolName } from "@server/lib/agent/tool-name";
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { hooks, narrators } from "../db/schema";
@@ -191,7 +192,8 @@ export const hookService = {
 			// Scope: global (null projectId) or matching project
 			if (h.projectId && h.projectId !== projectId) return false;
 			// Matcher: empty matches all, otherwise must match tool name
-			if (h.matcher && h.matcher !== toolName) return false;
+			if (h.matcher && canonicalizeToolName(h.matcher) !== canonicalizeToolName(toolName ?? ""))
+				return false;
 			return true;
 		});
 	},

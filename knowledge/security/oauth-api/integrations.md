@@ -16,10 +16,9 @@ anchors:
   - server/routes/integrations.ts
   - server/lib/validators/integrations.ts
   - frontend/lib/api/integrations.ts
-  - frontend/routes/settings/integrations.tsx
+  - frontend/components/settings/IntegrationAttention.tsx
 keywords:
   - /api/integrations/summary
-  - /settings/integrations
   - integration_authorities
   - integration_capability_grants
   - integration_resource_bindings
@@ -113,7 +112,7 @@ OAuth 授权和插件安装共用的一层授权基础：一份规范的能力�
 - `GET /api/integrations/summary?attentionLimit=`（`routes/integrations.ts`，会话门之后；`attentionLimit` 1–20，默认 8，严格校验）→ `integration-summary-service.ts:getIntegrationSummary`。
 - 所有登录用户：自己的已连接应用数（active/revoked）与能力目录计数（OAuth、插件、两者共有的规范能力数，只数 `integration` 可见的适配项）。管理员另得插件、OAuth 应用、设备（在线/离线/OAuth 创建/孤儿）、外部资源（按绑定状态与类型）的计数。非管理员的 `admin` 字段为 `null`。
 - 注意项（`attention`，按顺序）：`orphaned_resources`（critical，→ `/settings/connected-apps`）、`plugin_attention`（warning，→ `/settings/plugins`）、`offline_devices`（info，→ `/settings/devices`），再按 `attentionLimit` 截断。插件摘要读取失败时记日志并返回零值。所有计数都走 worker 读。
-- 前端：`routes/settings/integrations.tsx`（`/settings/integrations`）+ `lib/api/integrations.ts:getIntegrationSummary`；文案键在 `settings` 命名空间的 `integrations*`，注意项文案键是 `integrationsAttention_<id>`。
+- 前端：没有单独的汇总页。`IntegrationAttention` 把注意项放到能处理它的页面：`plugin_attention` 在插件页，`orphaned_resources` 在第三方应用页；离线设备由设备页自己显示。取数在 `lib/api/integrations.ts:getIntegrationSummary`，文案键是 `integrationsAttention_<id>`。
 
 ## 从哪读起
 - `shared/integrations/capabilities.ts`：目录；`server/lib/integrations/kernel/authorization.ts`：判定。

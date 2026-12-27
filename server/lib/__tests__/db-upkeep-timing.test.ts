@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { createWalUpkeepTick, optimizeDatabase } from "../db-resilience";
+import { createWalUpkeepTick } from "../db-resilience";
 import { logger } from "../logger";
 
 const databases: Database[] = [];
@@ -36,45 +36,38 @@ function completedCalls(spy: ReturnType<typeof logs>["info"]) {
 }
 
 describe("SQLite maintenance timing", () => {
-	test("real SQLite still checkpoints every tick and optimizes every sixth tick", () => {
+	test("real SQLite checkpoints every tick and asks for statistics every sixth, analyzing nothing", () => {
 		const { info } = logs();
 		const db = new Database(":memory:");
 		databases.push(db);
-		const tick = createWalUpkeepTick(db);
+		db.run("CREATE TABLE t(id INTEGER PRIMARY KEY, x); CREATE INDEX tx ON t(x)");
+		db.run("INSERT INTO t(x) VALUES (1), (2)");
+		const refreshStatistics = mock((_source: string) => {});
+		const tick = createWalUpkeepTick(db, { refreshStatistics });
 		for (let i = 0; i < 12; i++) tick();
 		const completed = completedCalls(info);
-		expect(completed.filter((data) => data?.operation === "wal_checkpoint(PASSIVE)")).toHaveLength(
-			12,
-		);
-		expect(completed.filter((data) => data?.operation === "PRAGMA optimize")).toEqual([
-			expect.objectContaining({ tick: 6, source: "periodic", success: true, analysisLimit: 1000 }),
-			expect.objectContaining({ tick: 12, source: "periodic", success: true, analysisLimit: 1000 }),
-		]);
+		expect(completed).toHaveLength(12);
+		expect(completed.every((data) => data?.operation === "wal_checkpoint(PASSIVE)")).toBe(true);
 		expect(completed[0]).toMatchObject({ logPages: -1, remainingPages: null });
+		expect(refreshStatistics.mock.calls).toEqual([["periodic"], ["periodic"]]);
+		// Asking is all the main connection does.
+		expect(db.query("SELECT name FROM sqlite_schema WHERE name = 'sqlite_stat1'").get()).toBeNull();
 	});
 
-	test("with the background checkpointer the tick never checkpoints but still optimizes", () => {
+	test("with the background checkpointer the tick touches the main connection for nothing", () => {
 		const { info } = logs();
 		const run = mock((_sql: string) => {});
+		const refreshStatistics = mock((_source: string) => {});
 		const tick = createWalUpkeepTick(
 			fakeDatabase(() => {
 				throw new Error("the main thread must not checkpoint");
 			}, run),
-			{ checkpoint: false },
+			{ checkpoint: false, refreshStatistics },
 		);
 		for (let i = 0; i < 12; i++) expect(tick).not.toThrow();
-		const completed = completedCalls(info);
-		expect(completed.filter((data) => data?.operation === "wal_checkpoint(PASSIVE)")).toEqual([]);
-		expect(completed.filter((data) => data?.operation === "PRAGMA optimize")).toEqual([
-			expect.objectContaining({ tick: 6, source: "periodic" }),
-			expect.objectContaining({ tick: 12, source: "periodic" }),
-		]);
-		expect(run.mock.calls).toEqual([
-			["PRAGMA analysis_limit = 1000"],
-			["PRAGMA optimize"],
-			["PRAGMA analysis_limit = 1000"],
-			["PRAGMA optimize"],
-		]);
+		expect(completedCalls(info)).toEqual([]);
+		expect(run).not.toHaveBeenCalled();
+		expect(refreshStatistics.mock.calls).toEqual([["periodic"], ["periodic"]]);
 	});
 
 	test("records WAL positions without calling them new write volume", () => {
@@ -104,57 +97,18 @@ describe("SQLite maintenance timing", () => {
 		expect(completedCalls(warn)[0]).toMatchObject({ durationMs: 45_000, success: true });
 	});
 
-	test("checkpoint failure remains best-effort and does not skip sixth-tick optimize", () => {
-		const { info, warn } = logs();
-		const run = mock((_sql: string) => {});
+	test("checkpoint failure remains best-effort and does not skip the sixth tick's request", () => {
+		const { warn } = logs();
+		const refreshStatistics = mock((_source: string) => {});
 		const tick = createWalUpkeepTick(
 			fakeDatabase(() => {
 				throw new Error("checkpoint failure");
-			}, run),
+			}),
+			{ refreshStatistics },
 		);
 		for (let i = 0; i < 6; i++) expect(tick).not.toThrow();
 		expect(completedCalls(warn)).toHaveLength(6);
 		expect(completedCalls(warn)[0]).toMatchObject({ success: false, logPages: null });
-		expect(completedCalls(info)[0]).toMatchObject({ operation: "PRAGMA optimize", tick: 6 });
-		expect(run.mock.calls).toEqual([["PRAGMA analysis_limit = 1000"], ["PRAGMA optimize"]]);
-	});
-
-	test("records startup optimize and preserves its sampling configuration", () => {
-		const { info } = logs();
-		const run = mock((_sql: string) => {});
-		optimizeDatabase(
-			fakeDatabase(() => ({ busy: 0, log: 0, checkpointed: 0 }), run),
-			{
-				source: "startup",
-			},
-		);
-		expect(completedCalls(info)[0]).toMatchObject({
-			operation: "PRAGMA optimize",
-			source: "startup",
-			analysisLimit: 1000,
-			success: true,
-		});
-		expect(run.mock.calls).toEqual([["PRAGMA analysis_limit = 1000"], ["PRAGMA optimize"]]);
-	});
-
-	test("warns for slow optimize and still reports failures without throwing", () => {
-		const { warn } = logs();
-		let elapsed = 0;
-		spyOn(performance, "now").mockImplementation(() => elapsed);
-		const db = fakeDatabase(
-			() => ({ busy: 0, log: 0, checkpointed: 0 }),
-			(sql) => {
-				if (sql === "PRAGMA optimize") {
-					elapsed += 500;
-					throw new Error("optimize failure");
-				}
-			},
-		);
-		expect(() => optimizeDatabase(db)).not.toThrow();
-		expect(completedCalls(warn)[0]).toMatchObject({
-			operation: "PRAGMA optimize",
-			durationMs: 500,
-			success: false,
-		});
+		expect(refreshStatistics).toHaveBeenCalledTimes(1);
 	});
 });

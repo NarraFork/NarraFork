@@ -54,7 +54,10 @@ export function NotificationBell({
 			? null
 			: (conversationLabel ?? reviewLabel);
 	const reviewBadge = !hasAttention && !attentionPending && !conversationLabel && !!reviewLabel;
-	const noticeDot = !label && !attentionPending && counts.data?.hasUnreadSubagentMessages;
+	const noticeDot =
+		!label &&
+		!attentionPending &&
+		(counts.data?.hasUnreadSubagentMessages || counts.data?.hasUnreadScheduledRuns);
 	const badgeAria = [
 		label
 			? t(
@@ -65,7 +68,13 @@ export function NotificationBell({
 							: "notificationConversationBadge",
 					{ count: label },
 				)
-			: t(noticeDot ? "notificationSubagentUnread" : "notificationCenterTooltip"),
+			: t(
+					!noticeDot
+						? "notificationCenterTooltip"
+						: counts.data?.hasUnreadSubagentMessages
+							? "notificationSubagentUnread"
+							: "notificationScheduledUnread",
+				),
 		unknown ? t("notificationCountUnknown") : null,
 	]
 		.filter(Boolean)

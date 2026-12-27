@@ -42,129 +42,92 @@ function jsonOut(title: string, value: unknown): ToolResult {
 
 export const knowledgeAdminTool: ToolDefinition = {
 	name: "KnowledgeAdmin",
-	description:
-		"Manage the knowledge-base structure and access-control system (admin only). " +
-		"Read actions (no approval): list_collections, list_levels, list_tags, list_tag_types, list_grants, get_user_acl. " +
-		"Write actions (require approval): create_collection, update_collection, create_level, update_level, delete_level, create_tag, " +
-		"update_tag, delete_tag, create_tag_type, update_tag_type, delete_tag_type, create_grant, delete_grant, " +
-		"set_user_acl, set_entry_acl. " +
-		"Collections are top-level containers for entries — create one first (or reuse one from list_collections) to get " +
-		"a collectionId, which KnowledgeReview.create_entry needs. set_collection_acl sets a collection's own access gate " +
-		"(classificationLevel / controlledTags / owner) — a collection is an access boundary: a user must be able to read " +
-		"the collection before any entry inside it. " +
-		"Levels are the clearance ladder (rank); controlled tags are compartments; grants give a user/role a clearance " +
-		"level or a tag (grantType clearance|tag|review). set_user_acl replaces a user's whole ACL; set_entry_acl sets " +
-		"an entry's classificationLevel / controlledTags / reviewTags / owner.",
+	description: `Manage the structure and access control of the knowledge base. Admin only; every action except list_* and get_user_acl needs approval.
+
+- Collections hold entries: reuse one from list_collections or create one, then write into it with KnowledgeCreate. A collection is an access boundary: a user must be able to read it before any entry in it. set_collection_acl changes who can.
+- Levels are clearance ranks. Controlled tags are compartments a reader must hold.
+- Grants give a user or role a clearance level, a tag or review rights.
+- set_user_acl replaces a user's whole ACL. set_entry_acl sets one entry's level, tags and owner.`,
 	parameters: z.object({
-		action: z
-			.enum([
-				"list_collections",
-				"create_collection",
-				"update_collection",
-				"set_collection_acl",
-				"list_levels",
-				"create_level",
-				"update_level",
-				"delete_level",
-				"list_tags",
-				"create_tag",
-				"update_tag",
-				"delete_tag",
-				"list_tag_types",
-				"create_tag_type",
-				"update_tag_type",
-				"delete_tag_type",
-				"list_grants",
-				"create_grant",
-				"delete_grant",
-				"get_user_acl",
-				"set_user_acl",
-				"set_entry_acl",
-			])
-			.describe("The structure / ACL management action to perform"),
+		action: z.enum([
+			"list_collections",
+			"create_collection",
+			"update_collection",
+			"set_collection_acl",
+			"list_levels",
+			"create_level",
+			"update_level",
+			"delete_level",
+			"list_tags",
+			"create_tag",
+			"update_tag",
+			"delete_tag",
+			"list_tag_types",
+			"create_tag_type",
+			"update_tag_type",
+			"delete_tag_type",
+			"list_grants",
+			"create_grant",
+			"delete_grant",
+			"get_user_acl",
+			"set_user_acl",
+			"set_entry_acl",
+		]),
 		id: z
 			.string()
 			.optional()
-			.describe(
-				"Target id for update_collection / set_collection_acl / update_level / delete_level / delete_tag / update_tag / delete_tag_type / update_tag_type / delete_grant",
-			),
-		userId: z.string().optional().describe("Target user id for get_user_acl / set_user_acl"),
-		entryId: z.string().optional().describe("Target entry id for set_entry_acl"),
+			.describe("The collection, level, tag, tag type or grant to change or delete"),
+		userId: z.string().optional().describe("get_user_acl, set_user_acl"),
+		entryId: z.string().optional().describe("set_entry_acl"),
 		collectionId: z
 			.string()
 			.optional()
-			.describe(
-				"Scope a tag listing/creation or a grant to a collection; also filters list_collections by project",
-			),
+			.describe("list_tags, create_tag, create_grant: limit to this collection"),
 		// Collection fields
-		name: z
-			.string()
-			.optional()
-			.describe(
-				"Name for create_collection / create_level / update_level / create_tag / create_tag_type",
-			),
-		slug: z.string().optional().describe("Optional explicit slug for create_collection"),
-		description: z
-			.string()
-			.nullable()
-			.optional()
-			.describe("Description for create_collection / update_collection"),
+		name: z.string().optional().describe("Collection, level, tag or tag type"),
+		slug: z.string().optional().describe("create_collection"),
+		description: z.string().nullable().optional().describe("Collection"),
 		projectId: z
 			.string()
 			.optional()
-			.describe(
-				"Project id for create_collection (scopes the collection to a project; omit for a global collection) and as the list_collections filter",
-			),
+			.describe("create_collection: omit for a global one. list_collections: filter"),
 		// Level fields
-		rank: looseNumber("Rank for create_level / update_level (higher = more restricted)"),
-		label: z.string().optional().describe("Display label for create_level / update_level"),
+		rank: looseNumber("Level: higher is more restricted"),
+		label: z.string().optional().describe("Level: display name"),
 		// Tag fields
-		controlled: z
-			.boolean()
-			.optional()
-			.describe("create_tag/update_tag: whether the tag is a controlled compartment"),
-		typeId: z.string().nullable().optional().describe("Tag type id for create_tag / update_tag"),
-		sortOrder: looseNumber("Sort order for create_tag_type / update_tag_type"),
+		controlled: z.boolean().optional().describe("Tag: whether readers must hold it"),
+		typeId: z.string().nullable().optional().describe("Tag: its tag type"),
+		sortOrder: looseNumber("Tag type"),
 		// Grant fields
-		principalType: z
-			.enum(["user", "role"])
-			.optional()
-			.describe("create_grant / list_grants principal type"),
+		principalType: z.enum(["user", "role"]).optional().describe("create_grant, list_grants"),
 		principalId: z
 			.string()
 			.optional()
-			.describe("create_grant / list_grants principal id (user id or 'admin'/'user')"),
-		grantType: z
-			.enum(["clearance", "tag", "review"])
-			.optional()
-			.describe("create_grant: clearance (level) | tag (compartment) | review"),
-		clearanceLevel: z
-			.string()
-			.optional()
-			.describe("create_grant clearance level name; set_user_acl clearance level name"),
-		tagId: z.string().optional().describe("create_grant tag id (for grantType tag|review)"),
-		canWrite: z
-			.boolean()
-			.optional()
-			.describe("create_grant / set_user_acl: grant write capability"),
+			.describe("create_grant, list_grants: a user id, or the role 'admin' or 'user'"),
+		grantType: z.enum(["clearance", "tag", "review"]).optional().describe("create_grant"),
+		clearanceLevel: z.string().optional().describe("create_grant, set_user_acl: level name"),
+		tagId: z.string().optional().describe("create_grant of type tag or review"),
+		canWrite: z.boolean().optional().describe("create_grant, set_user_acl"),
 		// set_user_acl
-		tagIds: z.array(z.string()).optional().describe("set_user_acl: controlled tag ids to grant"),
-		reviewTagIds: z.array(z.string()).optional().describe("set_user_acl: review tag ids to grant"),
+		tagIds: z.array(z.string()).optional().describe("set_user_acl: controlled tags"),
+		reviewTagIds: z.array(z.string()).optional().describe("set_user_acl"),
 		// set_entry_acl
 		classificationLevel: z
 			.string()
 			.nullable()
 			.optional()
-			.describe("set_entry_acl: entry classification level name (null = inherit collection)"),
+			.describe(
+				"set_collection_acl, set_entry_acl: level name. null on an entry inherits the collection's",
+			),
 		controlledTags: z
 			.array(z.string())
 			.optional()
-			.describe("set_entry_acl: controlled tag ids required to read the entry"),
+			.describe("set_collection_acl, set_entry_acl: tag ids a reader must hold"),
 		reviewTags: z
 			.array(z.string())
 			.optional()
-			.describe("set_entry_acl: review tag ids a reviewer must hold"),
-		ownerUserId: z.string().nullable().optional().describe("set_entry_acl: entry owner user id"),
+			.describe("set_entry_acl: tag ids a reviewer must hold"),
+		ownerUserId: z.string().nullable().optional().describe("set_collection_acl, set_entry_acl"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const a = args as Record<string, unknown>;

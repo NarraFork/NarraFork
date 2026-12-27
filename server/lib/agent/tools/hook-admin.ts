@@ -22,29 +22,16 @@ const hookEventSchema = z.enum([
 const hookTypeSchema = z.enum(["command", "http"]);
 
 const hookFieldsSchema = {
-	projectId: z.string().min(1).max(100).optional().describe("Optional project scope for the hook"),
-	event: hookEventSchema.optional().describe("Narrator event that triggers the hook"),
-	matcher: z
-		.string()
-		.max(200)
-		.optional()
-		.describe("Optional matcher (e.g. tool name for PreToolUse/PostToolUse)"),
-	type: hookTypeSchema.optional().describe("Hook type: command (shell) or http (request)"),
-	command: z
-		.string()
-		.max(10000)
-		.nullable()
-		.optional()
-		.describe("Shell command to run (type=command)"),
-	url: z.string().url().max(2000).nullable().optional().describe("HTTP URL to call (type=http)"),
-	headers: z
-		.record(z.string(), z.string().max(2000))
-		.nullable()
-		.optional()
-		.describe("HTTP headers (secret values; never echoed back)"),
-	timeout: z.number().int().min(1).max(600).optional().describe("Timeout in seconds (default 30)"),
-	enabled: z.boolean().optional().describe("Whether the hook is enabled"),
-	sortOrder: z.number().int().optional().describe("Execution order among matching hooks"),
+	projectId: z.string().min(1).max(100).optional().describe("Limit the hook to a project"),
+	event: hookEventSchema.optional(),
+	matcher: z.string().max(200).optional().describe("PreToolUse, PostToolUse: tool name to match"),
+	type: hookTypeSchema.optional(),
+	command: z.string().max(10000).nullable().optional().describe("type command"),
+	url: z.string().url().max(2000).nullable().optional().describe("type http"),
+	headers: z.record(z.string(), z.string().max(2000)).nullable().optional().describe("type http"),
+	timeout: z.number().int().min(1).max(600).optional().describe("Seconds, default 30"),
+	enabled: z.boolean().optional(),
+	sortOrder: z.number().int().optional().describe("Order among matching hooks"),
 };
 
 export interface HookAdminToolDeps {
@@ -66,10 +53,10 @@ export function createHookAdminTool(deps: HookAdminToolDeps = {}): ToolDefinitio
 	return {
 		name: "HookAdmin",
 		description:
-			"Manage narrator lifecycle hooks (admin only, mutating actions require approval). action=list/get read hooks; action=create registers a hook that runs a shell command or HTTP request on narrator events (PreToolUse, PostToolUse, Stop, Attention, AttentionResolved); action=update modifies one; action=delete removes one. Secret header values are never echoed back.",
+			"Manage hooks that run a shell command or an HTTP request on session events. Admin only; changes need approval. Secret header values are never shown.",
 		parameters: z.object({
-			action: hookActionSchema.describe("The hook management action to perform."),
-			id: z.string().min(1).max(100).optional().describe("Hook id (get/update/delete)."),
+			action: hookActionSchema,
+			id: z.string().min(1).max(100).optional().describe("get, update, delete"),
 			...hookFieldsSchema,
 		}),
 		async execute(args, ctx): Promise<ToolResult> {

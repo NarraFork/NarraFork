@@ -5,17 +5,14 @@ import { z } from "zod/v4";
 import type { ToolDefinition, ToolResult } from "../types";
 
 const parameters = z.object({
-	type: z.enum(["bash", "agent"]).describe("The kind of background task to cancel."),
-	id: z.string().trim().min(1).describe("The background task ID or alias owned by this narrator."),
+	type: z.enum(["bash", "agent"]),
+	id: z.string().trim().min(1),
 });
 
 export const stopTool: ToolDefinition = {
 	name: "Stop",
 	description:
-		"Cancel a running background Bash task or agent owned by this narrator. " +
-		'Provide both type ("bash" or "agent") and id (task ID or alias). ' +
-		"This only cancels tracked background work; it cannot stop the NarraFork server or arbitrary PIDs. " +
-		"Use Bash to launch commands, Agent to launch/archive/unarchive agents, and Watch to register non-blocking observations.",
+		"Cancel a running background Bash task, watch or agent that this session started. It cannot stop the NarraFork server or other processes.",
 	parameters,
 	rawJsonSchema: {
 		type: "object",
@@ -23,12 +20,12 @@ export const stopTool: ToolDefinition = {
 			type: {
 				type: "string",
 				enum: ["bash", "agent"],
-				description: "The kind of background task to cancel.",
+				description: "Watches and ContextBrief tasks count as bash",
 			},
 			id: {
 				type: "string",
 				minLength: 1,
-				description: "The background task ID or alias owned by this narrator. Must not be blank.",
+				description: "Task id or alias",
 			},
 		},
 		required: ["type", "id"],

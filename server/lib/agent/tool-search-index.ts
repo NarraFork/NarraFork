@@ -4,24 +4,52 @@ export interface ToolSearchDocument {
 	text: string;
 	exactNames?: string[];
 }
+export interface ToolSearchHit {
+	id: string;
+	score: number;
+	/** The query is this document's name, or a list of names that includes it. */
+	exact: boolean;
+}
 const MAX_TEXT = 4096;
-const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
+const EXACT_SCORE = 1_000_000;
+/** Words that say nothing about which tool is wanted. */
+const STOP_WORDS = new Set(
+	(
+		"a an and are as at be by can do does for from get has have help how i if in into is it its me my need of on or our " +
+		"please so some that the them then these they this to tool tools up us use using want was we what when where which with you your"
+	).split(" "),
+);
+const STOP_PAIRS = new Set("怎么 什么 看看 现在 一个 之前 以后 时候 需要 可以 用来".split(" "));
+const STOP_CHARS = /[的了吗呢吧啊请把被给和与或在是有我你他她它们这那个些一下想要让帮能可以]+/u;
 
+/**
+ * English words with common endings dropped, and Chinese as overlapping pairs of characters:
+ * a dictionary segmenter splits the same word differently depending on its neighbours.
+ */
 export function tokenizeToolSearch(text: string): string[] {
 	const normalized = text
 		.slice(0, MAX_TEXT)
 		.replace(/([a-z\d])([A-Z])/g, "$1 $2")
 		.toLowerCase();
 	const words: string[] = [];
-	for (const part of segmenter.segment(normalized)) {
-		if (!part.isWordLike) continue;
-		for (const word of part.segment.split(/[_\W]+/u)) {
-			if (word) words.push(word);
+	for (const run of normalized.match(/\p{Script=Han}+|[\p{L}\p{N}]+/gu) ?? []) {
+		if (!/\p{Script=Han}/u.test(run)) {
+			if (!STOP_WORDS.has(run)) words.push(stem(run));
+			continue;
 		}
-		// Chinese word segmentation is not whitespace-based. Keep segmented words intact.
-		if (/\p{Script=Han}/u.test(part.segment)) words.push(part.segment);
+		for (const part of run.split(STOP_CHARS)) {
+			if (part.length === 1) words.push(part);
+			for (let i = 0; i + 1 < part.length; i++) {
+				const pair = part.slice(i, i + 2);
+				if (!STOP_PAIRS.has(pair)) words.push(pair);
+			}
+		}
 	}
 	return words;
+}
+
+function stem(word: string): string {
+	return word.length > 4 ? word.replace(/(?:ies|ing|ed|es|e|s|y)$/, "") : word.replace(/s$/, "");
 }
 
 type Index = {
@@ -40,7 +68,7 @@ export async function searchToolDocuments(
 	query: string,
 	limit = 3,
 	signal?: AbortSignal,
-): Promise<{ id: string; score: number }[]> {
+): Promise<ToolSearchHit[]> {
 	signal?.throwIfAborted();
 	const df = new Map<string, number>();
 	const indexed: Index["documents"] = [];
@@ -74,12 +102,16 @@ export async function searchToolDocuments(
 	const boundedQuery = query.slice(0, 512);
 	const terms = [...new Set(tokenizeToolSearch(boundedQuery))];
 	const exactQuery = boundedQuery.trim().toLowerCase();
+	const known = new Set(indexed.flatMap((doc) => doc.exactNames));
+	const parts = exactQuery.split(/[\s,，、]+/).filter(Boolean);
+	// "Stop, WebFetch" names two tools; "stop the browser" does not name any.
+	const wanted = new Set(parts.every((part) => known.has(part)) ? parts : [exactQuery]);
 	const count = index.documents.length;
 	const grouped = new Map<string, number>();
 	let scored = 0;
 	for (const doc of index.documents) {
 		if (scored++ % 32 === 0) await yieldToEventLoop(signal);
-		let score = doc.exactNames.includes(exactQuery) ? 1_000_000 : 0;
+		let score = doc.exactNames.some((name) => wanted.has(name)) ? EXACT_SCORE : 0;
 		for (const term of terms) {
 			const tf = doc.terms.get(term) ?? 0;
 			if (!tf) continue;
@@ -90,7 +122,7 @@ export async function searchToolDocuments(
 		if (score > (grouped.get(doc.id) ?? 0)) grouped.set(doc.id, score);
 	}
 	return [...grouped]
-		.map(([id, score]) => ({ id, score }))
+		.map(([id, score]) => ({ id, score, exact: score >= EXACT_SCORE }))
 		.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
 		.slice(0, Math.min(5, Math.max(1, limit)));
 }

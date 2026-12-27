@@ -112,134 +112,102 @@ const REQUIRED_FIELDS: Record<Action, readonly string[]> = {
 
 const ALL_FIELDS = new Set(Object.values(ACTION_FIELDS).flat());
 
-const DESCRIPTION =
-	"Control the desktop of the machine NarraFork runs on (the NarraFork host) through " +
-	"open-computer-use: list apps, read an app's accessibility tree and screenshot, click, type, " +
-	"press keys, scroll, drag and set values. It never controls a remote device: in a session " +
-	"whose default device is not the host it refuses to run. Calls of different sessions take turns.\n\n" +
-	"An administrator turns desktop control on once with a switch; after that no call asks for approval. " +
-	"While it is off, any call that needs the desktop shows that switch in this conversation and waits " +
-	"for the person, so to offer the switch just make the first call you need (list_apps). Do so only " +
-	"when the person's task needs the desktop, and if they decline, do not call again until they ask.\n\n" +
-	"Workflow:\n" +
-	'1. "list_apps" to find the app name or bundle id.\n' +
-	'2. "get_app_state" with app to get the element tree (each element has an element_index) ' +
-	"and a screenshot.\n" +
-	"3. Act on an element_index from the latest result (click, set_value, scroll, " +
-	"perform_secondary_action), or use coordinates only when the tree lacks the target.\n" +
-	"4. Every action already returns the app's new element tree and screenshot, so go straight on with " +
-	"the indexes in it; older indexes are not valid. Call get_app_state again only when an action " +
-	"failed, when its result came too early to show the change, or for another app or window.\n" +
-	'5. When you already know the next actions, send them together with "run_steps" instead of one ' +
-	"call each: it saves a full round trip per action. Fill a form, or focus a field, clear it, type " +
-	"and submit, in one call. Stop the list where you need to see the result first, such as before " +
-	"picking from a menu or dialog that a step opens.\n\n" +
-	"If an action reports that its outcome is unknown or that it may already have been delivered, " +
-	"call get_app_state to check before repeating it. Actions are never retried automatically. A " +
-	"timed-out or stopped action also stops open-computer-use, and every earlier element_index with it.\n\n" +
-	"Actions:\n" +
-	'- "list_apps": running and launchable apps\n' +
-	'- "get_app_state": element tree + screenshot of app. text_limit (positive integer ' +
-	'or "max", default 500 chars), max_tree_nodes, max_tree_depth, include_ax, include_screenshot ' +
-	"(at least one of the two must stay true), window_id (macOS/Windows; from list_windows)\n" +
-	'- "list_windows": windows of a running app with their window_id (macOS/Windows only)\n' +
-	'- "click": element_index, or x/y coordinates; click_count, mouse_button (left/right/middle), ' +
-	"click_method (auto/accessibility/app_post/sky_click/global). click_method=global moves the " +
-	"real pointer and only works when the NarraFork process was started with " +
-	"OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1\n" +
-	'- "perform_secondary_action": run an element\'s named accessibility action; pass the action ' +
-	"name as secondary_action (forwarded to open-computer-use as its `action` argument). On Windows " +
-	'"SetFocus" works on any element, listed or not: it gives it the keyboard and brings its window ' +
-	"to the front\n" +
-	'- "scroll": element_index + direction (up/down/left/right), optional pages\n' +
-	'- "drag": from_x/from_y to to_x/to_y\n' +
-	'- "type_text": type text into the focused element; key_method (auto/sky_key)\n' +
-	'- "press_key": key in xdotool syntax, e.g. "Return", "Tab", "ctrl+a", "super+c"; key_method ' +
-	"(auto/sky_key/global). On Windows a combination is pressed with real keys, which only reach the " +
-	'window in front, so "SetFocus" the element that should get them first; key_method=global ' +
-	"(Windows only) does the same for a single key that an app ignores\n" +
-	'- "set_value": set an element\'s value directly (preferred over typing when supported)\n' +
-	`- "run_steps": app + steps, up to ${MAX_STEPS} actions on that app in order, each written like a ` +
-	"single call without app: " +
-	'[{"action":"click","element_index":"5"},{"action":"type_text","text":"hello"},' +
-	'{"action":"press_key","key":"Return"}]. ' +
-	`Steps can be ${STEP_ACTIONS.join(", ")}. Every element_index is one from the latest result ` +
-	"before this call; elements that move meanwhile are followed. It stops at the first step that " +
-	"fails, says which steps were carried out, and returns the app's state once, at the end\n" +
-	'- "status": whether the switch is on, which open-computer-use executable was found and whether this session\'s process ' +
-	"is running; starts nothing\n" +
-	'- "close": stop this session\'s open-computer-use process; its element indexes are discarded\n\n' +
-	"Requirements: open-computer-use must be installed on the host (npm i -g open-computer-use). " +
-	"macOS needs Accessibility and Screen Recording permission (run open-computer-use doctor once). " +
-	"It needs a logged-in desktop session: a NarraFork started over plain SSH or as a service " +
-	"without a display (no DISPLAY/WAYLAND_DISPLAY on Linux) cannot use it. Treat the desktop as the " +
-	"user's real session and ask before sending, deleting, purchasing or other externally visible changes.";
+const DESCRIPTION = `Control the desktop of the machine NarraFork runs on (the NarraFork host), never a remote device: list apps, read an app's element tree and screenshot, click, type, press keys, scroll, drag and set values. Sessions take turns.
+
+An administrator switches desktop control on once; after that no call asks for approval. While it is off, your first call shows the switch in the conversation and waits for the person. Call only when their task needs the desktop; if they decline, do not call again until they ask. It is the person's real session: ask before sending, deleting, buying or anything else others will see.
+
+1. list_apps gives the app name or bundle id.
+2. get_app_state returns the app's element tree, with an element_index for each element, and a screenshot.
+3. Act on an element_index (click, set_value, scroll, perform_secondary_action). Use coordinates only when the tree lacks the target.
+4. Every action returns the new tree and screenshot. Go on with those indexes; older ones are invalid. Call get_app_state again only when an action failed, its result came too early to show the change, or for another app or window.
+5. When you know the next actions, send them together with run_steps, for example to fill in and submit a form: [{"action":"click","element_index":"5"},{"action":"type_text","text":"hello"},{"action":"press_key","key":"Return"}]. Every element_index in it is from the latest result before the call. It stops at the first step that fails and returns the app's state once, at the end. End the list where you need to see the result, such as before picking from a menu a step opens.
+
+If an outcome is unknown or an action may already have been delivered, check with get_app_state before repeating it; nothing is retried automatically. A timed-out or stopped action also ends open-computer-use and all earlier indexes.
+
+- set_value is better than typing where the element supports it.
+- Windows: key combinations reach only the window in front. perform_secondary_action with secondary_action "SetFocus" works on any element and brings its window to the front.
+- list_windows and window_id: macOS and Windows only.
+- status reports the switch, the open-computer-use executable and this session's process, and starts nothing. close ends that process and discards its indexes.
+
+Needs open-computer-use on the host (npm i -g open-computer-use) and a logged-in desktop, so not plain SSH or a service without a display. macOS also needs Accessibility and Screen Recording permission (open-computer-use doctor).`;
 
 /** The fields of the actions a step can be, in both the single call and `steps`. */
 const STEP_PROPERTIES = {
 	element_index: {
-		description: "Element index from the latest result for this app",
+		description: "From the latest result for this app",
 		type: "string",
 	},
-	x: { description: "Click x coordinate (window-relative)", type: "number" },
-	y: { description: "Click y coordinate (window-relative)", type: "number" },
-	click_count: { description: "Number of clicks, e.g. 2 for a double click", type: "integer" },
+	x: { description: "click: window-relative", type: "number" },
+	y: { description: "click: window-relative", type: "number" },
+	click_count: { description: "2 for a double click", type: "integer" },
 	mouse_button: { type: "string", enum: ["left", "right", "middle"] },
 	click_method: {
+		description:
+			"Default auto. global moves the real pointer and needs OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1 on the host",
 		type: "string",
 		enum: ["auto", "accessibility", "app_post", "sky_click", "global"],
 	},
 	secondary_action: {
-		description:
-			"perform_secondary_action only: the element action name (sent upstream as `action`)",
+		description: "perform_secondary_action: the element's action name",
 		type: "string",
 	},
 	direction: { type: "string", enum: ["up", "down", "left", "right"] },
-	pages: { description: "Scroll distance in pages", type: "number" },
+	pages: { description: "scroll: distance", type: "number" },
 	from_x: { type: "number" },
 	from_y: { type: "number" },
 	to_x: { type: "number" },
 	to_y: { type: "number" },
-	text: { description: "type_text: text to type", type: "string" },
+	text: { description: "type_text", type: "string" },
 	key: {
-		description: 'press_key: key in xdotool syntax, e.g. "Return", "ctrl+a"',
+		description: 'press_key: xdotool syntax, e.g. "Return", "ctrl+a"',
 		type: "string",
 	},
 	key_method: {
-		description: "auto (default), sky_key (macOS), or global (press_key on Windows: real keys)",
+		description:
+			"Default auto. sky_key: macOS. global: press_key on Windows with a real key, for an app that ignores it",
 		type: "string",
 		enum: ["auto", "sky_key", "global"],
 	},
-	value: { description: "set_value: the value to set", type: "string" },
+	value: { description: "set_value", type: "string" },
 } as const;
+
+/** The same fields without their descriptions, which the single call already gives. */
+function stepFieldTypes(): Record<string, unknown> {
+	return Object.fromEntries(
+		Object.entries(STEP_PROPERTIES).map(([name, field]) => {
+			const { description: _description, ...type } = field as { description?: string };
+			return [name, type];
+		}),
+	);
+}
 
 const RAW_JSON_SCHEMA = {
 	type: "object",
 	properties: {
 		action: {
-			description: "What to do on the NarraFork host's desktop",
 			type: "string",
 			enum: ACTIONS,
 		},
 		app: {
-			description: "App name or bundle identifier as returned by list_apps",
+			description: "Name or bundle id from list_apps",
 			type: "string",
 		},
 		...STEP_PROPERTIES,
 		steps: {
-			description: "run_steps: the actions to carry out in order",
+			description:
+				"run_steps: the actions in order, each with the fields of a single call except app",
 			type: "array",
 			minItems: 1,
 			maxItems: MAX_STEPS,
 			items: {
 				type: "object",
-				properties: { action: { type: "string", enum: STEP_ACTIONS }, ...STEP_PROPERTIES },
+				properties: { action: { type: "string", enum: STEP_ACTIONS }, ...stepFieldTypes() },
 				required: ["action"],
 				additionalProperties: false,
 			},
 		},
 		text_limit: {
-			description: 'get_app_state: characters of text per element, a positive integer or "max"',
+			description: 'get_app_state: characters per element, default 500, or "max"',
 			anyOf: [
 				{ type: "integer", minimum: 1 },
 				{ type: "string", enum: ["max"] },
@@ -247,10 +215,13 @@ const RAW_JSON_SCHEMA = {
 		},
 		max_tree_nodes: { type: "integer", minimum: 1 },
 		max_tree_depth: { type: "integer", minimum: 1 },
-		include_ax: { description: "get_app_state: include the element tree", type: "boolean" },
-		include_screenshot: { description: "get_app_state: include a screenshot", type: "boolean" },
+		include_ax: {
+			description: "get_app_state: default true; keep this or include_screenshot on",
+			type: "boolean",
+		},
+		include_screenshot: { description: "get_app_state: default true", type: "boolean" },
 		window_id: {
-			description: "get_app_state: window to observe, from list_windows (macOS/Windows)",
+			description: "get_app_state: from list_windows",
 			type: "integer",
 		},
 	},
@@ -318,7 +289,7 @@ function fieldProblems(
 
 const PARAMETERS = z
 	.object({
-		action: z.enum(ACTIONS).describe("What to do on the NarraFork host's desktop"),
+		action: z.enum(ACTIONS),
 		app: z.string().min(1).optional(),
 		...STEP_FIELDS,
 		steps: z

@@ -1,6 +1,6 @@
 import { readGenUiFileReference } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { uiError } from "./files";
 
 export interface InspectionToolRecord {
@@ -26,7 +26,7 @@ export function inspectionTarget(
 	toolUseId: string,
 	toolCallId: string,
 ) {
-	if (tool.id !== toolCallId || tool.toolName !== GEN_UI_TOOL_NAME || tool.status !== "success")
+	if (tool.id !== toolCallId || !isCanvasToolName(tool.toolName) || tool.status !== "success")
 		throw uiError("Inspection requires a completed, visible Canvas render or show call", 404);
 	const input = object(tool.inputJson);
 	const metadata = object(object(tool.outputJson)._metadata);

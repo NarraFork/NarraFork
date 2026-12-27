@@ -34,7 +34,7 @@ let VLIST_REGISTRY: typeof import("../registry").VLIST_REGISTRY;
 let renderElement: typeof import("../render-registry").renderElement;
 let resolveRenderExtra: typeof import("../render-registry").resolveRenderExtra;
 let measureActivityTrace: typeof import("../measure/measure-tool-run").measureActivityTrace;
-let buildSelectionCopyText: typeof import("../vlist-copy-text").buildSelectionCopyText;
+let buildSelectionCopyText: typeof import("../../content/selection-copy-text").buildSelectionCopyText;
 let resolveToolDetailViewTargets: typeof import("../vlist-content-view-target").resolveToolDetailViewTargets;
 let disposeCanvas: () => void;
 
@@ -44,7 +44,7 @@ beforeAll(async () => {
 	({ VLIST_REGISTRY } = await import("../registry"));
 	({ renderElement, resolveRenderExtra } = await import("../render-registry"));
 	({ measureActivityTrace } = await import("../measure/measure-tool-run"));
-	({ buildSelectionCopyText } = await import("../vlist-copy-text"));
+	({ buildSelectionCopyText } = await import("../../content/selection-copy-text"));
 	({ resolveToolDetailViewTargets } = await import("../vlist-content-view-target"));
 });
 afterAll(() => disposeCanvas());

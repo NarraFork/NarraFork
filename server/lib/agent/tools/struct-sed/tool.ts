@@ -45,12 +45,7 @@ import { rethrowConfirmedToolDiskError } from "../../disk-safety";
 import { withDeviceParam } from "../../execution/device-schema";
 import { resolveBackendPath, toolBaseCwd } from "../../execution/path-resolve";
 import { getToolBackend } from "../../execution/tool-backend";
-import {
-	applyBatch,
-	type BatchOperation,
-	EditOpError,
-	type LineRange,
-} from "../../structural/edit-ops";
+import { applyBatch, EditOpError, type LineRange } from "../../structural/edit-ops";
 import {
 	dropStash,
 	formatStashSize,
@@ -68,8 +63,13 @@ import {
 	normalizeLineEndings,
 } from "../encoding";
 import { trackFileChange, withOverlapHint } from "../track-file-change";
-import { applyCommand, previewRegion } from "./apply";
-import { COMMANDS, MAX_BATCH_OPERATIONS, MAX_FILE_BYTES } from "./commands";
+import { previewRegion, toBatchEdit } from "./apply";
+import {
+	COMMANDS,
+	MAX_BATCH_OPERATIONS,
+	MAX_FILE_BYTES,
+	STRUCT_SED_BATCH_VERSION,
+} from "./commands";
 import type { DiffHunks } from "./diff";
 import { resolveToRange, type ValidatedSpec, validateSpec } from "./resolve";
 
@@ -160,8 +160,7 @@ const rawJsonSchema = {
 			type: "boolean",
 		},
 		operations: {
-			description:
-				"Several operations on this file, all or none, with the same fields as a single call. Addresses refer to the file as it is now, and ranges must not overlap. Use it instead of the top-level command and address.",
+			description: `Up to ${MAX_BATCH_OPERATIONS} operations on this file, all or none, with the same fields as a single call. Addresses refer to the file as it is now, and ranges must not overlap. Use it instead of the top-level command and address.`,
 			type: "array",
 			items: { type: "object" },
 		},
@@ -227,7 +226,7 @@ export const structSedTool: ToolDefinition = {
 		}
 		if (rawBatch && rawBatch.length > MAX_BATCH_OPERATIONS) {
 			return {
-				output: `A batch is limited to ${MAX_BATCH_OPERATIONS} operations; this call has ${rawBatch.length}. Split it into several calls.`,
+				output: `A batch is limited to ${MAX_BATCH_OPERATIONS} operations; this call has ${rawBatch.length}. Split it into several calls; line numbers shift after each one.`,
 				isError: true,
 			};
 		}
@@ -482,39 +481,18 @@ export const structSedTool: ToolDefinition = {
 				? `${resolvedOps.length} operations`
 				: `${first.spec.command} on ${first.label}`;
 
-			// Substitute reports how many replacements it made. Summed across the batch, since a
-			// batch reports one figure for the whole call.
+			// Substitute reports how many replacements it made, summed across the batch.
 			let replacements: number | undefined;
-			const runOne = (op: ResolvedOp, text: string, range: LineRange): string => {
-				const applied = applyCommand(op.spec.command, text, range, {
-					...(op.spec.content !== undefined ? { content: op.spec.content } : {}),
-					...(op.spec.pattern !== undefined ? { pattern: op.spec.pattern } : {}),
-					...(op.spec.replacement !== undefined ? { replacement: op.spec.replacement } : {}),
-					...(op.spec.flags !== undefined ? { flags: op.spec.flags } : {}),
-					...(op.anchor ? { anchor: op.anchor } : {}),
-					...(op.spec.isRelocation ? { placement: op.spec.placement } : {}),
-				});
-				if (applied.replacements != null) {
-					replacements = (replacements ?? 0) + applied.replacements;
-				}
-				return applied.text;
-			};
-
-			// Built from one function so the preview and the write cannot disagree about what the
-			// call does — an earlier version assembled the arguments separately and the copy/move
-			// anchor was missing from both, so the block would have appended at EOF while the card
-			// reported the requested destination.
-			const buildOperations = (): BatchOperation[] =>
-				resolvedOps.map((op) => ({
-					index: op.spec.index,
-					label: op.spec.command,
-					range: op.range,
-					apply: (text: string, range: LineRange) => runOne(op, text, range),
-				}));
-
 			let nextText: string;
 			try {
-				nextText = applyBatch(normalized, buildOperations());
+				({ text: nextText, replacements } = applyBatch(
+					normalized,
+					resolvedOps.map(({ spec, range, anchor }) => ({
+						index: spec.index,
+						range,
+						edit: toBatchEdit(spec, anchor),
+					})),
+				));
 			} catch (err) {
 				return {
 					output:
@@ -564,17 +542,16 @@ export const structSedTool: ToolDefinition = {
 			// batched write failed with "File-change input must contain only JSON scalar fields",
 			// which made the whole batch feature unusable outside a dry run.
 			//
-			// So each operation travels as ONE JSON string. Per-operation scalar columns
-			// (`op1_command`, `op1_start`…) would blow the 16-field budget at five operations,
-			// while this stays at `operations` + N and keeps every field's value a string.
+			// So the whole batch travels as ONE JSON string. A field per operation tied the batch
+			// limit to the 16-field budget shared by every file tool.
 			const recordedInput: Record<string, unknown> = isBatch
 				? {
-						operations: resolvedOps.length,
-						...Object.fromEntries(
-							resolvedOps.map((op) => [`op${op.spec.index}`, JSON.stringify(recordOne(op))]),
-						),
+						operations: JSON.stringify({
+							version: STRUCT_SED_BATCH_VERSION,
+							operations: resolvedOps.map(recordOne),
+						}),
 					}
-				: (recordOne(first) as Record<string, unknown>);
+				: recordOne(first);
 
 			// Default-on preview. The model sees the resolved range and the result before
 			// anything is written, which is the check a structural address does not carry.

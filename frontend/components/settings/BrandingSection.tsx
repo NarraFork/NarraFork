@@ -13,7 +13,7 @@
  * `server/lib/branding/png-recolor.ts`.
  */
 
-import { ColorInput, Group, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
+import { ColorInput, Group, Paper, Stack, Text, TextInput } from "@mantine/core";
 import {
 	BRAND_NAME_MAX_LENGTH,
 	DEFAULT_BRAND_ICON_COLOR,
@@ -76,47 +76,39 @@ export function BrandingSection({
 	const previewSrc = `data:image/svg+xml,${encodeURIComponent(previewSvg)}`;
 
 	return (
-		<Stack>
-			<Title order={5} mt="sm">
-				{t("brandingSubSection")}
-			</Title>
-			<Text size="xs" c="dimmed">
-				{t("brandingSubSectionDesc")}
-			</Text>
-			<Group align="flex-start" wrap="nowrap" gap="md">
-				<Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
-					<TextInput
-						label={t("brandName")}
-						description={t("brandNameDesc")}
-						placeholder={DEFAULT_BRAND_NAME}
-						value={brandName}
-						maxLength={BRAND_NAME_MAX_LENGTH}
-						onChange={(e) => setBrandName(e.currentTarget.value)}
-					/>
-					<ColorInput
-						label={t("brandIconColor")}
-						description={t("brandIconColorDesc")}
-						format="hex"
-						value={brandIconColor}
-						// ColorInput hands back "" while the field is being cleared; treating
-						// that as the default keeps the preview and the saved value in a valid
-						// state instead of rendering an icon with no fill.
-						onChange={(v) => setBrandIconColor(v || DEFAULT_BRAND_ICON_COLOR)}
-						swatches={COLOR_SWATCHES}
-						swatchesPerRow={10}
-					/>
+		<Group align="flex-start" wrap="nowrap" gap="md">
+			<Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
+				<TextInput
+					label={t("brandName")}
+					description={t("brandNameDesc")}
+					placeholder={DEFAULT_BRAND_NAME}
+					value={brandName}
+					maxLength={BRAND_NAME_MAX_LENGTH}
+					onChange={(e) => setBrandName(e.currentTarget.value)}
+				/>
+				<ColorInput
+					label={t("brandIconColor")}
+					description={t("brandIconColorDesc")}
+					format="hex"
+					value={brandIconColor}
+					// ColorInput hands back "" while the field is being cleared; treating
+					// that as the default keeps the preview and the saved value in a valid
+					// state instead of rendering an icon with no fill.
+					onChange={(v) => setBrandIconColor(v || DEFAULT_BRAND_ICON_COLOR)}
+					swatches={COLOR_SWATCHES}
+					swatchesPerRow={10}
+				/>
+			</Stack>
+			<Paper withBorder p="xs" radius="md">
+				<Stack gap={6} align="center">
+					{/* Decorative: the colour it previews is stated by the controls beside
+					    it, so an alt text would only repeat them to a screen reader. */}
+					<img src={previewSrc} alt="" width={56} height={56} style={{ display: "block" }} />
+					<Text size="xs" c="dimmed">
+						{t("brandIconPreview")}
+					</Text>
 				</Stack>
-				<Paper withBorder p="xs" radius="md">
-					<Stack gap={6} align="center">
-						{/* Decorative: the colour it previews is stated by the controls beside
-						    it, so an alt text would only repeat them to a screen reader. */}
-						<img src={previewSrc} alt="" width={56} height={56} style={{ display: "block" }} />
-						<Text size="xs" c="dimmed">
-							{t("brandIconPreview")}
-						</Text>
-					</Stack>
-				</Paper>
-			</Group>
-		</Stack>
+			</Paper>
+		</Group>
 	);
 }

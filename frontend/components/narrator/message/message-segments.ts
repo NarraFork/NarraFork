@@ -15,6 +15,7 @@ import type { ToolCallData } from "../tool-call/tool-call-data";
 import { toolExecutionFallback } from "../tool-call/tool-file-target";
 import { firstPopulatedInput } from "../tool-call/tool-input";
 import { isNestedRow, nestedRowsByParent } from "./nested-rows";
+import { scriptCallBlocks } from "./script-call-blocks";
 
 // ---------------------------------------------------------------------------
 // Legacy tool name mapping
@@ -48,6 +49,8 @@ export type ToolRunItem = {
 	dedupeSuffix?: number;
 	pinnedSpecTasks?: boolean;
 	keepTeamCard?: boolean;
+	/** A call a script made, shown after that script's own item. */
+	inScript?: boolean;
 };
 
 /** A render segment — the minimal unit the renderer works with. */
@@ -121,7 +124,10 @@ function parseToolTimestamp(value: unknown): number | undefined {
  * synthetic-tool-call path had no remaining consumer and is gone.
  */
 export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
-	const blocks = messageBody(msg);
+	return toolCallsOfBlocks(msg, messageBody(msg));
+}
+
+function toolCallsOfBlocks(msg: NarratorMsg, blocks: readonly ContentBlock[]): ToolCallData[] {
 	const results: ToolCallData[] = [];
 	for (const block of blocks) {
 		if (block.type !== "tool_use") continue;
@@ -211,6 +217,7 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 			// runtime-only fields
 			_timeoutMs: block._timeoutMs ?? (tc as any)?._timeoutMs,
 			_subagentActivity: block._subagentActivity,
+			_scriptCallsOmitted: block._scriptCallsOmitted,
 			// Server-derived child narrator id of a RUNNING Await-agent call. This
 			// mapping is an explicit field list, so omitting it here would silently
 			// drop the only source that exists before the wait returns.
@@ -440,15 +447,12 @@ function buildMessageMaterials(
 		// The resolver emits one record per tool_use in block order. A provider
 		// retry may reuse its id, but must not reuse the first block's ledger row.
 		let toolIndex = 0;
-		for (const atom of atoms) {
-			if (atom.lane !== "tool") continue;
-			const tc = materials.toolCalls[toolIndex++];
-			if (!tc) continue;
+		const itemOf = (blockIndex: number, tc: ToolCallData): ToolRunItem => {
 			const toolRows = nestedRowsOfTool(nestedRows, tc.toolUseId);
-			atom.item = {
+			return {
 				kind: "tool",
 				msg,
-				blockIndex: atom.blockIndex,
+				blockIndex,
 				tc,
 				nestedRows: toolRows,
 				isSubagent:
@@ -458,7 +462,23 @@ function buildMessageMaterials(
 					!!tc._subagentActivity ||
 					toolRows.length > 0,
 			};
-		}
+		};
+		materials.atoms = atoms.flatMap((atom) => {
+			if (atom.lane !== "tool") return atom;
+			const tc = materials.toolCalls[toolIndex++];
+			if (!tc) return atom;
+			atom.item = itemOf(atom.blockIndex, tc);
+			// What a script did is shown as the calls it made, each like any other call.
+			const calls = scriptCallBlocks(msg, tc.id);
+			if (!calls.length) return atom;
+			return [
+				atom,
+				...toolCallsOfBlocks(msg, calls).map((call): MessageAtom => ({
+					...atom,
+					item: { ...itemOf(atom.blockIndex, call), inScript: true },
+				})),
+			];
+		});
 	}
 	return materials;
 }

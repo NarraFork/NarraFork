@@ -29,6 +29,7 @@ import {
 	hasSettledMeasuredFileEffect,
 	NON_OPERATION_ROLES,
 } from "@shared/file-change-protocol";
+import { CANVAS_TOOL_NAMES_SQL, isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { connectCompiledWorker } from "../lib/compiled-worker";
 import { runReadTask, WorkersUnavailableError } from "../lib/db-worker/pool";
 import type { RevertSelectionInspectionSource } from "../lib/db-worker/protocol";
@@ -977,10 +978,11 @@ export class RevertSelectionService {
 			return;
 		}
 		const isReadOnlyUi =
-			tool.toolName === "GenUI" && (tool.genUiAction === "show" || tool.genUiAction === "request");
+			isCanvasToolName(tool.toolName) &&
+			(tool.genUiAction === "show" || tool.genUiAction === "request");
 		const isFileTool =
 			["Write", "Edit", "StructSed"].includes(tool.toolName) ||
-			(tool.toolName === "GenUI" && !isReadOnlyUi);
+			(isCanvasToolName(tool.toolName) && !isReadOnlyUi);
 		const isDelegationTool = ["Agent", "Task"].includes(tool.toolName);
 		if (!isFileTool && !isDelegationTool) {
 			this.add(state, state.result.noDiskTools, {
@@ -1508,7 +1510,7 @@ const refSelect = (db: Database) => {
  FROM narrator_message_refs r LEFT JOIN narrator_messages m ON m.id = r.message_id`;
 };
 const TOOL_SELECT = `SELECT id, narrator_id AS narratorId, message_id AS messageId, tool_use_id AS toolUseId, tool_name AS toolName, status,
- CASE WHEN tool_name = 'GenUI' AND file_change_operation_id IS NULL THEN CASE
+ CASE WHEN tool_name IN ${CANVAS_TOOL_NAMES_SQL} AND file_change_operation_id IS NULL THEN CASE
  WHEN EXISTS (SELECT 1 FROM narrator_questions q WHERE q.tool_call_id = narrator_tool_calls.id)
  THEN 'request'
  WHEN octet_length(input_json) <= 8192 THEN CASE WHEN json_valid(input_json) THEN CASE

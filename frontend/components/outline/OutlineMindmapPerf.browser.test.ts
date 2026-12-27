@@ -461,14 +461,11 @@ test("page: a typography slider drag over an open 800-block map never measures o
 	// Panned while the setting still moves: the nodes that come into view have sizes from the
 	// earlier setting, and are measured again on the next frame (not drawn over their neighbours
 	// until the setting settles).
-	expect(await a.call((f) => f.mapTypographyPending())).toBe(true);
-	const stage = await a.page.$("[data-testid=outline-map]");
-	const box = await stage?.boundingBox();
-	if (box) await a.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-	await a.page.mouse.wheel({ deltaY: 700 });
-	for (let i = 0; i < 3; i++) await a.call((f) => f.mapFlush());
-	expect(await a.call((f) => f.mapTypographyPending())).toBe(true);
-	expect(await a.call((f) => f.mapSlotMismatches())).toBe(0);
+	expect(await a.call((f) => f.panWhileTypographyMoves(125, 700))).toEqual({
+		panned: true,
+		pending: true,
+		slotMismatches: 0,
+	});
 	// Once the setting rests, the Worker measures the page, and the map lays out from its sizes.
 	await new Promise((r) => setTimeout(r, 400));
 	await a.call((f) => f.prewarmDone());

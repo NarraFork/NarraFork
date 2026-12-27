@@ -24,7 +24,6 @@ export interface ModelHistoryManifest {
 		rawBytes?: number;
 		jsonContainerBytes: number;
 		username: string | null;
-		title: string | null;
 		tools: Array<{
 			id: string;
 			modelRevision: number;
@@ -43,7 +42,6 @@ export function modelHistoryManifest(source: ModelHistorySource): ModelHistoryMa
 			rawBytes: row.rawBytes,
 			jsonContainerBytes: row.jsonContainerBytes ?? 0,
 			username: row.creator?.username ?? null,
-			title: row.narrator?.title ?? null,
 			tools: row.toolCalls.map((tool) => ({
 				id: tool.id,
 				modelRevision: tool.modelRevision,
@@ -96,17 +94,15 @@ export async function queryModelHistoryDelta(
 		seq: number;
 		bodyRevision: number;
 		username: string | null;
-		title: string | null;
 	};
 	const refs: Ref[] = [];
 	let cursor = compactSeq ?? Number.MIN_SAFE_INTEGER;
 	for (;;) {
 		budget.check();
 		const page = await query<Ref>(
-			`SELECT m.id, r.seq, m.body_revision AS "bodyRevision", u.username, n.title
+			`SELECT m.id, r.seq, m.body_revision AS "bodyRevision", u.username
 		 FROM narrator_message_refs r JOIN narrator_messages m ON m.id=r.message_id
 		 LEFT JOIN users u ON u.id=m.created_by
-		 LEFT JOIN narrators n ON n.id=coalesce(m.author_narrator_id, m.narrator_id)
 		 WHERE r.narrator_id=? AND r.seq>? AND r.segment_compact_id IS NULL AND m.role<>'disp'
 		 ORDER BY r.seq LIMIT 200`,
 			[options.narratorId, cursor],
@@ -138,8 +134,7 @@ export async function queryModelHistoryDelta(
 				old &&
 				old.rawBytes !== undefined &&
 				old.bodyRevision === row.bodyRevision &&
-				old.username === row.username &&
-				old.title === row.title
+				old.username === row.username
 			);
 		});
 		if (reused.length) {
@@ -182,17 +177,13 @@ export async function queryModelHistoryDelta(
 			const batch = changed.slice(index, end);
 			const ids = batch.map((row) => row.id);
 			const bodies = await query<
-				Omit<ModelSourceRow, "creator" | "narrator" | "toolCalls"> & {
-					username: string | null;
-					title: string | null;
-				}
+				Omit<ModelSourceRow, "creator" | "toolCalls"> & { username: string | null }
 			>(
 				`SELECT m.id,m.narrator_id AS "narratorId",m.author_narrator_id AS "authorNarratorId",
 				 m.body_revision AS "bodyRevision",m.role,${bodySql("m", fromBlocks)} AS "contentJson",
 				 m.content_text AS "contentText",m.parent_tool_use_id AS "parentToolUseId",m.sdk_message_uuid AS "messageUuid",
-				 m.created_by AS "createdBy",m.origin,m.origin_label AS "originLabel",u.username,n.title
+				 m.created_by AS "createdBy",m.origin,m.origin_label AS "originLabel",u.username
 				 FROM narrator_messages m LEFT JOIN users u ON u.id=m.created_by
-				 LEFT JOIN narrators n ON n.id=coalesce(m.author_narrator_id, m.narrator_id)
 				 WHERE m.id IN (${ids.map(() => "?").join(",")})`,
 				ids,
 			);
@@ -204,7 +195,7 @@ export async function queryModelHistoryDelta(
 				budget,
 			);
 			const byId = new Map(
-				bodies.map(({ username, title, ...body }) => {
+				bodies.map(({ username, ...body }) => {
 					const assembled = fromRows.get(body.id);
 					const parsed = assembled
 						? { value: assembled.content, jsonContainerBytes: assembled.jsonContainerBytes }
@@ -218,7 +209,6 @@ export async function queryModelHistoryDelta(
 							seq: batch.find((row) => row.id === body.id)?.seq ?? 0,
 							contentJson: parsed.value,
 							creator: username == null ? null : { username },
-							narrator: { title },
 							toolCalls: [],
 						},
 					];
@@ -242,7 +232,7 @@ export async function queryModelHistoryDelta(
 				modelRevision: number;
 			}>(
 				`SELECT id,message_id AS "messageId",model_revision AS "modelRevision"
-				 FROM narrator_tool_calls WHERE message_id IN (${placeholders}) AND (message_id>? OR (message_id=? AND id>?))
+				 FROM narrator_tool_calls WHERE message_id IN (${placeholders}) AND NOT is_internal AND (message_id>? OR (message_id=? AND id>?))
 				 ORDER BY message_id,id LIMIT 200`,
 				[...ids, messageId, messageId, toolId],
 			);

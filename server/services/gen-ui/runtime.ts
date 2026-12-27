@@ -1,5 +1,4 @@
 import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
-import { getToolBackend } from "@server/lib/agent/execution/tool-backend";
 import type { GenUiInput } from "@server/lib/agent/tools/gen-ui";
 import type { ToolContext, ToolResult } from "@server/lib/agent/types";
 import { generateId } from "@server/lib/id";
@@ -13,10 +12,15 @@ import {
 	withFileHistoryNotice,
 } from "@server/services/file-change-runtime";
 import { withFileWrite } from "@server/services/file-write-queue";
+import { freezeToolWorkspace } from "@server/services/tool-workspace-fence";
 import { canvasHref, type CanvasLocator, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
-import { GEN_UI_KIT_GUIDANCE, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import {
+	CANVAS_TOOL_NAME,
+	GEN_UI_KIT_GUIDANCE,
+	isGenUiReadAction,
+} from "@shared/gen-ui-tool-policy";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import { checkedIdentity, uiError, validateDirectory, workspaceKey, workspaceRoot } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
@@ -128,45 +132,14 @@ export async function executeGenUiTool(
 	dependencies: Partial<UiToolDependencies> = {},
 ): Promise<ToolResult> {
 	const deps = { ...defaults, ...dependencies };
-	const workspace = ctx.workspaceContext ? structuredClone(ctx.workspaceContext) : undefined;
-	if (
-		!ctx.userId ||
-		!workspace ||
-		!ctx.executionTarget ||
-		!ctx.currentToolUseId ||
-		!ctx.toolCallBinding
-	)
-		throw uiError("UI requires a frozen workspace and persistent tool identity", 409);
-	const { userId, narratorId } = ctx;
-	const liveContext = ctx;
-	const backend = getToolBackend(ctx);
-	const target = Object.freeze({ ...ctx.executionTarget });
-	const binding = Object.freeze({ ...ctx.toolCallBinding });
-	const toolUseId = ctx.currentToolUseId;
-	ctx = {
-		...ctx,
-		toolCallBinding: binding,
-		executionTarget: target,
-		workspaceContext: workspace,
-		signal:
-			input.action === "create"
-				? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)])
-				: ctx.signal,
-	};
-	const assertCurrent = () => {
-		ctx.signal.throwIfAborted();
-		ctx.assertWorkspaceCurrent?.();
-		if (liveContext.workspaceContext?.revision !== workspace.revision)
-			throw uiError("Workspace changed during UI tool execution", 409);
-		ctx.assertFinalExecutionPermission?.();
-	};
-	const check = async () => {
-		ctx.signal.throwIfAborted();
-		ctx.assertWorkspaceCurrent?.();
-		await ctx.recheckAuthorization?.();
-		await createExecutionTargetContext({ backend, target });
-		assertCurrent();
-	};
+	const frozen = freezeToolWorkspace(ctx, {
+		label: "UI",
+		code: "GEN_UI_ERROR",
+		timeoutMs: input.action === "create" ? 30_000 : undefined,
+	});
+	const { workspace, backend, target, binding, toolUseId, userId, narratorId } = frozen;
+	const { assertCurrent, check } = frozen;
+	ctx = frozen.ctx;
 	const policy = runtimePolicyForContext(ctx);
 	const previewOnly = ctx.genUiPreviewOnly || policy.tools.readOnly || policy.readOnlyGitShell;
 	if (previewOnly && !isGenUiReadAction(input))
@@ -219,43 +192,6 @@ export async function executeGenUiTool(
 		};
 	}
 	await check();
-	if (input.action === "artifact") {
-		const { addFileArtifact, updateAgentArtifact, readArtifactHandoff } =
-			await import("@server/services/artifacts");
-		const identity = { narratorId, userId, signal: ctx.signal };
-		if ("writeBack" in input) {
-			const { artifactId, handoffId, path, title, description, usage } = input;
-			const updated = await addFileArtifact({
-				...identity,
-				artifactId,
-				handoffId,
-				path,
-				title,
-				description,
-				usage,
-			});
-			return { output: `Artifact updated: ${updated.id}` };
-		}
-		if ("handoffId" in input) {
-			const { artifactId, handoffId, path, offset } = input;
-			const output = await readArtifactHandoff({
-				...identity,
-				artifactId,
-				handoffId,
-				path,
-				offset,
-			});
-			await check();
-			return { output };
-		}
-		const { title, description, usage } = input;
-		const info = { ...identity, title, description, usage };
-		const result =
-			"artifactId" in input
-				? await updateAgentArtifact({ ...info, artifactId: input.artifactId })
-				: await addFileArtifact({ ...info, path: input.path });
-		return { output: `Artifact saved: ${result.id}` };
-	}
 	const kitEnvironment: KitToolEnvironment = {
 		ctx,
 		backend,
@@ -363,7 +299,7 @@ export async function executeGenUiTool(
 		)
 			throw uiError("UI creation target differs from its frozen workspace", 409);
 		// Validate the real persisted tool attempt before even allocating directories.
-		await deps.admitCreate({ ctx, backend, toolName: "GenUI", filePath: base });
+		await deps.admitCreate({ ctx, backend, toolName: CANVAS_TOOL_NAME, filePath: base });
 		for (const parent of [backend.paths.dirname(base), base]) {
 			await checkedIdentity(backend, parent, ctx.signal);
 			await deps.authorizeWrite(ctx, backend, parent);
@@ -399,7 +335,7 @@ export async function executeGenUiTool(
 		const recorded = await deps.change({
 			ctx,
 			backend,
-			toolName: "GenUI",
+			toolName: CANVAS_TOOL_NAME,
 			filePath: entry,
 			exclusiveCreate: true,
 			input,

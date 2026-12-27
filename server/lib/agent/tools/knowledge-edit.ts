@@ -73,51 +73,32 @@ async function assertKnowledgeProjectContext(
 export const knowledgeCreateTool: ToolDefinition = {
 	name: "KnowledgeCreate",
 	description:
-		"Create a knowledge entry. By default this creates an entry in YOUR personal knowledge " +
-		"library (private to you) that you can later publish into the shared global base via " +
-		"KnowledgeEdit (action 'publish'). If you have write permission on the target collection " +
-		"and pass direct:true, it creates the entry directly in the global base instead. " +
-		"A direct create WITHOUT that permission fails with an explicit error and creates nothing " +
-		"(pass fallbackToPersonal:true to downgrade to a personal entry instead — the result is " +
-		"then marked downgraded). " +
-		"Use this for brand-new entries; use KnowledgeEdit to change existing ones. " +
-		"Use KnowledgeLibrary (action 'list_collections') to find a writable collectionId. " +
-		"Set `keywords` to the distinctive terms that should passively surface this entry in " +
-		"future sessions (see the keywords param guidance). Requires user permission.",
+		"Create a new knowledge entry, by default in your personal library, private to you until you publish it with KnowledgeEdit. With direct: true and write permission it goes straight into the shared base. To change an existing entry use KnowledgeEdit. KnowledgeLibrary list_collections shows the collections you can write to. Needs the user's approval.",
 	parameters: z.object({
-		title: z.string().describe("Entry title"),
-		content: z.string().optional().describe("Entry body content (markdown)"),
+		title: z.string(),
+		content: z.string().optional().describe("Markdown"),
 		collectionId: z
 			.string()
 			.optional()
-			.describe(
-				"Target collection. For a direct global create this is required; for a personal entry it is the intended publish target (can be set later).",
-			),
-		tags: z.array(z.string()).optional().describe("Tags (direct global create only)"),
+			.describe("Required with direct. Otherwise where you mean to publish it; can be set later"),
+		tags: z.array(z.string()).optional().describe("direct only"),
 		keywords: z
 			.array(z.string())
 			.optional()
 			.describe(
-				"Trigger terms for passive auto-injection: when one appears in a later user message " +
-					"or tool output, this entry's summary is surfaced automatically. Choose DISTINCTIVE, " +
-					"specific terms — proper nouns, error codes, API/function names, domain jargon. Avoid " +
-					"short (<3 char) or broad generic words (e.g. 'data', 'error', 'file'); they cause noisy, " +
-					"irrelevant injections. An entry with no keywords is never auto-injected (still findable " +
-					"via KnowledgeSearch). Prefer a few high-signal terms over many weak ones.",
+				"Terms that surface this entry automatically when they appear in a later message or tool output. A few specific ones: proper nouns, error codes, API names. Not words under 3 characters or general ones like 'data' or 'error'. Without keywords it is found only by search",
 			),
 		direct: z
 			.boolean()
 			.optional()
 			.describe(
-				"If true AND you have write permission on the collection, create directly in the global base (skips publish review). WITHOUT that permission this now FAILS with an explicit error and creates nothing — pass fallbackToPersonal:true if you want a personal entry instead.",
+				"Write to the shared base without review. Without write permission it fails and creates nothing",
 			),
 		fallbackToPersonal: z
 			.boolean()
 			.optional()
-			.describe(
-				"Only meaningful with direct:true. When true, a direct global create that fails the permission check is downgraded to a personal entry instead of erroring; the result is marked downgraded:true. Default false (fail loudly).",
-			),
-		changeNote: z.string().optional().describe("Short note describing the entry (direct create)"),
+			.describe("With direct: without permission, create a personal entry instead of failing"),
+		changeNote: z.string().optional().describe("direct only"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const a = args as {
@@ -243,106 +224,84 @@ export const knowledgeCreateTool: ToolDefinition = {
 // ─── KnowledgeEdit ───
 export const knowledgeEditTool: ToolDefinition = {
 	name: "KnowledgeEdit",
-	description:
-		"Edit and maintain knowledge through your PERSONAL library, then publish to the shared base. Actions:\n" +
-		"- save: write content to your personal entry (pass entryId for a linked entry, or personalEntryId for a standalone one). With direct:true AND write permission, writes the global main directly; direct:true WITHOUT permission fails explicitly and writes nothing (pass fallbackToPersonal:true to save to your personal entry instead, marked downgraded).\n" +
-		"- rebase: when your personal entry is based on an outdated main (drifted), three-way-merge the latest main into it. Conflict → returns both versions to redo manually.\n" +
-		"- publish: submit your personal entry to be published into the global base (review-gated).\n" +
-		"- my_submissions: list YOUR open publish requests and the next step for each (KnowledgeReview's list_submissions is the reviewer view and hides your own).\n" +
-		"- withdraw: retract one of your own unmerged publish requests (pending / conflict / changes_requested). Your personal entry is kept.\n" +
-		"- resubmit: after a reviewer requested changes, save your fixes first, then resubmit that request (content is taken from the personal entry's current state).\n" +
-		"- set_target: set the target collection for a standalone personal entry (required before publish).\n" +
-		"- update_meta: change a GLOBAL entry's title/tags/keywords/status (pass entryId; needs write permission) and — if you are admin or the entry owner — its classificationLevel/controlledTags/reviewTags; OR a standalone PERSONAL entry's title/keywords (pass personalEntryId).\n" +
-		"- transfer_owner / transfer_collection_owner: hand off ownership (admin or current owner).\n" +
-		"Requires user permission for all actions.",
+	description: `Edit knowledge in your personal library, then publish it to the shared base. Every action except my_submissions needs the user's approval.
+
+- save: write content to your personal version of an entry (entryId) or to a standalone personal entry (personalEntryId). With direct: true it writes the shared main version instead.
+- rebase: merge the latest main into a personal entry that fell behind. On a conflict you get both versions to merge by hand.
+- set_target: choose the collection for a standalone entry; required before publish.
+- publish: submit a personal entry for review.
+- my_submissions: your open publish requests and the next step for each. withdraw retracts one and keeps your personal entry. After a reviewer asks for changes, save the fixes and then resubmit.
+- update_meta: change a shared entry's title, tags, keywords or status (needs write permission) or access fields (admin or owner), or a personal entry's title and keywords.
+- transfer_owner, transfer_collection_owner: hand over ownership (admin or current owner).`,
 	parameters: z.object({
-		action: z
-			.enum([
-				"save",
-				"rebase",
-				"publish",
-				"my_submissions",
-				"withdraw",
-				"resubmit",
-				"set_target",
-				"update_meta",
-				"transfer_owner",
-				"transfer_collection_owner",
-			])
-			.describe("The edit/maintain action"),
+		action: z.enum([
+			"save",
+			"rebase",
+			"publish",
+			"my_submissions",
+			"withdraw",
+			"resubmit",
+			"set_target",
+			"update_meta",
+			"transfer_owner",
+			"transfer_collection_owner",
+		]),
 		// Targeting: a linked personal entry references a global entry; a standalone one has its own id.
-		entryId: z
-			.string()
-			.optional()
-			.describe("Global entry id (save linked entry / update_meta / transfer_owner)"),
+		entryId: z.string().optional().describe("Shared entry (save, update_meta, transfer_owner)"),
 		personalEntryId: z
 			.string()
 			.optional()
-			.describe(
-				"Personal entry id (save standalone / rebase / publish / set_target / update_meta)",
-			),
-		content: z.string().optional().describe("New content for save"),
+			.describe("Your personal entry (save, rebase, publish, set_target, update_meta)"),
+		content: z.string().optional().describe("save"),
 		direct: z
 			.boolean()
 			.optional()
 			.describe(
-				"save: if true AND you have write permission, write the global main directly. Without permission this FAILS explicitly and writes nothing unless fallbackToPersonal:true.",
+				"save: write the shared main version. Without write permission it fails and writes nothing",
 			),
 		fallbackToPersonal: z
 			.boolean()
 			.optional()
 			.describe(
-				"save + direct only: when true, a denied direct global write is downgraded to a personal-entry save (result marked downgraded:true) instead of erroring. Default false.",
+				"save with direct: without permission, save to your personal entry instead of failing",
 			),
-		changeNote: z.string().optional().describe("Change note for save / publish / resubmit"),
+		changeNote: z.string().optional().describe("save, publish, resubmit"),
 		// Author-side submission lifecycle (withdraw / resubmit)
-		submissionId: z
-			.string()
-			.optional()
-			.describe("Publish-request id for withdraw / resubmit (get it from action 'my_submissions')"),
-		reason: z.string().optional().describe("withdraw: optional reason recorded on the request"),
+		submissionId: z.string().optional().describe("withdraw, resubmit: from my_submissions"),
+		reason: z.string().optional().describe("withdraw"),
 		// set_target
-		collectionId: z.string().optional().describe("set_target: target collection id"),
+		collectionId: z.string().optional().describe("set_target"),
 		// update_meta
-		title: z.string().optional().describe("update_meta: new title"),
-		tags: z.array(z.string()).optional().describe("update_meta: new tags"),
+		title: z.string().optional().describe("update_meta"),
+		tags: z.array(z.string()).optional().describe("update_meta"),
 		keywords: z
 			.array(z.string())
 			.optional()
 			.describe(
-				"update_meta: replace the entry's auto-injection keywords. Use DISTINCTIVE, specific " +
-					"terms (proper nouns, error codes, API names, domain jargon); avoid short (<3 char) or " +
-					"broad generic words, which cause noisy injections. Empty array clears keywords (entry " +
-					"will no longer auto-inject).",
+				"update_meta: replaces the terms that surface this entry automatically. Specific terms only, as in KnowledgeCreate; [] turns it off",
 			),
-		entryStatus: z.enum(["active", "archived"]).optional().describe("update_meta: entry status"),
+		entryStatus: z.enum(["active", "archived"]).optional().describe("update_meta"),
 		// update_meta — classification (admin or entry owner only; a plain write grant is not enough)
 		classificationLevel: z
 			.string()
 			.nullable()
 			.optional()
-			.describe(
-				"update_meta: entry classification level name (null = inherit the collection default). Requires admin or entry ownership; otherwise the call fails.",
-			),
+			.describe("update_meta: level name; null inherits the collection's. Admin or owner"),
 		controlledTags: z
 			.array(z.string())
 			.optional()
-			.describe(
-				"update_meta: controlled tag ids required to READ the entry (compartment axis). Requires admin or entry ownership.",
-			),
+			.describe("update_meta: tag ids a reader must hold. Admin or owner"),
 		reviewTags: z
 			.array(z.string())
 			.optional()
-			.describe(
-				"update_meta: review tag ids a reviewer must hold to review this entry. Requires admin or entry ownership.",
-			),
+			.describe("update_meta: tag ids a reviewer must hold. Admin or owner"),
 		// transfer
-		collectionTargetId: z.string().optional().describe("transfer_collection_owner: collection id"),
+		collectionTargetId: z.string().optional().describe("transfer_collection_owner: the collection"),
 		newOwnerUserId: z
 			.string()
 			.nullable()
 			.optional()
-			.describe("transfer_*: new owner user id (null to abandon, admin only)"),
+			.describe("transfer_*: null gives up ownership (admin only)"),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const a = args as Record<string, unknown>;

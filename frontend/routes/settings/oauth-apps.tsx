@@ -47,6 +47,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { CopyButton } from "../../components/common/CopyButton";
+import { IntegrationAttention } from "../../components/settings/IntegrationAttention";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import { api, type ApiError, type OAuthApp } from "../../lib/api";
@@ -570,6 +571,7 @@ function SettingsOAuthAppsPage() {
 					</Button>
 				</Group>
 			</Group>
+			<IntegrationAttention kind="orphaned_resources" />
 
 			<SimpleGrid cols={{ base: 1, xs: 3 }} spacing="sm">
 				<StatCard label={t("oauthAppsTotal")} value={apps?.length ?? 0} />

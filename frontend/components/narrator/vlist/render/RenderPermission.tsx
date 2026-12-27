@@ -34,6 +34,7 @@ import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/
 import { TYPOGRAPHY_CSS_VARS } from "@shared/pretext-layout/typography-css";
 import { IconClockHour4 } from "@tabler/icons-react";
 import { Fragment, useMemo } from "react";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import {
 	ALERT_PADDING,
 	ASK_BUTTON_ROW_HEIGHT,
@@ -76,6 +77,8 @@ const textareaFont = (family: string) => ({
 
 interface RenderedLine {
 	fragments: Array<{ text: string; font: string; className: string; gapBefore: number }>;
+	/** Source up to the next line (see line-join.ts). */
+	join: string | undefined;
 }
 
 function useInlineLines(
@@ -89,6 +92,7 @@ function useInlineLines(
 		walkRichInlineLineRanges(block.flow, lineWidth, (range) => {
 			const line = materializeRichInlineLineRange(block.flow, range);
 			out.push({
+				join: richLineJoin(block.flow, range.end),
 				fragments: line.fragments.map((f) => ({
 					text: f.text,
 					font: block.fonts[f.itemIndex] ?? "",
@@ -129,6 +133,7 @@ function InlineLines({
 				<div
 					// lines are a stable ordered list
 					key={lineIndex}
+					{...lineJoinProps(line.join)}
 					style={{
 						position: "absolute",
 						left: block.contentLeft,

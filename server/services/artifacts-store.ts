@@ -28,6 +28,14 @@ import { and, desc, eq, exists, gte, isNotNull, isNull, lt, lte, or, sql } from 
 import { aliasedTable as alias } from "drizzle-orm/alias";
 import { artifactReads } from "./artifacts-admission";
 import { artifactCodec } from "./artifacts-codec";
+import {
+	adoptStagedFile,
+	isLargeArtifactFile,
+	readLargeFile,
+	removeLargeFile,
+	type StagedFile,
+	sweepLargeFiles,
+} from "./artifacts-files";
 import { KIT_STORAGE_ID } from "./artifacts-payload";
 import { canvasResourceKey, markupResourceKey } from "./gen-ui/canvas-identity";
 import { visibleCanvasCall } from "./gen-ui/receipt";
@@ -99,8 +107,16 @@ const currentTitle = sql<string>`coalesce(${shares.title},${artifacts.title})`;
 const currentDescription = sql<string>`coalesce(${shares.description},${artifacts.description})`;
 const currentUpdated = sql<string>`case when ${shares.revision} is not null then ${shares.createdAt} else ${artifacts.updatedAt} end`;
 
+/** What an agent may find on its own: its session family, and its project's sessions. */
+type SessionScope = { rootId: string; ownerUserId: string | null; projectId: string | null };
+
 /** Grants only select content, never source metadata. Apply even the hidden-field filters before LIMIT. */
-function visible(actor: NarratorPrincipal, query: ArtifactQuery = {}, id?: string) {
+function visible(
+	actor: NarratorPrincipal,
+	query: ArtifactQuery = {},
+	id?: string,
+	scope?: SessionScope,
+) {
 	const live = and(
 		isNotNull(narrators.id),
 		isNotNull(root.id),
@@ -174,6 +190,23 @@ function visible(actor: NarratorPrincipal, query: ArtifactQuery = {}, id?: strin
 			and(
 				or(writable, canManage, received),
 				id ? eq(artifacts.id, id) : undefined,
+				// The searching session may be readable by more people than the acting user, so
+				// another session's titles only reach a session of the same owner.
+				scope &&
+					and(
+						writable,
+						or(
+							eq(artifacts.rootId, scope.rootId),
+							scope.projectId
+								? and(
+										eq(narratorProjectIdColumn, scope.projectId),
+										scope.ownerUserId === null
+											? isNull(root.ownerUserId)
+											: eq(root.ownerUserId, scope.ownerUserId),
+									)
+								: undefined,
+						),
+					),
 				query.q
 					? sql`lower(${currentTitle}) like lower(${`%${query.q.replace(/[!%_]/g, "!$&")}%`}) escape '!'`
 					: undefined,
@@ -310,10 +343,19 @@ export async function listArtifacts(
 	query: ArtifactQuery,
 	signal?: AbortSignal,
 ): Promise<ArtifactPage> {
+	const page = await readPage(principalFor(actor.userId), query, signal);
+	await assertArtifactSession(actor, signal);
+	return page;
+}
+async function readPage(
+	principal: NarratorPrincipal,
+	query: ArtifactQuery,
+	signal?: AbortSignal,
+	scope?: SessionScope,
+): Promise<ArtifactPage> {
 	const limit = Math.min(100, Math.max(1, query.limit ?? 30));
-	const principal = principalFor(actor.userId);
 	const rows = await readQuery(
-		visible(principal, query)
+		visible(principal, query, undefined, scope)
 			.orderBy(desc(currentUpdated), desc(artifacts.id))
 			.limit(limit + 1),
 		{
@@ -324,7 +366,6 @@ export async function listArtifacts(
 			diagnosticSource: "artifacts.list",
 		},
 	);
-	await assertArtifactSession(actor, signal);
 	if (principalFor(principal.userId).isAdmin !== principal.isAdmin) throw unavailable();
 	scheduleSweep();
 	const last = rows[limit - 1];
@@ -332,6 +373,31 @@ export async function listArtifacts(
 		items: rows.slice(0, limit).map(projectArtifact),
 		nextCursor: rows.length > limit && last ? `${last.updatedAt}:${last.id}` : null,
 	};
+}
+/** Details only. Contents still need a handoff from the user. */
+export async function searchSessionArtifacts({
+	userId,
+	narratorId,
+	signal,
+	...query
+}: Pick<ArtifactQuery, "q" | "format" | "limit"> & {
+	userId: string;
+	narratorId: string;
+	signal?: AbortSignal;
+}): Promise<ArtifactPage> {
+	const actor = principalFor(userId);
+	const { rootId, ownerUserId } = sourceFor(narratorId, actor);
+	const session = db
+		.select({ projectId: narratorProjectIdColumn })
+		.from(narrators)
+		.where(eq(narrators.id, narratorId))
+		.limit(1)
+		.get();
+	return readPage(actor, query, signal, {
+		rootId,
+		ownerUserId,
+		projectId: session?.projectId ?? null,
+	});
 }
 
 export async function readDelivery(
@@ -388,7 +454,13 @@ export async function readDelivery(
 }
 const kinds = ["content", "download", "sources"] as const;
 type Kind = (typeof kinds)[number];
-export type Publication = { content: object; download?: Uint8Array; sources?: object };
+export type Publication = {
+	content: object;
+	download?: Uint8Array;
+	sources?: object;
+	/** Bytes too big for chunks, already on disk; staging takes the file over. */
+	file?: StagedFile;
+};
 const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 function chunkKey(snapshot: Snapshot, kind: Kind) {
 	return and(
@@ -405,6 +477,27 @@ const unpinned = sql<boolean>`not exists (select 1 from artifacts a
 	where s.artifact_id = ${chunks.artifactId} and s.revision = ${chunks.revision})
 	and (${chunks.artifactId} <> ${KIT_STORAGE_ID} or not exists (
 		select 1 from artifacts a where a.kit_hash = ${chunks.revision}))`;
+function isPinned({ artifactId, revision }: Snapshot) {
+	return Boolean(
+		db
+			.select({ id: artifacts.id })
+			.from(artifacts)
+			.where(and(eq(artifacts.id, artifactId), eq(artifacts.revision, revision)))
+			.limit(1)
+			.get() ??
+		db
+			.select({ id: shares.id })
+			.from(shares)
+			.where(and(eq(shares.artifactId, artifactId), eq(shares.revision, revision)))
+			.limit(1)
+			.get(),
+	);
+}
+/** A revision nothing points at can never be pinned again: every publication makes a new one. */
+async function releaseLargeFile(snapshot: Snapshot) {
+	if (snapshot.artifactId !== KIT_STORAGE_ID && !isPinned(snapshot))
+		await removeLargeFile(snapshot);
+}
 let releasing = 0;
 export function releaseSnapshot(snapshot: Snapshot) {
 	// The incremental sweep also covers interrupted, sparse or overloaded immediate releases.
@@ -430,6 +523,7 @@ export function releaseSnapshot(snapshot: Snapshot) {
 					if (count < 4) break;
 				}
 			}
+			await releaseLargeFile(snapshot);
 		} catch (error) {
 			logger.warn("Could not reclaim artifact revision", { ...snapshot, error });
 		} finally {
@@ -479,6 +573,7 @@ export async function reclaimArtifactOrphans(
 		db.delete(chunks)
 			.where(and(chunkKey(key, key.kind), eq(chunks.part, key.part), stale, unpinned))
 			.run();
+		if (key.kind === "content" && key.part === 0) await releaseLargeFile(key);
 		await yieldTurn();
 	}
 	return keys[SWEEP_PAGE - 1];
@@ -494,6 +589,9 @@ function scheduleSweep() {
 				sweepCursor = next;
 			})
 			.catch((error) => logger.warn("Could not reclaim orphan artifact chunks", { error })),
+		sweepLargeFiles(isPinned).catch((error) =>
+			logger.warn("Could not reclaim orphan artifact files", { error }),
+		),
 		import("./artifacts-retention")
 			.then(({ sweepExpiredArtifacts }) => sweepExpiredArtifacts())
 			.catch((error) => logger.warn("Could not expire temporary artifacts", { error })),
@@ -541,6 +639,7 @@ export async function stageSnapshot(
 	const snapshot = { artifactId, revision };
 	let kitHash: string | null = null;
 	try {
+		if (body.file) await adoptStagedFile(body.file, snapshot);
 		for (const kind of kinds) {
 			if (body[kind] === undefined) continue;
 			if (kind === "download") {
@@ -583,6 +682,17 @@ export async function stageSnapshot(
 	}
 }
 
+/** The downloadable bytes of a file delivery, wherever this size is stored. */
+export function readFileRange(
+	snapshot: Snapshot,
+	bytes: number,
+	signal: AbortSignal,
+	range: { offset: number; length: number },
+) {
+	return isLargeArtifactFile(bytes)
+		? readLargeFile(snapshot, bytes, range)
+		: readSnapshot(snapshot, "download", signal, range);
+}
 export function readSnapshot(
 	snapshot: Snapshot,
 	kind: Kind,

@@ -22,6 +22,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
+import { RegistrationSection } from "../../components/settings/RegistrationSection";
 import {
 	useAuthConfig,
 	useCurrentUser,
@@ -35,6 +36,7 @@ import type {
 	AdminOidcProvider,
 	LdapProbeResult,
 } from "../../lib/api";
+import { randomUuid } from "../../lib/random-uuid";
 import { parseTrustedProxies } from "../../lib/trusted-proxies";
 
 export const Route = createFileRoute("/settings/authentication")({
@@ -60,7 +62,7 @@ interface ProviderDraft {
 
 function toDraft(p: AdminOidcProvider): ProviderDraft {
 	return {
-		key: crypto.randomUUID(),
+		key: randomUuid(),
 		id: p.id,
 		name: p.name,
 		issuer: p.issuer,
@@ -264,7 +266,7 @@ function SettingsAuthenticationPage() {
 		setProviders((prev) => [
 			...prev,
 			{
-				key: crypto.randomUUID(),
+				key: randomUuid(),
 				id: "",
 				name: "",
 				issuer: "",
@@ -398,6 +400,8 @@ function SettingsAuthenticationPage() {
 	return (
 		<Stack>
 			<Title order={3}>{t("authenticationSection")}</Title>
+
+			<RegistrationSection />
 
 			{error && <Alert color="red">{error}</Alert>}
 

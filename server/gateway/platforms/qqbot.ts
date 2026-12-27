@@ -15,6 +15,7 @@ import { logger } from "../../lib/logger";
 import { proxiedFetch } from "../../lib/net/proxied-fetch";
 import { createProxyAgent, type GatewayProxyAgent, resolveProxyForUrl } from "../../lib/net/proxy";
 import { BaseAdapter } from "../base-adapter";
+import { describeConnectionError } from "../connection-error";
 import type { GatewayPlatform, InboundMessage, QQBotConfig, SendResult } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -703,8 +704,8 @@ export class QQBotAdapter extends BaseAdapter {
 					}
 				} catch (err) {
 					logger.warn("[qqbot] Failed to download image", {
-						url: fullUrl.slice(0, 80),
-						error: err instanceof Error ? err.message : String(err),
+						url: describeConnectionError(fullUrl, this.config),
+						error: this.describeError(err),
 					});
 					// Fallback: pass URL directly
 					images.push({
@@ -739,13 +740,18 @@ export class QQBotAdapter extends BaseAdapter {
 				} catch (err) {
 					logger.warn("[qqbot] Failed to download file attachment", {
 						filename,
-						error: err instanceof Error ? err.message : String(err),
+						error: this.describeError(err),
 					});
 				}
 			}
 		}
 
 		return { text: resultText, images, files };
+	}
+
+	/** An error in the same short form as the connection status. */
+	private describeError(err: unknown): string | undefined {
+		return describeConnectionError(err instanceof Error ? err.message : String(err), this.config);
 	}
 
 	private async downloadMedia(url: string): Promise<ArrayBuffer | null> {
@@ -763,13 +769,16 @@ export class QQBotAdapter extends BaseAdapter {
 				this.config.proxy,
 			);
 			if (!resp.ok) {
-				logger.warn(`[qqbot] Media download failed: ${resp.status} for ${url.slice(0, 80)}`);
+				logger.warn("[qqbot] Media download failed", {
+					url: describeConnectionError(url, this.config),
+					status: resp.status,
+				});
 				return null;
 			}
 			return await resp.arrayBuffer();
 		} catch (err) {
 			logger.warn("[qqbot] Media download error", {
-				error: err instanceof Error ? err.message : String(err),
+				error: this.describeError(err),
 			});
 			return null;
 		}

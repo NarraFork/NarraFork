@@ -11,22 +11,16 @@ import type { ToolDefinition, ToolResult } from "../types";
 
 const imageGenParameters = z
 	.object({
-		prompt: z.string().min(1).optional().describe("Description of the image to generate"),
-		model: z
-			.string()
-			.min(1)
-			.optional()
-			.describe("Upstream image-generation model ID, not the conversation model"),
-		size: z.string().min(1).optional().describe("Image size accepted by the provider, or auto"),
-		transparent_background: z.boolean().optional().describe("Request a transparent PNG background"),
-		quality: z.string().min(1).optional().describe("Quality value accepted by the image provider"),
+		prompt: z.string().min(1).optional(),
+		model: z.string().min(1).optional().describe("Image model id"),
+		size: z.string().min(1).optional().describe('A size the provider accepts, or "auto"'),
+		transparent_background: z.boolean().optional(),
+		quality: z.string().min(1).optional().describe("A value the provider accepts"),
 		response_id: z
 			.string()
 			.min(1)
 			.optional()
-			.describe(
-				"Recover a previously received response locally, without generating or paying again",
-			),
+			.describe("Recover an image already paid for; pass nothing else"),
 	})
 	.superRefine((args, ctx) => {
 		if (args.response_id) {
@@ -77,16 +71,9 @@ function storedImageResult(result: StoredImageGeneration): ToolResult {
 
 export const imageGenTool: ToolDefinition = {
 	name: "ImageGen",
-	description:
-		"Generate images through the current provider's Images API. Supply prompt and an explicit " +
-		"image-generation model ID supported by that provider; do not substitute the conversation model " +
-		"or assume a particular model is the latest. Optional size, quality, and transparent_background " +
-		"are passed to the provider without silently changing them. This tool generates new images; " +
-		"it does not edit reference images. All returned images are saved and shown in the tool result. " +
-		"If generation returned a response_id but local processing failed, invoke this tool with only " +
-		"response_id to recover the saved response locally. Recovery never sends another generation request. " +
-		"Do not repeat the prompt to recover an already-paid response. The existing native image tool, " +
-		"if available, remains separate and is not disabled by loading ImageGen.",
+	description: `Generate new images from a prompt with the current provider's Images API. It does not edit images. Give a model id you know the provider supports; do not pass the conversation model or guess the latest. The images are saved and shown in the result.
+
+If a call fails after the provider answered, the error has a response_id: call again with only response_id to recover the image without paying twice. Do not repeat the prompt.`,
 	parameters: imageGenParameters,
 	async execute(input, ctx): Promise<ToolResult> {
 		const args = imageGenParameters.parse(input);

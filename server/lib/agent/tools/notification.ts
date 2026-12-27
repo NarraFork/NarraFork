@@ -53,7 +53,7 @@ export const notificationParameters = z
 export const notificationTool: ToolDefinition = {
 	name: "Notification",
 	description:
-		"Query configured DingTalk/Feishu channels for one exact user (list_channels), or proactively send a notification (send). Specify exactly one of user_id or username; users cannot be enumerated. No credentials are returned. Send requires title (max 120) and message (max 4000). Optional channels (max 2, deduplicated) select only those channels; unavailable selections are not sent or redirected. Omitted channels use all available channels. Explicit sends do not depend on automatic done/waiting switches. Inspect per-channel results: partial_failure is not complete success. No automatic retries.",
+		"Send a DingTalk or Feishu notification to one user (send), or check which channels work for them (list_channels). Name exactly one user, by user_id or username; users cannot be searched or listed. Explicit sends ignore the automatic done/waiting switches. Check the result of each channel: partial_failure is not complete success, and nothing is retried or redirected.",
 	parameters: notificationParameters,
 	// Providers require an object root; the runtime discriminated union retains strict action validation.
 	rawJsonSchema: {
@@ -62,44 +62,36 @@ export const notificationTool: ToolDefinition = {
 			action: {
 				type: "string",
 				enum: ["list_channels", "send"],
-				description:
-					"list_channels queries one exact user's channel states; send proactively delivers a notification. Specify exactly one of user_id or username for either action.",
 			},
 			user_id: {
 				type: "string",
 				minLength: 1,
 				maxLength: 128,
-				description:
-					"Exact user ID. Required for either action unless username is provided; never provide both.",
 			},
 			username: {
 				type: "string",
 				minLength: 1,
 				maxLength: 128,
-				description:
-					"Exact, case-sensitive username. Required for either action unless user_id is provided; never provide both. No prefix, wildcard or user enumeration.",
+				description: "Exact and case-sensitive",
 			},
 			title: {
 				type: "string",
 				minLength: 1,
 				maxLength: 120,
-				description:
-					"Required only for send. Nonblank title, at most 120 characters. Do not provide for list_channels.",
+				description: "send: required",
 			},
 			message: {
 				type: "string",
 				minLength: 1,
 				maxLength: 4000,
-				description:
-					"Required only for send. Nonblank message, at most 4000 characters. Do not provide for list_channels.",
+				description: "send: required",
 			},
 			channels: {
 				type: "array",
 				minItems: 1,
 				maxItems: 2,
 				items: { type: "string", enum: ["dingtalk", "feishu"] },
-				description:
-					"Optional only for send. Select at most 2 channels (duplicates deduplicated). Omit to use all available channels. Explicit unavailable selections are not sent or redirected. Do not provide for list_channels.",
+				description: "send: only these. Default: all that work",
 			},
 		},
 		required: ["action"],

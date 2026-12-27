@@ -27,6 +27,7 @@ anchors:
   - frontend/lib/intl-format.ts
   - frontend/lib/local-origin.ts
   - frontend/lib/pixi-hmr.ts
+  - frontend/lib/random-uuid.ts
   - frontend/lib/relative-time.ts
   - frontend/lib/responsive.ts
   - frontend/lib/safe-area.ts
@@ -85,6 +86,7 @@ verified_at: 567af687c
 
 ## 关键规则
 - 剪贴板：文本复制只能走 `lib/clipboard.ts:copyTextToClipboard`（有 Clipboard API 且处于安全上下文才用它，失败或明文 HTTP 时退回临时 `input/textarea` + `execCommand("copy")`，并尽力恢复原焦点与选区）。`hooks/useClipboard.ts` 是它的 React 包装（默认 2000ms 复位 `copied`）。`lib/clipboard-usage.guard.test.ts` 扫整个 `frontend/`：裸 `navigator.clipboard.writeText`、`@mantine/core` 的 `CopyButton`、`@mantine/hooks` 的 `useClipboard` 都会失败；仅 `lib/clipboard.ts`、`narrator/content/document-clipboard.ts`、`narrator/composer/image-clipboard.ts`、`VListHarness.tsx` 在允许清单里。
+- 随机编号：需要 UUID 时用 `lib/random-uuid.ts:randomUuid`。`crypto.randomUUID` 只在安全上下文（HTTPS 或 localhost）存在，明文 HTTP 的局域网地址下直接调用会抛 `crypto.randomUUID is not a function`；`randomUuid` 此时改用 `crypto.getRandomValues` 生成同格式的 UUID v4，不全局补 `crypto.randomUUID`。只要求本地不重复、不要求 UUID 的地方可以写 `crypto?.randomUUID?.() ?? 兜底值`。`lib/random-uuid.guard.test.ts` 扫 `frontend/` 和 `shared/`，除 `random-uuid.ts` 与先判断再调用的 `components/plugins/asset-shell.ts`（插件 iframe 脚本文本）外，其他写法都会失败。
 - 格式化：日期、数字一律经 `lib/intl-format.ts`（`resolveIntlLocale` 依次取显式参数、`<html lang>`、`navigator.language`，最后回退 `DEFAULT_LOCALE`）；`lib/format.ts` 与 `compact-number.ts`、`relative-time.ts` 建在它上面。不带 locale 的 `toLocaleString()` 等会被 `bun run i18n:check` 拒绝（见[国际化](i18n.md)）。`formatRelativeTime` 输出 `<1m/5m/3h/2d`；`formatSmartTime` 24 小时内相对、更早用 `YYYY-MM-DD HH:mm`。`relativeTime`（相对时间，带 `ago`/`in`）与 `formatCountdown`（到未来时刻的倒计时，过去或无效返回 `undefined`）在 `relative-time.ts`，与 `format.ts` 的同名风格函数并存，输出不同。
 - 文件下载（`lib/file-download.ts`）：已有 Blob 用 `saveBlobAsFile`/`triggerBlobDownload`（合成 `<a download>`，页面不跳转）；需要凭据的大文件走“票据”：在点击回合内、任何 `await` 之前 `openDownloadTab`，拿到票据后 `navigateDownloadTab` 指向 `fsDownloadTicketUrl`，由服务端 `Content-Disposition: attachment` 触发保存，失败的票据停留为 HTML 而不是被存成同名文件。`lib/bounded-blob.ts:readBoundedBlob` 按字节流式读取，超过 `maxBytes`（默认 8 MiB，先看 `content-length`）抛 `RESOURCE_TOO_LARGE`，不先读完再判大小。
 - 安全区与视口（`lib/safe-area.ts`，约 700 行）：导出 `env(safe-area-inset-*)` 表达式、外壳高度/内边距常量和抽屉头体样式；`installAppViewportTracking` 把可见底边写到 `--app-viewport-bottom`（以 `100dvh` 为无 JS 回退），`installAuthenticatedAppShellRootLock` 按挂载计数在 `<html>` 上标 `data-nf-authenticated-app-shell` 并装 iOS 滚到顶部桥（`lib/ios-scroll-to-top.ts`）。键盘遮挡量变量 `--app-keyboard-occlusion` 只在 `styles/safe-area.css` 里被使用，没有 JS 消费者。软键盘弹出时根上有 `data-virtual-keyboard-open` 和内联的 `--app-viewport-bottom`。

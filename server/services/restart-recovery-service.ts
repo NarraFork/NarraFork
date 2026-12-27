@@ -79,6 +79,8 @@ async function readRestartCalls(
 							isNull(narratorToolCalls.executionOriginToolCallId),
 							eq(narratorToolCalls.executionIdentityVersion, 1),
 							inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
+							// A script cannot be resumed, so neither can a call it was waiting for.
+							eq(narratorToolCalls.isInternal, false),
 						),
 					)
 					.orderBy(asc(narratorToolCalls.id))

@@ -19,6 +19,11 @@ import {
 	formatSha256Sums,
 } from "../../scripts/lib/binary-metadata";
 import {
+	prepareCiReleaseBuild,
+	validateCiReleaseBuildSource,
+} from "../../scripts/lib/ci-release-build-restore";
+import { validateCiReleasePlan } from "../../scripts/lib/ci-release-plan";
+import {
 	REQUIRED_RELEASE_REVERIFY_JOBS,
 	REQUIRED_RELEASE_SOURCE_JOBS,
 	restoreCiReleaseBundle,
@@ -30,7 +35,10 @@ import {
 	CI_RELEASE_WORKFLOW,
 	type CiReleaseManifest,
 	type CiReleasePlan,
+	ciReleaseTargets,
+	DEFERRED_MAC,
 } from "../../scripts/lib/ci-release-types";
+import { REMOTE_PEER_NATIVE_CONTRACT } from "../../scripts/lib/remote-peer-release-inputs";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
 import { remoteReleaseFixture } from "./remote-frontend-release.fixture";
@@ -75,7 +83,12 @@ function contents(value: unknown) {
 		content: bytes.toString("base64"),
 	});
 }
-function fixture(releasePlan: CiReleasePlan = plan, declareHelpers = false) {
+function fixture(
+	releasePlan: CiReleasePlan = plan,
+	declareHelpers = false,
+	targets: readonly (typeof CI_RELEASE_TARGETS)[number][] = CI_RELEASE_TARGETS,
+) {
+	const { commit } = releasePlan;
 	const repositoryName = releasePlan.repository;
 	const defaultBranch = releasePlan.defaultBranch ?? "main";
 	const root = mkdtempSync(join(tmpdir(), "narrafork-ci-restore-"));
@@ -85,7 +98,7 @@ function fixture(releasePlan: CiReleasePlan = plan, declareHelpers = false) {
 	mkdirSync(join(bundle, "dist"));
 	const entries = new Map<string, Buffer>();
 	const smoke: CiReleaseManifest["smoke"] = [];
-	const metadata = CI_RELEASE_TARGETS.map((target) => {
+	const metadata = targets.map((target) => {
 		const name = `narrafork-${releasePlan.version}-${target.suffix}`;
 		const bytes = Buffer.from(`binary:${target.target}`);
 		const meta = computeBinaryMetadataFromBuffer(name, bytes, {
@@ -93,7 +106,7 @@ function fixture(releasePlan: CiReleasePlan = plan, declareHelpers = false) {
 			platformId: target.platform,
 			target: `bun-${target.target}`,
 			commit: commit.slice(0, 12),
-			...(releasePlan.repository === CI_RELEASE_REPOSITORY
+			...(releasePlan.repository === CI_RELEASE_REPOSITORY && !releasePlan.defaultBranch
 				? {}
 				: { repository: releasePlan.repository }),
 			buildDate: "2026-10-08T00:00:00.000Z",
@@ -238,7 +251,7 @@ function fixture(releasePlan: CiReleasePlan = plan, declareHelpers = false) {
 				return JSON.stringify({ object: { type: "commit", sha: workflowCommit } });
 			if (path.startsWith("compare/"))
 				return JSON.stringify({ status: "ahead", merge_base_commit: { sha: path.slice(8, 48) } });
-			if (path === "git/ref/tags/v1.2.0")
+			if (path === `git/ref/tags/${releasePlan.tag}`)
 				return JSON.stringify({ object: { type: "commit", sha: commit } });
 			const sharedTree = "1".repeat(40);
 			const config = Buffer.from(JSON.stringify(state.componentVersions ?? null));
@@ -274,7 +287,7 @@ function fixture(releasePlan: CiReleasePlan = plan, declareHelpers = false) {
 			}
 			if (path === `contents/package.json?ref=${commit}`)
 				return contents({ version: releasePlan.version, packageManager: `bun@${CI_RELEASE_BUN}` });
-			if (path === `contents/changelogs/v1.2.0.json?ref=${commit}`)
+			if (path === `contents/changelogs/${releasePlan.tag}.json?ref=${commit}`)
 				return contents(releasePlan.changelog);
 			if (path === `contents/scripts/lib/ci-release-types.ts?ref=${commit}`)
 				return JSON.stringify({ type: "file", size: 100 });
@@ -294,7 +307,7 @@ function fixture(releasePlan: CiReleasePlan = plan, declareHelpers = false) {
 function options(state: ReturnType<typeof fixture>) {
 	return {
 		sourceRunId: 101,
-		tag: plan.tag,
+		tag: state.manifest.plan.tag,
 		root: state.root,
 		destination: join(state.root, "restored"),
 		env,
@@ -303,22 +316,30 @@ function options(state: ReturnType<typeof fixture>) {
 	};
 }
 
+async function addRemoteAssets(state: ReturnType<typeof fixture>) {
+	const remote = await remoteReleaseFixture(
+		state.root,
+		state.manifest.plan,
+		join(state.bundle, "dist"),
+	);
+	for (const name of Object.values(remote.names)) {
+		const bytes = readFileSync(join(remote.directory, name));
+		state.manifest.files.push({
+			name,
+			size: bytes.length,
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+			sha512: createHash("sha512").update(bytes).digest("base64"),
+		});
+	}
+	state.repack();
+	return remote;
+}
 describe("remote pair retained in source_run_id bundle", () => {
 	test("restores both remote assets verbatim with the original full bundle and unchanged binary sums", async () => {
 		const declared = { ...plan, remoteFrontend: REMOTE_FRONTEND_CAPABILITY };
 		const state = fixture(declared);
 		const sums = readFileSync(join(state.bundle, "dist", `narrafork-${plan.version}-SHA256SUMS`));
-		const remote = await remoteReleaseFixture(state.root, declared, join(state.bundle, "dist"));
-		for (const name of Object.values(remote.names)) {
-			const bytes = readFileSync(join(remote.directory, name));
-			state.manifest.files.push({
-				name,
-				size: bytes.length,
-				sha256: createHash("sha256").update(bytes).digest("hex"),
-				sha512: createHash("sha512").update(bytes).digest("base64"),
-			});
-		}
-		state.repack();
+		const remote = await addRemoteAssets(state);
 		const restored = await restoreCiReleaseBundle(options(state));
 		expect(restored.plan.remoteFrontend).toEqual(REMOTE_FRONTEND_CAPABILITY);
 		for (const name of Object.values(remote.names))
@@ -604,14 +625,23 @@ describe("CI immutable release bundle restoration", () => {
 });
 
 /** Three distinct runs: original build 51, full re-verification 101, publisher 102. */
-function reverifiedFixture() {
-	const state = fixture();
-	const originalPlan: CiReleasePlan = {
+function reverifiedFixture(deferred?: CiReleasePlan) {
+	const originalPlan: CiReleasePlan = deferred ?? {
 		...plan,
 		runId: 51,
 		runAttempt: 3,
 		workflowCommit: "d".repeat(40),
 	};
+	const { runId, runAttempt } = originalPlan;
+	const attempt = `${runId}-${runAttempt}`;
+	const targets = deferred
+		? CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64")
+		: CI_RELEASE_TARGETS;
+	const state = fixture(
+		{ ...originalPlan, runId: 101, runAttempt: 2, workflowCommit },
+		false,
+		targets,
+	);
 	const controlPath = join(state.root, "original-control.zip");
 	execFileSync(
 		"python3",
@@ -627,8 +657,8 @@ function reverifiedFixture() {
 	const controlBytes = readFileSync(controlPath);
 	const originalSource = {
 		...state.source,
-		id: 51,
-		run_attempt: 3,
+		id: runId,
+		run_attempt: runAttempt,
 		head_sha: originalPlan.workflowCommit,
 	};
 	const artifact = (id: number, name: string, size: number, digest: string) => ({
@@ -637,26 +667,32 @@ function reverifiedFixture() {
 		name,
 		size_in_bytes: size,
 		digest,
-		workflow_run: { ...state.artifact.workflow_run, id: 51, head_sha: originalPlan.workflowCommit },
+		workflow_run: {
+			...state.artifact.workflow_run,
+			id: runId,
+			head_sha: originalPlan.workflowCommit,
+		},
 	});
 	const controlArtifact = artifact(
 		800,
-		"release-control-51-3",
+		`release-control-${attempt}`,
 		controlBytes.length,
 		`sha256:${createHash("sha256").update(controlBytes).digest("hex")}`,
 	);
-	const platforms = CI_RELEASE_TARGETS.map(({ target }, index) =>
-		artifact(801 + index, `release-platform-${target}-51-3`, 256, `sha256:${"a".repeat(64)}`),
+	const platforms = targets.map(({ target }, index) =>
+		artifact(801 + index, `release-platform-${target}-${attempt}`, 256, `sha256:${"a".repeat(64)}`),
 	);
+	const artifacts = [controlArtifact, ...platforms];
+	if (deferred)
+		artifacts.push(artifact(810, `remote-frontend-${attempt}`, 123, `sha256:${"d".repeat(64)}`));
 	const originalJobs = [
 		"Release preflight",
-		...REQUIRED_RELEASE_SOURCE_JOBS.filter(
-			(name) => name.startsWith("Verify release source / ") || name.startsWith("Build ("),
-		),
+		...REQUIRED_RELEASE_SOURCE_JOBS.filter((name) => name.startsWith("Verify release source / ")),
+		...targets.map(({ target }) => `Build (${target})`),
 	].map((name, index) => ({
 		id: 100 + index,
-		run_id: 51,
-		run_attempt: 3,
+		run_id: runId,
+		run_attempt: runAttempt,
 		head_sha: originalPlan.workflowCommit,
 		name,
 		status: "completed",
@@ -669,7 +705,23 @@ function reverifiedFixture() {
 			},
 		],
 	}));
-	state.jobs = REQUIRED_RELEASE_REVERIFY_JOBS.map((name, index) => ({
+	const jobNames = deferred
+		? [
+				...REQUIRED_RELEASE_REVERIFY_JOBS.filter((name) => !name.endsWith("(darwin-arm64)")),
+				"Restore original remote frontend",
+				"Restore original peer bundle",
+			]
+		: REQUIRED_RELEASE_REVERIFY_JOBS;
+	if (deferred) {
+		const build = originalJobs.find((job) => job.name.endsWith("Build and typecheck"));
+		if (!build) throw new Error("Missing fixture build");
+		build.steps.push({
+			name: "Upload remote frontend",
+			status: "completed",
+			conclusion: "success",
+		});
+	}
+	state.jobs = jobNames.map((name, index) => ({
 		id: 200 + index,
 		run_id: 101,
 		run_attempt: 2,
@@ -679,15 +731,15 @@ function reverifiedFixture() {
 		head_sha: workflowCommit,
 	}));
 	state.manifest.plan.buildSource = {
-		runId: 51,
-		runAttempt: 3,
+		runId,
+		runAttempt,
 		workflowCommit: originalPlan.workflowCommit,
 		controlArtifact: {
 			id: controlArtifact.id,
 			digest: controlArtifact.digest,
 			size: controlArtifact.size_in_bytes,
 		},
-		platforms: CI_RELEASE_TARGETS.map(({ target }, index) => {
+		platforms: targets.map(({ target }, index) => {
 			const value = platforms[index];
 			if (!value) throw new Error("Missing fixture platform artifact");
 			return {
@@ -699,14 +751,13 @@ function reverifiedFixture() {
 	state.repack();
 	const run = async (args: string[]) => {
 		const path = args[1]?.replace(`repos/${plan.repository}/`, "") ?? "";
-		if (path === "actions/runs/51/attempts/3") return JSON.stringify(originalSource);
-		if (path.startsWith("actions/runs/51/attempts/3/jobs"))
+		if (path === `actions/runs/${runId}/attempts/${runAttempt}`)
+			return JSON.stringify(originalSource);
+		if (path.startsWith(`actions/runs/${runId}/attempts/${runAttempt}/jobs`))
 			return JSON.stringify({ total_count: originalJobs.length, jobs: originalJobs });
-		if (path.startsWith("actions/runs/51/artifacts?"))
-			return JSON.stringify({ total_count: 9, artifacts: [controlArtifact, ...platforms] });
-		const item = [controlArtifact, ...platforms].find(
-			(value) => path === `actions/artifacts/${value.id}`,
-		);
+		if (path.startsWith(`actions/runs/${runId}/artifacts?`))
+			return JSON.stringify({ total_count: artifacts.length, artifacts });
+		const item = artifacts.find((value) => path === `actions/artifacts/${value.id}`);
 		if (item) return JSON.stringify(item);
 		return state.run(args);
 	};
@@ -721,9 +772,152 @@ function reverifiedFixture() {
 			throw new Error("Publisher must not download original large platform archives");
 		return state.fetch(url, init);
 	}) as typeof globalThis.fetch;
-	return { state, originalPlan, originalJobs, options: { ...options(state), run, fetch } };
+	return {
+		state,
+		originalPlan,
+		originalJobs,
+		artifacts,
+		options: { ...options(state), run, fetch },
+	};
 }
 
+function deferredFixture() {
+	const { tag, version, commit, runId, runAttempt, workflowCommit } = DEFERRED_MAC;
+	const baselines = CI_RELEASE_TARGETS.map(({ target, platform, suffix }, index) => {
+		const name = `narrafork-0.10.1-${suffix}`;
+		const metadata = computeBinaryMetadataFromBuffer(name, Buffer.from("old"), {
+			version: "0.10.1",
+			platformId: platform,
+			target: `bun-${target}`,
+			commit: "a".repeat(12),
+			buildDate: "2026-10-07T00:00:00.000Z",
+		});
+		return {
+			releaseId: 30,
+			version: metadata.version,
+			platform,
+			binaryAsset: { id: 31 + index, name, size: metadata.size },
+			metadataAsset: { id: 41 + index, name: `${name}.metadata.json`, size: 100 },
+			metadataSha256: "d".repeat(64),
+			metadata,
+		};
+	});
+	return reverifiedFixture({
+		...plan,
+		tag,
+		version,
+		commit,
+		runId,
+		runAttempt,
+		workflowCommit,
+		defaultBranch: "main",
+		changelog: { ...plan.changelog, version },
+		remoteFrontend: REMOTE_FRONTEND_CAPABILITY,
+		remotePeer: {
+			action: "build",
+			version: "0.2.0-alpha.6",
+			protocolVersion: 2,
+			tag: "remote-peer-v0.2.0-alpha.6",
+			sourceCommit: commit,
+			inputsSha256: "c".repeat(64),
+			nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
+		},
+		baselines,
+	});
+}
+
+describe("v0.11.0 deferred macOS provenance", () => {
+	test("projects only the pinned original build and verifies the same frozen bytes in a later publisher", async () => {
+		const { state, originalPlan, originalJobs, artifacts, options } = deferredFixture();
+		const prepare = (target?: string) =>
+			prepareCiReleaseBuild({
+				...options,
+				sourceRunId: originalPlan.runId,
+				sourceRunAttempt: originalPlan.runAttempt,
+				env: { ...env, GITHUB_RUN_ID: "101", GITHUB_RUN_ATTEMPT: "2" },
+				target,
+				publish: false,
+			});
+		// This synthetic control has all the pinned identities but cannot match the real digest.
+		await expect(prepare()).rejects.toThrow("control digest mismatch");
+		const { controlDigest } = DEFERRED_MAC;
+		try {
+			// Pin the fixture ZIP only for this isolated test. Download/hash checks remain real.
+			Object.assign(DEFERRED_MAC, { controlDigest: artifacts[0].digest });
+			const prepared = await prepare();
+			const targets = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
+			expect(prepared.buildSource?.platforms.map(({ target }) => target)).toEqual(
+				targets.map(({ target }) => target),
+			);
+			expect(prepared.baselines.map(({ platform }) => platform)).toEqual(
+				targets.map(({ platform }) => platform),
+			);
+			expect(prepared.buildSource?.remoteFrontend?.id).toBe(810);
+			expect(prepared.remotePeer).toMatchObject({
+				action: "restore",
+				nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
+				buildSource: {
+					runId: originalPlan.runId,
+					runAttempt: originalPlan.runAttempt,
+					workflowCommit: originalPlan.workflowCommit,
+				},
+			});
+			const diagnostic = await prepare("linux-arm64");
+			expect(diagnostic.buildSource?.platforms).toHaveLength(1);
+			expect(diagnostic.baselines).toEqual(originalPlan.baselines);
+			expect(ciReleaseTargets(diagnostic)).toHaveLength(8);
+			expect(() =>
+				validateCiReleasePlan({ ...prepared, baselines: originalPlan.baselines }),
+			).toThrow("baseline identity");
+			await expect(
+				validateCiReleaseBuildSource({ ...prepared, baselines: [] }, options),
+			).rejects.toThrow("baselines changed");
+			await expect(
+				validateCiReleaseBuildSource({ ...prepared, remotePeer: { action: "absent" } }, options),
+			).rejects.toThrow("peer build identity");
+			const job = originalJobs.find((job) => job.name === "Build (darwin-x64)");
+			if (!job) throw new Error("Missing fixture build");
+			job.conclusion = "cancelled";
+			await expect(prepare("all")).rejects.toThrow("Build (darwin-x64)");
+			job.conclusion = "success";
+			state.manifest.plan = prepared;
+			await addRemoteAssets(state);
+			const restored = await restoreCiReleaseBundle(options);
+			expect(restored.plan).toEqual(prepared);
+			expect(readFileSync(join(restored.destination, "manifest.json"))).toEqual(
+				readFileSync(join(state.bundle, "manifest.json")),
+			);
+		} finally {
+			Object.assign(DEFERRED_MAC, { controlDigest });
+		}
+	});
+
+	test("rejects incomplete, wrong-platform and unrelated seven-job sets before downloading", async () => {
+		const { state, options } = deferredFixture();
+		for (const job of state.jobs) {
+			job.conclusion = "skipped";
+			await expect(restoreCiReleaseBundle(options)).rejects.toThrow("Source job");
+			job.conclusion = "success";
+		}
+		await expect(restoreCiReleaseBundle({ ...options, tag: "v0.12.0" })).rejects.toThrow(
+			"Source job",
+		);
+		state.jobs.push({ ...state.jobs[0], id: 999, name: "Smoke (unknown)" });
+		await expect(restoreCiReleaseBundle(options)).rejects.toThrow("Source job");
+		state.jobs.pop();
+		for (const job of state.jobs) job.name = job.name.replace("darwin-x64", "darwin-arm64");
+		await expect(restoreCiReleaseBundle(options)).rejects.toThrow("Source job");
+		expect(state.downloads).toBe(0);
+	});
+
+	test("seven native job pairs alone cannot qualify an eight-platform manifest", async () => {
+		const { state, options } = deferredFixture();
+		delete state.manifest.plan.buildSource;
+		state.repack();
+		await expect(restoreCiReleaseBundle(options)).rejects.toThrow("source CI and build proof");
+		expect(existsSync(options.destination)).toBe(false);
+	});
+});
 describe("publication proof for re-verified original builds", () => {
 	test("a later publisher restores a fully re-verified bundle without rerunning original tests or downloading original binaries", async () => {
 		const f = reverifiedFixture();

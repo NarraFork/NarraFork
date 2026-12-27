@@ -1,9 +1,11 @@
-import { BASH_TOOL_NAME } from "@server/lib/agent/tool-name";
+import { isDeepStrictEqual } from "node:util";
+import { BASH_TOOL_NAME, canonicalizeToolName } from "@server/lib/agent/tool-name";
 import {
 	isOutlineTool,
 	OUTLINE_EDIT_TOOL,
 	OUTLINE_READ_TOOLS,
 } from "@server/lib/agent/tools/outline-names";
+import { STEPS_TOOL } from "@server/lib/agent/tools/steps-name";
 import type { RuntimePolicyTrait } from "@server/lib/runtime-policy-trait";
 import {
 	AGENT_CAPABILITY_KEYS,
@@ -11,6 +13,9 @@ import {
 	type AgentCapabilityPatch,
 	type AgentCapabilityView,
 } from "@shared/agent-capabilities";
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
+import { CANVAS_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 
 /**
  * Server-resolved capability ceiling for one narrator. It is derived from traits
@@ -66,11 +71,18 @@ const READ_TOOLS = Object.freeze([
 	"Question",
 	"ContextBrief",
 	"Send",
-	// Only show passes a read-only execution policy; create remains gated.
-	"GenUI",
+	// Only list and read pass; saving and changing stay gated.
+	ARTIFACT_TOOL_NAME,
 	...OUTLINE_READ_TOOLS,
 ]);
-const GENERAL_TOOLS = Object.freeze([...READ_TOOLS, "Write", "Edit", "Skill", OUTLINE_EDIT_TOOL]);
+const GENERAL_TOOLS = Object.freeze([
+	...READ_TOOLS,
+	"Write",
+	"Edit",
+	"StructSed",
+	"Skill",
+	OUTLINE_EDIT_TOOL,
+]);
 /** Tools that create or continue another agent; hidden wherever spawning is not allowed. */
 const SPAWN_TOOLS: readonly string[] = Object.freeze([
 	"Agent",
@@ -97,7 +109,19 @@ const WORKER_TOOLS = Object.freeze([...GENERAL_TOOLS, "Agent", TERMINAL_TOOL, BR
  */
 const READ_ONLY_OPTIONAL_TOOLS = Object.freeze([BROWSER_TOOL]);
 /** The tools a read-only ceiling narrows built-ins to. */
-const READ_ONLY_CEILING_TOOLS = Object.freeze([...READ_TOOLS, ...READ_ONLY_OPTIONAL_TOOLS]);
+const READ_ONLY_CEILING_TOOLS = Object.freeze([
+	...READ_TOOLS,
+	// Subagents are not given Canvas, but a primary made read-only keeps it. Only show passes a
+	// read-only execution policy; create remains gated.
+	CANVAS_TOOL_NAME,
+	...READ_ONLY_OPTIONAL_TOOLS,
+]);
+/** Tools the built-in templates gained or lost since sessions were first stamped with them. */
+const TEMPLATE_CHANGED_TOOLS: readonly string[] = [
+	CANVAS_TOOL_NAME,
+	ARTIFACT_TOOL_NAME,
+	"StructSed",
+];
 
 /**
  * Browser actions that only look at a page: open or move to a web URL, read it, capture it
@@ -305,6 +329,20 @@ export function compileDelegationPolicy(input: DelegationTemplateInput): Runtime
 	return { ...base, tools: builtin(READ_TOOLS), mcp: "readOnly", readOnly: true };
 }
 
+/**
+ * Whether a stored ceiling is this compiled template, as it is now or as it was before its
+ * default tools changed. The stored list stays what the session was created with.
+ */
+export function isStampedTemplate(stored: RuntimePolicyTrait, template: RuntimePolicyTrait) {
+	const comparable = (trait: RuntimePolicyTrait) => ({
+		...trait,
+		...(trait.tools && {
+			tools: trait.tools.filter((name) => !TEMPLATE_CHANGED_TOOLS.includes(name)),
+		}),
+	});
+	return isDeepStrictEqual(comparable(stored), comparable(template));
+}
+
 const capabilityTools = {
 	terminal: TERMINAL_TOOL,
 	browser: BROWSER_TOOL,
@@ -359,7 +397,7 @@ export function editDelegationPolicy(
 			next.readOnly = mode === "deny";
 			next.readOnlyGitShell = next.readOnly;
 			if (mode !== "deny") {
-				for (const tool of ["Write", "Edit", BASH_TOOL_NAME]) tools?.add(tool);
+				for (const tool of ["Write", "Edit", "StructSed", BASH_TOOL_NAME]) tools?.add(tool);
 				if (next.mcp === "readOnly") next.mcp = "nonDenied";
 			}
 		} else {
@@ -512,9 +550,14 @@ export function isRuntimeToolAllowed(
 	mcpBehavior?: string | null,
 ): boolean {
 	const caps = policy.capabilities;
+	toolName = canonicalizeToolName(toolName);
 	// Frozen provider declarations and stored allowlists never revive the retired tool.
 	if (toolName === "Await") return false;
 	if (toolName === "Question") return true;
+	// Writes nothing but the subagent's own step list; only subagents are offered it.
+	if (toolName === STEPS_TOOL) return true;
+	// A script reaches only the tools this same ceiling allows.
+	if (toolName === SCRIPT_TOOL_NAME) return true;
 	if (toolName === "AskUserQuestion" && caps.askUserQuestion === "disabled") return false;
 	if (
 		SPAWN_TOOLS.includes(toolName) &&

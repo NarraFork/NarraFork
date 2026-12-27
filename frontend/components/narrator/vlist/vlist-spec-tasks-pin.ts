@@ -59,6 +59,7 @@ function filePathOf(input: unknown): string {
  * persisted.
  */
 export function isSpecTasksToolCall(toolName: unknown, inputJson: unknown): boolean {
+	if (toolName === "Steps") return true;
 	if (typeof toolName !== "string" || !SPEC_TASKS_TOOLS.has(toolName)) return false;
 	return (
 		filePathOf(inputJson) === SPEC_TASKS_URI || streamingFilePathOf(inputJson) === SPEC_TASKS_URI

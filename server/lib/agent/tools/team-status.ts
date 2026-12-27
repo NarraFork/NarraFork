@@ -132,7 +132,7 @@ export const teamStatusTool: ToolDefinition = {
 		"Query background agents and bash tasks in the current team/session, see which files " +
 		"subagents modified, and send messages within the team.\n\n" +
 		"Actions:\n" +
-		'- "list": List background agents and background bash tasks (kind=agent|bash; bash includes background_kind=task|service)\n' +
+		'- "list": List background agents and background bash tasks (kind=agent|bash; bash includes background_kind=task|service). Agents that list their steps show steps=done/total and the one they are at\n' +
 		'- "list_agents": List sibling subagents only\n' +
 		'- "list_bash": List background bash tasks only\n' +
 		'- "get_task": Read one owned bash/agent/transfer task immediately by durable ID or alias (requires target_id). Includes bounded output and transfer progress; queued, paused and offline transfers remain queryable. Does not wait or consume completion notifications.\n' +
@@ -275,6 +275,19 @@ export const teamStatusTool: ToolDefinition = {
 					agentView.subagents.map((s) => s.id),
 					LIST_NESTED_LIMIT,
 				);
+				// What each says it is doing, from its own step list.
+				const { readAgentSteps } = await import("@server/services/agent-steps");
+				const { agentStepProgress } = await import("@shared/agent-steps");
+				const steps = await readAgentSteps([
+					...agentView.subagents.map((s) => s.id),
+					...[...nested.values()].flatMap((entry) => entry.subagents.map((s) => s.id)),
+				]);
+				const stepsOf = (id: string) => {
+					const progress = agentStepProgress(steps.get(id) ?? []);
+					if (!progress) return "";
+					const now = progress.current === null ? "" : ` | at=${JSON.stringify(progress.current)}`;
+					return ` | steps=${progress.done}/${progress.total}${now}`;
+				};
 				const agentLine = (
 					s: (typeof agentView.subagents)[number],
 					labelScope: string,
@@ -284,7 +297,7 @@ export const teamStatusTool: ToolDefinition = {
 					const sType = s.variant.startsWith("subagent:") ? s.variant.slice(9) : "unknown";
 					// Lead with the alias, like the bash rows below, so the model addresses
 					// agents by a readable handle instead of copying the nanoid back.
-					return `${indent}- kind=agent | alias=${agentLabelFromNarrator(s, labelScope)}${isSelf} | id=${s.id} | type=${sType} | status=${s.status} | title=${s.title ?? "(untitled)"}`;
+					return `${indent}- kind=agent | alias=${agentLabelFromNarrator(s, labelScope)}${isSelf} | id=${s.id} | type=${sType} | status=${s.status} | title=${s.title ?? "(untitled)"}${stepsOf(s.id)}`;
 				};
 				for (const s of agentView.subagents) {
 					lines.push(agentLine(s, scopeId, ""));

@@ -41,7 +41,7 @@ export function ProjectSettingsPanel({ projectId }: { projectId: string }) {
 					</Link>
 				</Group>
 				<Group>
-					<Button variant="subtle" component={Link} to="/settings/workspace">
+					<Button variant="subtle" component={Link} to="/settings/environment">
 						{t("compatibility.workspaceContainers")}
 					</Button>
 					<Button variant="subtle" component={Link} to="/settings/devices">

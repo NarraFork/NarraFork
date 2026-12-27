@@ -31,6 +31,7 @@ import type {
 	KnowledgeSubmissionDetail,
 	KnowledgeVerdict,
 } from "../../lib/api";
+import { randomUuid } from "../../lib/random-uuid";
 import { KnowledgeEditor } from "./editor/KnowledgeEditor";
 import { requestActions } from "./request-actions";
 
@@ -107,7 +108,7 @@ function VerdictForm({
 	const current = verdicts.includes(verdict) ? verdict : verdicts[0];
 
 	const addFinding = () =>
-		setFindings((f) => [...f, { key: crypto.randomUUID(), severity: "minor", message: "" }]);
+		setFindings((f) => [...f, { key: randomUuid(), severity: "minor", message: "" }]);
 	const updateFinding = (key: string, patch: Partial<KnowledgeFinding>) =>
 		setFindings((f) => f.map((x) => (x.key === key ? { ...x, ...patch } : x)));
 	const removeFinding = (key: string) => setFindings((f) => f.filter((x) => x.key !== key));

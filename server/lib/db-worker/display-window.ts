@@ -6,7 +6,7 @@ import { type DisplayPageMessagesParams, DisplayPageReadError } from "./display-
 const TARGET_BYTES = 512 * 1024;
 const MAX_WINDOW_BYTES = 1024 * 1024;
 const WINDOW_READ_BYTES = 2 * MAX_WINDOW_BYTES;
-const ROW_OVERHEAD = 1536;
+export const ROW_OVERHEAD = 1536;
 export const MAX_HISTORY_TOOLS = 500;
 
 export function displayOutputLimit(request: DisplayPageMessagesParams, ceiling: number): number {

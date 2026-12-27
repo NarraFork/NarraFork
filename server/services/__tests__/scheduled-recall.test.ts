@@ -274,7 +274,7 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 	});
 	try {
 		const launched = await scheduledTaskService.launchNarrator(task);
-		expect(launched.status).toBe("success");
+		expect(launched.status).toBe("running");
 		const narratorId = launched.narratorId;
 		if (!narratorId) throw new Error("Scheduler did not create a narrator");
 		const handle = await started.promise;

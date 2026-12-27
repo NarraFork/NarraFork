@@ -29,6 +29,7 @@ import type { FileTarget } from "@shared/file-reference";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { extractField, isTruncated, resolveDisplayText } from "@shared/pretext-layout/tool-detail";
 import { agentCardSessionId, readAgentLaunchReceipt } from "@shared/subagent-result-text";
+import { scriptCallBlocks } from "../message/script-call-blocks";
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
 import { isRunningForegroundBash } from "../tool-call/tool-display";
 import { toolExecutionFallback, toolFileTarget } from "../tool-call/tool-file-target";
@@ -411,6 +412,16 @@ export function buildToolMetaIndex(messages: readonly NarratorMsg[]): Map<string
 				if (index.has(toolUseId)) meta.ambiguous = true;
 				if (meta.fileTarget) meta.fileNarratorId = msg.narratorId;
 				index.set(toolUseId, meta);
+			}
+			for (const call of scriptCallBlocks(msg, raw.tcId)) {
+				const callMeta = call.id ? deriveToolMeta({ ...call, seq: msg.seq }) : undefined;
+				if (!call.id || !callMeta) continue;
+				callMeta.messageId = msg.id;
+				callMeta.toolCallId = call.tcId;
+				// The script waits for its command; a detached one would leave it without a result.
+				callMeta.isRunningBash = undefined;
+				if (callMeta.fileTarget) callMeta.fileNarratorId = msg.narratorId;
+				index.set(call.id, callMeta);
 			}
 		}
 	}

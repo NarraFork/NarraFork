@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/narrafork/executor/internal/buildinfo"
+	"github.com/narrafork/executor/internal/codemode"
 	"github.com/narrafork/executor/internal/config"
 	"github.com/narrafork/executor/internal/handlers"
 	"github.com/narrafork/executor/internal/protocol"
@@ -47,6 +48,14 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "editor-stdio" {
 		if err := runEditorStdio(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	// One script that calls tools (code mode), started by NarraFork per script.
+	if len(os.Args) == 2 && os.Args[1] == "code-mode" {
+		if err := codemode.Run(os.Stdin, os.Stdout, os.Exit); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

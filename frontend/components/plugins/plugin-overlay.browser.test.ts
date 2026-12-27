@@ -298,7 +298,10 @@ for (const input of ["mouse", "keyboard"]) {
 				await page.keyboard.press("Enter");
 			}
 			await page.waitForFunction(
-				() => document.querySelectorAll("[data-plugin-overlay]").length === 0,
+				() =>
+					document.querySelectorAll("[data-plugin-overlay]").length === 0 &&
+					// The sessions close after their overlays leave the page.
+					window.overlayFixture.inspect().sessions.length === 0,
 			);
 			expect(await page.evaluate(() => window.overlayFixture.inspect())).toEqual({
 				sessions: [],

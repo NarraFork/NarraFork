@@ -32,6 +32,7 @@ import { shouldShowThinkingChars } from "@shared/progress-phase";
 import { IconBan, IconCheck, IconPlayerStop, IconShield, IconX } from "@tabler/icons-react";
 import { Fragment, useMemo } from "react";
 import { useReflectionProgress } from "../../reflection-progress-store";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import {
 	type MeasuredReflectionNotice,
 	NOTICE_BORDER,
@@ -93,6 +94,8 @@ function iconColor(status: string | undefined): string {
 
 interface RenderedLine {
 	fragments: Array<{ text: string; font: string; className: string; gapBefore: number }>;
+	/** Source up to the next line (see line-join.ts). */
+	join: string | undefined;
 }
 
 /** Re-derive each wrapped line from the measured flow (same math as measurement). */
@@ -106,6 +109,7 @@ function useInlineLines(
 		walkRichInlineLineRanges(block.flow, Math.max(1, availableWidth), (range) => {
 			const line = materializeRichInlineLineRange(block.flow, range);
 			out.push({
+				join: richLineJoin(block.flow, range.end),
 				fragments: line.fragments.map((f) => ({
 					text: f.text,
 					font: block.fonts[f.itemIndex] ?? "",
@@ -146,6 +150,7 @@ function InlineRow({
 				<div
 					// lines are a stable ordered list
 					key={lineIndex}
+					{...lineJoinProps(line.join)}
 					style={{
 						position: "absolute",
 						left: 0,

@@ -898,6 +898,19 @@ for (const director of [false, true]) {
 						page,
 						action === "pin" ? pinSelector(b) : `${headerSelector(b)} > button:last-child`,
 					);
+					// Dockview moves or removes the panel after the click returns.
+					await page.waitForFunction(
+						(id, pinned) => {
+							const panel = (window as unknown as FixtureWindow).fixture
+								.snapshot()
+								.panels.find((entry) => entry.id === id);
+							return pinned ? panel?.location === "grid" : !panel;
+						},
+						{ timeout: 10_000 },
+						b,
+						action === "pin",
+					);
+					await settle(page);
 					const dismissed = await state(page);
 					expect(panelState(dismissed, a)).toMatchObject({
 						visible: false,

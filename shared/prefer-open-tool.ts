@@ -1,3 +1,4 @@
+import { isCanvasToolName } from "./gen-ui-tool-policy";
 import { resolveToolRowStatusMark } from "./tool-row-status";
 
 /**
@@ -26,7 +27,7 @@ export function isPreferOpenTool(
 	},
 	policy?: { compactAuxiliaryContent?: boolean; questionStatus?: string },
 ): boolean {
-	if (tool.toolName === "GenUI") {
+	if (isCanvasToolName(tool.toolName)) {
 		const mark = resolveToolRowStatusMark(tool.status);
 		if (mark === "failed" || mark === "cancelled" || tool.status === "interrupted") return false;
 		if (!policy?.compactAuxiliaryContent) return true;

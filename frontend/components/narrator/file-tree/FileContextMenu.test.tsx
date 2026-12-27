@@ -76,7 +76,8 @@ mock.module("@mantine/notifications", () => ({
 mock.module("@frontend/hooks/useUserPreferences", () => ({
 	useUserPreferences: () => ({ data: { treatAsLocalAccess: true } }),
 }));
-mock.module("@frontend/hooks/usePlatform", () => ({ usePlatform: () => "linux" }));
+let mockPlatform: "linux" | "macos" | "windows" = "linux";
+mock.module("@frontend/hooks/usePlatform", () => ({ usePlatform: () => mockPlatform }));
 mock.module("@frontend/components/common/confirm-dialog-context", () => ({
 	useConfirmDialog: () => async (options: unknown) => {
 		confirmCalls.push(options);
@@ -134,6 +135,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+	mockPlatform = "linux";
 	shown.length = 0;
 	confirmCalls.length = 0;
 	deleteCalls.length = 0;
@@ -454,8 +456,28 @@ test("rename hands the row to the tree instead of acting itself", () => {
 
 test("reveal acts on the file's own path", () => {
 	render();
+	expect(item("reveal")?.textContent?.trim()).toBe("fileTree.menuReveal");
 	act(() => item("reveal")?.click());
 	expect(revealCalls).toEqual([target.absolutePath]);
+});
+
+test("reveal uses Finder wording and failure title on macOS", async () => {
+	mockPlatform = "macos";
+	render();
+	expect(item("reveal")?.textContent?.trim()).toBe("fileTree.menuRevealInFinder");
+
+	const originalReveal = api.fsReveal;
+	// test double over a large api object
+	(api as any).fsReveal = async () => {
+		throw new Error("Finder failed");
+	};
+	try {
+		await act(async () => item("reveal")?.click());
+	} finally {
+		// test double over a large api object
+		(api as any).fsReveal = originalReveal;
+	}
+	expect(shown.at(-1)?.title).toBe("fileTree.revealInFinderFailed");
 });
 
 test("the menu is Mantine's own, so items get its hover and keyboard behaviour", () => {

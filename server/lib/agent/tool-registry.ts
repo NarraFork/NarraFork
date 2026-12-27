@@ -80,7 +80,7 @@ export class ToolRegistry {
 		const tools = this.ensureMaterialized();
 		const exact = tools.get(name);
 		if (exact) return exact;
-		// Legacy alias fallback (currently only "Shell" → "Bash"). Exact matches win,
+		// Legacy alias fallback ("Shell" → "Bash", "GenUI" → "Canvas"). Exact matches win,
 		// so a plugin/MCP tool that genuinely owns a legacy name is never shadowed.
 		const canonical = canonicalizeToolName(name);
 		return canonical === name ? undefined : tools.get(canonical);
@@ -115,6 +115,20 @@ export class ToolRegistry {
 
 export function zodToJsonSchema(schema: z.ZodType): Record<string, unknown> {
 	return convertNode(schema);
+}
+
+/** The schema without `hidden` parameters: still accepted for old calls, no longer offered. */
+export function advertisedJsonSchema(
+	schema: z.ZodType,
+	hidden: readonly string[],
+): Record<string, unknown> {
+	const converted = zodToJsonSchema(schema);
+	const properties = Object.fromEntries(
+		Object.entries(converted.properties as Record<string, unknown>).filter(
+			([name]) => !hidden.includes(name),
+		),
+	);
+	return { ...converted, properties };
 }
 
 /**

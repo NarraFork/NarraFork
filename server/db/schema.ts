@@ -39,6 +39,7 @@ import type {
 	OutlineDigestStored,
 } from "@shared/outline-digest";
 import type { ScheduledTaskCleanupPolicy } from "@shared/scheduled-task-cleanup";
+import { SCHEDULED_RUN_STATUSES } from "@shared/scheduled-task-run";
 import { sql } from "drizzle-orm";
 import {
 	type AnySQLiteColumn,
@@ -506,6 +507,10 @@ export const narrators = sqliteTable(
 		compactUsePrimaryModelOverride: text("compact_use_primary_model_override", {
 			enum: ["inherit", "on", "off"],
 		})
+			.notNull()
+			.default("inherit"),
+		/** Scripts that call tools (the Script tool): inherit = settings.agent.codeMode. */
+		codeModeOverride: text("code_mode_override", { enum: ["inherit", "on", "off"] })
 			.notNull()
 			.default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override", {
@@ -1455,6 +1460,21 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 });
 
 /**
+ * What a session works on while `outline.replaceSpec` is on (`services/agent-steps.ts`): the step
+ * list it keeps and the goals people gave it. One row per session. Not exported.
+ */
+export const narratorSteps = sqliteTable("narrator_steps", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.references(() => narrators.id, { onDelete: "cascade" }),
+	/** `AgentStep[]` as JSON text; every reader parses it itself. */
+	stepsJson: text("steps_json").notNull(),
+	/** Open goals a person gave the session (`/goal`): `AgentGoal[]`. Only a finished one leaves. */
+	goalsJson: text("goals_json").notNull().default("[]"),
+	updatedAt: text("updated_at").notNull(),
+});
+
+/**
  * The narrow per-narrator counters, kept off the wide `narrators` row so the bumps that fire
  * on every streamed block, tool result and appended message rewrite a few bytes instead of
  * the whole session row. A row is created on the first bump and deleted with its narrator; a
@@ -2075,17 +2095,32 @@ export const narratorBlockSyncQueue = sqliteTable("narrator_block_sync_queue", {
 
 // === narrator_block_index_queue ===
 /**
- * Sealed blocks whose search index text is owed (narrator-block-index.ts). The sync queues a
- * block whose body or adopted ledger attempt changed instead of tokenizing its text in the
- * writer's transaction; a background job computes the text off the main thread and writes it
- * in short transactions. `version` moves on every re-queue, so text computed from an older
- * read is never written over a newer change.
+ * How versions up to 0.11 queued a sealed block's search index text. Nothing writes it any more
+ * ({@link narratorBlockIndexChanges} replaced it); a trigger (db/fts.ts) copies whatever an older
+ * version still puts here, so running one for a while loses no change.
  */
 export const narratorBlockIndexQueue = sqliteTable("narrator_block_index_queue", {
 	blockId: text("block_id")
 		.primaryKey()
 		.references(() => narratorBlocks.id, { onDelete: "cascade" }),
 	version: integer("version").notNull().default(0),
+});
+
+// === narrator_block_index_changes ===
+/**
+ * Blocks whose search index entry no longer matches them (narrator-block-index.ts). The index is
+ * a file of its own (db/search-index-store.ts), so no transaction covers both: a write records
+ * here, in its own transaction, which `narrator_blocks` row it changed or deleted, and the index
+ * worker brings that row's entry up to date from what the row holds then. Rows are removed only
+ * once the index has the change on disk; repeating one is harmless.
+ *
+ * `block_rowid` is no foreign key: a deleted block's rowid is recorded, and may be reused.
+ * `hidden`: the entry must not be found meanwhile (the block was deleted, reopened or cleared).
+ */
+export const narratorBlockIndexChanges = sqliteTable("narrator_block_index_changes", {
+	seq: integer("seq").primaryKey(),
+	blockRowid: integer("block_rowid").notNull(),
+	hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
 });
 
 // === narrator_text_snapshots (§7.7) ===
@@ -7041,8 +7076,12 @@ export const scheduledTasks = sqliteTable(
 		// Scheduling state.
 		lastRunAt: text("last_run_at"),
 		nextRunAt: text("next_run_at"),
+		// When it stops by itself, see `shared/scheduled-task-limits.ts`.
+		runsLeft: integer("runs_left"),
+		endsOn: text("ends_on"),
 		lastNarratorId: text("last_narrator_id"),
-		lastStatus: text("last_status", { enum: ["success", "failed", "skipped"] }),
+		// Of the latest run, see `scheduledTaskRuns.status`.
+		lastStatus: text("last_status", { enum: SCHEDULED_RUN_STATUSES }),
 		lastError: text("last_error"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
@@ -7070,8 +7109,11 @@ export const scheduledTaskRuns = sqliteTable(
 		// The narrator this run created/used. Plain text (no FK) so archiving/deleting a
 		// narrator never cascades into run history; the UI tolerates a missing narrator.
 		narratorId: text("narrator_id"),
-		status: text("status", { enum: ["success", "failed", "skipped"] }).notNull(),
+		status: text("status", { enum: SCHEDULED_RUN_STATUSES }).notNull(),
+		// Why it did not deliver, or was skipped.
 		error: text("error"),
+		// The session's receipt, cut to SCHEDULED_RUN_RESULT_MAX characters.
+		result: text("result"),
 		// Run environment snapshot at dispatch time.
 		runContext: text("run_context", { enum: ["standalone", "project"] }).notNull(),
 		// Whether this run was triggered manually ("Run now") vs the cron schedule.
@@ -7084,6 +7126,10 @@ export const scheduledTaskRuns = sqliteTable(
 	(table) => [
 		index("idx_scheduled_task_runs_task").on(table.taskId, table.createdAt),
 		index("idx_scheduled_task_runs_narrator").on(table.narratorId),
+		// The runs still waiting for a receipt: a handful, whatever the length of the history.
+		index("idx_scheduled_task_runs_open")
+			.on(table.narratorId)
+			.where(sql`"status" = 'running'`),
 	],
 );
 

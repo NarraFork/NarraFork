@@ -279,7 +279,7 @@ export async function compilePreview(
 		if (Date.now() - started >= 1000)
 			try {
 				const { logger } = await import("@server/lib/logger");
-				logger.warn("Slow GenUI compilation", {
+				logger.warn("Slow Canvas compilation", {
 					elapsedMs: Date.now() - started,
 					files: files.length,
 				});

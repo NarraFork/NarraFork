@@ -1,3 +1,4 @@
+import { canonicalizeToolName } from "@server/lib/agent/tool-name";
 import { parseModelId } from "@shared/model-id";
 import type { ReasoningEffort } from "@shared/reasoning-effort";
 import {
@@ -155,7 +156,8 @@ export function normalizeDisabledTools(input: unknown): DisabledToolsTrait {
 	if (!Array.isArray(rawTools)) return { version: 1, tools };
 	for (const item of rawTools) {
 		if (typeof item !== "string") continue;
-		const name = item.trim();
+		// A renamed tool must stay disabled.
+		const name = canonicalizeToolName(item.trim());
 		if (!name || seen.has(name) || !knownTools.has(name)) continue;
 		seen.add(name);
 		tools.push(name);

@@ -10,6 +10,7 @@ import type { TelegramMessage } from "node-telegram-bot-api";
 import { logger } from "../../lib/logger";
 import { resolveProxyForUrl } from "../../lib/net/proxy";
 import { BaseAdapter } from "../base-adapter";
+import { describeConnectionError } from "../connection-error";
 import type { GatewayPlatform, InboundMessage, SendResult, TelegramConfig } from "../types";
 
 /** Telegram Bot API endpoint; the proxy is resolved against it so rules apply. */
@@ -45,7 +46,7 @@ export class TelegramAdapter extends BaseAdapter {
 
 			this.bot.on("polling_error", (err) => {
 				logger.error("[telegram] Polling error", {
-					error: err?.message ?? String(err),
+					error: this.describeError(err),
 				});
 			});
 
@@ -56,7 +57,7 @@ export class TelegramAdapter extends BaseAdapter {
 			this.connected = true;
 			return true;
 		} catch (err) {
-			this.lastError = err instanceof Error ? err.message : String(err);
+			this.lastError = this.describeError(err);
 			logger.error("[telegram] Connection failed", { error: this.lastError });
 			return false;
 		}
@@ -84,6 +85,9 @@ export class TelegramAdapter extends BaseAdapter {
 				.catch(async () => {
 					// Fallback: send without Markdown if parsing fails
 					await bot.sendMessage(chatId, chunk);
+				})
+				.catch((err) => {
+					throw new Error(this.describeError(err));
 				});
 		}
 	}
@@ -110,7 +114,7 @@ export class TelegramAdapter extends BaseAdapter {
 		} catch (err) {
 			return {
 				success: false,
-				error: err instanceof Error ? err.message : String(err),
+				error: this.describeError(err),
 			};
 		}
 	}
@@ -137,8 +141,7 @@ export class TelegramAdapter extends BaseAdapter {
 
 			return { success: true, messageId };
 		} catch (err) {
-			const errMsg = err instanceof Error ? err.message : String(err);
-			return { success: false, error: errMsg };
+			return { success: false, error: this.describeError(err) };
 		}
 	}
 
@@ -150,6 +153,12 @@ export class TelegramAdapter extends BaseAdapter {
 	// -----------------------------------------------------------------------
 	// Private
 	// -----------------------------------------------------------------------
+
+	/** Errors from the client library, in the same short form as the connection status. */
+	private describeError(err: unknown): string {
+		const raw = err instanceof Error ? err.message : String(err);
+		return describeConnectionError(raw, this.config) ?? "unknown error";
+	}
 
 	private async handleTelegramMessage(msg: TelegramMessage): Promise<void> {
 		const bot = this.bot;
@@ -178,7 +187,7 @@ export class TelegramAdapter extends BaseAdapter {
 				});
 			} catch (err) {
 				logger.warn("[telegram] Failed to get photo file link", {
-					error: err instanceof Error ? err.message : String(err),
+					error: this.describeError(err),
 				});
 			}
 		}
@@ -194,7 +203,7 @@ export class TelegramAdapter extends BaseAdapter {
 				});
 			} catch (err) {
 				logger.warn("[telegram] Failed to get document file link", {
-					error: err instanceof Error ? err.message : String(err),
+					error: this.describeError(err),
 				});
 			}
 		}

@@ -1,3 +1,5 @@
+import { ARTIFACT_TOOL_NAME } from "@shared/artifact-tool";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import {
 	communicationSelectors,
 	communicationTargetLabel,
@@ -33,6 +35,7 @@ export type ToolCategory =
 	| "read"
 	| "file"
 	| "bash"
+	| "script"
 	| "search"
 	| "structure"
 	| "structureEdit"
@@ -104,6 +107,8 @@ const TASK_OUTPUT_TOOLS = new Set(["TaskOutput"]);
  * streaming card's body consistent with the persisted one as well.
  */
 export function isSpecTasksToolUse(name: string, input: unknown): boolean {
+	// A subagent's step list is drawn as the same board.
+	if (name === "Steps") return true;
 	if (name !== "Read" && name !== "Write" && name !== "Edit") return false;
 	const fp = getFilePath(input) || getStreamingFilePath(input);
 	return fp === SPEC_TASKS_URI;
@@ -156,6 +161,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (READ_TOOLS.has(name)) return "read";
 	if (FILE_TOOLS.has(name)) return "file";
 	if (BASH_TOOLS.has(name)) return "bash";
+	if (name === SCRIPT_TOOL_NAME) return "script";
 	if (STRUCTURE_TOOLS.has(name)) return "structure";
 	if (STRUCTURE_EDIT_TOOLS.has(name)) return "structureEdit";
 	if (SEARCH_TOOLS.has(name)) return "search";
@@ -219,6 +225,7 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		case "file":
 			return "violet";
 		case "bash":
+		case "script":
 		case "stop":
 			return "orange";
 		case "search":
@@ -511,6 +518,14 @@ export function getSummary(
 				: undefined;
 		return notificationSummary(fields && typeof fields === "object" ? fields : input);
 	}
+	// Artifact stays generic for the same reason: its result is not a ShareFile link card.
+	if (toolName === ARTIFACT_TOOL_NAME) {
+		const path = getFilePath(input);
+		const target =
+			extractField(input, "title") || extractField(input, "query") || (path && basename(path));
+		const summary = [extractField(input, "action"), target].filter(Boolean).join(" · ");
+		if (summary) return short(summary, 80);
+	}
 	if (
 		typeof input === "object" &&
 		input &&
@@ -577,6 +592,11 @@ export function getSummary(
 			if (desc) return short(desc, 80);
 			const cmd = extractField(input, "command");
 			return cmd ? short(cmd, 80) : toolName;
+		}
+		case "script": {
+			const description = extractField(input, "description");
+			const code = extractField(input, "code");
+			return short(description || code.trim().split("\n", 1)[0], 80);
 		}
 		case "search": {
 			const pat = extractField(input, "pattern", "glob");

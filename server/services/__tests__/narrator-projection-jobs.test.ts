@@ -26,15 +26,13 @@ const blockSync = await import("../narrator-block-sync");
 const scans = await import("../narrator-block-scans");
 const bodies = await import("../narrator-body-writes");
 const backfill = await import("../narrator-block-backfill");
+// As if the index file had every block: the reindex job only waits for that.
+await (await import("../narrator-block-index")).resetBlockIndexForTests(true);
 const workerPool = await import("../../lib/db-worker/pool");
 const workerCore = await import("../../lib/db-worker/block-backfill-query");
 const { logger } = await import("../../lib/logger");
-const {
-	runBlockBackfillSlice,
-	runBlockVerifySlice,
-	runBlockReindexSlice,
-	runBlockProjectionSlice,
-} = await import("../../lib/db-worker/block-backfill-query");
+const { runBlockBackfillSlice, runBlockVerifySlice, runBlockProjectionSlice } =
+	await import("../../lib/db-worker/block-backfill-query");
 const { queryModelHistory, sqliteHistoryQuery } =
 	await import("../agent-runtime/model-history-query");
 
@@ -46,8 +44,6 @@ const inline = {
 		runBlockBackfillSlice(sqlite, params),
 	verify: async (params: Parameters<typeof runBlockVerifySlice>[1]) =>
 		runBlockVerifySlice(sqlite, params),
-	reindex: async (params: Parameters<typeof runBlockReindexSlice>[1]) =>
-		runBlockReindexSlice(sqlite, params),
 };
 const read = async (params: Parameters<typeof runBlockProjectionSlice>[1]) =>
 	runBlockProjectionSlice(sqlite, params);
@@ -839,7 +835,6 @@ function legacyProjectionHarness(normal = false) {
 	const defaultBlockReader = {
 		backfill: mock(async () => empty),
 		verify: mock(async () => empty),
-		reindex: mock(async () => empty),
 	};
 	const projection = {
 		running: !normal,
@@ -939,7 +934,7 @@ function legacyProjectionHarness(normal = false) {
 		blockBackfillStatus: () => ({ projectionRunning: projection.running, ...jobs }),
 		startBlockBackfill: resume,
 		stopBlockIndexBackgroundJobs: async () => {},
-		stopBlockIndexRewrite: async () => {},
+		stopBlockIndexWorker: async () => {},
 		logger: { warn: mock(() => {}) },
 		AppError: Error,
 	};

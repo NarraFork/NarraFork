@@ -37,38 +37,31 @@ const pipelineQueryRawJsonSchema: Record<string, unknown> = {
 	properties: {
 		rule: {
 			type: "string",
-			description:
-				'Restricted shell-like pipeline rule, e.g. `from p1 | grep -i "error|failed" | head -n 20`. If omitted, all captures are concatenated.',
+			description: "Omit to join all captures",
 		},
 		aliases: {
 			type: "array",
 			items: { type: "string" },
-			description: "Default aliases to use when rule does not start with `from`.",
+			description: "Captures to use when the rule has no `from`",
 		},
 		format: {
 			type: "string",
 			enum: ["sections", "plain"],
-			description: "Output format. Default sections.",
+			description: "Default sections",
 		},
 		maxChars: {
 			type: "number",
-			description: "Maximum characters in the final output. Default 12000, maximum 50000.",
+			description: "Default 12000, max 50000",
 		},
 	},
 	additionalProperties: false,
 };
 
 const pipelineQueryParameters = z.object({
-	rule: z
-		.string()
-		.optional()
-		.describe("Restricted shell-like pipeline rule. If omitted, all captures are concatenated."),
-	aliases: z
-		.array(z.string())
-		.optional()
-		.describe("Default aliases to use when rule does not start with `from`."),
-	format: z.enum(["sections", "plain"]).optional().describe("Output format. Default sections."),
-	maxChars: looseNumber("Maximum characters in the final output. Default 12000, maximum 50000."),
+	rule: z.string().optional(),
+	aliases: z.array(z.string()).optional(),
+	format: z.enum(["sections", "plain"]).optional(),
+	maxChars: looseNumber(),
 });
 
 function clampFinalChars(value: unknown): number {
@@ -175,38 +168,28 @@ async function executePipelineQuery(
 export const startPipelineTool: ToolDefinition = {
 	name: "StartPipeline",
 	description:
-		"Enter pipeline mode. While pipeline mode is active, subsequent tool outputs that could be long are captured under short aliases (p1, p2, ...) and only a <=100 character preview is returned to the model. Use ExtractPipeline repeatedly to query the same captures without consuming them. Captures are automatically cleared after the configured number of unused tool calls.",
+		"Enter pipeline mode: long tool outputs that follow are captured as p1, p2, … and you see only a preview of up to 100 characters. Query them with ExtractPipeline. Captures are cleared after a number of tool calls that do not use them.",
 	rawJsonSchema: {
 		type: "object",
 		properties: {
 			label: {
 				type: "string",
-				description: "Optional human-readable label for this pipeline session.",
 			},
 			maxPreviewChars: {
 				type: "number",
-				description:
-					"Maximum preview characters per captured tool output. Default 100, maximum 100.",
+				description: "Default and max 100",
 			},
 			maxUnusedToolCalls: {
 				type: "number",
-				description:
-					"Optional per-pipeline override for automatic cleanup after unused tool calls. Use -1 to disable.",
+				description: "Clear after this many tool calls; -1 never",
 			},
 		},
 		additionalProperties: false,
 	},
 	parameters: z.object({
-		label: z
-			.string()
-			.optional()
-			.describe("Optional human-readable label for this pipeline session."),
-		maxPreviewChars: looseNumber(
-			"Maximum preview characters per captured tool output. Default 100, maximum 100.",
-		),
-		maxUnusedToolCalls: looseNumber(
-			"Automatic cleanup threshold for unused tool calls. Use -1 to disable.",
-		),
+		label: z.string().optional(),
+		maxPreviewChars: looseNumber(),
+		maxUnusedToolCalls: looseNumber(),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
 		const { label } = args as { label?: string };
@@ -248,10 +231,7 @@ export const startPipelineTool: ToolDefinition = {
 export const extractPipelineTool: ToolDefinition = {
 	name: "ExtractPipeline",
 	description:
-		"Produce a non-destructive result from the currently captured tool-output aliases. " +
-		"Pipeline mode remains active and all captures are retained, so this tool may be called " +
-		`multiple times with different rules. The rule is parsed internally and never invokes a shell. ${PIPELINE_RULE_HELP} ` +
-		'Example: from p1 p2 | grep -i "error|failed" | grep -v node_modules | sort | uniq | head -n 30',
+		'Query the tool outputs captured in pipeline mode. Captures are kept, so you can query them again with other rules. The rule looks like a shell pipeline but runs no shell. Commands: from, cat, grep [-i] [-v] PATTERN, head [-n] N, tail [-n] N, sort [-r], uniq, cut -d DELIM -f FIELDS. Example: from p1 p2 | grep -i "error|failed" | grep -v node_modules | sort | uniq | head -n 30',
 	rawJsonSchema: pipelineQueryRawJsonSchema,
 	parameters: pipelineQueryParameters,
 	execute(args, ctx): Promise<ToolResult> {

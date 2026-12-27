@@ -10,10 +10,13 @@ export type {
 } from "@shared/notification-center";
 export { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center";
 
-export type NotificationCenterFilter = "all" | "messages" | "subagents" | "permissions";
+export type NotificationCenterFilter =
+	"all" | "messages" | "subagents" | "scheduled" | "permissions";
 export type NotificationCenterTab = "attention" | "activity";
 export type NotificationNavigateTarget =
-	{ type: "chat_room"; roomId: string } | { type: "narrator"; narratorId: string };
+	| { type: "chat_room"; roomId: string }
+	| { type: "narrator"; narratorId: string }
+	| { type: "scheduled_task"; taskId: string };
 
 export const notificationQueryKeys = {
 	root: ["notifications"] as const,
@@ -28,6 +31,7 @@ export function listQueryParams(filter: NotificationCenterFilter): {
 } {
 	if (filter === "messages") return { kind: "chat_message", status: "all" };
 	if (filter === "subagents") return { kind: "subagent_message", status: "all" };
+	if (filter === "scheduled") return { kind: "scheduled_run", status: "all" };
 	if (filter === "permissions") return { kind: "permission_request", status: "all" };
 	return { status: "all" };
 }

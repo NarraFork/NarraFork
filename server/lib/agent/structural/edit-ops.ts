@@ -1,5 +1,5 @@
 /**
- * edit-ops.ts — The five StructSed mutations, as pure text functions.
+ * edit-ops.ts — The StructSed mutations, as pure text functions.
  *
  * Everything here takes text plus a 1-based inclusive line range and returns new text.
  * No IO, no provider, no tool context: the address (structural or sed-style) has already
@@ -109,90 +109,20 @@ export function reindentBlock(content: string, anchorIndent: string): string {
 	return joinLines(adjusted, trailingNewline);
 }
 
-/** Replace the range's lines with `content`, aligned to the range's own indent. */
-export function replaceRange(text: string, range: LineRange, content: string): string {
-	const { lines, trailingNewline } = splitLines(text);
-	assertRange(range, lines.length);
-	const end = Math.min(range.endLine, lines.length);
-	const anchorIndent = indentOf(lines[range.startLine - 1]);
-	const replacement = splitLines(reindentBlock(content, anchorIndent)).lines;
-	const next = [...lines.slice(0, range.startLine - 1), ...replacement, ...lines.slice(end)];
-	return joinLines(next, trailingNewline);
-}
-
-/**
- * Delete the range's lines entirely.
- *
- * Deleting every line of a file yields an empty file, not a file containing one blank
- * line — hence dropping the trailing-newline flag when nothing is left.
- */
-export function deleteRange(text: string, range: LineRange): string {
-	const { lines, trailingNewline } = splitLines(text);
-	assertRange(range, lines.length);
-	const end = Math.min(range.endLine, lines.length);
-	const next = [...lines.slice(0, range.startLine - 1), ...lines.slice(end)];
-	if (next.length === 0) return "";
-	return joinLines(next, trailingNewline);
-}
-
-/** Insert `content` immediately before the range, aligned to the range's indent. */
-export function insertBefore(text: string, range: LineRange, content: string): string {
-	const { lines, trailingNewline } = splitLines(text);
-	assertRange(range, lines.length);
-	const anchorIndent = indentOf(lines[range.startLine - 1]);
-	const block = splitLines(reindentBlock(content, anchorIndent)).lines;
-	const next = [
-		...lines.slice(0, range.startLine - 1),
-		...block,
-		...lines.slice(range.startLine - 1),
-	];
-	return joinLines(next, trailingNewline);
-}
-
-/**
- * Insert `content` immediately after the range.
- *
- * The anchor indent comes from the range's FIRST line, not its last: the last line of a
- * function is usually its closing brace, which sits at the declaration's indent anyway,
- * but for a range ending inside a nested block the first line is the one that describes
- * where this construct lives.
- */
-export function appendAfter(text: string, range: LineRange, content: string): string {
-	const { lines, trailingNewline } = splitLines(text);
-	assertRange(range, lines.length);
-	const end = Math.min(range.endLine, lines.length);
-	const anchorIndent = indentOf(lines[range.startLine - 1]);
-	const block = splitLines(reindentBlock(content, anchorIndent)).lines;
-	const next = [...lines.slice(0, end), ...block, ...lines.slice(end)];
-	return joinLines(next, trailingNewline);
-}
-
 /** Where a same-file copy/move puts the block, relative to an anchor range. */
 export type MovePlacement = "before" | "after";
 
-export interface MoveOptions {
-	/** Anchor to place the block at. Omit to append at end of file. */
-	anchor?: LineRange;
-	placement?: MovePlacement;
-	/** Remove the source range (a move); false copies it. */
-	removeSource: boolean;
-}
-
 /**
- * Copy or move a line range to another position in the SAME file.
- *
- * Computed as ONE pass over the original lines, never as "insert then delete by the old
- * line numbers": inserting shifts every line below it, so a subsequent delete addressed
- * against the pre-insert numbering removes the wrong lines. That failure is silent —
- * plausible-looking output with a neighbouring function truncated — which is why the
- * source and destination are resolved together here rather than composed from the
- * single-range helpers.
+ * A copied or moved block, indented for its destination, and the 0-based line it goes before.
  *
  * An anchor inside the source range is rejected: "move these lines to somewhere between
  * these lines" has no meaningful result, and picking one would be a guess.
  */
-export function relocateRange(text: string, source: LineRange, options: MoveOptions): string {
-	const { lines, trailingNewline } = splitLines(text);
+function placeBlock(
+	lines: readonly string[],
+	source: LineRange,
+	options: { anchor?: LineRange; placement?: MovePlacement },
+): { placed: string[]; insertAt: number } {
 	assertRange(source, lines.length);
 	const sourceEnd = Math.min(source.endLine, lines.length);
 	const block = lines.slice(source.startLine - 1, sourceEnd);
@@ -227,21 +157,7 @@ export function relocateRange(text: string, source: LineRange, options: MoveOpti
 		? indentOf(lines[anchor.startLine - 1])
 		: indentOf(lines[insertAt - 1]);
 	const placed = splitLines(reindentBlock(joinLines(block, false), anchorIndent)).lines;
-
-	const out: string[] = [];
-	for (let i = 0; i <= lines.length; i++) {
-		if (i === insertAt) out.push(...placed);
-		if (i === lines.length) break;
-		// Skipping the source here is what makes this one pass: the destination index was
-		// computed against the original numbering and is honoured above regardless.
-		const inSource = i >= source.startLine - 1 && i < sourceEnd;
-		if (options.removeSource && inSource) continue;
-		const line = lines[i];
-		if (line !== undefined) out.push(line);
-	}
-
-	if (out.length === 0) return "";
-	return joinLines(out, trailingNewline);
+	return { placed, insertAt };
 }
 
 /**
@@ -412,6 +328,21 @@ export function substituteInRange(
 	options: SubstituteOptions = {},
 ): SubstituteResult {
 	const { lines, trailingNewline } = splitLines(text);
+	const { changed, replacements } = substituteLines(lines, range, pattern, replacement, options);
+	if (replacements === 0) return { text, replacements };
+	const next = [...lines];
+	for (const [index, line] of changed) next[index] = line;
+	return { text: joinLines(next, trailingNewline), replacements };
+}
+
+/** `substituteInRange` on lines: the rewritten ones by 0-based index, nothing applied. */
+function substituteLines(
+	lines: readonly string[],
+	range: LineRange,
+	pattern: string,
+	replacement: string,
+	options: SubstituteOptions,
+): { changed: Map<number, string>; replacements: number } {
 	assertRange(range, lines.length);
 	const maxMatches = options.maxMatches ?? MAX_SUBSTITUTE_MATCHES;
 	const timeoutMs = options.timeoutMs ?? SUBSTITUTE_TIMEOUT_MS;
@@ -505,33 +436,44 @@ export function substituteInRange(
 		replacements += found;
 	}
 
-	if (hits.length === 0) return { text, replacements: 0 };
-
 	// ── Pass 2: apply. Every reason to refuse has already been raised. ───────────────
-	const next = [...lines];
+	const changed = new Map<number, string>();
 	for (const i of hits) {
-		const line = next[i];
-		if (line === undefined) continue;
-		next[i] = line.replace(regex, replacement);
+		const line = lines[i];
+		if (line !== undefined) changed.set(i, line.replace(regex, replacement));
 	}
-
-	return { text: joinLines(next, trailingNewline), replacements };
+	return { changed, replacements };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Batch application.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** What one operation does to its range. Content is LF-normalized. */
+export type BatchEdit =
+	| { command: "delete" }
+	| { command: "replace" | "insert" | "append"; content: string }
+	| { command: "substitute"; pattern: string; replacement: string; flags?: string }
+	| {
+			command: "copy" | "move";
+			/** Resolved destination; absent means end of file. */
+			anchor?: LineRange;
+			placement?: MovePlacement;
+	  };
+
 /** One already-addressed operation in a batch. */
 export interface BatchOperation {
 	/** Resolved source range, in ORIGINAL file line numbers. */
 	range: LineRange;
-	apply: (text: string, range: LineRange) => string;
+	edit: BatchEdit;
 	/** For error messages: which operation this was, 1-based as the caller listed it. */
 	index: number;
-	/** For error messages: what it does, e.g. `delete` or `replace`. */
-	label: string;
 }
+
+/** Which side of its gap an inserted block belongs to. */
+const AFTER_LINE_ABOVE = 0;
+const BEFORE_LINE_BELOW = 1;
+const END_OF_FILE = 2;
 
 /**
  * Apply several operations to one text as a single unit.
@@ -539,24 +481,35 @@ export interface BatchOperation {
  * ── Why every address is relative to the ORIGINAL file ───────────────────────────────
  * Applying in the caller's order makes each operation's address depend on how much the
  * previous ones shifted the file — the model would have to predict the intermediate state
- * to write the second address, which is not something it can do reliably. So operations are
- * applied from the BOTTOM UP: a change below never moves the lines above it, so every
- * address means what it meant when the batch was written. This is the only predictable
- * semantics, and it is what the tool documents.
+ * to write the second address, which is not something it can do reliably. So nothing is
+ * applied one after another: each operation is worked out against the original lines, as
+ * lines it rewrites and blocks it puts into a gap between two of them, and the result is
+ * assembled in one pass. Applying from the bottom up is not enough, because copy and move
+ * touch two places: whichever end is handled first shifts everything between the two.
  *
  * ── Why overlaps are rejected outright ───────────────────────────────────────────────
  * Two operations touching the same line have no defined combined result: whichever runs
  * second sees text the first rewrote, so the outcome depends on ordering the caller did not
  * choose. Rejecting the whole batch is the honest answer; picking an order would produce a
- * plausible file that nobody asked for.
+ * plausible file that nobody asked for. A copy or move destination strictly inside a range
+ * that is replaced or moved is the same case: the two lines it sits between are gone.
+ *
+ * ── Where a block goes when its destination changes too ──────────────────────────────
+ * It takes the destination's place in the original file. Deleting, replacing or moving the
+ * destination line does not carry the block along. Several blocks in one gap: those placed
+ * after the line above, then those placed before the line below, then those sent to the end
+ * of the file, each group in the order listed.
  *
  * Atomicity is structural rather than transactional: this returns ONE final string, so a
  * failure part-way through throws and no intermediate state is ever written to disk.
  */
-export function applyBatch(text: string, operations: readonly BatchOperation[]): string {
+export function applyBatch(
+	text: string,
+	operations: readonly BatchOperation[],
+): { text: string; replacements?: number } {
 	if (operations.length === 0) throw new EditOpError("A batch needs at least one operation.");
 
-	const { lines } = splitLines(text);
+	const { lines, trailingNewline } = splitLines(text);
 	for (const op of operations) assertRange(op.range, lines.length);
 
 	// Sorted by start line so overlap detection only has to compare neighbours.
@@ -567,25 +520,118 @@ export function applyBatch(text: string, operations: readonly BatchOperation[]):
 		if (!previous || !current) continue;
 		if (rangesOverlap(previous.range, current.range)) {
 			throw new EditOpError(
-				`Operations ${previous.index} (${previous.label}, L${previous.range.startLine}-${previous.range.endLine}) and ` +
-					`${current.index} (${current.label}, L${current.range.startLine}-${current.range.endLine}) overlap. ` +
+				`Operations ${describeOperation(previous)} and ${describeOperation(current)} overlap. ` +
 					"Every address in a batch is relative to the original file, so overlapping ranges have no defined result — split them into separate calls.",
 			);
 		}
 	}
 
-	let result = text;
-	// Bottom-up: this is what keeps the remaining addresses valid.
-	for (let i = ordered.length - 1; i >= 0; i--) {
-		const op = ordered[i];
-		if (!op) continue;
+	/** What each original line became; absent means unchanged. */
+	const rewritten = new Map<number, readonly string[]>();
+	/** Blocks for the gap before each 0-based line; `lines.length` is the end of the file. */
+	const gaps = new Map<number, { side: number; block: readonly string[] }[]>();
+	const insert = (at: number, side: number, block: readonly string[]) => {
+		const gap = gaps.get(at);
+		if (gap) gap.push({ side, block });
+		else gaps.set(at, [{ side, block }]);
+	};
+	const destinations: { op: BatchOperation; at: number }[] = [];
+	let replacements: number | undefined;
+
+	for (const op of operations) {
+		const { range, edit } = op;
+		const start = range.startLine - 1;
+		const end = Math.min(range.endLine, lines.length);
+		const remove = () => {
+			for (let i = start; i < end; i++) rewritten.set(i, []);
+		};
+		// Aligned to the range's FIRST line, also when appending: that line is the one that
+		// describes where this construct lives, whatever nested block the range ends in.
+		const align = (content: string) =>
+			splitLines(reindentBlock(content, indentOf(lines[start]))).lines;
 		try {
-			result = op.apply(result, op.range);
+			switch (edit.command) {
+				case "delete":
+					remove();
+					break;
+				case "replace":
+					remove();
+					// An empty file has no line 1 to rewrite.
+					if (start < lines.length) rewritten.set(start, align(edit.content));
+					else insert(start, BEFORE_LINE_BELOW, align(edit.content));
+					break;
+				case "insert":
+					insert(start, BEFORE_LINE_BELOW, align(edit.content));
+					break;
+				case "append":
+					insert(end, AFTER_LINE_ABOVE, align(edit.content));
+					break;
+				case "substitute": {
+					const { flags } = edit;
+					const result = substituteLines(lines, range, edit.pattern, edit.replacement, { flags });
+					for (const [index, line] of result.changed) rewritten.set(index, [line]);
+					replacements = (replacements ?? 0) + result.replacements;
+					break;
+				}
+				case "copy":
+				case "move": {
+					const { placed, insertAt } = placeBlock(lines, range, edit);
+					const side = !edit.anchor
+						? END_OF_FILE
+						: edit.placement === "after"
+							? AFTER_LINE_ABOVE
+							: BEFORE_LINE_BELOW;
+					insert(insertAt, side, placed);
+					destinations.push({ op, at: insertAt });
+					if (edit.command === "move") remove();
+					break;
+				}
+			}
 		} catch (error) {
 			throw new EditOpError(
-				`Operation ${op.index} (${op.label}) failed: ${error instanceof Error ? error.message : String(error)}`,
+				`Operation ${op.index} (${edit.command}) failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 	}
-	return result;
+
+	for (const { op, at } of destinations) {
+		// Its own source is not a conflict here: `placeBlock` already refused a destination in it.
+		const inside = operations.find(
+			(other) =>
+				other !== op &&
+				(other.edit.command === "replace" || other.edit.command === "move") &&
+				other.range.startLine - 1 < at &&
+				at < Math.min(other.range.endLine, lines.length),
+		);
+		if (inside) {
+			throw new EditOpError(
+				`Operation ${op.index} (${op.edit.command}) puts its block between lines ${at} and ${at + 1}, ` +
+					`inside the range of operation ${describeOperation(inside)}. ` +
+					"Pick a destination at the edge of that range, or split them into separate calls.",
+			);
+		}
+	}
+
+	const out: string[] = [];
+	for (let i = 0; i <= lines.length; i++) {
+		const gap = gaps.get(i);
+		if (gap) {
+			// The sort is stable, so blocks on the same side keep the order they were listed in.
+			gap.sort((a, b) => a.side - b.side);
+			for (const { block } of gap) for (const line of block) out.push(line);
+		}
+		const line = lines[i];
+		if (line === undefined) continue;
+		const now = rewritten.get(i);
+		if (now) for (const replaced of now) out.push(replaced);
+		else out.push(line);
+	}
+	return {
+		text: joinLines(out, trailingNewline),
+		...(replacements !== undefined ? { replacements } : {}),
+	};
+}
+
+function describeOperation({ index, edit, range }: BatchOperation): string {
+	return `${index} (${edit.command}, L${range.startLine}-${range.endLine})`;
 }

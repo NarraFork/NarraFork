@@ -257,7 +257,10 @@ export async function writeSpecFile(
 ): Promise<SpecResolvedFile> {
 	const path = normalizeSpecPath(uri);
 	// An outline session has no Dynamic Spec to write to (the fence's plugin-SOP channel excepted).
-	await assertSpecWritable(narratorId, path, { pluginSop: options.pluginSop === true });
+	await assertSpecWritable(narratorId, path, {
+		pluginSop: options.pluginSop === true,
+		person: options.actor === "user",
+	});
 	const actor = options.actor ?? "agent";
 	const fenceMutationAllowed = path === "behavior_fence" && options.allowFenceMutation === true;
 	if (actor === "agent" && isAgentReadonly(path) && !fenceMutationAllowed) {

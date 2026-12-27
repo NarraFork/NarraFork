@@ -26,6 +26,7 @@ import {
 	PermissionRuleReceiptDetails,
 	readPermissionRuleReceipt,
 } from "../permission/PermissionRuleResultNotice";
+import { ScriptCallsSection } from "./ScriptCallsSection";
 
 const MAX_JSON_PREVIEW_CHARS = 80_000;
 
@@ -546,6 +547,9 @@ export function ToolCallInspector({
 				)}
 
 				{toolCall && <TimingTimeline toolCall={toolCall} />}
+				{toolCall && !externallyFed && (
+					<ScriptCallsSection narratorId={narratorId} toolCall={toolCall} />
+				)}
 
 				{isError && (
 					<Box

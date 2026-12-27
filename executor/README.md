@@ -276,8 +276,8 @@ that is not yet present. Use `--dry-run` to build and digest without uploading, 
   when killed (`session.kill`, which stops the whole process group) or when the
   executor exits. See `docs/GENERAL_EXECUTOR-DESIGN.md` in the main repository.
 - **High-performance file transfer**: bidirectional (upload/download), chunked
-  with per-chunk CRC-32C, resumable (crash/disconnect continues from the last
-  durable chunk), parallel multi-chunk, and recursive directory transfer. File
+  with ack-windowed flow control, resumable (crash/disconnect continues from the
+  last durable chunk), parallel multi-chunk, and recursive directory transfer. File
   bytes travel as raw binary WebSocket frames (no base64 overhead).
 - Direct connection mode (`--listen`) in addition to reverse dial
 

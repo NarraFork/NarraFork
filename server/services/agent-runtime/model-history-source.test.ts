@@ -303,7 +303,8 @@ describe("delta metadata and allocation accounting", () => {
 			});
 			expect(current.messages).toEqual(cold.messages);
 			expect(current.counters.preparedBytes).toBe(cold.counters.preparedBytes);
-			expect(current.counters.reusedBodies).toBe(statement.startsWith("DELETE") ? 1 : 0);
+			// A person's new name reaches the row; a session's title is in no row.
+			expect(current.counters.reusedBodies).toBe(statement.includes("username") ? 0 : 1);
 			previous = current;
 		}
 	});
@@ -818,7 +819,7 @@ describe("complete bounded model source", () => {
 		const restore = afterFirstSignature(() => {
 			const writer = new Database(db.filename);
 			try {
-				writer.run("DROP TRIGGER model_history_v10_tool_update");
+				writer.run("DROP TRIGGER model_history_v11_tool_update");
 			} finally {
 				writer.close();
 			}
@@ -841,7 +842,7 @@ describe("complete bounded model source", () => {
 		db.run(
 			"INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','\"old\"')",
 		);
-		db.run("DROP TRIGGER model_history_v10_tool_output_update");
+		db.run("DROP TRIGGER model_history_v11_tool_output_update");
 		// A second connection changes rows while coverage is disabled, then restores catalog
 		// trust without a body/tool bump. The read started untrusted and must stay untrusted.
 		const restore = afterFirstSignature(() => {
@@ -853,7 +854,7 @@ describe("complete bounded model source", () => {
 				const trigger = renderModelHistoryRevisionSql("sqlite")
 					.split("--> statement-breakpoint")
 					.find((statement) =>
-						statement.trim().startsWith("CREATE TRIGGER model_history_v10_tool_output_update"),
+						statement.trim().startsWith("CREATE TRIGGER model_history_v11_tool_output_update"),
 					);
 				if (!trigger) throw new Error("missing fixture trigger");
 				writer.run(trigger);
@@ -893,7 +894,7 @@ describe("complete bounded model source", () => {
 		const cancel = setTimeout(() => controller.abort(), 0);
 		await expect(pending).rejects.toThrow("cancelled");
 		clearTimeout(cancel);
-		db.run("DROP TRIGGER model_history_v10_tool_update");
+		db.run("DROP TRIGGER model_history_v11_tool_update");
 		expect(readSqliteModelHistorySignature(db, "owner").trusted).toBe(false);
 		const first = await loadModelHistorySource(backend, "owner");
 		expect(await loadModelHistorySource(backend, "owner")).not.toBe(first);
@@ -1056,7 +1057,7 @@ test("SQLite rechecks trigger/contract qualification only after schema_version c
 	connections.push(other);
 	const trigger = db
 		.query<{ sql: string }, []>(
-			"SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='model_history_v10_tool_update'",
+			"SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='model_history_v11_tool_update'",
 		)
 		.get();
 	if (!trigger) throw new Error("Fixture trigger is missing");
@@ -1072,7 +1073,7 @@ test("SQLite rechecks trigger/contract qualification only after schema_version c
 		other.run("UPDATE narrator_messages SET content_text='changed' WHERE id='shared'");
 		expect(readSqliteModelHistorySignature(db, "owner").revision).not.toBe(first.revision);
 		expect(qualifications()).toBe(1);
-		other.run("DROP TRIGGER model_history_v10_tool_update");
+		other.run("DROP TRIGGER model_history_v11_tool_update");
 		const dropped = readSqliteModelHistorySignature(db, "owner");
 		expect(dropped.trusted).toBe(false);
 		expect(dropped.catalogIdentity).not.toBe(first.catalogIdentity);
@@ -1101,13 +1102,15 @@ test("transactional revisions cover shared bodies, final UUID, reorder/compact/s
 		"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('tool', '\"result\"')",
 		"UPDATE narrator_tool_calls SET status = 'success' WHERE id = 'tool'",
 		"UPDATE users SET username = 'Bob' WHERE id = 'human'",
-		"UPDATE narrators SET title = 'New owner' WHERE id = 'owner'",
 	]) {
 		const before = [revision(db), revision(db, "fork")];
 		db.run(mutation);
 		expect(Number(revision(db))).toBeGreaterThan(Number(before[0]));
 		expect(Number(revision(db, "fork"))).toBeGreaterThan(Number(before[1]));
 	}
+	const beforeRename = [revision(db), revision(db, "fork")];
+	db.run("UPDATE narrators SET title = 'New owner' WHERE id = 'owner'");
+	expect([revision(db), revision(db, "fork")]).toEqual(beforeRename);
 	for (const mutation of ["seq = 2", "is_compact = 1", "segment_compact_id = 'compact'"]) {
 		const before = revision(db, "fork");
 		db.run(`UPDATE narrator_message_refs SET ${mutation} WHERE id = 'fork:shared'`);

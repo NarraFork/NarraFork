@@ -124,10 +124,15 @@ export function isPrivateRequestRecordingPath(
 }
 
 /**
- * Home-relative prefixes: the database and every sidecar spelling of it, and the prefix
- * snapshot store beside it (db/prefix-snapshot-store.ts), which holds frozen system prompts.
+ * Home-relative prefixes: the database and every sidecar spelling of it, the prefix snapshot
+ * store beside it (db/prefix-snapshot-store.ts), which holds frozen system prompts, and the
+ * search index (db/search-index-store.ts), which holds the words of every message.
  */
-const SECRET_HOME_PREFIXES: readonly string[] = ["narrafork.db", "narrafork-prefix-snapshots.db"];
+const SECRET_HOME_PREFIXES: readonly string[] = [
+	"narrafork.db",
+	"narrafork-prefix-snapshots.db",
+	"narrafork-search-index.db",
+];
 
 // Case-folded forms of the secret leaves. The Win32 path layer opens `Settings.json`,
 // `settings.json.` (trailing dot) and `settings.json ` (trailing space) as the same

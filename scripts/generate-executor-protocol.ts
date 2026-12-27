@@ -76,7 +76,10 @@ export function goType(schema: JsonSchema): { type: string; scalar: boolean; nul
 	if (schema.$ref) return { type: refName(schema.$ref), scalar: true };
 	// A Go type that already has a zero value for "absent" needs no pointer.
 	if (schema.goType)
-		return { type: schema.goType, scalar: !/^(any|map\[|\[\])/.test(schema.goType) };
+		return {
+			type: schema.goType,
+			scalar: !/^(any$|json\.RawMessage$|map\[|\[\])/.test(schema.goType),
+		};
 	switch (schema.type) {
 		case "string":
 			return { type: "string", scalar: false };
@@ -150,6 +153,8 @@ export function generateExecutorProtocol(): Map<string, string> {
 			emitted.add(id);
 			parts.push("", goStruct(goFieldName(id), schemas[id]));
 		}
+		if (parts.some((part) => part.includes("json.RawMessage")))
+			parts.splice(3, 0, "", 'import "encoding/json"');
 		files.set(`${module.name}_gen.go`, `${parts.join("\n")}\n`);
 	}
 	const missing = Object.keys(schemas).filter((id) => !emitted.has(id));

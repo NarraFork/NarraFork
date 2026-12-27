@@ -8,37 +8,24 @@ const CONTEXT_BRIEF_MAX_TOTAL_QUESTION_CHARS = 8_000;
 export const contextBriefTool: ToolDefinition = {
 	name: "ContextBrief",
 	description:
-		"Request a non-blocking, read-only context brief about an accessible session's persisted context " +
-		"(primary narrators may brief child subagents; subagents may brief their parent/main narrator via " +
-		'"parent" or "main", siblings in the same team, or their own helpers). ' +
-		"Prefers reusing the target session's primary model prompt cache when available and falls back " +
-		"automatically to the configured summary model. " +
-		"This is strictly one-way and read-only: it does NOT Send a message, wake, interrupt, or modify " +
-		"the target's context. Use ContextBrief when you only need information already present in another " +
-		"session's context; use Send only to deliver new information, requirements, or corrections. " +
-		"Runs asynchronously in the background and delivers the brief to your mailbox — end your turn or " +
-		"continue independent work without polling. Omit questions for a focused status brief.",
+		'Ask what another session already knows, without messaging it. A summary is made from its saved context; the session is not woken, interrupted or changed. You can ask your child subagents, your parent ("parent" or "main"), siblings in the same team and your own helpers. It runs in the background and the brief arrives in your mailbox, so end your turn or do other work; do not poll. To tell a session something, use Send.',
 	parameters: z.object({
 		id: z
 			.string()
 			.trim()
 			.min(1)
 			.max(256)
-			.describe(
-				'Target session ID, task alias, title, unique ID prefix, or "parent"/"main" (for subagents briefing their parent/primary narrator).',
-			),
+			.describe('Session id or unique prefix, alias, title, "parent" or "main"'),
 		questions: z
 			.array(z.string().trim().min(1).max(CONTEXT_BRIEF_MAX_QUESTION_CHARS))
 			.max(CONTEXT_BRIEF_MAX_QUESTIONS)
 			.optional()
-			.describe(
-				"Questions to answer from the target's persisted context, in order. Omit or pass an empty array for a focused status brief.",
-			),
+			.describe("Answered in order. Omit for a status brief"),
 		mode: z
 			.enum(["auto", "primary_cached", "summary_model"])
 			.optional()
 			.describe(
-				'Optional execution mode: "auto" (default: reuse target primary model cache with automatic summary-model fallback), "primary_cached", or "summary_model".',
+				"Default auto: the session's own model when its prompt cache can be reused, else the summary model",
 			),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {

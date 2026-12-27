@@ -210,9 +210,10 @@ export type SideCarBody =
 			 * Where the tasks live, when not Dynamic Spec: an outline session's interrupt note (and
 			 * the periodic digest outline sessions had before their built-in views, outline plan
 			 * PR 4) is headed in outline words for the reader. Its model text was written with the
-			 * row; no model template renders it. Absent on every spec digest.
+			 * row; no model template renders it. `steps`: a session's goals and step list. Absent on
+			 * every spec digest.
 			 */
-			taskBackend?: "outline";
+			taskBackend?: "outline" | "steps";
 			tasks?: SideCarTaskEntry[];
 			/**
 			 * `tooMany`: how many tasks tripped the threshold. The interrupt guard's `current`: how
@@ -553,6 +554,10 @@ export const SIDECAR_PRESENTATION_FALLBACKS: Readonly<Record<string, string>> = 
 	outlineTasksCurrent: "Outline tasks — {n} open",
 	outlineTasksEmptyNever: "Outline tasks — none written yet",
 	outlineTasksEmptyDone: "Outline tasks — none open",
+	// A subagent's step list (`taskBackend: "steps"`).
+	stepsCurrent: "Steps — {n} not done",
+	stepsEmptyNever: "Steps — none listed yet",
+	stepsEmptyDone: "Steps — all done",
 	outlineTaskHumanCreated: "set by a person",
 	taskRoleDoing: "doing",
 	taskRoleNext: "next",
@@ -775,15 +780,14 @@ function projectSideCarBody(
 		case "tasks": {
 			const tasks = body.tasks ?? [];
 			const outline = body.taskBackend === "outline";
+			const prefix = outline ? "outlineTasks" : body.taskBackend === "steps" ? "steps" : "tasks";
 			const headline =
 				body.variant === "current"
-					? labelWith(labels, outline ? "outlineTasksCurrent" : "tasksCurrent", {
-							n: tasks.length,
-						})
+					? labelWith(labels, `${prefix}Current`, { n: tasks.length })
 					: body.variant === "emptyNever"
-						? label(labels, outline ? "outlineTasksEmptyNever" : "tasksEmptyNever")
+						? label(labels, `${prefix}EmptyNever`)
 						: body.variant === "emptyDone"
-							? label(labels, outline ? "outlineTasksEmptyDone" : "tasksEmptyDone")
+							? label(labels, `${prefix}EmptyDone`)
 							: labelWith(labels, "tasksTooMany", { n: body.taskCount ?? 0 });
 			const protectedLabel = label(labels, outline ? "outlineTaskHumanCreated" : "taskProtected");
 			// Only the tasks are projected. The digest's other half — "keep tasks.json to
@@ -1206,6 +1210,14 @@ function renderTasksToText(
 	templates: SideCarModelTemplates,
 ): string {
 	const lines: string[] = [];
+	if (body.taskBackend === "steps") {
+		// The whole list, not an excerpt: it is short, and `Steps` replaces it as a whole.
+		lines.push(tpl(templates, body.variant === "current" ? "stepsCurrentHeading" : "stepsEmpty"));
+		for (const step of body.tasks ?? [])
+			lines.push(`- ${step.protected ? "goal" : step.role}: ${step.text}`);
+		if (body.variant === "current") lines.push(tpl(templates, "stepsCurrentUpdateNote"));
+		return lines.join("\n");
+	}
 	switch (body.variant) {
 		case "current": {
 			lines.push(tpl(templates, "tasksCurrentHeading"));

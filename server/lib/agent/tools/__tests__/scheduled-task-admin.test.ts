@@ -37,7 +37,7 @@ function makeService(): {
 		tasks,
 		calls,
 		service: {
-			list: async () => [...tasks.values()],
+			list: async () => ({ tasks: [...tasks.values()], truncated: false }),
 			get: async (id) => tasks.get(id),
 			create: async (input) => {
 				calls.push("create");

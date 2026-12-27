@@ -7,6 +7,8 @@ import { getToolBackend } from "../execution/tool-backend";
 import type { ToolDefinition, ToolResult } from "../types";
 
 const MAX_RESULTS = 500;
+/** A script filters the list itself. */
+const MAX_SCRIPT_RESULTS = 20_000;
 
 export const globTool: ToolDefinition = {
 	name: "Glob",
@@ -67,14 +69,16 @@ export const globTool: ToolDefinition = {
 			if (backend.kind === "local" && isSecretPlatformPath(cwd)) {
 				return { output: SECRET_PATH_TOOL_REFUSAL, isError: true };
 			}
+			const maxResults = ctx.fromScript ? MAX_SCRIPT_RESULTS : MAX_RESULTS;
 			const results = await backend.glob(pattern, {
 				cwd,
 				dot: dot ?? false,
-				maxResults: MAX_RESULTS,
+				maxResults,
 			});
-			if (results.length === 0) return { output: "No matches found" };
-			const truncated = results.length >= MAX_RESULTS ? `\n(limited to ${MAX_RESULTS})` : "";
-			return { output: results.join("\n") + truncated };
+			const scriptValue = ctx.fromScript ? { scriptValue: results } : undefined;
+			if (results.length === 0) return { output: "No matches found", ...scriptValue };
+			const truncated = results.length >= maxResults ? `\n(limited to ${maxResults})` : "";
+			return { output: results.join("\n") + truncated, ...scriptValue };
 		} catch (err) {
 			return {
 				output: `Error: ${err instanceof Error ? err.message : String(err)}`,

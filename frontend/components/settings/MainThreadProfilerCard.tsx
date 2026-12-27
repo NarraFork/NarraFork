@@ -49,7 +49,7 @@ function useStallCause() {
 }
 
 /**
- * Settings > Server: switch the main-thread profiler on, see which code, request or session
+ * Settings > Maintenance & diagnostics: switch the main-thread profiler on, see which code, request or session
  * blocked the main thread, and copy or download the evidence. Off by default.
  */
 export function MainThreadProfilerCard() {

@@ -1,7 +1,7 @@
 # 数据导入 / 导出 / 清空（DATA_PORTABILITY）
 
 > 实现：`server/services/data-portability.ts`（服务层） + `server/routes/storage-transfer.ts`（HTTP）
-> 入口：设置 → 存储空间 →「数据导入 / 导出 / 清空」卡片
+> 入口：设置 → 数据迁移 →「数据导入 / 导出 / 清空」卡片
 > 测试：`server/services/__tests__/data-portability.test.ts`、`data-portability-edge.test.ts`、`data-portability-prefix.test.ts`
 
 ## 一、为什么这样做（性能取向）

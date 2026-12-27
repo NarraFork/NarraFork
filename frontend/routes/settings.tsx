@@ -13,7 +13,7 @@ import {
 } from "@mantine/core";
 import { IconArrowLeft, IconShieldLock, IconWand } from "@tabler/icons-react";
 import { createFileRoute, Link, Navigate, Outlet, useRouterState } from "@tanstack/react-router";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsLeaveGuard } from "../components/settings/SettingsLeaveGuard";
 import { useCurrentUser } from "../hooks/useAuth";
@@ -22,6 +22,7 @@ import {
 	useSettingsFeatureCapability,
 	useSettingsValidationCapability,
 } from "../hooks/usePlatform";
+import { useScrollToHash } from "../hooks/useScrollToHash";
 import { SettingsDraftContext, type SettingsDraftRef } from "../hooks/useSettingsDraft";
 import { APP_VIEWPORT_BOTTOM, SAFE_AREA_INSET_BOTTOM } from "../lib/safe-area";
 import {
@@ -50,13 +51,14 @@ function SettingsLayout() {
 	const settingsValidation = useSettingsValidationCapability();
 	const settingsFeatureCapability = useSettingsFeatureCapability();
 	const isAdmin = user?.role === "admin";
+	useScrollToHash();
 	const openSetupWizard = () => {
 		window.dispatchEvent(new CustomEvent("narrafork:open-wizard"));
 	};
 
 	// Shared with the mobile picker (`routes/settings/index.tsx`) so a new page
 	// cannot appear on one surface and silently miss the other.
-	const { personal, enhancements, instance } = getSettingsNavGroups();
+	const navGroups = getSettingsNavGroups(isAdmin);
 	const allVisibleItems = getVisibleSettingsNavItems(isAdmin);
 
 	// Find current page label for mobile back header
@@ -64,7 +66,7 @@ function SettingsLayout() {
 
 	// Redirect non-admin users away from admin-only settings pages
 	if (user && !isAdmin && isAdminPath(pathname)) {
-		return <Navigate to="/settings/profile" replace />;
+		return <Navigate to="/settings/account" replace />;
 	}
 
 	// The providers page has its own save bar in the same corner: sit above it and say
@@ -110,47 +112,41 @@ function SettingsLayout() {
 					visibleFrom="sm"
 				>
 					<ScrollArea h={SETTINGS_SIDEBAR_HEIGHT} pr="xs">
-						<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="sm" pb={4}>
-							{t("personalGroup")}
-						</Text>
-						{personal.map(renderNavItem)}
-
-						<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="md" pb={4}>
-							{t("enhancementsGroup")}
-						</Text>
-						{enhancements.map(renderNavItem)}
-
-						{isAdmin && (
-							<>
-								<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="md" pb={4}>
-									{t("instanceGroup")}
-								</Text>
-								{instance.map(renderNavItem)}
-								<NavLink
-									label={t("wizardReopen")}
-									leftSection={<IconWand size={18} />}
-									onClick={openSetupWizard}
-									variant="subtle"
-									mt="md"
-								/>
-							</>
-						)}
-						{!isAdmin && (
-							<>
-								<Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" pt="md" pb={4}>
-									{t("instanceGroup")}
-								</Text>
-								<Alert
-									color="gray"
-									variant="light"
-									icon={<IconShieldLock size={18} />}
-									title={t("instanceAdminOnlyTitle")}
-									mx="sm"
-									mt={4}
+						{navGroups.map((group, index) => (
+							<Fragment key={group.id}>
+								<Text
+									size="xs"
+									fw={700}
+									c="dimmed"
+									tt="uppercase"
+									px="sm"
+									pt={index === 0 ? "sm" : "md"}
+									pb={4}
 								>
-									<Text size="xs">{t("instanceAdminOnlyHint")}</Text>
-								</Alert>
-							</>
+									{t(group.labelKey)}
+								</Text>
+								{group.items.map(renderNavItem)}
+							</Fragment>
+						))}
+						{isAdmin ? (
+							<NavLink
+								label={t("wizardReopen")}
+								leftSection={<IconWand size={18} />}
+								onClick={openSetupWizard}
+								variant="subtle"
+								mt="md"
+							/>
+						) : (
+							<Alert
+								color="gray"
+								variant="light"
+								icon={<IconShieldLock size={18} />}
+								title={t("instanceAdminOnlyTitle")}
+								mx="sm"
+								mt="md"
+							>
+								<Text size="xs">{t("instanceAdminOnlyHint")}</Text>
+							</Alert>
 						)}
 					</ScrollArea>
 				</Box>

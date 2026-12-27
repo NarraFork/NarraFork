@@ -271,7 +271,7 @@ function loadActualExecutor(files: SourceFiles, tag?: string): void {
 			.split("\n");
 		if (paths.length > 4096) throw new Error("Real source fixture entry budget exceeded");
 		for (const path of [
-			...paths.filter((path) => path.endsWith(".go") || /\/go\.(mod|sum)$/.test(path)),
+			...paths.filter((path) => /\.(go|js)$|\/go\.(mod|sum)$/.test(path)),
 			"scripts/lib/helper-build.ts",
 			"shared/executor.ts",
 			".github/workflows/helpers-release.yml",
@@ -289,7 +289,7 @@ function loadActualExecutor(files: SourceFiles, tag?: string): void {
 				if (++entries > 4096) throw new Error("Real source fixture entry budget exceeded");
 				const path = `${directory}/${entry.name}`;
 				if (entry.isDirectory()) visit(path);
-				else if (entry.isFile() && (path.endsWith(".go") || /\/go\.(mod|sum)$/.test(path)))
+				else if (entry.isFile() && /\.(go|js)$|\/go\.(mod|sum)$/.test(path))
 					add(path, readFileSync(path));
 			}
 		};

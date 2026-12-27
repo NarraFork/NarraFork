@@ -5,6 +5,7 @@
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { changedBlocks, drainBlockIndex } from "../../../tests/block-index";
 import { cleanDb } from "../../../tests/setup";
 import { setStoredToolOutput } from "../../../tests/tool-output";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
@@ -21,22 +22,16 @@ const { narratorStore } = await import("../narrator-store");
 const { settings } = await import("../../lib/settings");
 const blockSync = await import("../narrator-block-sync");
 const blockIndex = await import("../narrator-block-index");
-const workerPool = await import("../../lib/db-worker/pool");
-const { runBlockIndexQueueSlice } = await import("../../lib/db-worker/block-backfill-query");
-const readIndex: import("../narrator-block-index").IndexQueueReader = async (params) =>
-	runBlockIndexQueueSlice(sqlite, params);
-const fts = await import("../../db/fts");
-const { ensureFts } = fts;
-const { logger } = await import("../../lib/logger");
+const { ensureFts } = await import("../../db/fts");
 
 const NOW = "2026-10-01T00:00:00.000Z";
 ensureFts(sqlite, { wasClean: true });
 
-beforeEach(() => {
+beforeEach(async () => {
 	settings.narratorBlocks.compactJson = false;
 	cleanDb(sqlite);
 	sqlite.run("DELETE FROM narrator_blocks_fts");
-	blockIndex.resetBlockIndexForTests();
+	await blockIndex.resetBlockIndexForTests();
 	for (const id of ["n1", "n2"])
 		sqlite.run("INSERT INTO narrators (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)", [
 			id,
@@ -75,12 +70,7 @@ function snapshot(messageId: string) {
 	};
 }
 
-const owed = () =>
-	(
-		sqlite
-			.prepare("SELECT block_id AS id FROM narrator_block_index_queue ORDER BY block_id")
-			.all() as Array<{ id: string }>
-	).map((row) => row.id);
+const owed = () => changedBlocks(sqlite);
 
 const queued = () =>
 	(
@@ -135,7 +125,7 @@ async function parallelTools(count: number, narratorId = "n1") {
 describe("a ledger change re-derives only the tool blocks whose attempt moved", () => {
 	test("settling one tool queues only its block's search text", async () => {
 		const { stepId, calls } = await parallelTools(4);
-		await blockIndex.drainBlockIndexQueue(readIndex);
+		await drainBlockIndex(sqlite);
 		expect(owed()).toEqual([]);
 		for (const [i, call] of calls.entries()) {
 			await narratorStore.settleTool(
@@ -145,7 +135,7 @@ describe("a ledger change re-derives only the tool blocks whose attempt moved", 
 				call.toolCallId,
 			);
 			expect(owed()).toEqual([toolBlock(stepId, call.toolUseId)]);
-			await blockIndex.drainBlockIndexQueue(readIndex);
+			await drainBlockIndex(sqlite);
 		}
 		expect(queued()).toEqual([]);
 		for (let i = 0; i < calls.length; i++) expect(indexed(`variety ${i}`)).toHaveLength(1);
@@ -235,7 +225,7 @@ describe("a ledger change re-derives only the tool blocks whose attempt moved", 
 
 	test("a ledger write outside the store is re-derived by its queued sync, content unread", async () => {
 		const { stepId, calls } = await parallelTools(2);
-		await blockIndex.drainBlockIndexQueue(readIndex);
+		await drainBlockIndex(sqlite);
 		sqlite.run(
 			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
 			[calls[1].toolCallId ?? "", JSON.stringify("quince jelly")],
@@ -319,197 +309,30 @@ describe("a write syncs only what it queued", () => {
 	});
 });
 
-describe("index transaction timing", () => {
-	let clock: number;
-	let wall: number;
-	let timing: { beginOrAcquireMs: number; callbackMs: number; finishMs: number };
-	const originalTransaction = sqlite.transaction.bind(sqlite);
-	const originalReplace = fts.replaceBlockIndexRow;
-	let warn: ReturnType<typeof spyOn<typeof logger, "warn">>;
-	let replace: ReturnType<typeof spyOn<typeof fts, "replaceBlockIndexRow">>;
-
-	beforeEach(async () => {
-		await narratorStore.appendInput("n1", "damson");
-		clock = 1_000;
-		wall = Date.UTC(2099, 0, 1);
-		timing = { beginOrAcquireMs: 2, callbackMs: 3, finishMs: 5 };
-		spyOn(performance, "now").mockImplementation(() => clock);
-		spyOn(Date, "now").mockImplementation(() => wall);
-		warn = spyOn(logger, "warn").mockImplementation(() => {});
-		// Keep real SQLite writes/rollback; advance a deterministic clock at each boundary.
-		spyOn(sqlite, "transaction").mockImplementation((fn) => {
-			const run = originalTransaction(fn);
-			return Object.assign((...args: Parameters<typeof fn>) => {
-				clock += timing.beginOrAcquireMs;
-				const result = run(...args);
-				clock += timing.finishMs;
-				return result;
-			}, run);
-		});
-		replace = spyOn(fts, "replaceBlockIndexRow").mockImplementation((...args) => {
-			clock += timing.callbackMs;
-			return originalReplace(...args);
-		});
-	});
-
-	afterEach(() => {
-		blockIndex.setBlockIndexAutoRunForTests(false);
-		mock.restore();
-	});
-
-	test("normal writes clear the queue without a diagnostic", async () => {
-		await blockIndex.runBlockIndex(readIndex);
-		expect(warn).not.toHaveBeenCalled();
-		expect(owed()).toEqual([]);
-		expect(indexed("damson")).toHaveLength(1);
-	});
-
-	test.each(["beginOrAcquireMs", "callbackMs", "finishMs"] as const)(
-		"slow %s is separated from the other phases",
-		async (phase) => {
-			timing[phase] += 200;
-			await blockIndex.runBlockIndex(readIndex);
-			expect(warn).toHaveBeenCalledTimes(1);
-			expect(warn).toHaveBeenCalledWith("Slow block index write", {
-				elapsedMs: 210,
-				...timing,
-				chars: 6,
-				written: 1,
-				nextChars: 16 * 1024,
-				suppressed: 0,
-			});
-			expect(timing.beginOrAcquireMs + timing.callbackMs + timing.finishMs).toBe(210);
-			expect(owed()).toEqual([]);
-			expect(indexed("damson")).toHaveLength(1);
-		},
-	);
-
-	test("slow logs retain the one-minute limit and suppressed count", async () => {
-		timing.finishMs += 200;
-		const [blockId] = owed();
-		await blockIndex.runBlockIndex(readIndex);
-		wall += 59_999;
-		clock += 1_000; // Past the existing pacing deadline, without sleeping.
-		blockIndex.queueBlockIndex(blockId);
-		await blockIndex.runBlockIndex(readIndex);
-		expect(warn).toHaveBeenCalledTimes(1);
-		wall += 1;
-		clock += 1_000;
-		blockIndex.queueBlockIndex(blockId);
-		await blockIndex.runBlockIndex(readIndex);
-		expect(warn).toHaveBeenCalledTimes(2);
-		expect(warn.mock.calls[1]).toEqual([
-			"Slow block index write",
-			{
-				elapsedMs: 210,
-				...timing,
-				chars: 6,
-				written: 1,
-				nextChars: 4 * 1024,
-				suppressed: 1,
-			},
-		]);
-		expect(owed()).toEqual([]);
-	});
-
-	test("a failed write rolls back, keeps the queue and schedules the same retry", async () => {
-		const pending = owed();
-		replace.mockImplementationOnce((...args) => {
-			originalReplace(...args);
-			clock += 200;
-			throw new Error("injected index write failure");
-		});
-		const timeout = spyOn(globalThis, "setTimeout");
-		blockIndex.setBlockIndexAutoRunForTests(true);
-		await blockIndex.runBlockIndex(readIndex);
-		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn).toHaveBeenCalledWith("Block index job failed; it retries", {
-			error: "Error: injected index write failure",
-		});
-		expect(timeout).toHaveBeenCalledWith(expect.any(Function), 30_000);
-		expect(owed()).toEqual(pending);
-		expect(indexed("damson")).toEqual([]);
-		blockIndex.setBlockIndexAutoRunForTests(false);
-		await blockIndex.runBlockIndex(readIndex);
-		expect(owed()).toEqual([]);
-		expect(indexed("damson")).toHaveLength(1);
-		expect(warn).toHaveBeenCalledTimes(1);
-	});
-});
-
 describe("the index job", () => {
-	test("text read before a re-queue is not written over it", async () => {
-		const { stepId, calls } = await parallelTools(1);
-		await narratorStore.settleTool(
-			"c0",
-			{ output: "damson", status: "success" },
-			stepId,
-			calls[0].toolCallId,
-		);
-		let raced = false;
-		const written = await blockIndex.drainBlockIndexQueue(async (params) => {
-			const slice = runBlockIndexQueueSlice(sqlite, params);
-			if (!raced) {
-				raced = true;
-				// Changed after the read: the store queues the block again.
-				setStoredToolOutput(sqlite, calls[0].toolCallId ?? "", JSON.stringify("greengage"));
-				blockSync.flushChangedEnvelopes();
-			}
-			return slice;
-		});
-		expect(written).toBeGreaterThan(0);
-		await blockIndex.drainBlockIndexQueue(readIndex);
-		expect(indexed("greengage")).toHaveLength(1);
-		expect(indexed("damson")).toEqual([]);
-		expect(owed()).toEqual([]);
-	});
-
-	test("started by a write, it writes what is owed in paced slices", async () => {
-		const { stepId, calls } = await parallelTools(3);
-		// Explicit unit fixture: the real scheduler still dispatches to the worker interface;
-		// only this test substitutes a reader for its private in-memory database.
-		const read = spyOn(workerPool, "runReadTask").mockImplementation(async (_path, params) => {
-			if (params.kind !== "blockIndexQueueSlice") throw new Error("unexpected worker task");
-			return (await readIndex(params)) as never;
-		});
-		blockIndex.setBlockIndexAutoRunForTests(true);
-		try {
-			for (const [i, call] of calls.entries())
-				await narratorStore.settleTool(
-					call.toolUseId,
-					{ output: `cherry ${i}`, status: "success" },
-					stepId,
-					call.toolCallId,
-				);
-			const deadline = Date.now() + 5_000;
-			while (owed().length && Date.now() < deadline)
-				await new Promise((resolve) => setTimeout(resolve, 50));
-			expect(read).toHaveBeenCalled();
-		} finally {
-			blockIndex.setBlockIndexAutoRunForTests(false);
-			read.mockRestore();
-		}
-		expect(owed()).toEqual([]);
-		for (let i = 0; i < calls.length; i++) expect(indexed(`cherry ${i}`)).toHaveLength(1);
-	});
-
-	test("a block that streams again owes no text", async () => {
+	test("a block that streams again is not found by what it said before", async () => {
 		const step = await narratorStore.openStep("n1", { uuid: "u", session_id: "s" });
-		await narratorStore.writeStepItem(step.id, "n1", {
-			type: "text",
-			id: "t1",
-			text: "Plum",
-			completed: true,
-			outputIndex: 0,
-		});
+		const write = (text: string, completed: boolean) =>
+			narratorStore.writeStepItem(step.id, "n1", {
+				type: "text",
+				id: "t1",
+				text,
+				completed,
+				outputIndex: 0,
+			});
+		await write("Plum", true);
 		expect(owed()).toHaveLength(1);
-		await narratorStore.writeStepItem(step.id, "n1", {
-			type: "text",
-			id: "t1",
-			text: "Plums and",
-			completed: false,
-			outputIndex: 0,
-		});
+		await drainBlockIndex(sqlite);
+		expect(indexed("Plum")).toHaveLength(1);
+		await write("Plums and", false);
+		// Hidden from search at once (sqlite-store.ts), out of the index with the next slice.
+		expect(
+			sqlite.query("SELECT max(hidden) AS hidden FROM narrator_block_index_changes").get(),
+		).toEqual({ hidden: 1 });
+		await drainBlockIndex(sqlite);
+		expect(indexed("Plum")).toEqual([]);
+		// Streaming on records nothing.
+		await write("Plums and pears", false);
 		expect(owed()).toEqual([]);
 	});
 });

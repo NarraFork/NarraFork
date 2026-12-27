@@ -68,7 +68,9 @@ describe("application data directory permissions", () => {
 					ownerUid: process.geteuid?.(),
 				},
 			});
-			await expect(requireApplicationDataDirectory(data)).rejects.toThrow("Settings > Storage");
+			await expect(requireApplicationDataDirectory(data)).rejects.toThrow(
+				"Settings > Maintenance & diagnostics",
+			);
 			expect(await repairApplicationDataDirectory(data)).toEqual({
 				status: "ok",
 				canRepair: false,

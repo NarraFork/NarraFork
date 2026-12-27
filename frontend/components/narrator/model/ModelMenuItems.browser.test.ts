@@ -129,6 +129,48 @@ test("wide, right-aligned picker: model, source and quick menus have independent
 	}
 }, 15000);
 
+// Page zoom makes the visual viewport fractional. The side pane then asks for a fractional
+// margin, which layout rounds: re-placing until it matched exactly froze the page for good.
+test.each([1040 / 1.1, 1040.4])(
+	"wide, right-aligned picker settles in a fractional viewport (%p)",
+	async (width) => {
+		const page = await browser.newPage();
+		try {
+			await page.setViewport({ width: Math.ceil(width), height: 720 });
+			await page.evaluateOnNewDocument((width) => {
+				localStorage.setItem(
+					"narrafork_model_menu_layout",
+					JSON.stringify({ providers: true, last: "one" }),
+				);
+				Object.defineProperty(window.visualViewport, "width", { get: () => width });
+			}, width);
+			await page.goto(server.url.origin);
+			await page.waitForSelector("[data-trigger]");
+			// A frozen page answers nothing, not even the click: fail here instead of hanging the run.
+			const settled = page.click("[data-trigger]").then(async () => {
+				await page.waitForSelector(`${aside}[data-floating]`);
+				return page.evaluate(
+					({ main, aside }) => ({
+						gap:
+							document.querySelector(aside)!.getBoundingClientRect().left -
+							document.querySelector(main)!.getBoundingClientRect().right,
+						right: document.querySelector(aside)!.getBoundingClientRect().right,
+					}),
+					{ main, aside },
+				);
+			});
+			settled.catch(() => {});
+			const rect = await Promise.race([settled, Bun.sleep(5000).then(() => "frozen" as const)]);
+			if (rect === "frozen") throw new Error("The page froze while placing the side pane");
+			expect(rect.gap).toBeGreaterThan(4);
+			expect(rect.right).toBeLessThan(width);
+		} finally {
+			await page.close();
+		}
+	},
+	15000,
+);
+
 test("narrow: preserve search and scroll, ignore IME confirmation and remember the provider", async () => {
 	const page = await start(375);
 	try {

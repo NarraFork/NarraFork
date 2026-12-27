@@ -22,6 +22,7 @@ import {
 	modelTextFromContentBlocks,
 	NATIVE_MODEL_CONTEXT_BLOCK_TYPES,
 } from "../native-injection";
+import { isNestedToolUseId } from "../nested-tool-call";
 import { contextUpdateOf } from "../prefix-context";
 import { isClearedToolOutput, isHistoryClearedContent } from "../storage-retention";
 import type {
@@ -71,8 +72,8 @@ export interface DecodeOptions {
 /** Ledger input keys that carry provider metadata rather than tool arguments. */
 export const GEMINI_THOUGHT_SIGNATURE_KEY = "__geminiThoughtSignature";
 export const GEMINI_THOUGHT_SIGNATURE_SOURCE_KEY = "__geminiThoughtSignatureSource";
-/** Ledger rows of internal executions (Eval's reads); never part of the conversation. */
-export const INTERNAL_READ_TOOL_USE_PREFIX = "internal_read_";
+/** Rows of the removed Eval tool's reads, which carry their marks in the id and the input. */
+const INTERNAL_READ_TOOL_USE_PREFIX = "internal_read_";
 const INTERNAL_READ_INPUT_KEY = "__internalRead";
 
 /** Tool calls the user started from the UI, not the model (`/bash`, manual plan mode). */
@@ -133,8 +134,13 @@ export function splitToolInput(value: unknown): {
 	};
 }
 
+/** Whether a ledger row's id says that a tool, not the model, made the call. */
+export function isInternalToolUseId(toolUseId: string): boolean {
+	return isNestedToolUseId(toolUseId) || toolUseId.startsWith(INTERNAL_READ_TOOL_USE_PREFIX);
+}
+
 function isInternalCall(call: DecodableToolCall): boolean {
-	if (call.toolUseId.startsWith(INTERNAL_READ_TOOL_USE_PREFIX)) return true;
+	if (isInternalToolUseId(call.toolUseId)) return true;
 	const input = record(parseJsonObject(call.inputJson));
 	return !!input && INTERNAL_READ_INPUT_KEY in input;
 }

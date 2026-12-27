@@ -2,7 +2,6 @@ import {
 	IconApps,
 	IconArrowsExchange,
 	IconBell,
-	IconBox,
 	IconBrain,
 	IconCloud,
 	IconCpu,
@@ -11,7 +10,9 @@ import {
 	IconHistory,
 	IconInfoCircle,
 	IconKey,
+	IconMessage,
 	IconMessageCircle,
+	IconPackageExport,
 	IconPalette,
 	IconPlayerPlay,
 	IconPlugConnected,
@@ -20,12 +21,12 @@ import {
 	IconRoute,
 	IconSearch,
 	IconServer,
-	IconShield,
-	IconShieldLock,
-	IconSitemap,
+	IconStethoscope,
 	IconTerminal2,
-	IconUser,
+	IconTool,
+	IconUserCircle,
 	IconUsers,
+	IconWorld,
 } from "@tabler/icons-react";
 import type { ComponentType } from "react";
 
@@ -38,7 +39,7 @@ import type { ComponentType } from "react";
  * drifted more than once (grammars once, then gateway / devices / execution-log).
  * Both surfaces now render from this module; keep new entries here only.
  */
-export type SettingsNavGroupId = "personal" | "enhancements" | "instance";
+export type SettingsNavGroupId = "personal" | "ai" | "network" | "access" | "system" | "status";
 
 export interface SettingsNavItem {
 	to: string;
@@ -47,47 +48,40 @@ export interface SettingsNavItem {
 	Icon: ComponentType<{ size?: number | string }>;
 }
 
-export interface SettingsNavGroups {
-	personal: readonly SettingsNavItem[];
-	enhancements: readonly SettingsNavItem[];
-	instance: readonly SettingsNavItem[];
+export interface SettingsNavGroup {
+	id: SettingsNavGroupId;
+	/** i18n key in the `settings` namespace */
+	labelKey: string;
+	items: readonly SettingsNavItem[];
 }
 
-export const SETTINGS_NAV_GROUP_ORDER: readonly SettingsNavGroupId[] = [
-	"personal",
-	"enhancements",
-	"instance",
-] as const;
-
 /**
- * Paths that require admin role. Keep in lockstep with `instance` items:
- * every instance entry is admin-only except `/settings/about` (version info is
- * linkable for admins in the nav, but a non-admin may still open it by URL).
- * Personal and enhancement entries must never appear here.
+ * Paths that require admin role: every page outside the personal group, except the two an
+ * ordinary user also needs. `environment` holds the parser cache anyone may fill, and `about`
+ * the version; both hide their instance configuration from non-admins themselves.
  */
 export const ADMIN_PATHS: ReadonlySet<string> = new Set([
 	"/settings/providers",
-	"/settings/search",
-	"/settings/proxy",
-	// One gateway per instance, run with an administrator's configuration.
-	"/settings/gateway",
-	"/settings/workspace",
-	"/settings/server",
-	"/settings/remote-access",
-	// Models and agent defaults are instance-wide (PATCH /api/settings), not per-user.
 	"/settings/models",
 	"/settings/agent",
+	"/settings/search",
+	"/settings/outline-import",
+	"/settings/address",
+	"/settings/proxy",
+	"/settings/remote-access",
 	"/settings/authentication",
-	"/settings/oauth-apps",
 	"/settings/users",
-	"/settings/terminals",
+	"/settings/oauth-apps",
+	"/settings/plugins",
+	"/settings/gateway",
+	"/settings/general",
 	"/settings/storage",
+	"/settings/data",
+	"/settings/maintenance",
+	"/settings/terminals",
 	"/settings/runtime",
 	"/settings/usage",
 	"/settings/execution-log",
-	"/settings/plugins",
-	// The Dynamic Spec import's admin page (outline P2 PR 12b2).
-	"/settings/outline-import",
 ]);
 
 /** Exact match or sub-path of an admin-only page (e.g. /settings/plugins/:id). */
@@ -100,65 +94,87 @@ export function isAdminPath(pathname: string): boolean {
 }
 
 /**
- * Account-level settings. Visible to every user.
- *
- * Devices is personal on purpose: a user registers their own machines and sees
- * only those. Admins still get the full list from the page itself, and the API
- * enforces the same boundary per endpoint.
+ * Six groups, by what a person came to do. `personal` changes nothing for anyone else;
+ * everything after it is the instance's. `status` only shows what is going on, so it is last.
  */
-const personalItems: readonly SettingsNavItem[] = [
-	{ to: "/settings/profile", labelKey: "profileSection", Icon: IconUser },
-	{ to: "/settings/security", labelKey: "securitySection", Icon: IconShieldLock },
-	{ to: "/settings/integrations", labelKey: "integrationsSection", Icon: IconRoute },
-	{ to: "/settings/connected-apps", labelKey: "connectedAppsSection", Icon: IconPlugConnected },
-	{ to: "/settings/notifications", labelKey: "notificationSection", Icon: IconBell },
-	{ to: "/settings/appearance", labelKey: "appearanceSection", Icon: IconPalette },
-	{ to: "/settings/devices", labelKey: "devicesSection", Icon: IconDeviceLaptop },
+const NAV_GROUPS: readonly SettingsNavGroup[] = [
+	{
+		id: "personal",
+		labelKey: "navGroup_personal",
+		items: [
+			{ to: "/settings/account", labelKey: "accountSection", Icon: IconUserCircle },
+			{ to: "/settings/appearance", labelKey: "appearanceSection", Icon: IconPalette },
+			{ to: "/settings/conversation", labelKey: "conversationSection", Icon: IconMessage },
+			{ to: "/settings/notifications", labelKey: "notificationSection", Icon: IconBell },
+			{ to: "/settings/devices", labelKey: "devicesSection", Icon: IconDeviceLaptop },
+		],
+	},
+	{
+		id: "ai",
+		labelKey: "navGroup_ai",
+		items: [
+			{ to: "/settings/providers", labelKey: "providersSection", Icon: IconCloud },
+			{ to: "/settings/models", labelKey: "modelsSection", Icon: IconCpu },
+			{ to: "/settings/agent", labelKey: "agentSection", Icon: IconBrain },
+			{ to: "/settings/search", labelKey: "searchSection", Icon: IconSearch },
+			{
+				to: "/settings/outline-import",
+				labelKey: "outlineImportSection",
+				Icon: IconArrowsExchange,
+			},
+		],
+	},
+	{
+		id: "network",
+		labelKey: "navGroup_network",
+		items: [
+			{ to: "/settings/address", labelKey: "addressSection", Icon: IconWorld },
+			{ to: "/settings/proxy", labelKey: "proxyManagementSection", Icon: IconRoute },
+			{ to: "/settings/remote-access", labelKey: "remoteAccessSection", Icon: IconPlugConnected },
+		],
+	},
+	{
+		id: "access",
+		labelKey: "navGroup_access",
+		items: [
+			{ to: "/settings/authentication", labelKey: "authenticationSection", Icon: IconKey },
+			{ to: "/settings/users", labelKey: "usersSection", Icon: IconUsers },
+			{ to: "/settings/oauth-apps", labelKey: "oauthAppsSection", Icon: IconApps },
+			{ to: "/settings/plugins", labelKey: "pluginsSection", Icon: IconPuzzle },
+			{ to: "/settings/gateway", labelKey: "gatewaySection", Icon: IconMessageCircle },
+		],
+	},
+	{
+		id: "system",
+		labelKey: "navGroup_system",
+		items: [
+			{ to: "/settings/general", labelKey: "generalSection", Icon: IconServer },
+			{ to: "/settings/environment", labelKey: "environmentSection", Icon: IconTool },
+			{ to: "/settings/storage", labelKey: "storageSection", Icon: IconDatabase },
+			{ to: "/settings/data", labelKey: "dataSection", Icon: IconPackageExport },
+			{ to: "/settings/maintenance", labelKey: "maintenanceSection", Icon: IconStethoscope },
+			{ to: "/settings/about", labelKey: "versionSection", Icon: IconInfoCircle },
+		],
+	},
+	{
+		id: "status",
+		labelKey: "navGroup_status",
+		items: [
+			{ to: "/settings/terminals", labelKey: "terminalsSection", Icon: IconTerminal2 },
+			{ to: "/settings/runtime", labelKey: "runtimeSection", Icon: IconPlayerPlay },
+			{ to: "/settings/usage", labelKey: "usageSection", Icon: IconReceipt2 },
+			{ to: "/settings/execution-log", labelKey: "executionLogSection", Icon: IconHistory },
+		],
+	},
 ];
 
-/**
- * Capability toggles rather than personal preferences. Grammar caching sat among
- * account/notification/appearance settings, where it read as a preference; it
- * decides whether structural tooling works at all, which is a different kind of
- * thing. Still not admin-only: the grammar cache is a shared parser asset (like
- * ripgrep), and gating it would leave non-admins stuck with heuristic structural
- * output.
- */
-const enhancementItems: readonly SettingsNavItem[] = [
-	{ to: "/settings/grammars", labelKey: "grammarsSection", Icon: IconSitemap },
-];
-
-/** Instance-wide configuration. Admin-only in the nav; `about` is also URL-reachable for non-admins. */
-const instanceItems: readonly SettingsNavItem[] = [
-	{ to: "/settings/providers", labelKey: "providersSection", Icon: IconCloud },
-	{ to: "/settings/models", labelKey: "modelsSection", Icon: IconCpu },
-	{ to: "/settings/agent", labelKey: "agentSection", Icon: IconBrain },
-	{ to: "/settings/search", labelKey: "searchSection", Icon: IconSearch },
-	{ to: "/settings/proxy", labelKey: "proxyManagementSection", Icon: IconShield },
-	{ to: "/settings/gateway", labelKey: "gatewaySection", Icon: IconMessageCircle },
-	{ to: "/settings/workspace", labelKey: "workspaceAndContainersSection", Icon: IconBox },
-	{ to: "/settings/server", labelKey: "serverAndSystemSection", Icon: IconServer },
-	{ to: "/settings/remote-access", labelKey: "remoteAccessSection", Icon: IconPlugConnected },
-	{ to: "/settings/authentication", labelKey: "authenticationSection", Icon: IconKey },
-	{ to: "/settings/oauth-apps", labelKey: "oauthAppsSection", Icon: IconApps },
-	{ to: "/settings/users", labelKey: "usersSection", Icon: IconUsers },
-	{ to: "/settings/terminals", labelKey: "terminalsSection", Icon: IconTerminal2 },
-	{ to: "/settings/storage", labelKey: "storageSection", Icon: IconDatabase },
-	{ to: "/settings/runtime", labelKey: "runtimeSection", Icon: IconPlayerPlay },
-	{ to: "/settings/plugins", labelKey: "pluginsSection", Icon: IconPuzzle },
-	{ to: "/settings/outline-import", labelKey: "outlineImportSection", Icon: IconArrowsExchange },
-	{ to: "/settings/usage", labelKey: "usageSection", Icon: IconReceipt2 },
-	{ to: "/settings/execution-log", labelKey: "executionLogSection", Icon: IconHistory },
-	{ to: "/settings/about", labelKey: "versionSection", Icon: IconInfoCircle },
-];
-
-/** Full settings nav. Instance entries are admin-gated by the callers, not filtered here. */
-export function getSettingsNavGroups(): SettingsNavGroups {
-	return {
-		personal: personalItems,
-		enhancements: enhancementItems,
-		instance: instanceItems,
-	};
+/** The groups a person sees: pages they may not open are left out, and so are empty groups. */
+export function getSettingsNavGroups(isAdmin: boolean): readonly SettingsNavGroup[] {
+	if (isAdmin) return NAV_GROUPS;
+	return NAV_GROUPS.map((group) => ({
+		...group,
+		items: group.items.filter((item) => !isAdminPath(item.to)),
+	})).filter((group) => group.items.length > 0);
 }
 
 /**
@@ -166,8 +182,5 @@ export function getSettingsNavGroups(): SettingsNavGroups {
  * desktop active-item highlight, which must see the same pages the menus offer.
  */
 export function getVisibleSettingsNavItems(isAdmin: boolean): readonly SettingsNavItem[] {
-	const groups = getSettingsNavGroups();
-	return isAdmin
-		? [...groups.personal, ...groups.enhancements, ...groups.instance]
-		: [...groups.personal, ...groups.enhancements];
+	return getSettingsNavGroups(isAdmin).flatMap((group) => group.items);
 }

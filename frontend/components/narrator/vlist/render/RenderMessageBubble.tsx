@@ -14,7 +14,6 @@
  * predicted height. Zero DOM measurement.
  */
 
-import { layoutWithLines } from "@chenglou/pretext";
 import { Tooltip } from "@mantine/core";
 import type { FileReference } from "@shared/file-reference";
 import { IconChevronDown, IconChevronRight, IconFileText, IconQuote } from "@tabler/icons-react";
@@ -31,6 +30,7 @@ import { useNarratorDockContext } from "../../dock/NarratorDockContext";
 import { MediaAttachment } from "../../message/MediaAttachment";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import type { ContentBlock } from "../../narrator-panel-types";
+import { layoutTextLines, lineJoinProps } from "../line-join";
 import {
 	ASSISTANT_PAD_X,
 	ASSISTANT_PAD_Y,
@@ -49,6 +49,7 @@ import {
 import type { MeasuredElement, PreparedCodeBlock, PreparedFixedBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
 import { swallowSelectionClick } from "./key-activate";
+import { SoftHyphen } from "./line-fragments";
 import { RenderMarkdown } from "./RenderMarkdown";
 import { readExactDisplayBox, VListImage } from "./vlist-image";
 import { TextFileRow } from "./vlist-text-file-row";
@@ -215,7 +216,7 @@ function CommandBubble({
 		PreparedCodeBlock | undefined;
 	const lines = useMemo(() => {
 		if (!bodyBlock || !measured.expanded) return [];
-		return layoutWithLines(bodyBlock.prepared, measured.contentWidth, bodyBlock.lineHeight).lines;
+		return layoutTextLines(bodyBlock.prepared, measured.contentWidth);
 	}, [bodyBlock, measured.contentWidth, measured.expanded]);
 	// The toggle is an expand/collapse control, so it must name the region it
 	// governs (`aria-controls`) and announce its state (`aria-expanded`); a screen
@@ -306,6 +307,7 @@ function CommandBubble({
 								<div
 									// expansion lines are a stable ordered list
 									key={i}
+									{...lineJoinProps(line.join)}
 									style={{
 										position: "absolute",
 										top: i * typographyMetrics().line.xs,
@@ -317,6 +319,7 @@ function CommandBubble({
 									}}
 								>
 									{line.text}
+									<SoftHyphen line={line} />
 								</div>
 							))
 						) : (
@@ -365,6 +368,8 @@ function CommandBubble({
 							cursor: onToggle ? "pointer" : "default",
 							textAlign: "left",
 							whiteSpace: "nowrap",
+							// A control, not message text: a copy across it leaves the label out.
+							userSelect: "none",
 						}}
 					>
 						{measured.expanded ? (
@@ -408,7 +413,7 @@ function UserBubble({
 	const bodyFrame = bodyIndex >= 0 ? measured.frame.blocks[bodyIndex] : undefined;
 	const lines = useMemo(() => {
 		if (!bodyBlock) return [];
-		return layoutWithLines(bodyBlock.prepared, measured.contentWidth, bodyBlock.lineHeight).lines;
+		return layoutTextLines(bodyBlock.prepared, measured.contentWidth);
 	}, [bodyBlock, measured.contentWidth]);
 
 	const headerBlock = hasHeader ? USER_HEADER_HEIGHT + USER_HEADER_BODY_GAP : 0;
@@ -532,6 +537,7 @@ function UserBubble({
 							<div
 								// body lines are a stable ordered list
 								key={i}
+								{...lineJoinProps(line.join)}
 								style={{
 									position: "absolute",
 									top: i * lineHeight,
@@ -543,6 +549,7 @@ function UserBubble({
 								}}
 							>
 								{line.text}
+								<SoftHyphen line={line} />
 							</div>
 						))}
 					</div>
@@ -804,11 +811,19 @@ function UserInlineFlow({
 				height: block.height,
 			}}
 		>
-			{lines.map(({ fragments, top: rowTop, height }, lineIndex) => (
+			{lines.map(({ fragments, top: rowTop, height, join }, lineIndex) => (
 				<div
 					// lines are a stable ordered list
 					key={lineIndex}
-					style={{ position: "absolute", top: rowTop, left: 0, height }}
+					{...lineJoinProps(join)}
+					style={{
+						position: "absolute",
+						top: rowTop,
+						left: 0,
+						height,
+						// A blank line has no text box of its own; this keeps it in a copy.
+						whiteSpace: fragments.length ? undefined : "pre",
+					}}
 				>
 					{fragments.map((fragment, index) => {
 						const atom = fragment.atom === undefined ? undefined : atoms[fragment.atom];
@@ -823,6 +838,7 @@ function UserInlineFlow({
 							<div
 								// fragments are a stable ordered list
 								key={index}
+								{...lineJoinProps(fragment.join)}
 								style={{
 									position: "absolute",
 									left: fragment.x + margin,

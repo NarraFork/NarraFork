@@ -1,5 +1,5 @@
 import { fileReferenceContentForDisplay } from "../../../shared/file-reference";
-import { GEN_UI_TOOL_NAME } from "../../../shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAMES } from "../../../shared/gen-ui-tool-policy";
 import { redactToolPayloadElement } from "../../../shared/narrator-blocks/retention";
 import { projectToolIO } from "../../../shared/pretext-layout/tool-io-projection";
 import { clearedToolOutput, isClearedToolOutput } from "../../../shared/storage-retention";
@@ -14,7 +14,7 @@ export const PRESERVE_INPUT = new Set([
 	"Task",
 	"Send",
 	OUTLINE_EDIT_TOOL,
-	GEN_UI_TOOL_NAME,
+	...CANVAS_TOOL_NAMES,
 ]);
 
 function preserveInput(toolName: string, input: unknown): boolean {

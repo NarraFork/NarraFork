@@ -34,7 +34,6 @@ import { logger } from "../lib/logger";
 import { proxiedFetch } from "../lib/net/proxied-fetch";
 import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
-import type { ProxyOverride } from "../lib/settings/types";
 import type { ImageRef } from "../lib/uploads";
 import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
 import { messageCountOf } from "../services/narrator-runtime-counters";
@@ -618,7 +617,7 @@ class Gateway {
 			const imageRefs = await this.convertImages(
 				mapping.narratorId,
 				msg.images,
-				this.config?.platforms.find((p) => p.platform === msg.platform)?.proxy,
+				this.config?.platforms.find((p) => p.platform === msg.platform),
 			);
 
 			// Convert IM files to File objects for textFiles parameter
@@ -755,8 +754,8 @@ class Gateway {
 	private async convertImages(
 		narratorId: string,
 		images?: InboundMessage["images"],
-		/** The proxy set for the platform the message came from. */
-		proxy?: ProxyOverride,
+		/** Settings of the platform the message came from. */
+		platformConfig?: PlatformConfigUnion,
 	): Promise<ImageRef[]> {
 		if (!images || images.length === 0) return [];
 
@@ -788,10 +787,10 @@ class Gateway {
 							/* non-fatal */
 						}
 					} else {
-						const resp = await proxiedFetch(img.url, undefined, proxy);
+						const resp = await proxiedFetch(img.url, undefined, platformConfig?.proxy);
 						if (!resp.ok) {
 							logger.warn("[gateway] Failed to download image", {
-								url: img.url,
+								url: describeConnectionError(img.url, platformConfig),
 								status: resp.status,
 							});
 							continue;
@@ -810,7 +809,10 @@ class Gateway {
 				refs.push(ref);
 			} catch (err) {
 				logger.warn("[gateway] Image conversion failed", {
-					error: err instanceof Error ? err.message : String(err),
+					error: describeConnectionError(
+						err instanceof Error ? err.message : String(err),
+						platformConfig,
+					),
 				});
 			}
 		}

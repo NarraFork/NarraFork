@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { canonicalizeToolName } from "@server/lib/agent/tool-name";
 import {
 	FILE_CHANGE_LIMITS,
 	type FileChangeActor,
@@ -12,6 +13,7 @@ import {
 	type FileHistoryStatus,
 	type FileWriteOutcome,
 } from "@shared/file-change-protocol";
+import { CANVAS_TOOL_NAME, isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { and, eq, isNull } from "drizzle-orm";
 import type { db as applicationDb } from "../db";
 import { fileAttributions, narrators, narratorToolCalls } from "../db/schema";
@@ -160,7 +162,7 @@ export class EditorFileChangeUncertainError extends Error {
 		this.name = "EditorFileChangeUncertainError";
 	}
 }
-export type FileChangeToolName = "Write" | "Edit" | "StructSed" | "GenUI";
+export type FileChangeToolName = "Write" | "Edit" | "StructSed" | typeof CANVAS_TOOL_NAME;
 type BoundFileChange<Result> = {
 	io?: FileChangeLocalIo;
 	remote?: EditorFileChangeRequest<Result>["remote"];
@@ -387,14 +389,14 @@ export class LocalFileChangeRuntime {
 			binding.attempt < 1 ||
 			row.narratorId !== ctx.narratorId ||
 			row.toolUseId !== ctx.currentToolUseId ||
-			row.toolName !== toolName ||
+			canonicalizeToolName(row.toolName) !== toolName ||
 			row.device !== target.deviceId ||
 			row.cwd !== target.cwd ||
 			row.flavor !== target.pathFlavor ||
 			row.lexical !== target.lexicalPath ||
 			row.canonical !== target.canonicalPath ||
 			row.generation !== target.runtimeGeneration ||
-			(toolName === "GenUI" && row.segmentId !== (ctx.executionSegmentId ?? null)) ||
+			(isCanvasToolName(toolName) && row.segmentId !== (ctx.executionSegmentId ?? null)) ||
 			((row.status !== "running" || row.startedAt === null) && row.operationId === null)
 		)
 			throw new Error("Tool-call row/attempt does not match its real authorized execution");
@@ -404,7 +406,7 @@ export class LocalFileChangeRuntime {
 			// direct child App.tsx may refine it; never rewrite the tool-call identity.
 			const directory = backend.paths.dirname(filePath);
 			if (
-				toolName !== "GenUI" ||
+				!isCanvasToolName(toolName) ||
 				!backend.paths.equals(target.lexicalPath, target.canonicalPath) ||
 				!backend.paths.equals(backend.paths.dirname(directory), target.canonicalPath) ||
 				backend.paths.basename(filePath) !== "App.tsx" ||
@@ -447,7 +449,7 @@ export class LocalFileChangeRuntime {
 			row.attempt !== binding.attempt ||
 			row.narratorId !== ctx.narratorId ||
 			row.toolUseId !== ctx.currentToolUseId ||
-			row.toolName !== toolName ||
+			canonicalizeToolName(row.toolName) !== toolName ||
 			row.device !== target.deviceId ||
 			row.generation !== target.runtimeGeneration ||
 			row.cwd !== target.cwd ||
@@ -516,7 +518,7 @@ export class LocalFileChangeRuntime {
 			binding.attempt < 1 ||
 			row.narratorId !== ctx.narratorId ||
 			row.toolUseId !== ctx.currentToolUseId ||
-			row.toolName !== toolName ||
+			canonicalizeToolName(row.toolName) !== toolName ||
 			row.device !== target.deviceId ||
 			row.generation !== target.runtimeGeneration ||
 			row.cwd !== target.cwd ||
@@ -611,10 +613,10 @@ export class LocalFileChangeRuntime {
 			},
 		};
 		const { ctx, backend } = request;
-		if (request.toolName === "GenUI" && !request.exclusiveCreate)
+		if (isCanvasToolName(request.toolName) && !request.exclusiveCreate)
 			throw new Error("Canvas file changes require exclusive creation");
 		const frozen = ctx.toolCallBinding ? this.validateCall(request) : undefined;
-		if (!frozen && (request.toolName === "StructSed" || request.toolName === "GenUI"))
+		if (!frozen && (request.toolName === "StructSed" || isCanvasToolName(request.toolName)))
 			throw new Error(`${request.toolName} requires a recorded tool call to write`);
 		if (frozen?.row.operationId) throw new FileRequestReplayError(frozen.row.operationId);
 		try {
@@ -1235,7 +1237,7 @@ export class LocalFileChangeRuntime {
 					action:
 						request.sourceKind === "editor"
 							? "human"
-							: request.toolName === "Write" || request.toolName === "GenUI"
+							: request.toolName === "Write" || isCanvasToolName(request.toolName)
 								? "write"
 								: "edit",
 					toolName: request.toolName,

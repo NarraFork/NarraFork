@@ -16,6 +16,11 @@ anchors:
   - server/services/spec-update-queue.ts
   - server/services/spec-vfs-service.ts
   - server/services/task-source/spec.ts
+  - server/services/task-source/steps.ts
+  - server/services/agent-steps.ts
+  - server/services/plugin-steps-compat.ts
+  - server/lib/prompts/steps.ts
+  - frontend/components/narrator/spec/StepsPanel.tsx
   - shared/spec-content-loss.ts
 keywords:
   - Dynamic Spec
@@ -66,6 +71,15 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - `server/routes/spec.ts`：`/api/narrators/:id/spec/{files,file,tasks,tasks/clear,reset}`，读需 read、其余需 write 权限；`frontend/lib/api/spec.ts` 是客户端。
 - `server/services/spec-reminder.ts`、`spec-edit-interject.ts`、`spec-update-queue.ts`：提醒与插话。
 - 测试：`spec-vfs-service.test.ts`、`spec-task-service.test.ts`、`spec-reminder.test.ts`、`spec-edit-interject.test.ts`、`lib/__tests__/spec-uri.test.ts`、`lib/agent/tools/__tests__/spec-path-boundary.test.ts`、`task-source/__tests__/spec-task-source.test.ts`。
+
+## 被大纲系统替换时
+设置页「Agent」里的「大纲系统」开关（`outline.replaceSpec`，默认关闭）打开后，本来用 Dynamic Spec 的会话都改用步骤和目标，任务后端是 `steps`（`task-source/backend.ts:readTaskBackend` 现算，不写进 `narrators.task_backend`）。已有会话从下一次请求起也一样，关掉就恢复；已经在旧块大纲里的会话不受影响，`outline.enabled` 是另一个开关。
+- 存储是 `narrator_steps`，每会话一行（步骤和目标），随会话删除，不进数据导出。服务 `agent-steps.ts`，任务来源 `task-source/steps.ts`，工具 `tools/steps.ts`，提示词 `prompts/steps.ts`，测试 `agent-steps.test.ts`。
+- 步骤：会话自己列，每次交整份，≤ 20 条，每条一行 ≤ 200 字。只是进度，没做完不会续跑。
+- 目标：`/goal` 加的，≤ 20 个。会话不能改也不能删，只能用 `Steps` 的 `finished` 带上结果办结，不再跑任务反思；人可以在面板里收回。续跑只看目标，规则同受保护任务。
+- 第一次读到没有这一行的会话时，把 `tasks.json` 里没做完的带过来：受保护的变成目标，其余变成步骤（`takeOverSpecTasks`）。原文件从不改动，所以关掉开关后，已办结的目标在旧文件里还是没做完的样子。
+- 会话读写 `spec://` 一律被拒绝并说明该用什么（`tool-executor.ts:getOutlineSpecRejection`）。`behavior_fence` 位置不变，只有人能写（面板里的「行为规则」），照旧注入。插件的任务命令经 `plugin-steps-compat.ts` 转换。
+- 面板：`SpecPanel.tsx` 换成 `StepsPanel.tsx`，旧文件只读可看。
 
 ## 改它时
 - 新增内置 Spec 文件：加进 `spec-vfs-service.ts:BUILTIN_FILES`（两条权限轴要明确），并检查 `listSpecFiles` / `resetSpecNamespace`、路由的 `panelEditable` 与前端面板标签；内置文件不可删除是既定规则。

@@ -86,7 +86,7 @@ import {
 import { narratorStore } from "./narrator-store";
 import { recordTurnStep, recordTurnToolCall } from "./narrator-turns";
 import { reasoningTranslationActivity } from "./reasoning-translation-activity";
-import { toolCallRowQueryOptions } from "./tool-call-output";
+import { messageToolCallsQueryOptions } from "./tool-call-output";
 import { toolInputStreamSource } from "./tool-input-stream-source";
 
 /** Maps are scoped to this consumer/session, not globally to provider tool ids. */
@@ -288,7 +288,7 @@ export async function persistDetachedToolResult(
 		await db.query.narratorMessages.findFirst({
 			where: eq(narratorMessages.id, affected.messageId),
 			...bodyColumns(),
-			with: { toolCalls: toolCallRowQueryOptions() },
+			with: { toolCalls: messageToolCallsQueryOptions() },
 		}),
 	);
 	const ref = await db.query.narratorMessageRefs.findFirst({
@@ -1308,7 +1308,7 @@ async function discardAttemptPersistedBlocks(
 			await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, partialId),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 		if (updated) {
@@ -1614,7 +1614,7 @@ function translateReasoningBlock(
 				await db.query.narratorMessages.findFirst({
 					...bodyColumns(),
 					where: eq(narratorMessages.id, messageId),
-					with: { toolCalls: toolCallRowQueryOptions() },
+					with: { toolCalls: messageToolCallsQueryOptions() },
 				}),
 			);
 			if (fullMessage) {
@@ -2515,7 +2515,7 @@ export async function processEvent(
 				await db.query.narratorMessages.findFirst({
 					where: eq(narratorMessages.id, savedId),
 					...bodyColumns(),
-					with: { toolCalls: toolCallRowQueryOptions() },
+					with: { toolCalls: messageToolCallsQueryOptions() },
 				}),
 			);
 

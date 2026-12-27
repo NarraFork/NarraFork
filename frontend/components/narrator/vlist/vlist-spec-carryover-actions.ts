@@ -90,7 +90,7 @@ export function useSpecCarryoverActions(
 	narratorId: string,
 	onViewTasks: () => void,
 	/** The session's task backend, when known: an outline session's cards are read-only. */
-	taskBackend?: "spec" | "outline",
+	taskBackend?: "spec" | "outline" | "steps",
 ): SpecCarryoverActionsResolver {
 	const { t } = useTranslation("narrator");
 	const confirm = useConfirmDialog();
@@ -140,7 +140,8 @@ export function useSpecCarryoverActions(
 		[confirm, narratorId, qc, t],
 	);
 
-	const readOnlyHint = taskBackend === "outline" ? t("specCarryoverOutlineReadonly") : undefined;
+	const readOnlyHint =
+		taskBackend && taskBackend !== "spec" ? t("specCarryoverOutlineReadonly") : undefined;
 	return useMemo(() => {
 		const cache = new Map<string, SpecCarryoverActions>();
 		return (messageId: string | undefined) => {

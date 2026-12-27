@@ -370,12 +370,9 @@ describe("TLS startup update settings", () => {
 	});
 
 	test("wires the startup update switch and provides both translations", () => {
-		const page = readFileSync(new URL("../../routes/settings/server.tsx", import.meta.url), "utf8");
-		const section = readFileSync(new URL("./ServerSystemSection.tsx", import.meta.url), "utf8");
-		expect(page).toContain("tlsAutoReissue={is.tlsAutoReissue}");
-		expect(page).toContain("setTlsAutoReissue={is.setTlsAutoReissue}");
-		expect(section).toContain("checked={tlsAutoReissue}");
-		expect(section).toContain("setTlsAutoReissue(e.currentTarget.checked)");
+		const section = readFileSync(new URL("./AddressSection.tsx", import.meta.url), "utf8");
+		expect(section).toContain("checked={is.tlsAutoReissue}");
+		expect(section).toContain("is.setTlsAutoReissue(e.currentTarget.checked)");
 		for (const locale of [en, zh]) {
 			expect(locale.tlsAutoReissue).toBeTruthy();
 			expect(locale.tlsAutoReissueDesc).toContain("CA");

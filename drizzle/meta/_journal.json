@@ -2059,6 +2059,48 @@
       "when": 1798169395431,
       "tag": "0293_project_knowledge_index",
       "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "6",
+      "when": 1798176123075,
+      "tag": "0294_narrator_steps",
+      "breakpoints": true
+    },
+    {
+      "idx": 295,
+      "version": "6",
+      "when": 1798180314610,
+      "tag": "0295_code_mode_override",
+      "breakpoints": true
+    },
+    {
+      "idx": 296,
+      "version": "6",
+      "when": 1798265724222,
+      "tag": "0296_block_index_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 297,
+      "version": "6",
+      "when": 1798295476402,
+      "tag": "0297_scheduled_run_receipt",
+      "breakpoints": true
+    },
+    {
+      "idx": 298,
+      "version": "6",
+      "when": 1798351086682,
+      "tag": "0298_title-bumps-nobody",
+      "breakpoints": true
+    },
+    {
+      "idx": 299,
+      "version": "6",
+      "when": 1798366958963,
+      "tag": "0299_scheduled_task_limits",
+      "breakpoints": true
     }
   ]
 }

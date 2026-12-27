@@ -58,7 +58,10 @@ function useSessionTaskEvents(narratorId: string): void {
 	useEffect(() => {
 		if (!narratorId) return;
 		const handle = narratorWSManager.addListener(
-			{ narratorIds: [narratorId], types: [OUTLINE_TASKS_CHANGED_EVENT, "spec_changed"] },
+			{
+				narratorIds: [narratorId],
+				types: [OUTLINE_TASKS_CHANGED_EVENT, "spec_changed", "agent_steps_changed"],
+			},
 			(data) => {
 				if (data.type === "spec_changed" && data.path !== "tasks.json" && data.source !== "reset")
 					return;
@@ -186,12 +189,18 @@ export function useOpenTaskSession() {
  * The status bar's current task and the session's task backend (`spec` while the outline is
  * switched off), from the task source.
  */
-export function useNarratorCurrentTask(narratorId: string, enabled = true) {
+export function useNarratorCurrentTask(
+	narratorId: string,
+	enabled = true,
+	/** For a page that shows the session without subscribing to its events. */
+	pollMs?: number,
+) {
 	useSessionTaskEvents(narratorId);
 	return useQuery({
 		queryKey: taskBoardKeys.current(narratorId),
 		queryFn: () => api.getNarratorCurrentTask(narratorId),
 		enabled: enabled && !!narratorId,
+		refetchInterval: pollMs ?? false,
 		retry: false,
 		staleTime: 5_000,
 	});

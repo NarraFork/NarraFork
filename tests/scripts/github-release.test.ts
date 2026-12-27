@@ -637,6 +637,25 @@ describe("GitHub release assets and lifecycle", () => {
 		expect(gh.calls).toEqual([]);
 	});
 
+	test("cancelled local staging fails even for an offline preview", async () => {
+		const { options } = fixture();
+		const reason = new Error("cancelled release staging");
+		await expect(
+			publishGitHubRelease({ ...options, dryRun: true, signal: AbortSignal.abort(reason) }),
+		).rejects.toBe(reason);
+	});
+
+	test("rejects platform aliases sharing a staging path before any asset reads", async () => {
+		const { options } = fixture();
+		const platformSuffixes = new Map([
+			["darwin-x64", "macos-x64"],
+			["macos-x64", "macos-x64"],
+		]);
+		await expect(
+			publishGitHubRelease({ ...options, platformSuffixes, dryRun: true }),
+		).rejects.toThrow("Duplicate platform suffix: macos-x64");
+	});
+
 	for (const missing of ["linux-x64", "linux-x64.metadata.json", "SHA256SUMS", "checksums.txt"]) {
 		test(`fails before any gh calls when mandatory ${missing} is absent`, async () => {
 			const { root, options } = fixture();
@@ -683,6 +702,17 @@ describe("GitHub release assets and lifecycle", () => {
 			await expect(publishGitHubRelease({ ...options, run: gh.run })).rejects.toThrow();
 			expect(gh.calls).toEqual([]);
 		}
+	});
+
+	test("one invalid platform fails the entire staged release before any gh call", async () => {
+		const { root, options, metadata } = fixture("1.2.0", "all-platforms");
+		const { name } = metadata[1];
+		writeFileSync(join(root, name), "corrupt");
+		const gh = fakeGitHub(options);
+		await expect(publishGitHubRelease({ ...options, run: gh.run })).rejects.toThrow(
+			`Binary size/hash mismatch: ${name}`,
+		);
+		expect(gh.calls).toEqual([]);
 	});
 
 	test("upload failure retains draft, and retry never clobbers matching assets", async () => {
@@ -985,10 +1015,17 @@ describe("GitHub optional incremental patch assets", () => {
 		const patches = data.metadata.map((_, index) => addPatch(data, "1.1.0", false, index));
 		const gh = fakeGitHub(data.options);
 		const result = await publishGitHubRelease({ ...data.options, run: gh.run });
-		expect(result.assets).toHaveLength(34);
+		expect(result.assets).toEqual([
+			...data.metadata.flatMap(({ name }, i) => [
+				name,
+				`${name}.metadata.json`,
+				patches[i].name,
+				`${patches[i].name}.meta.json`,
+			]),
+			"narrafork-1.2.0-SHA256SUMS",
+			"narrafork-1.2.0-checksums.txt",
+		]);
 		for (const patch of patches) {
-			expect(result.assets).toContain(patch.name);
-			expect(result.assets).toContain(`${patch.name}.meta.json`);
 			expect(gh.contents.get(patch.name)).toEqual(patch.bytes);
 		}
 		expect(gh.release?.draft).toBe(false);

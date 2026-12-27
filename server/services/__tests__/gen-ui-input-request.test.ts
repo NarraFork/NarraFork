@@ -141,7 +141,7 @@ beforeEach(async () => {
 			narratorId: actor.narratorId,
 			messageId: "msg",
 			toolUseId: "use",
-			toolName: "GenUI",
+			toolName: "Canvas",
 			status: "running",
 			executionAttempt: 1,
 			executionIdentityVersion: 1,
@@ -250,7 +250,7 @@ function showCanvas() {
 			narratorId: canvas.narratorId,
 			messageId: "show-msg",
 			toolUseId: canvas.toolUseId,
-			toolName: "GenUI",
+			toolName: "Canvas",
 			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -292,7 +292,7 @@ function nextRequestContext() {
 			narratorId: canvas.narratorId,
 			messageId: "show-msg",
 			toolUseId: "next-use",
-			toolName: "GenUI",
+			toolName: "Canvas",
 			status: "running",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -320,7 +320,7 @@ function showAgain() {
 			narratorId: newer.narratorId,
 			toolUseId: newer.toolUseId,
 			messageId: "msg",
-			toolName: "GenUI",
+			toolName: "Canvas",
 			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -721,7 +721,7 @@ test("canvas discovery uses the original asker's identity, not the display sessi
 	expect(page.items).toMatchObject([
 		{
 			requestId,
-			toolName: "GenUI",
+			toolName: "Canvas",
 			summary: shown.genUi.title,
 			narratorId: actor.narratorId,
 			messageId: "msg",
@@ -874,7 +874,7 @@ test("creation rejects stale or invisible shows, exchanged IDs, markup, creates,
 		db.update(narratorToolCalls)
 			.set({
 				status: "success",
-				toolName: "GenUI",
+				toolName: "Canvas",
 				executionOriginToolCallId: null,
 				outputCleared: false,
 				...change,
@@ -946,7 +946,7 @@ test("the real tool returns before an answer, survives row recycling and only of
 		.run();
 	const page = await listHumanAttentionForPrincipal({ userId: "owner", isAdmin: false });
 	expect(page.items).toMatchObject([
-		{ requestId, toolName: "GenUI", summary: definition.title, canAct: true },
+		{ requestId, toolName: "Canvas", summary: definition.title, canAct: true },
 	]);
 	expect(JSON.stringify(page)).not.toContain("TextInput");
 	expect((await listHumanAttentionForPrincipal({ userId: "admin", isAdmin: true })).items).toEqual(

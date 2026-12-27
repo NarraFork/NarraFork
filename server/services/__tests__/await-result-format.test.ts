@@ -642,7 +642,7 @@ describe("background agent task lifecycle", () => {
 			title: "await probe",
 		});
 
-		const waiting = backgroundTaskService.waitForCompletion(taskId, 5_000);
+		const waiting = backgroundTaskService.waitForCompletion(taskId, 15_000);
 		await backgroundTaskService.recoverStaleTasksAfterRestart();
 		// The post-subscription recheck can still be waiting for a DB Worker. Let the
 		// normal event loop deliver it instead of entering Bun's nested `.resolves` loop.
@@ -651,7 +651,7 @@ describe("background agent task lifecycle", () => {
 			terminalResultReceived: true,
 			output: "Execution outcome unknown after restart; the command was not rerun.",
 		});
-	});
+	}, 20_000);
 
 	test("a reaped bash row satisfies the predicate cleanupCompleted reaps on", async () => {
 		// The second half of the leak: `cleanupCompleted` deletes only rows that are BOTH

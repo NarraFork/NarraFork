@@ -1,30 +1,41 @@
 import { DEFAULT_LOCALE, type Locale } from "@shared/i18n-locales";
 import { formatOriginLabel } from "@shared/message-origin";
 import type { ScheduledTaskCleanupPolicy } from "@shared/scheduled-task-cleanup";
+import { isOnceSchedule } from "@shared/scheduled-task-limits";
 import { normalizeRunContext, type ScheduledRunContext } from "@shared/scheduled-task-run-context";
-import { and, asc, desc, eq, gt, lt, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lt, lte } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, scheduledTaskRuns, scheduledTasks, users } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { AsyncMutex } from "../lib/async-mutex";
-import { cronParseError, nextCronRun } from "../lib/cron";
-import { NotFoundError, ValidationError } from "../lib/errors";
+import {
+	afterDueTime,
+	cronParseError,
+	nextCronRun,
+	nextScheduledRun,
+	type ScheduledTaskTiming,
+} from "../lib/cron";
+import { ForbiddenError, NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
 import { normalizeAutoModelValueForSave } from "../lib/settings";
+import { awaitsOwnDispatch } from "./agent-runtime/dispatch-receipts";
+import { hasBackgroundWork, hasQueuedWake } from "./agent-runtime/pending-wake";
 import {
 	isSameDeviceDirectory,
 	resolveCreationDevice,
 	resolveRemoteCreationCwd,
 } from "./execution-device-target";
 import { canWriteNarrator, type NarratorPrincipal } from "./narrator-acl";
+import { countOpenAsyncQuestions } from "./narrator-question-service";
 import { narratorService } from "./narrator-service";
 import { isLoopRunning, resolveSessionDevices, sendMessage } from "./narrator-session";
 import { canWriteProject } from "./project-acl";
 import { collectKeysetRows } from "./read/read-collect";
 import { cleanupScheduledTaskNarrators } from "./scheduled-task-cleanup";
+import { recordScheduledRun, settleScheduledRun } from "./scheduled-task-runs";
 
 type ScheduledTask = typeof scheduledTasks.$inferSelect;
 type ScheduledTaskRun = typeof scheduledTaskRuns.$inferSelect;
@@ -68,6 +79,10 @@ export interface CreateScheduledTaskInput {
 	cwd?: string | null;
 	projectId?: string | null;
 	narratorMode?: "new" | "reuse";
+	/** How many more times it comes due; null has no limit. Not used by a task that runs once. */
+	runsLeft?: number | null;
+	/** The last day it may come due, `YYYY-MM-DD` in its time zone; null has no limit. */
+	endsOn?: string | null;
 	cleanupPolicy?: ScheduledTaskCleanupPolicy;
 	enabled?: boolean;
 	createdBy?: string | null;
@@ -78,20 +93,89 @@ export type UpdateScheduledTaskInput = Partial<Omit<CreateScheduledTaskInput, "c
 // Per-task mutex prevents a slow run from overlapping with the next tick.
 const runLock = new AsyncMutex();
 
-/**
- * In-memory consecutive failure counter per task, for circuit-breaking.
- *
- * After {@link CIRCUIT_BREAKER_THRESHOLD} consecutive failures a task is
- * automatically disabled to prevent infinite retry noise (e.g. deleted
- * project, broken config). The counter resets on success or process restart.
- * An in-memory approach was chosen over a schema column because:
- *  - no migration required for a defensive heuristic,
- *  - a process restart naturally resets the breaker (giving the task another
- *    chance after a deployment/fix), and
- *  - the counter is never exposed to clients — only the `enabled` flag matters.
- */
-const consecutiveFailures = new Map<string, number>();
-const CIRCUIT_BREAKER_THRESHOLD = 5;
+interface LaunchResult {
+	status: "running" | "skipped";
+	narratorId: string | null;
+	error?: string;
+	/** The next run would end the same way, so the task waits for a person. */
+	pause?: boolean;
+	reuseNarratorId?: string | null;
+}
+
+/** Trying again changes nothing: only a person can fix the task. */
+function cannotRun(task: ScheduledTask, zh: string, en: string): LaunchResult {
+	return {
+		status: "skipped",
+		narratorId: null,
+		error:
+			task.locale === "zh-CN"
+				? `${zh}，任务已暂停。改好后再启用。`
+				: `${en}. The task is paused; fix it, then turn it on again.`,
+		pause: true,
+	};
+}
+
+/** A task that runs once still runs this late, after a restart; later than that it was missed. */
+const ONCE_LATE_MS = 10 * 60 * 1000;
+
+function requireNextRun(timing: ScheduledTaskTiming): string {
+	const next = nextScheduledRun(timing);
+	if (next) return next;
+	if (timing.runsLeft === 0)
+		throw new ValidationError(
+			"This task has ended. Change its time, its number of runs or its last day first.",
+		);
+	if (nextCronRun(timing.cronExpr, timing.timezone))
+		throw new ValidationError("There is no run before the last day (endsOn).");
+	if (isOnceSchedule(timing.cronExpr) && !cronParseError(timing.cronExpr))
+		throw new ValidationError("That time has already passed.");
+	throw new ValidationError("Invalid cron expression");
+}
+
+/** The runs left after an edit. A task that ended starts again when its schedule is changed. */
+function nextRunsLeft(
+	existing: ScheduledTask,
+	edited: Pick<ScheduledTaskTiming, "cronExpr" | "timezone" | "endsOn"> & {
+		runsLeft?: number | null;
+	},
+): number | null {
+	const rescheduled =
+		edited.cronExpr !== existing.cronExpr ||
+		(edited.timezone ?? null) !== existing.timezone ||
+		edited.endsOn !== existing.endsOn;
+	if (isOnceSchedule(edited.cronExpr)) return rescheduled ? 1 : (existing.runsLeft ?? 1);
+	if (edited.runsLeft !== undefined) return edited.runsLeft;
+	if (isOnceSchedule(existing.cronExpr) || (existing.runsLeft === 0 && rescheduled)) return null;
+	return existing.runsLeft;
+}
+
+/** Open runs one pass looks at. */
+const OPEN_RUNS_MAX = 100;
+/** Something a session left running for good (a dev server) must not hold its task for good. */
+const BACKGROUND_WAIT_MS = 24 * 60 * 60 * 1000;
+const openRunColumns = {
+	id: scheduledTaskRuns.id,
+	narratorId: scheduledTaskRuns.narratorId,
+	createdAt: scheduledTaskRuns.createdAt,
+};
+type OpenRun = Pick<ScheduledTaskRun, keyof typeof openRunColumns>;
+/** The runs the last pass of `settleQuietRuns` found quiet. */
+let quietRuns = new Set<string>();
+
+/** Whether a run's session still works on it, or something already pending wakes it. */
+async function isRunGoing({ narratorId, createdAt }: OpenRun): Promise<boolean> {
+	if (!narratorId) return false;
+	if (isLoopRunning(narratorId) || (await hasQueuedWake(narratorId))) return true;
+	if (Date.now() - Date.parse(createdAt) > BACKGROUND_WAIT_MS) return false;
+	return (await hasBackgroundWork(narratorId)) || (await awaitsOwnDispatch(narratorId));
+}
+
+async function awaitsAnswer({ narratorId }: OpenRun): Promise<boolean> {
+	return narratorId !== null && (await countOpenAsyncQuestions(narratorId)) > 0;
+}
+
+const quietText = (locale: string) =>
+	locale === "zh-CN" ? "会话停下了，没有交回结果。" : "The session stopped without a result.";
 
 function now(): string {
 	return new Date().toISOString();
@@ -207,7 +291,7 @@ async function assertTaskProjectWritable(
  * genuinely open to everyone, and otherwise gets a fresh narrator of its own.
  */
 /** The live ACL principal of one user; an absent id is the empty, fail-closed principal. */
-async function principalForUser(userId: string): Promise<NarratorPrincipal> {
+export async function principalForUser(userId: string): Promise<NarratorPrincipal> {
 	if (!userId) return { userId: "", isAdmin: false };
 	const user = await readQuery(
 		db.query.users.findFirst({
@@ -225,17 +309,24 @@ async function principalForTask(task: ScheduledTask): Promise<NarratorPrincipal>
 
 export const scheduledTaskService = {
 	/**
-	 * Every task, up to {@link LIST_MAX}.
+	 * The tasks `principal` manages, up to {@link LIST_MAX}: their own, or every one for an
+	 * administrator. Without a principal: every task.
 	 *
 	 * `truncated` reports whether rows were left behind, which is the part callers must
 	 * not drop: a list that is silently short reads as "these are all the tasks", and
 	 * the thing it hides is a schedule the user believes is armed.
 	 */
-	async list(): Promise<{ tasks: ScheduledTask[]; truncated: boolean }> {
+	async list(
+		principal?: NarratorPrincipal,
+	): Promise<{ tasks: ScheduledTask[]; truncated: boolean }> {
 		// `LIMIT n + 1` rather than a separate COUNT: one extra row answers "is there
 		// more" without a second scan of the table.
 		const rows = await readQuery(
 			db.query.scheduledTasks.findMany({
+				where:
+					principal && !principal.isAdmin
+						? eq(scheduledTasks.createdBy, principal.userId)
+						: undefined,
 				orderBy: (t) => [asc(t.createdAt)],
 				limit: LIST_MAX + 1,
 			}),
@@ -252,6 +343,19 @@ export const scheduledTaskService = {
 		return readQuery(db.query.scheduledTasks.findFirst({ where: eq(scheduledTasks.id, id) }), {
 			executionPolicy: "worker-required",
 		});
+	},
+
+	/**
+	 * The task, for whoever wants to read, change, run or delete it: its creator or an
+	 * administrator. A run acts as the creator, so nobody else may decide what it does. A task
+	 * without a creator belongs to administrators only.
+	 */
+	async getManaged(id: string, principal: NarratorPrincipal): Promise<ScheduledTask> {
+		const task = await this.get(id);
+		if (!task) throw new NotFoundError("ScheduledTask", id);
+		if (!principal.isAdmin && (!principal.userId || task.createdBy !== principal.userId))
+			throw new ForbiddenError("Only the task's creator or an administrator can manage it.");
+		return task;
 	},
 
 	async create(input: CreateScheduledTaskInput): Promise<ScheduledTask> {
@@ -271,16 +375,20 @@ export const scheduledTaskService = {
 			// The run acts as the creator, so device visibility is theirs to prove.
 			userIds: [creatorId],
 		});
-		const nextRunAt = nextCronRun(input.cronExpr, input.timezone);
-		if (!nextRunAt) throw new ValidationError("Invalid cron expression");
+		const timing = {
+			cronExpr: input.cronExpr,
+			timezone: input.timezone ?? null,
+			runsLeft: isOnceSchedule(input.cronExpr) ? 1 : (input.runsLeft ?? null),
+			endsOn: input.endsOn ?? null,
+		};
+		const nextRunAt = requireNextRun(timing);
 
 		const ts = now();
 		const row: ScheduledTask = {
 			id: generateId(),
 			name: input.name,
 			enabled: input.enabled ?? true,
-			cronExpr: input.cronExpr,
-			timezone: input.timezone ?? null,
+			...timing,
 			prompt: input.prompt,
 			systemPrompt: input.systemPrompt ?? null,
 			model: normalizeAutoModelValueForSave(input.model) ?? null,
@@ -359,20 +467,25 @@ export const scheduledTaskService = {
 		const cronExpr = input.cronExpr ?? existing.cronExpr;
 		const timezone = input.timezone !== undefined ? input.timezone : existing.timezone;
 		const enabled = input.enabled ?? existing.enabled;
+		const turnedOn = enabled && !existing.enabled;
+		const endsOn = input.endsOn !== undefined ? input.endsOn : existing.endsOn;
+		const runsLeft = nextRunsLeft(existing, { ...input, cronExpr, timezone, endsOn });
 
 		// Recompute nextRunAt whenever schedule or enabled state changes. Otherwise it is left
 		// out of the patch: `existing` came from a Worker read, and writing it back could undo a
 		// run's claim that re-armed the schedule in between.
 		let nextRunAt = existing.nextRunAt;
 		const scheduleChanged =
-			input.cronExpr !== undefined || input.timezone !== undefined || input.enabled !== undefined;
+			input.cronExpr !== undefined ||
+			input.timezone !== undefined ||
+			input.enabled !== undefined ||
+			input.endsOn !== undefined ||
+			runsLeft !== existing.runsLeft;
 		if (scheduleChanged) {
 			if (!enabled) {
 				nextRunAt = null;
 			} else {
-				const computed = nextCronRun(cronExpr, timezone);
-				if (!computed) throw new ValidationError("Invalid cron expression");
-				nextRunAt = computed;
+				nextRunAt = requireNextRun({ cronExpr, timezone, runsLeft, endsOn });
 			}
 		}
 
@@ -398,7 +511,15 @@ export const scheduledTaskService = {
 			...(input.narratorMode !== undefined && { narratorMode: input.narratorMode }),
 			...(input.cleanupPolicy !== undefined && { cleanupPolicy: input.cleanupPolicy }),
 			...(input.enabled !== undefined && { enabled: input.enabled }),
+			...(turnedOn && {
+				// It may say why the task was paused; the run history keeps the run's own reason.
+				lastError: null,
+				...(!existing.createdBy && options.actorUserId && { createdBy: options.actorUserId }),
+			}),
 			...(scheduleChanged && { nextRunAt }),
+			...(input.endsOn !== undefined && { endsOn }),
+			// Left out otherwise, like nextRunAt: a run may have used one up in between.
+			...(runsLeft !== existing.runsLeft && { runsLeft }),
 			updatedAt: now(),
 		};
 		await db.update(scheduledTasks).set(patch).where(eq(scheduledTasks.id, id));
@@ -407,8 +528,12 @@ export const scheduledTaskService = {
 		return updated;
 	},
 
-	async setEnabled(id: string, enabled: boolean): Promise<ScheduledTask> {
-		return this.update(id, { enabled });
+	async setEnabled(
+		id: string,
+		enabled: boolean,
+		options: { actorUserId?: string } = {},
+	): Promise<ScheduledTask> {
+		return this.update(id, { enabled }, options);
 	},
 
 	async delete(id: string): Promise<void> {
@@ -462,6 +587,9 @@ export const scheduledTaskService = {
 							id: scheduledTasks.id,
 							cronExpr: scheduledTasks.cronExpr,
 							timezone: scheduledTasks.timezone,
+							runsLeft: scheduledTasks.runsLeft,
+							endsOn: scheduledTasks.endsOn,
+							nextRunAt: scheduledTasks.nextRunAt,
 						})
 						.from(scheduledTasks)
 						.where(
@@ -478,7 +606,9 @@ export const scheduledTaskService = {
 		);
 		const at = new Date();
 		for (const task of tasks) {
-			const next = nextCronRun(task.cronExpr, task.timezone, at);
+			const next = nextScheduledRun(task, at);
+			// Its one time passed while the server was down. It stays due, and `runTask` decides.
+			if (next === null && task.nextRunAt !== null && isOnceSchedule(task.cronExpr)) continue;
 			// An expression that no longer parses would leave the task enabled but never due.
 			// Record why, so the task list shows a failure instead of a schedule that went quiet.
 			const cronError = next === null ? cronParseError(task.cronExpr, task.timezone) : null;
@@ -498,6 +628,8 @@ export const scheduledTaskService = {
 						lastStatus: "failed" as const,
 						lastError: `Invalid cron expression: ${cronError}`,
 					}),
+					// Its last day passed while the server was down.
+					...(next === null && cronError === null && { enabled: false, runsLeft: 0 }),
 					updatedAt: now(),
 				})
 				.where(eq(scheduledTasks.id, task.id));
@@ -509,7 +641,8 @@ export const scheduledTaskService = {
 
 	/**
 	 * Execute a task: spawn (or reuse) a narrator and inject the prompt to
-	 * auto-start its agent loop. Records the outcome and re-arms nextRunAt.
+	 * auto-start its agent loop. Records the run, which stays open until its session answers or
+	 * stops (`scheduled-task-runs.ts`), and re-arms nextRunAt.
 	 * `manual` runs skip the schedule re-arm gate but still update lastRun state.
 	 */
 	async runTask(id: string, opts: { manual?: boolean } = {}): Promise<void> {
@@ -517,23 +650,24 @@ export const scheduledTaskService = {
 			const task = await this.get(id);
 			if (!task) throw new NotFoundError("ScheduledTask", id);
 
-			// Re-arm the next scheduled run up front (even if this run fails/skips),
-			// so a persistent failure doesn't wedge the schedule.
-			const nextRunAt = task.enabled ? nextCronRun(task.cronExpr, task.timezone) : null;
-
 			if (!opts.manual) {
 				// `listDue` and the read above run on a Worker, so the task can be disabled or
 				// rescheduled before we get here. Claim the run in the write itself: it only
-				// succeeds while the row is still enabled and due, and it re-arms the schedule.
+				// succeeds while the row is still enabled and due, and it re-arms the schedule, so
+				// a persistent failure cannot wedge it. The task may end here, with its last run ahead.
 				const claimedAt = now();
 				const claim = db
 					.update(scheduledTasks)
-					.set({ nextRunAt, updatedAt: claimedAt })
+					.set({ ...afterDueTime(task), updatedAt: claimedAt })
 					.where(
 						and(
 							eq(scheduledTasks.id, id),
 							eq(scheduledTasks.enabled, true),
 							lte(scheduledTasks.nextRunAt, claimedAt),
+							// What is written was counted from this number.
+							task.runsLeft === null
+								? isNull(scheduledTasks.runsLeft)
+								: eq(scheduledTasks.runsLeft, task.runsLeft),
 						),
 					)
 					.returning({ id: scheduledTasks.id })
@@ -541,19 +675,69 @@ export const scheduledTaskService = {
 				if (claim.length === 0) return;
 			}
 
-			const startedAt = now();
-			const startMs = Date.now();
-			let status: "success" | "failed" | "skipped" = "success";
+			const run = {
+				id: generateId(),
+				taskId: id,
+				runContext: normalizeRunContext(task.runContext),
+				manual: opts.manual === true,
+				startedAt: now(),
+			};
+			if (!opts.manual && !task.createdBy) {
+				// Nobody answers for it any more. Who turns it on again becomes its creator.
+				recordScheduledRun({
+					...run,
+					narratorId: null,
+					status: "skipped",
+					error:
+						task.locale === "zh-CN"
+							? "创建它的账号已经删除，任务已暂停。请管理员看过内容后再启用；启用后任务归这位管理员，并以其身份运行。"
+							: "Its creator's account was deleted, so the task is paused. An admin should read it before turning it on again: it then belongs to that admin and runs as them.",
+					pause: true,
+				});
+				return;
+			}
+
+			if (
+				!opts.manual &&
+				isOnceSchedule(task.cronExpr) &&
+				task.nextRunAt !== null &&
+				Date.now() - Date.parse(task.nextRunAt) > ONCE_LATE_MS
+			) {
+				recordScheduledRun({
+					...run,
+					narratorId: null,
+					status: "skipped",
+					error:
+						task.locale === "zh-CN"
+							? "到点时服务没有开着，错过了，没有补跑。还要做的话可以点「立即运行」。"
+							: "The server was not running at that time, so this run was missed. Use Run now if you still want it.",
+					pause: true,
+				});
+				return;
+			}
+
+			let status: "running" | "failed" | "skipped";
 			let error: string | null = null;
 			let narratorId: string | null = null;
-			let reuseNarratorId = task.reuseNarratorId;
+			let dispatched = false;
+			let pause = false;
 
 			try {
-				const result = await this.launchNarrator(task);
+				const result =
+					(await this.skipWhilePreviousRunGoes(task)) ??
+					(await this.launchNarrator(task, (target) => {
+						recordScheduledRun({ ...run, narratorId: target, status: "running" });
+						dispatched = true;
+					}));
 				status = result.status;
 				narratorId = result.narratorId;
 				error = result.error ?? null;
-				if (result.reuseNarratorId !== undefined) reuseNarratorId = result.reuseNarratorId;
+				pause = result.pause === true;
+				if (result.reuseNarratorId !== undefined)
+					await db
+						.update(scheduledTasks)
+						.set({ reuseNarratorId: result.reuseNarratorId, updatedAt: now() })
+						.where(eq(scheduledTasks.id, id));
 				// Audit trail: scheduled tasks run unattended, often under bypassPermissions,
 				// so record every dispatch (who created it, which narrator, outcome) for traceability.
 				logger.info("Scheduled task run", {
@@ -561,11 +745,11 @@ export const scheduledTaskService = {
 					name: task.name,
 					status,
 					narratorId,
-					runContext: normalizeRunContext(task.runContext),
+					runContext: run.runContext,
 					deviceId: normalizeTaskDeviceId(task.deviceId),
 					permissionMode: task.permissionMode,
 					createdBy: task.createdBy,
-					manual: opts.manual === true,
+					manual: run.manual,
 				});
 			} catch (err) {
 				status = "failed";
@@ -573,68 +757,12 @@ export const scheduledTaskService = {
 				logger.error("Scheduled task run failed", { taskId: id, error });
 			}
 
-			const finishedAt = now();
+			// A dispatched run is recorded already, and its session ends it.
+			if (dispatched) {
+				if (status === "failed") settleScheduledRun(run.id, { status, error: error ?? "" });
+			} else recordScheduledRun({ ...run, narratorId, status, error, pause });
 
-			await db
-				.update(scheduledTasks)
-				.set({
-					lastRunAt: finishedAt,
-					lastStatus: status,
-					lastError: error,
-					lastNarratorId: narratorId ?? task.lastNarratorId,
-					reuseNarratorId,
-					// The automatic claim already re-armed nextRunAt; a manual trigger leaves it
-					// alone. Not writing it here keeps an edit made during the run.
-					updatedAt: finishedAt,
-				})
-				.where(eq(scheduledTasks.id, id));
-
-			// Persist a run-history row. Wrapped in try/catch so a history write
-			// failure never bubbles up and disrupts the schedule.
-			try {
-				await db.insert(scheduledTaskRuns).values({
-					id: generateId(),
-					taskId: id,
-					narratorId,
-					status,
-					error,
-					runContext: normalizeRunContext(task.runContext),
-					manual: opts.manual === true,
-					startedAt,
-					finishedAt,
-					durationMs: Date.now() - startMs,
-					createdAt: finishedAt,
-				});
-			} catch (err) {
-				logger.error("Failed to record scheduled task run history", {
-					taskId: id,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
-
-			// Circuit breaker: auto-disable after repeated consecutive failures.
-			// Prevents infinite retry noise from permanently broken tasks (e.g.
-			// deleted project, invalid config). Success resets the counter.
-			if (status === "failed") {
-				const count = (consecutiveFailures.get(id) ?? 0) + 1;
-				consecutiveFailures.set(id, count);
-				if (count >= CIRCUIT_BREAKER_THRESHOLD) {
-					logger.warn("Scheduled task auto-disabled after consecutive failures", {
-						taskId: id,
-						name: task.name,
-						consecutiveFailures: count,
-					});
-					await db
-						.update(scheduledTasks)
-						.set({ enabled: false, nextRunAt: null, updatedAt: now() })
-						.where(eq(scheduledTasks.id, id));
-					consecutiveFailures.delete(id);
-				}
-			} else if (status === "success") {
-				consecutiveFailures.delete(id);
-			}
-
-			// Success means dispatched, not loop-complete. The planner protects in-flight loops.
+			// The run was dispatched, not finished. The planner protects in-flight loops.
 			// Failed dispatches still have durable creation provenance and can be retained/cleaned.
 			try {
 				await cleanupScheduledTaskNarrators(id);
@@ -670,16 +798,64 @@ export const scheduledTaskService = {
 		return { runs, nextCursor };
 	},
 
+	/** One run of a task at a time. A previous one that nothing moves any more ends here. */
+	async skipWhilePreviousRunGoes(task: ScheduledTask): Promise<LaunchResult | null> {
+		const open = await readQuery(
+			db
+				.select(openRunColumns)
+				.from(scheduledTaskRuns)
+				.where(and(eq(scheduledTaskRuns.taskId, task.id), eq(scheduledTaskRuns.status, "running")))
+				.limit(OPEN_RUNS_MAX),
+			{ executionPolicy: "worker-required" },
+		);
+		for (const run of open) {
+			if (await isRunGoing(run))
+				return {
+					status: "skipped",
+					narratorId: run.narratorId,
+					error:
+						task.locale === "zh-CN"
+							? "上一次运行还没结束，这次跳过"
+							: "The previous run is still going; skipped this one",
+				};
+			settleScheduledRun(run.id, { status: "undelivered", error: quietText(task.locale) });
+		}
+		return null;
+	},
+
+	/**
+	 * Ends the runs whose session stopped without the run end that settles them (a crash, a
+	 * deleted session). A run has to look quiet on two passes, so the moment between a turn and
+	 * the notice that starts the next one does not count, and neither does a restart.
+	 */
+	async settleQuietRuns(): Promise<void> {
+		const open = await readQuery(
+			db
+				.select({ ...openRunColumns, locale: scheduledTasks.locale })
+				.from(scheduledTaskRuns)
+				.innerJoin(scheduledTasks, eq(scheduledTasks.id, scheduledTaskRuns.taskId))
+				.where(eq(scheduledTaskRuns.status, "running"))
+				.limit(OPEN_RUNS_MAX),
+			{ executionPolicy: "worker-required" },
+		);
+		const quiet = new Set<string>();
+		for (const run of open) {
+			if ((await isRunGoing(run)) || (await awaitsAnswer(run))) continue;
+			if (quietRuns.has(run.id))
+				settleScheduledRun(run.id, { status: "undelivered", error: quietText(run.locale) });
+			else quiet.add(run.id);
+		}
+		quietRuns = quiet;
+	},
+
 	/**
 	 * Core narrator launch logic. Returns the run outcome without touching the
-	 * task row (the caller persists state).
+	 * task row (the caller persists state). `onDispatch` runs just before the prompt is sent.
 	 */
-	async launchNarrator(task: ScheduledTask): Promise<{
-		status: "success" | "skipped";
-		narratorId: string | null;
-		error?: string;
-		reuseNarratorId?: string | null;
-	}> {
+	async launchNarrator(
+		task: ScheduledTask,
+		onDispatch?: (narratorId: string) => void,
+	): Promise<LaunchResult> {
 		// Resolve the target narrator id (reuse existing or create new).
 		let narratorId: string | null = null;
 		let newReuseId: string | null | undefined;
@@ -690,7 +866,7 @@ export const scheduledTaskService = {
 		let targetDeviceId = normalizeTaskDeviceId(task.deviceId);
 		if (normalizeRunContext(task.runContext) === "project") {
 			if (!task.projectId) {
-				return { status: "skipped", narratorId: null, error: "Missing projectId" };
+				return cannotRun(task, "它没有选项目", "It has no project");
 			}
 			const project = await readQuery(
 				db.query.projects.findFirst({
@@ -700,16 +876,16 @@ export const scheduledTaskService = {
 				{ executionPolicy: "worker-required" },
 			);
 			if (!project) {
-				return { status: "skipped", narratorId: null, error: "Project not found" };
+				return cannotRun(task, "它的项目已经不在了", "Its project is gone");
 			}
 			// A task must not keep launching sessions in a project its creator has since
 			// lost write access to.
 			if (!(await canWriteProject(project, await principalForTask(task)))) {
-				return {
-					status: "skipped",
-					narratorId: null,
-					error: "Task creator no longer has write access to this project",
-				};
+				return cannotRun(
+					task,
+					"创建者已经不能写这个项目",
+					"Its creator no longer has write access to this project",
+				);
 			}
 			contextProjectId = project.id;
 			// The project directory is a path on THIS server; a remote run supplies its own.
@@ -817,6 +993,8 @@ export const scheduledTaskService = {
 				// Whoever configured the task owns the sessions it spawns — the same id
 				// already used as the run's message author and ACL principal.
 				ownerUserId: task.createdBy ?? null,
+				// Nobody watches this session, so a question that gets no answer must not hold it.
+				questionReflectionOverride: "on",
 			});
 			narratorId = created.id;
 			if (task.narratorMode === "reuse") newReuseId = created.id;
@@ -836,6 +1014,7 @@ export const scheduledTaskService = {
 			};
 		}
 
+		onDispatch?.(narratorId);
 		// Scheduler-driven run: `createdBy` is whoever configured the task, not
 		// someone who typed this turn, so attribute it to the scheduler.
 		await sendMessage(
@@ -856,6 +1035,6 @@ export const scheduledTaskService = {
 			task.id,
 		);
 
-		return { status: "success", narratorId, reuseNarratorId: newReuseId };
+		return { status: "running", narratorId, reuseNarratorId: newReuseId };
 	},
 };

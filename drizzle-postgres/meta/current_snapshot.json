@@ -1,6 +1,6 @@
 {
-  "id": "40348bff-0a62-429a-a91e-e165a8821bc2",
-  "prevId": "4fb283c0-1977-473a-9871-bbe0e7f631e1",
+  "id": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
+  "prevId": "bb3d6401-e302-4d67-b4fb-f6e30e485255",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -10986,6 +10986,38 @@
       },
       "isRLSEnabled": false
     },
+    "public.narrator_block_index_changes": {
+      "name": "narrator_block_index_changes",
+      "schema": "",
+      "columns": {
+        "seq": {
+          "name": "seq",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "block_rowid": {
+          "name": "block_rowid",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hidden": {
+          "name": "hidden",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.narrator_block_index_queue": {
       "name": "narrator_block_index_queue",
       "schema": "",
@@ -14487,6 +14519,58 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.narrator_steps": {
+      "name": "narrator_steps",
+      "schema": "",
+      "columns": {
+        "narrator_id": {
+          "name": "narrator_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "steps_json": {
+          "name": "steps_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "goals_json": {
+          "name": "goals_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "narrator_steps_narrator_id_narrators_id_fk": {
+          "name": "narrator_steps_narrator_id_narrators_id_fk",
+          "tableFrom": "narrator_steps",
+          "tableTo": "narrators",
+          "columnsFrom": [
+            "narrator_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.narrator_text_snapshots": {
       "name": "narrator_text_snapshots",
       "schema": "",
@@ -16588,6 +16672,13 @@
         },
         "compact_use_primary_model_override": {
           "name": "compact_use_primary_model_override",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'inherit'"
+        },
+        "code_mode_override": {
+          "name": "code_mode_override",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
@@ -24587,6 +24678,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "result": {
+          "name": "result",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "run_context": {
           "name": "run_context",
           "type": "text",
@@ -24658,6 +24755,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_scheduled_task_runs_open": {
+          "name": "idx_scheduled_task_runs_open",
+          "columns": [
+            {
+              "expression": "narrator_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"status\" = 'running'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -24810,6 +24923,18 @@
         },
         "next_run_at": {
           "name": "next_run_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "runs_left": {
+          "name": "runs_left",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ends_on": {
+          "name": "ends_on",
           "type": "text",
           "primaryKey": false,
           "notNull": false

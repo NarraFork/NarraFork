@@ -752,6 +752,13 @@ export interface NarraForkSettings {
 		 */
 		enabled: boolean;
 		/**
+		 * The file outline replaces Dynamic Spec (Settings > Agent, off by default): every session
+		 * that would use `spec://` keeps a step list and its people's goals instead
+		 * (`services/agent-steps.ts`). Applies to existing sessions too, from their next request;
+		 * turned off, they read their `spec://` files again, which are never changed by it.
+		 */
+		replaceSpec?: boolean;
+		/**
 		 * How sessions that still keep their tasks in Dynamic Spec are imported into the outline
 		 * (outline P2 PR 12b), while `enabled` is on: their current spec files, tasks and behavior
 		 * fence are written into the session space, checked one by one, and the session is moved
@@ -1039,6 +1046,8 @@ export interface NarraForkSettings {
 		 * to `summaryModel` when no usable cached prefix anchor exists. Default false.
 		 */
 		compactUsePrimaryModel?: boolean;
+		/** Default for sessions: offer the Script tool, whose programs call the other tools. */
+		codeMode?: boolean;
 	};
 	workspace: {
 		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */

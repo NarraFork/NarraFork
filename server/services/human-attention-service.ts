@@ -1,4 +1,5 @@
 import { isCanvasRef } from "@shared/canvas";
+import { CANVAS_TOOL_NAME, isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import {
 	HUMAN_ATTENTION_CURSOR_MAX_CHARS,
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
@@ -584,7 +585,7 @@ async function questionItem(
 		...(row.messageId ? { messageId: row.messageId } : {}),
 		...(form ? { assignmentVersion: row.assignmentVersion } : {}),
 		toolUseId: row.toolUseId,
-		toolName: form ? "GenUI" : "AskUserQuestion",
+		toolName: form ? CANVAS_TOOL_NAME : "AskUserQuestion",
 		createdAt: row.createdAt,
 		blocking: isAsyncQuestionAwaited(row.id),
 		summary: row.header?.trim() ?? "",
@@ -1207,8 +1208,8 @@ export async function getHumanAttentionForPrincipal(
 		const item = row ? await questionItem(row, context) : null;
 		if (!item) throw new NotFoundError("Human attention", attentionId);
 		context.check();
-		// The form card loads its frozen definition from the protected GenUI endpoint.
-		if (item.toolName === "GenUI") return { item };
+		// The form card loads its frozen definition from the protected Canvas endpoint.
+		if (isCanvasToolName(item.toolName)) return { item };
 		const { record, tooLarge } = await getBoundedOpenAsyncQuestion(
 			parsed.requestId,
 			HUMAN_ATTENTION_DETAIL_MAX_BYTES,

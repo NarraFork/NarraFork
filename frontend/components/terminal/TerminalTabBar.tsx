@@ -88,7 +88,7 @@ function SortableTab({
 		if (processTreeSupported) {
 			try {
 				const processes = await api.getTerminalProcesses(tab.id);
-				if (processes.length > 1) {
+				if (processes.some((process) => process.job)) {
 					setConfirmOpen(true);
 					return;
 				}

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
-import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAME, GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
 import {
 	MEDIA_MIME_TO_EXT,
 	type MediaContentBlock,
@@ -12,6 +12,7 @@ import {
 	mediaRefToContentBlock,
 	type NativeMediaInput,
 } from "@shared/media-attachments";
+import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { createThrottledProgressReporter, type ProgressSnapshot } from "@shared/progress-phase";
 import {
@@ -262,7 +263,7 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	// call is not rendered as an empty question.
 	AskUserQuestion: { short: ["async", "withdraw"], large: [] },
 	// `source` is UI markup the chat renders while it streams.
-	GenUI: {
+	[CANVAS_TOOL_NAME]: {
 		short: [...GEN_UI_STREAM_FIELDS.short],
 		large: [...GEN_UI_STREAM_FIELDS.large],
 	},
@@ -631,7 +632,9 @@ function isProviderActivityEvent(parsed: ParsedStreamEvent): boolean {
 export const TODO_REMINDER_TOOL_INTERVAL = 15;
 const DEFAULT_SILENT_TOOL_CALL_THRESHOLD = 50;
 
-const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
+const RELAXED_PLAN_READ_ONLY_TOOLS = new Set<string>([
+	// Its calls are each judged by themselves.
+	SCRIPT_TOOL_NAME,
 	"Read",
 	"Grep",
 	"Glob",
@@ -648,6 +651,7 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExtractPipeline",
 	"AskUserQuestion",
 	"Question",
+	"Steps",
 	"EnterPlanMode",
 	"ExitPlanMode",
 ]);
@@ -1043,6 +1047,13 @@ export function buildDangerReflectionPrompt(
 	locale: Locale,
 ): string {
 	const reflectionLevel = pause.reflectionLevel ?? "standard";
+	const packages = pause.danger.packages?.join(", ");
+	const decisionRules = getPrompt(
+		pause.purpose === "permissionRuleRequest"
+			? "dangerReflectionRuleDecision"
+			: "dangerReflectionDecision",
+		locale,
+	);
 	const fields: Record<string, string> = {
 		requestId: pause.requestId,
 		toolName,
@@ -1054,12 +1065,9 @@ export function buildDangerReflectionPrompt(
 		detailsSection: formatDangerDetails(pause.danger.details, locale),
 		consequencesList: bulletList(pause.danger.consequences),
 		alternativesList: bulletList(pause.danger.saferAlternatives),
-		decisionRules: getPrompt(
-			pause.purpose === "permissionRuleRequest"
-				? "dangerReflectionRuleDecision"
-				: "dangerReflectionDecision",
-			locale,
-		),
+		decisionRules: packages
+			? `${getPrompt("dangerReflectionPackageCheck", locale).replace("{packages}", () => packages)}\n${decisionRules}`
+			: decisionRules,
 	};
 	// 只展开模板本身，不能二次替换待审命令中的占位符。
 	const basePrompt = getPrompt("dangerReflection", locale).replace(/\{(\w+)\}/g, (match, key) =>
@@ -2455,13 +2463,13 @@ export async function shouldRunExitPlanModeReflectionLive(
 
 /**
  * taskReflection guards protected tasks in `spec://tasks.json`. It never runs in a reflection
- * loop, nor in a session whose tasks live in the outline (plan §8 trade-off 3: outline sessions
+ * loop, nor in a session that does not use Dynamic Spec (plan §8 trade-off 3: outline sessions
  * get no task reflection; their `spec://` is closed anyway).
  */
 export function shouldRunTaskReflection(
 	config: Pick<AgentConfig, "reflectionLoop" | "taskBackend">,
 ): boolean {
-	return !config.reflectionLoop && config.taskBackend !== "outline";
+	return !config.reflectionLoop && (config.taskBackend ?? "spec") === "spec";
 }
 
 function normalizeEditText(text: string): string {
@@ -2811,12 +2819,15 @@ export async function executePersistedToolAfterReflections(
 		rootTurnId,
 		toolExecutionBindings: new WeakMap(),
 		permissionHandler: async (name, input, toolUseId, permissionOptions) => {
-			if (options.recoveryGate && permissionOptions) {
+			if (options.recoveryGate && permissionOptions && toolUseId === tu.toolUseId) {
 				bindPermissionRecovery(permissionOptions, options.recoveryGate);
 			}
 			const result = await originalPermissionHandler(name, input, toolUseId, permissionOptions);
 			if (result.behavior !== "dangerReflection") return result;
-			if (recoveryReflection(options.recoveryGate)?.status === "awaiting_user") {
+			if (
+				toolUseId === tu.toolUseId &&
+				recoveryReflection(options.recoveryGate)?.status === "awaiting_user"
+			) {
 				return result.decision;
 			}
 			return resolveDangerReflectionDecision(recoveredConfig, rows, result, {
@@ -2926,6 +2937,13 @@ async function executeToolAfterReflections(
 				...executeOptions,
 				admissionState,
 				preAdmissionComplete,
+				// A script's calls meet the same reflections as the ones the model makes.
+				runNestedTool: (toolUse, nestedConfig, nestedOptions) =>
+					executeToolAfterReflections(toolUse, nestedConfig, rows, locale, {
+						admissionState: nestedOptions.admissionState,
+						preAdmissionComplete: true,
+						executeOptions: nestedOptions,
+					}),
 				...(preFrozenExecution && { preFrozenTarget: preFrozenExecution.target }),
 			});
 			return config.reflectionLoop && result.isError && !dangerReflectionGate(config)
@@ -4185,7 +4203,10 @@ async function* agentLoopInMetadataSnapshot(
 							return ((name, input, id, options) =>
 								target.permissionHandler(name, input, id, {
 									...options,
-									signal: toolSignal,
+									// A script's call also ends with the script.
+									signal: options?.signal
+										? AbortSignal.any([toolSignal, options.signal])
+										: toolSignal,
 								})) satisfies AgentConfig["permissionHandler"];
 						}
 						return Reflect.get(target, key, receiver);

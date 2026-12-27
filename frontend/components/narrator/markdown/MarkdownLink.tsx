@@ -1,4 +1,8 @@
 import {
+	artifactBrowserHref,
+	ArtifactLinkContext,
+} from "@frontend/components/artifacts/artifact-links";
+import {
 	canvasBrowserHref,
 	CanvasHostContext,
 } from "@frontend/components/gen-ui/canvas-navigation";
@@ -7,6 +11,7 @@ import {
 	markdownLinkTargetProps,
 } from "@frontend/lib/markdown-anchor-scroll";
 import { isAgentReference, parseAgentReference } from "@shared/agent-reference";
+import { parseArtifactHref } from "@shared/artifact-tool";
 import { parseCanvasHref } from "@shared/canvas";
 import {
 	fileLinkLineSuffix,
@@ -49,6 +54,7 @@ export function MarkdownLink({
 	// plain text. Checked before files because `/outline/…` also reads as an absolute path.
 	const outlineLink = useOutlineLinkProps(href);
 	const canvas = useContext(CanvasHostContext);
+	const openArtifact = useContext(ArtifactLinkContext);
 	if (href?.startsWith("nf-canvas:")) {
 		const link = parseCanvasHref(href);
 		if (!canvas || !link) return <span style={style}>{children}</span>;
@@ -64,6 +70,27 @@ export function MarkdownLink({
 					event.preventDefault();
 					event.stopPropagation();
 					canvas.open(link);
+				}}
+			>
+				{children}
+			</a>
+		);
+	}
+	if (href?.startsWith("nf-artifact:")) {
+		const id = parseArtifactHref(href);
+		if (!openArtifact || !id) return <span style={style}>{children}</span>;
+		return (
+			<a
+				data-artifact-link=""
+				href={artifactBrowserHref(id)}
+				className={linkClassName ?? className}
+				style={style}
+				title={title}
+				onClick={(event) => {
+					if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+					event.preventDefault();
+					event.stopPropagation();
+					openArtifact(id);
 				}}
 			>
 				{children}

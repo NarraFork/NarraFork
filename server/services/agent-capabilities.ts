@@ -30,6 +30,7 @@ import {
 	delegationSettings,
 	editDelegationPolicy,
 	isRuntimeToolAllowed,
+	isStampedTemplate,
 	withDelegationDepth,
 } from "./agent-runtime/policy";
 import { canonicalTemplateName } from "./custom-subagent-service";
@@ -99,7 +100,7 @@ function delegationOf(row: Awaited<ReturnType<typeof readAgent>>): {
 	if (
 		original?.delegationDepth &&
 		BUILTIN_DELEGATION_TEMPLATES.has(template) &&
-		isDeepStrictEqual(
+		isStampedTemplate(
 			original,
 			withDelegationDepth(
 				compileDelegationPolicy({ template, outlineSession }),

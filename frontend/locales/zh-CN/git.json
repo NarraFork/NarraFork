@@ -38,7 +38,7 @@
 	"workspace.denial.fix.narrator": "停用或删除它即可恢复；改成「禁写」则只能查看。",
 	"workspace.denial.fix.parent": "它来自父会话，要到父会话的「路径规则」里停用、删除或改成「禁写」。",
 	"workspace.denial.fix.project": "它来自项目，要到项目设置的「黑名单目录」里停用、删除或改成「禁写」。",
-	"workspace.denial.fix.global": "它来自全局设置，要由管理员在「设置 > AI 代理 > 全局黑名单目录」里停用、删除或改成「禁写」。",
+	"workspace.denial.fix.global": "它来自全局设置，要由管理员在「设置 > 智能体行为 > 全局黑名单目录」里停用、删除或改成「禁写」。",
 	"workspace.denial.fix.unknown": "请联系会话所有者或管理员修改。",
 	"workspace.openRules": "打开路径规则",
 	"workspace.openProjectSettings": "打开项目设置",

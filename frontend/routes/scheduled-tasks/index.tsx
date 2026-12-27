@@ -21,8 +21,14 @@ import {
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
+import { DatePickerInput, DateTimePicker } from "@mantine/dates";
 import { useDisclosure } from "@mantine/hooks";
 import { type Locale, LOCALE_OPTIONS } from "@shared/i18n-locales";
+import {
+	hasScheduledTaskEnded,
+	isOnceSchedule,
+	SCHEDULED_RUNS_LEFT_MAX,
+} from "@shared/scheduled-task-limits";
 import {
 	IconAlertTriangle,
 	IconBrush,
@@ -43,6 +49,8 @@ import { useTranslation } from "react-i18next";
 import { deviceSelectData, LOCAL_DEVICE } from "../../components/common/device-directory-options";
 import { DeviceDirectoryModal } from "../../components/common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../../components/common/DirectoryPicker";
+import { RunStatusBadge } from "../../components/scheduled-tasks/RunStatusBadge";
+import { ScheduleText } from "../../components/scheduled-tasks/ScheduleText";
 import { useAllModels } from "../../hooks/useModels";
 import { useProjects } from "../../hooks/useProjects";
 import {
@@ -90,6 +98,9 @@ interface TaskDraft {
 	cleanupValue: number;
 	enabled: boolean;
 	timezone: string;
+	/** "": no limit */
+	runsLeft: number | "";
+	endsOn: string | null;
 }
 
 const EMPTY_DRAFT: TaskDraft = {
@@ -108,6 +119,8 @@ const EMPTY_DRAFT: TaskDraft = {
 	cleanupValue: 20,
 	enabled: true,
 	timezone: "",
+	runsLeft: "",
+	endsOn: null,
 };
 
 function draftFromTask(task: ScheduledTask): TaskDraft {
@@ -133,6 +146,29 @@ function draftFromTask(task: ScheduledTask): TaskDraft {
 					: 20,
 		enabled: task.enabled,
 		timezone: task.timezone ?? "",
+		// An ended task has none left: the field is empty again, for a new round. A task that runs
+		// once has no count of its own.
+		runsLeft: isOnceSchedule(task.cronExpr) ? "" : task.runsLeft || "",
+		endsOn: task.endsOn,
+	};
+}
+
+/** What a save changes about when the task runs. The rest stays out: a run may have moved it. */
+function scheduleInput(
+	input: ScheduledTaskInput,
+	task: ScheduledTask,
+): Partial<ScheduledTaskInput> {
+	const { cronExpr, timezone, runsLeft, endsOn, enabled, ...rest } = input;
+	const cronChanged = cronExpr !== task.cronExpr || timezone !== task.timezone;
+	const runsChanged = runsLeft !== (task.runsLeft || null);
+	const endChanged = endsOn !== task.endsOn;
+	const restarts = hasScheduledTaskEnded(task) && (cronChanged || runsChanged || endChanged);
+	return {
+		...rest,
+		...(cronChanged && { cronExpr, timezone }),
+		...(runsChanged && { runsLeft }),
+		...(endChanged && { endsOn }),
+		...((restarts || enabled !== task.enabled) && { enabled: restarts || enabled }),
 	};
 }
 
@@ -152,7 +188,7 @@ function ScheduledTasksPage() {
 
 	const [editOpened, { open: openEdit, close: closeEdit }] = useDisclosure(false);
 	const [deleteOpened, { open: openDelete, close: closeDelete }] = useDisclosure(false);
-	const [editingId, setEditingId] = useState<string | null>(null);
+	const [editingTask, setEditingTask] = useState<ScheduledTask | null>(null);
 	const [deletingTask, setDeletingTask] = useState<ScheduledTask | null>(null);
 	const [draft, setDraft] = useState<TaskDraft>(EMPTY_DRAFT);
 	const [preset, setPreset] = useState<CronPresetState>(DEFAULT_CRON_PRESET);
@@ -160,7 +196,7 @@ function ScheduledTasksPage() {
 	const cronExpr = useMemo(() => presetToCron(preset), [preset]);
 
 	const startCreate = useCallback(() => {
-		setEditingId(null);
+		setEditingTask(null);
 		setDraft(EMPTY_DRAFT);
 		setPreset(DEFAULT_CRON_PRESET);
 		openEdit();
@@ -168,7 +204,7 @@ function ScheduledTasksPage() {
 
 	const startEdit = useCallback(
 		(task: ScheduledTask) => {
-			setEditingId(task.id);
+			setEditingTask(task);
 			setDraft(draftFromTask(task));
 			setPreset(cronToPreset(task.cronExpr));
 			openEdit();
@@ -200,17 +236,23 @@ function ScheduledTasksPage() {
 						? { mode: "keepLatestN", keepLatestN: draft.cleanupValue }
 						: { mode: "olderThanDays", olderThanDays: draft.cleanupValue },
 			enabled: draft.enabled,
+			// A task that runs once needs neither.
+			runsLeft: preset.kind === "once" ? null : draft.runsLeft || null,
+			endsOn: preset.kind === "once" ? null : draft.endsOn,
 		};
-	}, [draft, cronExpr]);
+	}, [draft, cronExpr, preset.kind]);
 
 	const handleSave = useCallback(() => {
 		const input = buildInput();
-		if (editingId) {
-			updateMutation.mutate({ id: editingId, data: input }, { onSuccess: closeEdit });
+		if (editingTask) {
+			updateMutation.mutate(
+				{ id: editingTask.id, data: scheduleInput(input, editingTask) },
+				{ onSuccess: closeEdit },
+			);
 		} else {
 			createMutation.mutate(input, { onSuccess: closeEdit });
 		}
-	}, [buildInput, editingId, updateMutation, createMutation, closeEdit]);
+	}, [buildInput, editingTask, updateMutation, createMutation, closeEdit]);
 
 	const confirmDelete = useCallback(() => {
 		if (!deletingTask) return;
@@ -328,7 +370,7 @@ function ScheduledTasksPage() {
 			<TaskFormModal
 				opened={editOpened}
 				onClose={closeEdit}
-				isEditing={!!editingId}
+				editingTask={editingTask}
 				draft={draft}
 				setDraft={setDraft}
 				preset={preset}
@@ -387,27 +429,24 @@ function TaskRow({
 	running: boolean;
 }) {
 	const { t } = useTranslation("scheduledTasks");
+	const ended = hasScheduledTaskEnded(task);
 	const nextRun = task.nextRunAt ? formatLocaleDateTime(task.nextRunAt) : "—";
 	const lastRunAbs = task.lastRunAt ? formatLocaleDateTime(task.lastRunAt) : null;
 	const lastRunRel = task.lastRunAt ? formatRelativeTime(task.lastRunAt) : null;
-	const lastStatusColor = task.lastStatus
-		? task.lastStatus === "success"
-			? "teal"
-			: task.lastStatus === "skipped"
-				? "yellow"
-				: "red"
-		: "gray";
 
 	// Switch + 5 ActionIcons is ~230px wide and cannot shrink. On narrow screens it
 	// would starve the info column down to one character per line, so the same
 	// actions are rendered twice: beside the info on ≥sm, on their own row below sm.
 	const actions = (
 		<>
-			<Switch
-				checked={task.enabled}
-				onChange={(e) => onToggle(e.currentTarget.checked)}
-				size="sm"
-			/>
+			{/* An ended task starts again by editing when it runs. */}
+			{!ended && (
+				<Switch
+					checked={task.enabled}
+					onChange={(e) => onToggle(e.currentTarget.checked)}
+					size="sm"
+				/>
+			)}
 			{task.lastNarratorId && (
 				<Tooltip label={t("openLastNarrator")}>
 					<ActionIcon
@@ -464,7 +503,7 @@ function TaskRow({
 									{task.name}
 								</Text>
 								<Badge size="sm" variant="light" color={task.enabled ? "teal" : "gray"}>
-									{task.enabled ? t("statusEnabled") : t("statusDisabled")}
+									{t(ended ? "statusEnded" : task.enabled ? "statusEnabled" : "statusDisabled")}
 								</Badge>
 								<Badge size="sm" variant="outline" color="indigo">
 									{task.runContext === "standalone" ? t("ctxStandalone") : t("ctxProject")}
@@ -476,8 +515,7 @@ function TaskRow({
 								) : null}
 							</Group>
 							<Text size="xs" c="dimmed" ff="monospace">
-								{task.cronExpr}
-								{task.timezone ? ` (${task.timezone})` : ""}
+								<ScheduleText task={task} />
 							</Text>
 							<Text size="xs" c="dimmed">
 								{t("nextRun")}: {nextRun}
@@ -490,14 +528,7 @@ function TaskRow({
 								</Text>
 								{task.lastStatus ? (
 									<>
-										<Badge
-											size="sm"
-											variant="light"
-											color={lastStatusColor}
-											style={{ flexShrink: 0 }}
-										>
-											{t(`last_${task.lastStatus}`)}
-										</Badge>
+										<RunStatusBadge status={task.lastStatus} />
 										{lastRunRel && (
 											<Text
 												size="xs"
@@ -509,7 +540,12 @@ function TaskRow({
 											</Text>
 										)}
 										{task.lastError && (
-											<Text size="xs" c="red" truncate title={task.lastError}>
+											<Text
+												size="xs"
+												c={task.lastStatus === "failed" ? "red" : "dimmed"}
+												truncate
+												title={task.lastError}
+											>
 												{task.lastError}
 											</Text>
 										)}
@@ -545,7 +581,7 @@ function TaskRow({
 function TaskFormModal({
 	opened,
 	onClose,
-	isEditing,
+	editingTask,
 	draft,
 	setDraft,
 	preset,
@@ -557,7 +593,7 @@ function TaskFormModal({
 }: {
 	opened: boolean;
 	onClose: () => void;
-	isEditing: boolean;
+	editingTask: ScheduledTask | null;
 	draft: TaskDraft;
 	setDraft: React.Dispatch<React.SetStateAction<TaskDraft>>;
 	preset: CronPresetState;
@@ -625,7 +661,7 @@ function TaskFormModal({
 		<Modal
 			opened={opened}
 			onClose={onClose}
-			title={isEditing ? t("editTask") : t("createTask")}
+			title={editingTask ? t("editTask") : t("createTask")}
 			size="lg"
 		>
 			<Stack>
@@ -666,6 +702,7 @@ function TaskFormModal({
 						value={preset.kind}
 						onChange={(v) => patchPreset({ kind: v as CronPresetState["kind"] })}
 						data={[
+							{ value: "once", label: t("presetOnce") },
 							{ value: "everyNMinutes", label: t("presetEveryN") },
 							{ value: "hourly", label: t("presetHourly") },
 							{ value: "daily", label: t("presetDaily") },
@@ -674,6 +711,17 @@ function TaskFormModal({
 						]}
 					/>
 
+					{preset.kind === "once" && (
+						<DateTimePicker
+							label={t("onceAtLabel")}
+							placeholder={t("onceAtPlaceholder")}
+							valueFormat="YYYY-MM-DD HH:mm"
+							defaultTimeValue="09:00"
+							value={preset.onceAt || null}
+							onChange={(v) => patchPreset({ onceAt: v ?? "" })}
+							popoverProps={{ zIndex: 320 }}
+						/>
+					)}
 					{preset.kind === "everyNMinutes" && (
 						<NumberInput
 							label={t("everyNLabel")}
@@ -743,9 +791,34 @@ function TaskFormModal({
 							}}
 						/>
 					)}
-					<Text size="xs" c="dimmed">
-						{t("compiledCron")}: <span style={{ fontFamily: "monospace" }}>{cronExpr || "—"}</span>
-					</Text>
+					{preset.kind !== "once" && (
+						<Group grow align="flex-start">
+							<NumberInput
+								label={t(editingTask ? "runsLeftLabel" : "runsTotalLabel")}
+								description={t("limitDesc")}
+								min={1}
+								max={SCHEDULED_RUNS_LEFT_MAX}
+								allowDecimal={false}
+								value={draft.runsLeft}
+								onChange={(v) => patch({ runsLeft: typeof v === "number" ? v : "" })}
+							/>
+							<DatePickerInput
+								label={t("endsOnLabel")}
+								description={t("limitDesc")}
+								valueFormat="YYYY-MM-DD"
+								clearable
+								value={draft.endsOn}
+								onChange={(v) => patch({ endsOn: v })}
+								popoverProps={{ zIndex: 320 }}
+							/>
+						</Group>
+					)}
+					{preset.kind !== "once" && (
+						<Text size="xs" c="dimmed">
+							{t("compiledCron")}:{" "}
+							<span style={{ fontFamily: "monospace" }}>{cronExpr || "—"}</span>
+						</Text>
+					)}
 					<TextInput
 						label={t("timezone")}
 						description={t("timezoneDesc")}

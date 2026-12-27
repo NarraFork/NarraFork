@@ -33,7 +33,7 @@ import type {
 	SubagentToolCallTiming,
 	TreeMessage,
 } from "../lib/api";
-import type { SubagentFileChanges } from "../lib/api/types";
+import type { ScriptCallEvent, SubagentFileChanges } from "../lib/api/types";
 import {
 	type HistoryRecoveryCallback,
 	type ListenerHandle,
@@ -733,6 +733,8 @@ export interface NarratorWSCallbacks {
 	 * the persisted row until then). `subagentTitle` is the session's display
 	 * name when the server had the narrator row in hand.
 	 */
+	/** A call a running script made: its row when new, later only the fields that changed. */
+	onScriptCall?: (event: ScriptCallEvent) => void;
 	onAwaitAgentResolved?: (
 		toolUseId: string,
 		subagentNarratorId: string,
@@ -773,6 +775,7 @@ export interface NarratorWSCallbacks {
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 		questionReflectionOverride?: "inherit" | "on" | "off";
 		compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
+		codeModeOverride?: "inherit" | "on" | "off";
 	}) => void;
 	onCompacting?: (mode?: "blocking" | "background") => void;
 	onCompactProgress?: (progress: CompactProgressEvent) => void;
@@ -1487,6 +1490,13 @@ export function useNarratorWS(
 							data.subagentTitle as string | undefined,
 						);
 						break;
+					case "script_call":
+						callbackOwner.callbacks.onScriptCall?.({
+							scriptToolCallId: data.scriptToolCallId as string,
+							scriptToolUseId: data.scriptToolUseId as string,
+							call: data.call as ScriptCallEvent["call"],
+						});
+						break;
 					case "send_delivery_resolved":
 						callbackOwner.callbacks.onSendDeliveryResolved?.(
 							data.toolUseId as string,
@@ -1564,6 +1574,7 @@ export function useNarratorWS(
 								"inherit" | "on" | "off" | undefined,
 							compactUsePrimaryModelOverride: data.compactUsePrimaryModelOverride as
 								"inherit" | "on" | "off" | undefined,
+							codeModeOverride: data.codeModeOverride as "inherit" | "on" | "off" | undefined,
 						});
 						break;
 					case "compacting":

@@ -51,8 +51,11 @@ function usageError(message: string) {
 /** Lifecycle management is independent of the capability to create new questions. */
 export const questionTool: ToolDefinition = {
 	name: "Question",
-	description:
-		"Manage your own persistent questions after compact: action=get returns the bounded original snapshot, full previews and paginated user events; list returns summaries (open/pending/history/all); resolve confirms handling of the latest answerMessageId with a non-empty explanation (2KiB); withdraw ends open questions with a reason. Cannot create questions or access another narrator's items.",
+	description: `Manage questions you asked earlier, also after a compact. It cannot ask new ones.
+
+- list: summaries. get: one question as asked, with the user's answers.
+- resolve: confirm you handled the latest answer (its answerMessageId), with a note on how.
+- withdraw: end open questions, with a reason.`,
 	parameters,
 	async execute(args, ctx) {
 		try {

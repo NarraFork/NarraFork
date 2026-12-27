@@ -85,6 +85,7 @@ beforeEach(() => {
 	// The details' own read stays pending; the test hands the details in through the tab.
 	spyOn(api, "getRecentTabsRuntime").mockImplementation(() => new Promise(() => {}));
 	client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	client.setQueryData(["health"], { platform: "linux" });
 	client.setQueryData(["user-preferences"], {});
 	host = window.document.createElement("div");
 	window.document.body.append(host);

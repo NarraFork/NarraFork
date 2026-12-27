@@ -1,13 +1,21 @@
 /** Pure migration input. No runtime DDL and no imports of a live database. */
 /**
- * The contract the runtime trusts: v10 is v9 whose summary bumps stop at the summary's owner. A
- * holder's history names the author of a message it shares by title only and never reads that
- * author's summary, so only a title change still reaches the holders. Finding them joins every
- * message the author ever wrote with its refs; v9 also did that on each compact, inside the
- * summary's one-row UPDATE, which stalled the main thread for as long as reading a long session's
- * rows from disk took.
+ * The contract the runtime trusts: v11 is v10 without title bumps. The model never reads a
+ * session's title: a sender marker is written on user and sys rows only, naming a user or the
+ * title stored inside an agent message, and an assistant row gets none. The history rows no
+ * longer carry the title either, so a rename changes nothing a cached history holds. v10 found
+ * the holders by joining every message the session ever wrote with its refs, inside the rename's
+ * one-row UPDATE on the main thread.
  */
-export const MODEL_HISTORY_REVISION_CONTRACT = "model-history-v10";
+export const MODEL_HISTORY_REVISION_CONTRACT = "model-history-v11";
+/**
+ * Frozen: v9 whose summary bumps stop at the summary's owner. A holder's history never reads the
+ * author's summary; v9 looked the holders up on each compact, inside the summary's one-row
+ * UPDATE, which stalled the main thread for as long as reading a long session's rows from disk
+ * took. A title change still reached the holders. The published trigger-only migration (0292, PG
+ * 0109) was rendered from it.
+ */
+export const MODEL_HISTORY_REVISION_CONTRACT_V10 = "model-history-v10";
 /**
  * Frozen: v8 without the ledger's legacy `output_json`. A tool
  * call's result lives only in its `narrator_tool_outputs` row (no row: no result), so the
@@ -380,7 +388,7 @@ function runtimeBump(dialect: "sqlite" | "postgres", update: string, version: nu
 }
 /**
  * v10: the narrator trigger also fires for a legacy summary change, which concerns its owner
- * alone. A condition on the trigger's own row, so SQLite tests it before it opens the join.
+ * alone (v11: for nothing else, so it looks no holder up). A condition on the trigger's own row, so SQLite tests it before it opens the join.
  */
 function titleHolders(changed: string, version: number): string {
 	return version >= 10
@@ -433,7 +441,7 @@ function envelopeOwner(messageId: string): string {
  * order a block-contract install drops them.
  */
 export function supersededModelHistorySqliteTriggers(
-	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10,
+	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11,
 ): string[] {
 	return [
 		...V1_SQLITE_TRIGGERS,
@@ -445,12 +453,13 @@ export function supersededModelHistorySqliteTriggers(
 		...(version >= 8 ? MODEL_HISTORY_V7_SQLITE_TRIGGERS : []),
 		...(version >= 9 ? MODEL_HISTORY_V8_SQLITE_TRIGGERS : []),
 		...(version >= 10 ? MODEL_HISTORY_V9_SQLITE_TRIGGERS : []),
+		...(version >= 11 ? MODEL_HISTORY_V10_SQLITE_TRIGGERS : []),
 	];
 }
 
 function renderBlockContract(
 	dialect: "sqlite" | "postgres",
-	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10,
+	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11,
 ): string {
 	const installed =
 		version === 2
@@ -469,12 +478,15 @@ function renderBlockContract(
 									? MODEL_HISTORY_REVISION_CONTRACT_V8
 									: version === 9
 										? MODEL_HISTORY_REVISION_CONTRACT_V9
-										: MODEL_HISTORY_REVISION_CONTRACT;
+										: version === 10
+											? MODEL_HISTORY_REVISION_CONTRACT_V10
+											: MODEL_HISTORY_REVISION_CONTRACT;
 	const contract = `INSERT INTO model_history_revision_contracts (id, installed_version) VALUES ('model-history', '${installed}') ON CONFLICT (id) DO UPDATE SET installed_version = excluded.installed_version;`;
 	const name = (suffix: string) => `model_history_v${version}_${suffix}`;
-	// v2 to v9 stay byte for byte as published; v4 on skips tombstoned holders, v6 writes the
+	// v2 to v10 stay byte for byte as published; v4 on skips tombstoned holders, v6 writes the
 	// revision to the narrow runtime row, v7 without the legacy seed, v8 reads a call's result
-	// from its side row first, v9 only from there, v10 bumps no holder for a summary.
+	// from its side row first, v9 only from there, v10 bumps no holder for a summary, v11 nobody
+	// for a title.
 	const bump = (update: string) => (version >= 6 ? runtimeBump(dialect, update, version) : update);
 	const holders = (messageIds: string[], narratorIds: string[]) =>
 		bump((version >= 4 ? liveHolderUpdate : holderUpdate)(messageIds, narratorIds));
@@ -614,18 +626,31 @@ function renderBlockContract(
 			 WHERE m.created_by IN (OLD.id, NEW.id));`),
 			sqliteChanged(["username"]),
 		);
-		trigger(
-			name("narrator"),
-			"AFTER UPDATE",
-			"narrators",
-			// A sender label names the author, which a copy keeps while its owner is the holder.
-			bump(`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
+		if (version >= 11) {
+			// The legacy summary is all that is left here; the owner alone reads it.
+			trigger(
+				name("narrator"),
+				"AFTER UPDATE OF context_summary",
+				"narrators",
+				bump(
+					"UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id;",
+				),
+				`(${sqliteChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL`,
+			);
+		} else {
+			trigger(
+				name("narrator"),
+				"AFTER UPDATE",
+				"narrators",
+				// A sender label names the author, which a copy keeps while its owner is the holder.
+				bump(`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
 			 WHERE ${titleHolders(sqliteChanged(["title"]), version)});`),
-			version >= 5
-				? `(${sqliteChanged(["title"])}) OR ((${sqliteChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL)`
-				: sqliteChanged(["title", "context_summary"]),
-		);
+				version >= 5
+					? `(${sqliteChanged(["title"])}) OR ((${sqliteChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL)`
+					: sqliteChanged(["title", "context_summary"]),
+			);
+		}
 		if (version >= 5) {
 			// The summary on its side row: a change readers see bumps as a narrator change does.
 			for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
@@ -689,6 +714,7 @@ function renderBlockContract(
 		...(version >= 8 ? MODEL_HISTORY_V7_PG_TRIGGERS : []),
 		...(version >= 9 ? MODEL_HISTORY_V8_PG_TRIGGERS : []),
 		...(version >= 10 ? MODEL_HISTORY_V9_PG_TRIGGERS : []),
+		...(version >= 11 ? MODEL_HISTORY_V10_PG_TRIGGERS : []),
 	].flatMap(([trigger, table]) => [
 		`DROP TRIGGER IF EXISTS ${trigger} ON ${table};`,
 		`DROP FUNCTION IF EXISTS ${trigger}();`,
@@ -869,28 +895,36 @@ function renderBlockContract(
 		"narrators",
 		`
 		IF ${
-			version >= 5
-				? `(${pgChanged(["title"])}) OR ((${pgChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL)`
-				: pgChanged(["title", "context_summary"])
+			version >= 11
+				? `(${pgChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL`
+				: version >= 5
+					? `(${pgChanged(["title"])}) OR ((${pgChanged(["context_summary"])}) AND ${sideSummary("NEW.id")} IS NULL)`
+					: pgChanged(["title", "context_summary"])
 		} THEN
 			${
-				version >= 6
-					? // The bump goes to the runtime row now, this narrator's included.
-						runtimeBump(
+				version >= 11
+					? runtimeBump(
 							"postgres",
-							`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
-			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
-			 WHERE ${titleHolders(pgChanged(["title"]), version)});`,
+							"UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id;",
 							version,
 						)
-					: `NEW.model_history_revision := OLD.model_history_revision + 1;
+					: version >= 6
+						? // The bump goes to the runtime row now, this narrator's included.
+							runtimeBump(
+								"postgres",
+								`UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id = NEW.id OR id IN (
+			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
+			 WHERE ${titleHolders(pgChanged(["title"]), version)});`,
+								version,
+							)
+						: `NEW.model_history_revision := OLD.model_history_revision + 1;
 			UPDATE narrators SET model_history_revision = model_history_revision + 1 WHERE id <> NEW.id AND id IN (
 			 SELECT r.narrator_id FROM narrator_message_refs r JOIN narrator_messages m ON m.id = r.message_id
 			 WHERE m.narrator_id = NEW.id OR m.author_narrator_id = NEW.id);`
 			}
 		END IF;
 		RETURN NEW;`,
-		"BEFORE UPDATE",
+		version >= 11 ? "BEFORE UPDATE OF context_summary" : "BEFORE UPDATE",
 	);
 	if (version >= 5) {
 		functionAndTrigger(
@@ -1008,11 +1042,17 @@ function renderBlockContract(
  * The block-storage contracts (v2; v3 for state-only writes; v4 skipping tombstoned holders;
  * v5 reading the summary from its side row; v6 writing the revision to the narrow runtime row;
  * v7 with no legacy seed left; v8 reading a call's result from its side row first; v9 reading it
- * only from there; v10, the current one, bumping only the owner for a summary).
+ * only from there; v10 bumping only the owner for a summary; v11, the current one, bumping nobody
+ * for a title).
  * Self-contained: each drops whatever an older contract left (absent on a fresh database) and
  * upserts the contract row, so the same text installs and reinstalls.
  */
 export function renderModelHistoryRevisionSql(dialect: "sqlite" | "postgres"): string {
+	return renderBlockContract(dialect, 11);
+}
+
+/** Frozen: the published trigger-only migration (0292, PG 0109) and its install proof. */
+export function renderModelHistoryRevisionSqlV10(dialect: "sqlite" | "postgres"): string {
 	return renderBlockContract(dialect, 10);
 }
 
@@ -1154,12 +1194,20 @@ export const MODEL_HISTORY_V9_PG_TRIGGERS = MODEL_HISTORY_V8_PG_TRIGGERS.map(
 	([name, table]) => [name.replace("model_history_v8_", "model_history_v9_"), table] as const,
 );
 
-/** Trigger names of the installed (v10) contract, by dialect (runtime signature checks). */
-export const MODEL_HISTORY_SQLITE_TRIGGERS = MODEL_HISTORY_V9_SQLITE_TRIGGERS.map((name) =>
+/** Trigger names of the v10 contract, by dialect: what a v11 install drops. */
+export const MODEL_HISTORY_V10_SQLITE_TRIGGERS = MODEL_HISTORY_V9_SQLITE_TRIGGERS.map((name) =>
 	name.replace("model_history_v9_", "model_history_v10_"),
 );
-export const MODEL_HISTORY_PG_TRIGGERS = MODEL_HISTORY_V9_PG_TRIGGERS.map(
+export const MODEL_HISTORY_V10_PG_TRIGGERS = MODEL_HISTORY_V9_PG_TRIGGERS.map(
 	([name, table]) => [name.replace("model_history_v9_", "model_history_v10_"), table] as const,
+);
+
+/** Trigger names of the installed (v11) contract, by dialect (runtime signature checks). */
+export const MODEL_HISTORY_SQLITE_TRIGGERS = MODEL_HISTORY_V10_SQLITE_TRIGGERS.map((name) =>
+	name.replace("model_history_v10_", "model_history_v11_"),
+);
+export const MODEL_HISTORY_PG_TRIGGERS = MODEL_HISTORY_V10_PG_TRIGGERS.map(
+	([name, table]) => [name.replace("model_history_v10_", "model_history_v11_"), table] as const,
 );
 
 /**

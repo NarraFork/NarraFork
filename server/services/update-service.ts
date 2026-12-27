@@ -19,7 +19,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { type GithubPatchStep, MAX_RELEASE_BINARY_BYTES } from "../../shared/release-patch";
 import {
 	isLegacyMirrorSourceIdentity,
@@ -1781,7 +1781,12 @@ async function listActiveToolCallIds(
 		db
 			.select({ id: narratorToolCalls.id, narratorId: narratorToolCalls.narratorId })
 			.from(narratorToolCalls)
-			.where(inArray(narratorToolCalls.status, ["initializing", "pending", "running"]))
+			.where(
+				and(
+					inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
+					eq(narratorToolCalls.isInternal, false),
+				),
+			)
 			.limit(CHECKPOINT_ACTIVE_TOOL_LIMIT),
 		{ executionPolicy: "worker-required" },
 	);

@@ -352,7 +352,7 @@ export interface OutlineBoardSeenResponse {
 /** The status bar's read (any task backend). */
 export interface NarratorCurrentTaskResponse {
 	/** The session's task backend in effect (`spec` while the outline is switched off). */
-	backend: "spec" | "outline";
+	backend: "spec" | "outline" | "steps";
 	current: { text: string; address: string | null; protected: boolean } | null;
 	/** Person-created goals of the session whose completion waits for confirmation (outline). */
 	awaitingConfirmation: number;

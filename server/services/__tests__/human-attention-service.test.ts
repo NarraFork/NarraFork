@@ -165,7 +165,7 @@ async function question(
 }
 
 async function inputRequest(narratorId: string, id: string, assignedUserId: string | null) {
-	const row = await call(narratorId, { toolName: "GenUI", status: "success" });
+	const row = await call(narratorId, { toolName: "Canvas", status: "success" });
 	await db.insert(narratorQuestions).values({
 		id,
 		narratorId,
@@ -185,7 +185,7 @@ async function canvasRequest(asker: string, source: string, assignedUserId: stri
 	const show = await call(source, {
 		id: "secret-show",
 		toolUseId: "secret-use",
-		toolName: "GenUI",
+		toolName: "Canvas",
 		status: "success",
 	});
 	await db.insert(narratorMessageRefs).values(
@@ -325,7 +325,7 @@ describe("session question attention", () => {
 			expect(last.items[0]).toMatchObject({
 				id: "question:d",
 				narratorId: "current",
-				toolName: "GenUI",
+				toolName: "Canvas",
 				toolUseId: form.toolUseId,
 				toolCallId: form.id,
 				assignmentVersion: 1,
@@ -968,7 +968,7 @@ describe("human attention discovery", () => {
 			createdAt: now,
 		});
 		expect((await list(reader)).items.map((item) => item.canAct)).toEqual([true, true, true, true]);
-		expect((await detail(reader, "question:assigned")).item.toolName).toBe("GenUI");
+		expect((await detail(reader, "question:assigned")).item.toolName).toBe("Canvas");
 		expect((await list(reader, session)).items).toHaveLength(2);
 
 		// A worker can still ask after its coordinator's independent drive gate closes.
@@ -1038,7 +1038,7 @@ describe("human attention discovery", () => {
 				narratorId: "asker",
 				requestId: "decision",
 				assignmentVersion: 3,
-				toolName: "GenUI",
+				toolName: "Canvas",
 				toolCallId: request.id,
 				toolUseId: request.toolUseId,
 				messageId: request.messageId,
@@ -1105,7 +1105,7 @@ describe("human attention discovery", () => {
 			source: "question",
 			kind: "async_question",
 			requestId: "form",
-			toolName: "GenUI",
+			toolName: "Canvas",
 			toolCallId: row.id,
 			toolUseId: row.toolUseId,
 			summary: "Title form",

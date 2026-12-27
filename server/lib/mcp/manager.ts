@@ -597,6 +597,7 @@ class McpManager {
 			name?: string;
 			title?: string;
 		}>;
+		structuredContent?: unknown;
 		isError?: boolean;
 	}> {
 		signal?.throwIfAborted();
@@ -633,6 +634,9 @@ class McpManager {
 				result.content.length || result.structuredContent === undefined
 					? result.content
 					: [{ type: "text", text: structuredContentText(result.structuredContent) }],
+			...(result.structuredContent === undefined
+				? {}
+				: { structuredContent: result.structuredContent }),
 			isError: result.isError,
 		};
 	}

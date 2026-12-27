@@ -55,6 +55,8 @@ export interface WalCheckpointOutcome {
 export interface WalCheckpointLoop {
 	/** One poll. Returns the checkpoint it ran, or null when there was nothing to do yet. */
 	tick(): WalCheckpointOutcome | null;
+	/** This connection committed something, which `data_version` never tells the one that did. */
+	noteOwnWrites(): void;
 }
 
 export function walFileBytes(walPath: string): number {
@@ -87,6 +89,9 @@ export function createWalCheckpointLoop(
 	let baseline = walBytes(walPath);
 
 	return {
+		noteOwnWrites() {
+			pending = true;
+		},
 		tick() {
 			const version = dataVersion.get()?.data_version;
 			if (version !== lastVersion) {

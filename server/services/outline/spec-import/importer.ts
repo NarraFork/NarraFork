@@ -78,7 +78,7 @@ import {
 import { writeImportedFenceSop } from "../../task-source/outline-plugin-rules";
 import { outlineAccessBackend } from "../access-reads";
 import { OUTLINE_EDIT_TEXT_LIMITS, processBackgroundText } from "../edit-text-runner";
-import { isOutlineEnabled } from "../feature";
+import { isOutlineEnabled, isSpecReplaced } from "../feature";
 import { forgetSpecImportLeftover } from "../lease-keeper";
 import { OUTLINE_TASKS_PAGE_ALIAS } from "../model";
 import { OUTLINE_TASKS_PAGE_TITLE } from "../person-tasks";
@@ -170,7 +170,7 @@ function isMode(value: unknown): value is SpecImportMode {
  * in `DEFAULTS`); `off` while the outline is.
  */
 export function specImportMode(): SpecImportMode {
-	if (!isOutlineEnabled()) return "off";
+	if (!isOutlineEnabled() || isSpecReplaced()) return "off";
 	const mode = settings.outline?.specImport;
 	if (isMode(mode)) return mode;
 	const fallback = DEFAULTS.outline.specImport;

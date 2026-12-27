@@ -26,6 +26,11 @@ const section = readFileSync(
 	"utf8",
 );
 
+const evidenceCard = readFileSync(
+	new URL("../components/settings/RequestEvidenceCard.tsx", import.meta.url),
+	"utf8",
+);
+
 describe("request evidence settings", () => {
 	test("missing settings use bounded ring defaults with auto-pin off", () => {
 		const expected = {
@@ -112,10 +117,8 @@ describe("request evidence settings", () => {
 	test("all evidence fields roundtrip through controlled settings and bilingual labels", () => {
 		for (const field of ["ringEnabled", "ringRequestBytes", "ringResponseBytes", "autoPin"]) {
 			expect(hook).toContain(`${field}: state.${field}`);
-			expect(page).toContain(`${field}={is.${field}}`);
-			const setter = `set${field[0].toUpperCase()}${field.slice(1)}`;
-			expect(page).toContain(`${setter}={is.${setter}}`);
-			expect(section).toContain(`props.${setter}`);
+			expect(evidenceCard).toContain(`is.${field}`);
+			expect(evidenceCard).toContain(`is.set${field[0].toUpperCase()}${field.slice(1)}(`);
 		}
 		for (const locale of [en, zh]) {
 			expect(locale.requestEvidenceRingEnabled).toBeTruthy();
@@ -142,7 +145,7 @@ describe("permission rule auto-approval settings wiring", () => {
 		expect(page).toContain("setPermissionRuleAutoApprove={is.setPermissionRuleAutoApprove}");
 		const control = section.slice(
 			section.indexOf('label={t("permissionRuleAutoApprove")}'),
-			section.indexOf('label={t("dangerReflectionLevel")}'),
+			section.indexOf('label={t("computerUseEnabled")}'),
 		);
 		expect(control).toContain("checked={props.permissionRuleAutoApprove}");
 		expect(control).toContain("disabled={!props.isAdmin}");

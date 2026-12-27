@@ -39,6 +39,7 @@ import { Fragment, useLayoutEffect, useMemo, useRef } from "react";
 import { FOLD_ICONS } from "../../../outline/outline-icons";
 import { OutlineStatusIcon } from "../../../outline/OutlineStatusIcon";
 import { AutoFollowScroll, useContentViewport } from "../../scroll/AutoFollowScroll";
+import { lineJoinProps, richLineJoin } from "../line-join";
 import type {
 	PlanTreeLayout,
 	PlanTreePreparedLine,
@@ -147,6 +148,8 @@ interface PaintedLine {
 	top: number;
 	fragments: PaintedFragment[];
 	ellipsis: boolean;
+	/** Source up to the next line (see line-join.ts). */
+	join?: string;
 }
 
 /** One visual line of a prepared flow at `width`, from `cursor`. */
@@ -154,12 +157,13 @@ function nextLine(
 	line: PlanTreePreparedLine & { flow: PreparedRichInline },
 	width: number,
 	cursor: RichInlineCursor | undefined,
-): { fragments: PaintedFragment[]; end: RichInlineCursor } | null {
+): { fragments: PaintedFragment[]; end: RichInlineCursor; join: string | undefined } | null {
 	const range = layoutNextRichInlineLineRange(line.flow, Math.max(1, width), cursor);
 	if (!range) return null;
 	const materialized = materializeRichInlineLineRange(line.flow, range);
 	return {
 		end: range.end,
+		join: richLineJoin(line.flow, range.end),
 		fragments: materialized.fragments.map((f) => ({
 			text: f.text,
 			font: line.fonts[f.itemIndex] ?? "",
@@ -188,7 +192,7 @@ function paintRow(row: PlanTreeRowLayout, lineHeight: number, ellipsisWidth: num
 				continue;
 			}
 			cursor = next.end;
-			out.push({ top, ellipsis, fragments: next.fragments });
+			out.push({ top, ellipsis, fragments: next.fragments, join: next.join });
 		}
 	});
 	return out;
@@ -383,6 +387,7 @@ function PlanTreeRow({
 				{lines.map((line) => (
 					<div
 						key={line.top}
+						{...lineJoinProps(line.join)}
 						style={{
 							position: "absolute",
 							left: 0,

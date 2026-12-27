@@ -75,6 +75,9 @@ function createFixture(sqlite: Database): void {
 	);
 	sqlite.run("CREATE TABLE narrator_block_sync_queue(message_id TEXT PRIMARY KEY)");
 	sqlite.run("CREATE TABLE narrator_tool_outputs(tool_call_id TEXT PRIMARY KEY, output_json TEXT)");
+	sqlite.run(
+		"CREATE TABLE file_change_execution_segments(id TEXT PRIMARY KEY, parent_segment_id TEXT, source_tool_call_id TEXT)",
+	);
 	sqlite.run("CREATE INDEX idx_tools_message ON narrator_tool_calls(message_id)");
 	sqlite.run(
 		"CREATE INDEX idx_tools_latest ON narrator_tool_calls(message_id, tool_use_id, execution_attempt, created_at, id)",
@@ -1292,6 +1295,39 @@ describe("real readonly display page worker", () => {
 		expect(await read(["message-1", "message-2"])).toHaveLength(2);
 		const entry = await Bun.file(new URL("../worker-entry.ts", import.meta.url)).text();
 		expect(entry).toContain("new Database(dbPath, { readonly: true })");
+	}, 30_000);
+
+	test("a script brings the newest of its calls, cut short, however many it made", async () => {
+		message(writer);
+		tool(writer, "script-row", { toolUseId: "script", toolName: "Script" });
+		const segment = "INSERT INTO file_change_execution_segments VALUES (?, ?, ?)";
+		writer.run(segment, ["script-segment", null, "script-row"]);
+		writer.transaction(() => {
+			for (let n = 0; n < 700; n++) {
+				const id = `nested-${String(n).padStart(3, "0")}`;
+				writer.run(segment, [`segment-${id}`, "script-segment", id]);
+				tool(writer, id, {
+					toolUseId: `nested_call_${n}`,
+					toolName: "Read",
+					inputJson: { file_path: `/f${n}` },
+					outputJson: { _text: n === 699 ? "x".repeat(16_000) : "short" },
+					isInternal: true,
+					executionSegmentId: `segment-${id}`,
+					createdAt: new Date(Date.UTC(2026, 0, 1, 1, 0, 0, n)).toISOString(),
+				});
+			}
+			// Another kind of internal row is nobody's to show.
+			tool(writer, "internal", { toolUseId: "other", isInternal: true });
+		})();
+		const [{ toolCalls }] = await read();
+		expect(toolCalls).toHaveLength(201);
+		expect(toolCalls[0]).toMatchObject({ id: "script-row", scriptCallsOmitted: 500 });
+		expect(toolCalls[1]).toMatchObject({ id: "nested-500", scriptToolCallId: "script-row" });
+		expect(toolCalls[200]).toMatchObject({
+			id: "nested-699",
+			inputJson: { file_path: "/f699" },
+			outputJson: { _text: { _truncated: true, preview: expect.stringMatching(/^x{500,512}$/) } },
+		});
 	}, 30_000);
 
 	test("an inline raw-byte ceiling may be lowered, never increased, before parsing", async () => {

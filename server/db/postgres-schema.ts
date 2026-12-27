@@ -325,6 +325,7 @@ export const narrators = pgTable(
 		compactUsePrimaryModelOverride: text("compact_use_primary_model_override")
 			.notNull()
 			.default("inherit"),
+		codeModeOverride: text("code_mode_override").notNull().default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override").notNull().default("inherit"),
 		behaviorFenceIntervalOverride: integer("behavior_fence_interval_override"),
 		tasksReminderIntervalOverride: integer("tasks_reminder_interval_override"),
@@ -769,6 +770,16 @@ export const narratorContextBlobs = pgTable("narrator_context_blobs", {
 	contextSummary: text("context_summary"),
 });
 
+export const narratorSteps = pgTable("narrator_steps", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	stepsJson: text("steps_json").notNull(),
+	goalsJson: text("goals_json").notNull().default("[]"),
+	updatedAt: text("updated_at").notNull(),
+});
+
 export const narratorRuntime = pgTable("narrator_runtime", {
 	narratorId: text("narrator_id")
 		.primaryKey()
@@ -1140,6 +1151,12 @@ export const narratorBlockIndexQueue = pgTable("narrator_block_index_queue", {
 		.notNull()
 		.references((): PgColumn => narratorBlocks.id, { onDelete: "cascade" }),
 	version: integer("version").notNull().default(0),
+});
+
+export const narratorBlockIndexChanges = pgTable("narrator_block_index_changes", {
+	seq: integer("seq").primaryKey().notNull(),
+	blockRowid: integer("block_rowid").notNull(),
+	hidden: boolean("hidden").notNull().default(false),
 });
 
 export const narratorTextSnapshots = pgTable("narrator_text_snapshots", {
@@ -4329,6 +4346,8 @@ export const scheduledTasks = pgTable(
 		createdBy: text("created_by").references((): PgColumn => users.id, { onDelete: "set null" }),
 		lastRunAt: text("last_run_at"),
 		nextRunAt: text("next_run_at"),
+		runsLeft: integer("runs_left"),
+		endsOn: text("ends_on"),
 		lastNarratorId: text("last_narrator_id"),
 		lastStatus: text("last_status"),
 		lastError: text("last_error"),
@@ -4354,6 +4373,7 @@ export const scheduledTaskRuns = pgTable(
 		narratorId: text("narrator_id"),
 		status: text("status").notNull(),
 		error: text("error"),
+		result: text("result"),
 		runContext: text("run_context").notNull(),
 		manual: boolean("manual").notNull().default(false),
 		startedAt: text("started_at"),
@@ -4364,6 +4384,9 @@ export const scheduledTaskRuns = pgTable(
 	(table) => [
 		index("idx_scheduled_task_runs_task").on(table.taskId, table.createdAt),
 		index("idx_scheduled_task_runs_narrator").on(table.narratorId),
+		index("idx_scheduled_task_runs_open")
+			.on(table.narratorId)
+			.where(sql.raw("\"status\" = 'running'")),
 	],
 );
 
@@ -4989,8 +5012,8 @@ export const teamWorkEvents = pgTable(
 );
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 163,
-  "columnCount": 2070,
+  "tableCount": 165,
+  "columnCount": 2081,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6689,6 +6712,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "compactUsePrimaryModelOverride",
           "name": "compact_use_primary_model_override",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"inherit\"",
+          "defaultExpression": "\"inherit\""
+        },
+        {
+          "property": "codeModeOverride",
+          "name": "code_mode_override",
           "kind": "text",
           "pgType": "text",
           "notNull": true,
@@ -9184,6 +9218,63 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       "primaryKeys": []
     },
     {
+      "exportName": "narratorSteps",
+      "name": "narrator_steps",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_steps_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "stepsJson",
+          "name": "steps_json",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "goalsJson",
+          "name": "goals_json",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"[]\"",
+          "defaultExpression": "\"[]\""
+        },
+        {
+          "property": "updatedAt",
+          "name": "updated_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
       "exportName": "narratorRuntime",
       "name": "narrator_runtime",
       "columns": [
@@ -11298,6 +11389,48 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "0",
           "defaultExpression": "0"
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorBlockIndexChanges",
+      "name": "narrator_block_index_changes",
+      "columns": [
+        {
+          "property": "seq",
+          "name": "seq",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "blockRowid",
+          "name": "block_rowid",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "hidden",
+          "name": "hidden",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
         }
       ],
       "indexes": [],
@@ -29608,6 +29741,24 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "runsLeft",
+          "name": "runs_left",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "endsOn",
+          "name": "ends_on",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "lastNarratorId",
           "name": "last_narrator_id",
           "kind": "text",
@@ -29754,6 +29905,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "result",
+          "name": "result",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "runContext",
           "name": "run_context",
           "kind": "text",
@@ -29826,6 +29986,14 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "narratorId"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_scheduled_task_runs_open",
+          "columns": [
+            "narratorId"
+          ],
+          "unique": false,
+          "predicate": "\"status\" = 'running'"
         }
       ],
       "checks": [],

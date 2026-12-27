@@ -1,5 +1,5 @@
 /**
- * The lock diagnostics an admin copies from Settings > Storage into a bug report, when sessions
+ * The lock diagnostics an admin copies from Settings > Maintenance & diagnostics into a bug report, when sessions
  * end with "the database is busy". The history is already in memory: the write-lock probe's verdict
  * (`db/write-lock-probe-runtime.ts`), the retry loops that gave up and the lock errors no retry
  * handled (`lib/db-busy.ts`). {@link collectDatabaseLockDiagnostics} adds what tells the causes

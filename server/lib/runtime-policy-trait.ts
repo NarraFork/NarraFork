@@ -8,6 +8,7 @@
  * implementation, review, ...) are compiled into this trait when a narrator is
  * created; nothing at run time asks what template a narrator came from.
  */
+import { canonicalizeToolNames } from "@server/lib/agent/tool-name";
 import { AGENT_CAPABILITY_KEYS } from "@shared/agent-capabilities";
 import { z } from "zod";
 import { parseTraits } from "./narrator-utils";
@@ -45,7 +46,7 @@ const runtimePolicyTraitSchema = z.strictObject({
 		})
 		.optional(),
 	/** Built-in tool allowlist. Omitted = every built-in tool. */
-	tools: toolNames.optional(),
+	tools: toolNames.transform(canonicalizeToolNames).optional(),
 	/** MCP visibility ceiling. Omitted = non-denied MCP tools. */
 	mcp: z.enum(["none", "readOnly", "nonDenied"]).optional(),
 	/** MCP tool allowlist (exact `mcp__server__tool` names). Omitted = all. */

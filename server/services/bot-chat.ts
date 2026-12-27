@@ -21,15 +21,18 @@
 
 import { rmSync } from "node:fs";
 import { db } from "@server/db";
-import { narrators, users } from "@server/db/schema";
+import { narrators, projects, users } from "@server/db/schema";
 import { buildAttachedFilesHint } from "@server/lib/attached-files";
 import { copyChatAttachmentToWorktree } from "@server/lib/chat-attachments";
 import { NotFoundError, ValidationError } from "@server/lib/errors";
 import { getUserLanguage, getUserReplyInLanguage } from "@server/lib/i18n";
 import { userSendChannel } from "@server/lib/narrator-utils";
+import { getHome } from "@server/lib/platform";
 import type { TextFileRef } from "@server/lib/uploads";
 import { eq, sql } from "drizzle-orm";
 import { postBotMessage } from "./chat-service";
+import { resolveNarratorLocalCwd } from "./narrator-cwd";
+import { resolveNarratorProjectId } from "./narrator-project";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Outbound: Send({ user }) → the person's bot room
@@ -126,7 +129,17 @@ export async function admitBotPost(post: BotPost): Promise<void> {
 	const [narrator, sender] = await Promise.all([
 		db.query.narrators.findFirst({
 			where: eq(narrators.id, post.narratorId),
-			columns: { id: true, status: true, cwd: true },
+			columns: {
+				id: true,
+				status: true,
+				cwd: true,
+				contextProjectId: true,
+				defaultDeviceId: true,
+				workspaceRevision: true,
+				workspaceContext: true,
+				workspaceDirectories: true,
+				traits: true,
+			},
 		}),
 		db.query.users.findFirst({
 			where: eq(users.id, post.senderUserId),
@@ -135,7 +148,22 @@ export async function admitBotPost(post: BotPost): Promise<void> {
 	]);
 	if (!narrator) throw new NotFoundError("Bot", post.narratorId);
 
-	const files = await copyIntoWorktree(narrator.cwd, post.attachments);
+	let files: TextFileRef[] = [];
+	if (post.attachments.length > 0) {
+		if (!narrator.cwd)
+			throw new ValidationError("This bot has no working directory to receive files");
+		const projectId = await resolveNarratorProjectId(narrator);
+		const project = projectId
+			? await db.query.projects.findFirst({
+					where: eq(projects.id, projectId),
+					columns: { gitPath: true },
+				})
+			: undefined;
+		files = await copyIntoWorktree(
+			resolveNarratorLocalCwd(narrator, project?.gitPath, getHome()),
+			post.attachments,
+		);
+	}
 	const prompt = [quoteLine(post.replyToPreview), post.text].filter(Boolean).join("\n\n");
 	const input = [prompt, buildAttachedFilesHint(files)].filter(Boolean).join("\n");
 	try {
@@ -173,11 +201,10 @@ function quoteLine(preview: string | null): string {
  * be copied refuses it rather than delivering it without that file.
  */
 async function copyIntoWorktree(
-	cwd: string | null,
+	cwd: string,
 	attachments: readonly PostedFile[],
 ): Promise<TextFileRef[]> {
 	if (attachments.length === 0) return [];
-	if (!cwd) throw new ValidationError("This bot has no working directory to receive files");
 	const files: TextFileRef[] = [];
 	try {
 		for (const attachment of attachments) {

@@ -7,6 +7,7 @@ import {
 	hasRetainedLegacyRequestDump,
 } from "@server/db/legacy-request-storage";
 import { prefixSnapshotStorePath } from "@server/db/prefix-snapshot-store";
+import { dropRetiredBlockIndexes, searchIndexStorePath } from "@server/db/search-index-store";
 import { pauseWalCheckpointer, resumeWalCheckpointer } from "@server/db/wal-checkpointer";
 import { readNativeRows } from "@server/db/worker-read";
 import { AsyncMutex } from "@server/lib/async-mutex";
@@ -56,6 +57,7 @@ import {
 	type SessionCleanupTarget,
 	summarizeCleanupPlan,
 } from "./database-cleanup-utils";
+import { pauseBlockIndex } from "./narrator-block-index";
 // Storage-scan query primitives live in a DB-singleton-free module so the read worker can import
 // them without re-bootstrapping the database. See storage-scan-queries.ts for why that matters.
 import {
@@ -172,6 +174,11 @@ export interface DatabaseStorageBreakdown {
 	 * which describe the main file.
 	 */
 	prefixSnapshotStore: DatabaseFileSizes;
+	/**
+	 * The search index beside the main database (`narrafork-search-index.db`), measured the same
+	 * way and just as separate. All zero until the index has been moved there.
+	 */
+	searchIndexStore: DatabaseFileSizes;
 	pageSize: number;
 	pageCount: number;
 	freelistBytes: number;
@@ -830,9 +837,10 @@ export const databaseCleanupService = {
 		// It runs concurrently with the object scan, which may outlive a fast worker failure.
 		cleanup.catch(() => {});
 		try {
-			const [fileSizes, prefixSnapshotStore] = await Promise.all([
+			const [fileSizes, prefixSnapshotStore, searchIndexStore] = await Promise.all([
 				getDatabaseFileSizes(),
 				getDatabaseFileSizes(prefixSnapshotStorePath(getDbPath())),
+				getDatabaseFileSizes(searchIndexStorePath(getDbPath())),
 			]);
 			const [objectStorage, cleanupCandidates] = await Promise.all([
 				runParallelObjectStorageScan({
@@ -856,6 +864,7 @@ export const databaseCleanupService = {
 			return {
 				...fileSizes,
 				prefixSnapshotStore,
+				searchIndexStore,
 				...storage,
 				cleanupCandidates,
 				legacyRequestDumps: { retained: legacyRequestDumpsRetained() },
@@ -1067,8 +1076,10 @@ export const databaseCleanupService = {
 				// The lock is process-local; each SQLite worker owns an independent connection.
 				// First let the token owner finish an already-committing batch, then drain readers.
 				let resumeFailures: unknown[] = [];
+				let resumeBlockIndex: (() => void) | undefined;
 				const result = await (async () => {
 					try {
+						resumeBlockIndex = await pauseBlockIndex();
 						await pauseTokenRecalculationWorkers();
 						await pauseModelHistorySourceWorkers();
 						await shutdownDbWorkerPool({ pause: true });
@@ -1102,6 +1113,8 @@ export const databaseCleanupService = {
 						// left behind would show up as "freed nothing" after a VACUUM that did work.
 						checkpointRan = ran(databaseMaintenance.checkpoint({ truncate: true }));
 
+						// What is left of a search index that has moved out goes with the free pages.
+						dropRetiredBlockIndexes(sqlite);
 						try {
 							const reclaimed = databaseMaintenance.reclaimSpace();
 							if (!reclaimed.supported) {
@@ -1172,6 +1185,7 @@ export const databaseCleanupService = {
 							Promise.resolve().then(resumeModelHistorySourceWorkers),
 							Promise.resolve().then(resumeTokenRecalculationWorkers),
 							Promise.resolve().then(resumeWalCheckpointer),
+							Promise.resolve().then(() => resumeBlockIndex?.()),
 						]);
 						resumeFailures = resumed.flatMap((result) =>
 							result.status === "rejected" ? [result.reason] : [],

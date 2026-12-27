@@ -275,7 +275,7 @@
 	"tpToolDescNotification": "查询渠道（list_channels）或通过已启用的钉钉、飞书渠道向 user_id 或 username 精确指定的用户主动发送通知（send），独立于完成和等待权限的自动通知。不主动发送浏览器或声音通知。",
 	"tpToolDescTerminal": "用于长时间运行进程的交互式终端工具。",
 	"tpToolDescBrowser": "用于浏览器会话和页面检查的浏览器自动化工具。",
-	"tpToolDescComputerUse": "通过 open-computer-use 操作 NarraFork 宿主机桌面。仅管理员可用。由一个开关控制：关闭时会在会话里显示开关等你打开，打开后不再逐次审批，可在 设置 > AI 代理 > 安全防护 关闭。远程设备无法使用。",
+	"tpToolDescComputerUse": "通过 open-computer-use 操作 NarraFork 宿主机桌面。仅管理员可用。由一个开关控制：关闭时会在会话里显示开关等你打开，打开后不再逐次审批，可在 设置 > 智能体行为 > 权限与安全 关闭。远程设备无法使用。",
 	"tpToolDescRecall": "搜索过去的对话获取相关上下文。",
 	"tpToolDescScheduledTask": "管理 cron 定时任务。查看类操作自动允许；创建、编辑、删除或立即触发需要用户批准。",
 	"tpWfAllowAll": "允许所有 URL",

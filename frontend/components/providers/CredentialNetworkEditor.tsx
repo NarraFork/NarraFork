@@ -15,19 +15,9 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../../lib/api/client";
 import type { ProxyOverride } from "../../lib/proxy";
+import { randomUuid } from "../../lib/random-uuid";
 import { Z } from "../../lib/z-index";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
-
-/** UUID v4; `crypto.randomUUID` is missing on plain-HTTP (non-secure) origins. */
-function newDeviceId(): string {
-	if (typeof crypto.randomUUID === "function" && globalThis.isSecureContext)
-		return crypto.randomUUID();
-	const bytes = crypto.getRandomValues(new Uint8Array(16));
-	bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-	bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-	const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 function headersToText(headers: Record<string, string> | undefined): string {
 	return Object.entries(headers ?? {})
@@ -161,7 +151,7 @@ export function CredentialNetworkEditor({
 							onChange={(choice) =>
 								setDraft((d) => ({
 									...d,
-									deviceId: choice === "own" ? (d.deviceId ?? newDeviceId()) : undefined,
+									deviceId: choice === "own" ? (d.deviceId ?? randomUuid()) : undefined,
 								}))
 							}
 							data={[
@@ -177,7 +167,7 @@ export function CredentialNetworkEditor({
 								<Button
 									size="compact-xs"
 									variant="subtle"
-									onClick={() => setDraft((d) => ({ ...d, deviceId: newDeviceId() }))}
+									onClick={() => setDraft((d) => ({ ...d, deviceId: randomUuid() }))}
 								>
 									{t("credentialNetwork.regenerate")}
 								</Button>

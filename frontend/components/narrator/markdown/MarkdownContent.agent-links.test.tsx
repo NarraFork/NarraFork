@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { ArtifactLinkContext } from "@frontend/components/artifacts/artifact-links";
 import { CanvasHostContext } from "@frontend/components/gen-ui/canvas-navigation";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { MantineProvider } from "@mantine/core";
@@ -21,6 +22,7 @@ let originals: Map<string, PropertyDescriptor | undefined>;
 let callback: ((data: Record<string, unknown>) => void) | undefined;
 let restore: Array<() => void>;
 const open = mock((_id: string) => {});
+const openArtifact = mock((_id: string) => {});
 const canvas = { narratorId: "requester", open: mock(() => {}), focus: () => {} };
 const i18n = createInstance();
 await i18n.init({
@@ -100,11 +102,13 @@ async function render(
 							}}
 						>
 							<CanvasHostContext.Provider value={enabled ? canvas : null}>
-								{renderer === "flowing" ? (
-									<MarkdownContent text={text} streaming={streaming} />
-								) : (
-									<RenderMarkdown measured={measured} animateStreaming={streaming} />
-								)}
+								<ArtifactLinkContext.Provider value={enabled ? openArtifact : null}>
+									{renderer === "flowing" ? (
+										<MarkdownContent text={text} streaming={streaming} />
+									) : (
+										<RenderMarkdown measured={measured} animateStreaming={streaming} />
+									)}
+								</ArtifactLinkContext.Provider>
 							</CanvasHostContext.Provider>
 						</FileReferenceScopeProvider>
 					</AgentReferenceOpenerContext.Provider>
@@ -135,6 +139,22 @@ for (const renderer of ["flowing", "prepared"] as const)
 				requestId: "q",
 				assignmentVersion: 3,
 			});
+		});
+		test("a saved artifact opens in place; shared and malformed links are inert", async () => {
+			openArtifact.mockClear();
+			const text = "[海报](nf-artifact://open?id=poster) [无效](nf-artifact://open?id=a&x=b)";
+			await render(renderer, text);
+			const links = host.querySelectorAll<HTMLAnchorElement>("a[data-artifact-link]");
+			expect(links).toHaveLength(1);
+			expect(links[0].getAttribute("href")).toBe("/artifacts?open=poster");
+			const event = new window.Event("click", { bubbles: true, cancelable: true });
+			Object.assign(event, { button: 0 });
+			act(() => links[0].dispatchEvent(event));
+			expect(openArtifact.mock.calls).toEqual([["poster"]]);
+			await render(renderer, text, false);
+			expect(host.querySelector("a[data-artifact-link]")).toBeNull();
+			expect(host.innerHTML).not.toContain("nf-artifact");
+			expect(host.textContent).toContain("海报");
 		});
 		test("opens a validated canvas by ID in this conversation; shared and malformed links are inert", async () => {
 			canvas.open.mockClear();

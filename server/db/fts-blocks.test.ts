@@ -1,17 +1,11 @@
 /**
  * Block storage FTS (docs/BLOCK_STORAGE-DESIGN.md §4.6): the versioned envelope update trigger
- * and the contentless block index the store writes through `replaceBlockIndexText`.
+ * and the contentless block index while it is still in the main database.
  */
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import {
-	BLOCK_INDEX_MAX_CHARS,
-	blockIndexWriter,
-	ensureFts,
-	removeBlockIndexText,
-	replaceBlockIndexText,
-} from "./fts";
+import { BLOCK_INDEX_MAX_CHARS, ensureFts, replaceBlockIndexText } from "./fts";
 
 const V1_ENVELOPE_UPDATE = `
 	CREATE TRIGGER IF NOT EXISTS narrator_messages_fts_update AFTER UPDATE ON narrator_messages BEGIN
@@ -140,20 +134,14 @@ describe("block FTS index", () => {
 		replaceBlockIndexText(sqlite, "b1", "the settled result");
 		expect(blockHits(sqlite, "needle")).toEqual([]);
 		expect(blockHits(sqlite, "settled")).toEqual(["b1"]);
-		removeBlockIndexText(sqlite, "b1");
-		expect(blockHits(sqlite, "settled")).toEqual([]);
 		// Empty text leaves the block unsearchable; an unknown block is not indexed.
 		replaceBlockIndexText(sqlite, "b2", "");
 		expect(blockHits(sqlite, "unrelated")).toEqual([]);
 		replaceBlockIndexText(sqlite, "missing", "ghost text");
 		expect(blockHits(sqlite, "ghost")).toEqual([]);
-		// The writer narrator-block-sync registers does the same.
-		const writer = blockIndexWriter(sqlite);
-		writer.write("b2", `${"x".repeat(BLOCK_INDEX_MAX_CHARS)}overflowtail`);
+		replaceBlockIndexText(sqlite, "b2", `${"x".repeat(BLOCK_INDEX_MAX_CHARS)}overflowtail`);
 		expect(blockHits(sqlite, "xxx")).toEqual(["b2"]);
 		expect(blockHits(sqlite, "overflowtail")).toEqual([]);
-		writer.drop("b2");
-		expect(blockHits(sqlite, "xxx")).toEqual([]);
 	});
 
 	test("a deleted block leaves the index, cascades included, so a reused rowid starts empty", () => {

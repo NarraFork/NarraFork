@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { isAbsolute } from "node:path";
+import { canonicalizeToolNames } from "@server/lib/agent/tool-name";
 import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import type { ComposerDocument } from "@shared/composer-document";
 import { isNonTurnHostRow } from "@shared/continue-tail";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
+import { CANVAS_TOOL_NAMES } from "@shared/gen-ui-tool-policy";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import {
 	isMediaContentBlock,
@@ -37,7 +39,6 @@ import {
 	MAX_STAGED_ATTACHMENTS_TOTAL_BYTES,
 } from "@shared/text-file-types";
 import { watchNoticeFromTask } from "@shared/watch-command";
-import { parseWorkspaceDirectoryMap, readDeviceDirectory } from "@shared/workspace-directories";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db, sqlite } from "../db";
 import {
@@ -53,6 +54,7 @@ import { readNativeRows, readQuery, readQueryFirst } from "../db/worker-read";
 import type { ReasoningEffort } from "../lib/agent";
 import { diagnosticsFromError } from "../lib/agent/error-diagnostics";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
+import { ExecutionTargetAuthorizationError } from "../lib/agent/execution/registry";
 import { forgetModelTraceRequest } from "../lib/agent/modeltrace-request";
 import { projectMessageSenderText } from "../lib/agent/sender-projection";
 import { toolRegistry } from "../lib/agent/tool-registry";
@@ -208,7 +210,11 @@ import {
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
 import { gitService } from "./git-service";
 import { cancelModelTrace } from "./modeltrace-service";
-import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
+import {
+	isFormerChapterSessionWithoutDirectory,
+	resolveNarratorSessionCwd,
+	storedNarratorLocalCwd,
+} from "./narrator-cwd";
 import {
 	clearStreamingSnapshot,
 	type EventHooks,
@@ -449,6 +455,7 @@ import {
 	narratorSurfaceReadOptions,
 } from "./narrator-surface-reads";
 import { readRecallTurnScope, recoverInterruptedTurns } from "./narrator-turns";
+import { nestedCallHooks } from "./nested-tool-calls";
 import { invalidateRecoveryTarget } from "./recovery-handoff";
 import {
 	assertSnapshotRevertComplete,
@@ -461,6 +468,7 @@ import {
 } from "./snapshot-revert";
 import {
 	decodeRelationalToolOutputs,
+	messageToolCallsQueryOptions,
 	toolCallRowQueryOptions,
 	writeToolOutputSync,
 } from "./tool-call-output";
@@ -686,6 +694,71 @@ async function resolveNarratorProjectId(narratorId: string): Promise<string | nu
 	return await resolveSharedNarratorProjectId(narrator);
 }
 
+/**
+ * Server-local directory for a session row whose device may be remote.
+ * Mirrors `createNarrator`: a legacy chapter session with no stored directory
+ * must not silently fall back to the server home directory.
+ */
+async function resolveNarratorRowLocalCwd(
+	narrator: Awaited<ReturnType<typeof narratorService.getById>>,
+): Promise<string> {
+	const executionDeviceId = narrator.defaultDeviceId ?? LOCAL_DEVICE_ID;
+	const storedCwd = storedNarratorLocalCwd(narrator, executionDeviceId);
+	if (
+		executionDeviceId === LOCAL_DEVICE_ID &&
+		isFormerChapterSessionWithoutDirectory({ cwd: storedCwd, traits: narrator.traits })
+	) {
+		throw new AppError(
+			"This legacy workspace has no directory. Choose a working directory to continue.",
+			409,
+			"WORKSPACE_DIRECTORY_REQUIRED",
+		);
+	}
+	const projectId = await resolveSharedNarratorProjectId(narrator);
+	const project = projectId
+		? await readQueryFirst(
+				db.query.projects.findMany({
+					where: eq(projects.id, projectId),
+					columns: { gitPath: true },
+					limit: 1,
+				}),
+				sessionReadOptions(),
+			)
+		: undefined;
+	return resolveNarratorSessionCwd(storedCwd, project?.gitPath, getHome());
+}
+
+/**
+ * Verify that `deviceId` (or the local server when omitted / `"local"`) is still
+ * authorized for this session and acting user. Direct commands (`/bash`, `runBashFirst`)
+ * bypass the agent executor, so they pass through this gate before resolving a backend.
+ */
+export async function assertSessionExecutionDevice(
+	narratorId: string,
+	deviceId: string | null | undefined,
+	actingUserId?: string | null,
+): Promise<void> {
+	const targetDeviceId = deviceId && deviceId !== LOCAL_DEVICE_ID ? deviceId : LOCAL_DEVICE_ID;
+	const runtime = await assertOAuthNarratorRuntimeActive(narratorId, actingUserId);
+	if (targetDeviceId === LOCAL_DEVICE_ID) {
+		if (runtime && !runtime.allowLocalExecution) {
+			throw new ExecutionTargetAuthorizationError(LOCAL_DEVICE_ID, "session_default");
+		}
+		return;
+	}
+	if (runtime && !runtime.deviceIds.includes(targetDeviceId)) {
+		throw new ExecutionTargetAuthorizationError(targetDeviceId, "session_default");
+	}
+	const projectId = await resolveNarratorProjectId(narratorId);
+	const sessionDevices = (await resolveSessionDevices(projectId, actingUserId)) ?? [];
+	const authorizedDevices = runtime
+		? filterOAuthSessionDevices(sessionDevices, runtime)
+		: sessionDevices;
+	if (!authorizedDevices.some((device) => device.id === targetDeviceId)) {
+		throw new ExecutionTargetAuthorizationError(targetDeviceId, "session_default");
+	}
+}
+
 export async function getNarratorExecutionDeviceState(narratorId: string): Promise<{
 	defaultDeviceId: string | null;
 	devices: NonNullable<import("../lib/agent").AgentConfig["availableDevices"]>;
@@ -813,6 +886,7 @@ export async function executeQueuedNewCommand(
 					compactUsePrimaryModelOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.compactUsePrimaryModelOverride,
 					),
+					codeModeOverride: normalizeOptionalBooleanOverride(sourceNarrator.codeModeOverride),
 					cwd: active.cwd,
 					ownerUserId,
 				},
@@ -1039,12 +1113,21 @@ async function persistGoalAddedNoticeUnlocked(
 		]);
 		return;
 	}
-	const text = added
-		? `Dynamic Spec: protected task added — ${objective}`
-		: `Dynamic Spec: protected task already exists — ${objective}`;
+	const steps = (await resolveTaskBackend(narratorId)) === "steps";
+	const text = steps
+		? `${added ? "Goal added" : "Goal already open"} — ${objective}`
+		: added
+			? `Dynamic Spec: protected task added — ${objective}`
+			: `Dynamic Spec: protected task already exists — ${objective}`;
 	// persistDisplayMessage broadcasts a `message` event itself.
 	await narratorService.persistDisplayMessage(narratorId, text, [
-		{ type: "spec_goal_added", task: objective, added, protected: true },
+		{
+			type: "spec_goal_added",
+			task: objective,
+			added,
+			protected: true,
+			...(steps ? { taskBackend: "steps" } : {}),
+		},
 	]);
 }
 
@@ -1058,6 +1141,7 @@ export interface GoalApplied {
 /**
  * Add a `/goal`'s task where the session keeps its tasks, after its message was saved:
  *
+ *   - steps (the file outline in place of Dynamic Spec): an open goal (`agent-steps.ts`);
  *   - Dynamic Spec: a protected todo appended to tasks.json (deduped by text), as before;
  *   - the outline (P2 PR 5): a person-created, locked task on the session space's task page,
  *     deduped by title (`addPersonTask`). Its commit does not also leave the "a person changed
@@ -1085,6 +1169,10 @@ export async function applyGoalCommand(
 		});
 		if (task.commitId) skipOutlineTaskEditNotice(task.commitId);
 		return { added: task.added, outline: { address: task.address, locked: task.locked } };
+	}
+	if ((await resolveTaskBackend(narratorId)) === "steps") {
+		const { addAgentGoal } = await import("./agent-steps");
+		return await addAgentGoal(narratorId, objective);
 	}
 	const { added, written } = await specVfsService.appendProtectedSpecTask(narratorId, objective);
 	if (added) {
@@ -1664,29 +1752,9 @@ async function createNarrator(
 	let projectRoutineConfig: RoutineModeConfig | undefined;
 	const executionDeviceId =
 		initialOAuthRuntime?.defaultDeviceId ?? narrator.defaultDeviceId ?? "local";
-	const committedLocalCwd =
-		narrator.workspaceContext?.revision === narrator.workspaceRevision &&
-		narrator.workspaceContext.deviceId === "local"
-			? narrator.workspaceContext.cwd
-			: null;
-	/**
-	 * `narrator.cwd` is the *currently effective* directory, which on a remote device is
-	 * a path that does not exist on this server. The session's own local directory — the
-	 * base for local tool calls and skills, and what a switch back to `local` restores —
-	 * is the `local` entry of the per-device map.
-	 */
-	const localDeviceCwd =
-		executionDeviceId === "local"
-			? null
-			: readDeviceDirectory(parseWorkspaceDirectoryMap(narrator.workspaceDirectories), "local")
-					?.cwd;
-	// A former chapter session's directory came from its committed workspace first (its
-	// own cwd column was often never written); every other session keeps its own cwd first.
-	const storedCwd =
-		localDeviceCwd ??
-		(isFormerChapterSessionWithoutDirectory({ cwd: null, traits: narrator.traits })
-			? committedLocalCwd || narrator.cwd
-			: narrator.cwd || committedLocalCwd);
+	// The session's own local directory: the base for local tool calls, skills and
+	// attachment copies, and what a switch back to `local` restores.
+	const storedCwd = storedNarratorLocalCwd(narrator, executionDeviceId);
 	if (
 		executionDeviceId === "local" &&
 		isFormerChapterSessionWithoutDirectory({ cwd: storedCwd, traits: narrator.traits })
@@ -1911,7 +1979,7 @@ async function createNarrator(
 		}
 		// Merge tools explicitly enabled on this narrator (via /load).
 		if (Array.isArray(narrator.enabledTools)) {
-			for (const toolName of narrator.enabledTools) {
+			for (const toolName of canonicalizeToolNames(narrator.enabledTools)) {
 				if (OPTIONAL_TOOLS.has(toolName)) active._enabledOptionalTools.add(toolName);
 			}
 		}
@@ -1959,7 +2027,7 @@ async function broadcastKeptPartialMessage(narratorId: string, partialId: string
 			await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, partialId),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 		if (!fullMessage) return;
@@ -2726,7 +2794,7 @@ async function deliverPendingInjectionsInOrder(
 								answeredBy: narratorQuestions.decidedBy,
 							})
 							.from(narratorMessageRefs)
-							// A GenUI form (`input_request`) is an agent-made page: not the person's words.
+							// A Canvas form (`input_request`) is an agent-made page: not the person's words.
 							.leftJoin(
 								narratorQuestions,
 								and(
@@ -4772,18 +4840,22 @@ export async function deleteNarratorForPlugin(narratorId: string): Promise<void>
  * its tasks in Dynamic Spec, `outline` for an outline root session (the command is converted,
  * `plugin-spec-compat.ts`). A subagent of an outline session has no tasks of its own (D27c): its
  * task commands are refused as before (`SPEC_IN_OUTLINE_SESSION`); its fence command (`fence`)
- * still writes its own old fence (a plugin's temporary worker keeps its SOP there).
+ * still writes its own old fence (a plugin's temporary worker keeps its SOP there). `steps` while
+ * the file outline replaces Dynamic Spec (`plugin-steps-compat.ts`).
  */
 async function pluginSpecRoute(
 	narratorId: string,
 	command: "tasks" | "fence",
-): Promise<"spec" | "outline"> {
+): Promise<"spec" | "outline" | "steps"> {
 	const { assertSpecTasksUsed, readTaskBackend, readTaskSession, waitForSpecImport } =
 		await import("./task-source/backend");
 	// An import under way decides where the session's tasks are: the command waits for it (a
 	// moment), then goes there (outline P2 PR 12b).
 	await waitForSpecImport(narratorId);
-	if ((await readTaskBackend(narratorId)) !== "outline") return "spec";
+	const backend = await readTaskBackend(narratorId);
+	// People's behavior rules stay where they are under both.
+	if (backend === "steps") return command === "fence" ? "spec" : "steps";
+	if (backend !== "outline") return "spec";
 	if ((await readTaskSession(narratorId))?.subagent === true) {
 		if (command === "fence") return "spec";
 		await assertSpecTasksUsed(narratorId);
@@ -4812,7 +4884,12 @@ export async function readSpecTasksForPlugin(
 	narratorId: string,
 	options: PluginSpecCallOptions = {},
 ) {
-	if ((await pluginSpecRoute(narratorId, "tasks")) === "outline") {
+	const route = await pluginSpecRoute(narratorId, "tasks");
+	if (route === "steps") {
+		options.onCompat?.();
+		return await (await import("./plugin-steps-compat")).readTasks(narratorId);
+	}
+	if (route === "outline") {
 		options.onCompat?.();
 		const { readSpecTasksCompat } = await import("./plugin-spec-compat");
 		return await readSpecTasksCompat(narratorId);
@@ -4849,7 +4926,13 @@ export async function addSpecTaskForPlugin(
 ): Promise<{ added: boolean; taskText: string; protected: boolean; revisionId: string | null }> {
 	const objective = text.trim();
 	if (!objective) throw new ValidationError("task text is required");
-	if ((await pluginSpecRoute(narratorId, "tasks")) === "outline") {
+	const route = await pluginSpecRoute(narratorId, "tasks");
+	if (route === "steps") {
+		options.onCompat?.();
+		const { addTask } = await import("./plugin-steps-compat");
+		return await addTask(narratorId, objective, options.protected === true);
+	}
+	if (route === "outline") {
 		options.onCompat?.();
 		const { addSpecTaskCompat } = await import("./plugin-spec-compat");
 		const added = await addSpecTaskCompat({
@@ -4992,7 +5075,17 @@ export async function writeSpecForPlugin(
 	content: string,
 	options: PluginSpecCallOptions = {},
 ): Promise<{ path: string; uri: string; revisionId: string | null }> {
-	if ((await pluginSpecRoute(narratorId, "tasks")) === "outline") {
+	const route = await pluginSpecRoute(narratorId, "tasks");
+	if (route !== "spec") {
+		const { normalizeSpecPath } = await import("./spec-vfs-service");
+		const path = normalizeSpecPath(uri);
+		// Notes have no place there: any file but the tasks is refused by the write below.
+		if (route === "steps" && path === "tasks.json") {
+			options.onCompat?.();
+			return await (await import("./plugin-steps-compat")).writeTasks(narratorId, content);
+		}
+	}
+	if (route === "outline") {
 		const { normalizeSpecPath } = await import("./spec-vfs-service");
 		const path = normalizeSpecPath(uri);
 		const compat = await import("./plugin-spec-compat");
@@ -6481,7 +6574,7 @@ async function readQuestionAnswerScope(
 					or(
 						and(
 							eq(narratorQuestions.origin, "input_request"),
-							eq(narratorToolCalls.toolName, "GenUI"),
+							inArray(narratorToolCalls.toolName, CANVAS_TOOL_NAMES),
 						),
 						and(
 							inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
@@ -7323,13 +7416,7 @@ async function reExecuteDeniedToolCallUnlocked(
 						isInGitRepo: active._isInGitRepo === true,
 					}),
 					requireToolCallBinding: true,
-					onInternalReadAuthorization: async (toolUseId, binding) => {
-						await narratorPersistence.validateToolCallBinding(narratorId, toolUseId, binding);
-					},
-					onInternalReadCreated: (toolUseId, binding, input, sequence) =>
-						narratorPersistence.createInternalRead(narratorId, toolUseId, binding, input, sequence),
-					onInternalReadCompleted: (toolUseId, binding, result) =>
-						narratorPersistence.completeInternalRead(narratorId, toolUseId, binding, result),
+					...nestedCallHooks(narratorId),
 					onToolExecutionStarting: (resolvedToolUseId, binding, startedAt) =>
 						narratorPersistence.claimToolCallExecution(
 							narratorId,
@@ -8280,11 +8367,14 @@ async function editAndRegenerateUnlocked(
 		throw new ValidationError("content is required");
 	}
 
-	// Resolve the live cwd only after DB/input validation.
+	// Resolve the live cwd only after DB/input validation, and only when text-file
+	// materialization or worktree checks actually need a local directory.
 	const active = opts?.deferContinuation
 		? undefined
 		: await ensureNarrator(narratorId, locale, replyInUserLanguage);
-	const executionCwd = active?.cwd ?? narrator.cwd ?? ".";
+	let resolvedExecutionCwd: string | undefined = active?.cwd;
+	const getExecutionCwd = async (): Promise<string> =>
+		(resolvedExecutionCwd ??= await resolveNarratorRowLocalCwd(narrator));
 	const keepImageSet = new Set(keepImageIds);
 	const keepTextFileSet = new Set(keepTextFilePaths);
 	const countedImageIds = new Set<string>();
@@ -8335,8 +8425,8 @@ async function editAndRegenerateUnlocked(
 			if (
 				typeof block.fileId !== "string" &&
 				sourceFile &&
-				!isFileWithinWorktree(executionCwd, block.filePath) &&
-				!textFilesToCopy.has(block.filePath)
+				!textFilesToCopy.has(block.filePath) &&
+				!isFileWithinWorktree(await getExecutionCwd(), block.filePath)
 			) {
 				textFilesToCopy.set(block.filePath, {
 					filename: String(block.filename ?? "attachment"),
@@ -8345,6 +8435,9 @@ async function editAndRegenerateUnlocked(
 				});
 			}
 		}
+	}
+	if (opts?.newTextFiles?.length) {
+		await getExecutionCwd();
 	}
 	if (bufferedUploadBytes + retainedInlineBytes > MAX_NARRATOR_ATTACHMENT_BYTES) {
 		throw new ValidationError("Combined attachments exceed the 128 MiB limit");
@@ -8446,14 +8539,14 @@ async function editAndRegenerateUnlocked(
 
 		const savedNewTextFiles: TextFileRef[] = [];
 		for (const file of opts?.newTextFiles ?? []) {
-			const ref = await saveTextFileToWorktree(executionCwd, file);
+			const ref = await saveTextFileToWorktree(await getExecutionCwd(), file);
 			createdFilePaths.push(ref.filePath);
 			savedNewTextFiles.push(ref);
 		}
 
 		const copiedTextFiles = new Map<string, TextFileRef>();
 		for (const [sourcePath, source] of textFilesToCopy) {
-			const ref = await copyTextFileToWorktree(executionCwd, source);
+			const ref = await copyTextFileToWorktree(await getExecutionCwd(), source);
 			createdFilePaths.push(ref.filePath);
 			copiedTextFiles.set(sourcePath, ref);
 		}
@@ -10825,7 +10918,9 @@ export async function resolveOptionalToolState(
 		};
 	}
 
-	const persisted = Array.isArray(narrator.enabledTools) ? narrator.enabledTools : [];
+	const persisted = Array.isArray(narrator.enabledTools)
+		? canonicalizeToolNames(narrator.enabledTools)
+		: [];
 	const loaded = globallyEnabled || persisted.includes(toolName);
 	return { state: loaded ? "loaded" : "not_loaded", globallyEnabled, ...(mode ? { mode } : {}) };
 }

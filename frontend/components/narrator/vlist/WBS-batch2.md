@@ -9,7 +9,7 @@
 1. 先读 `frontend/components/narrator/vlist/CONTRACT.md`（全文）+ 本包对应的 CONTRACT §4 行。
 2. 样板：measure 抄 `measure/measure-markdown.ts`（或消息级 `measure/measure-message-bubble.ts`），render 抄 `render/RenderMarkdown.tsx`（或 `render/RenderMessageBubble.tsx`），测试抄对应 `.test.ts` + 用 `measure/test-canvas-stub.ts`。
 3. 只在 `vlist/` 内新增文件，**不改 vlist/ 外任何文件**，不改已就绪骨架的公共类型（如需扩展 `PreparedBlock` 必须先回报主 agent，避免并行冲突）。
-4. 交付自检：`bunx tsgo --noEmit`（无 vlist 错误）+ `bunx @biomejs/biome check --write <新文件>`（退出0）+ `bun test <新测试>`（全过）+ 隔离守卫仍绿。
+4. 交付自检：`bun check --no-script`（无 vlist 错误）+ `bun fmt <新文件>`（退出0）+ `bun test <新测试>`（全过）+ 隔离守卫仍绿。
 5. 不重启运行中的 NarraFork 进程。
 
 ## 并行批次划分（避免公共类型写冲突）
@@ -115,7 +115,7 @@
 3. 组装 `PretextMessageList.tsx`：用 `vlist-virtualization.ts` + registry + 消息数据源，实现虚拟化列表。
 4. 接入 `NarratorPanel.tsx:7170` 开关分支（**动态 import**，隔离守卫保证不泄漏）。
 5. **接入阶段护栏核验**：开关关闭 → 走原 ChunkedMessageList 且行为不变；开关打开 → PretextMessageList。端到端验证后方可关闭第1条 protected 护栏。
-6. 全量 tsgo + biome + bun test + 生产构建 + 隔离守卫。
+6. 全量 `bun check --no-script` + `bun lint` + bun test + 生产构建 + 隔离守卫。
 
 ## 覆盖度对照（对齐 message-segments RenderSegment）
 

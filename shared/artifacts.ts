@@ -1,11 +1,23 @@
 import type { CanvasRef } from "./canvas";
 import type { GenUiKitBundle } from "./gen-ui-kit";
 
+/** Up to here a file is stored in the database, and read into memory as a whole. */
 export const ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
+/** Up to here it is stored on disk instead, and only ever streamed. */
+export const ARTIFACT_LARGE_FILE_BYTES = 500 * 1024 * 1024;
 export const ARTIFACT_THUMBNAIL_BYTES = 512 * 1024;
 /** Only passive raster image formats are eligible for inline previews. */
 export function isArtifactThumbnailMime(mime: string): boolean {
 	return /^image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon)$/.test(mime);
+}
+/** What a preview may open by itself. Never HTML or SVG, which would run on the app's origin. */
+export function isInlineArtifactMime(mime: string): boolean {
+	return (
+		// PDFs open in the browser's own viewer process, as in the file viewer and shared files.
+		mime === "application/pdf" ||
+		isArtifactThumbnailMime(mime) ||
+		/^(?:video\/(?:mp4|webm|ogg)|audio\/(?:mpeg|wav|ogg|mp4|webm))$/.test(mime)
+	);
 }
 export const ARTIFACT_CONTENT_BYTES = 25 * 1024 * 1024;
 export const ARTIFACT_CHUNK_BYTES = 192 * 1024;
@@ -90,6 +102,11 @@ export interface CreateArtifactShare {
 	version: ArtifactVersion;
 	/** Only omission creates a public link. */
 	recipientId?: string;
+}
+/** A bearer-free address for one large file, for media elements and browser downloads. */
+export interface ArtifactStream {
+	ticket: string;
+	expiresAt: string;
 }
 export interface CreatedArtifactShare extends ArtifactShare {
 	/** Returned once. Keep in the URL fragment and use Authorization: Share <token>. */

@@ -5,7 +5,7 @@ import {
 } from "@shared/compact-message";
 import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import { type FileReferenceDisplay, fileReferenceDisplay } from "@shared/file-reference";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { CANVAS_TOOL_NAMES, isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import {
 	ACTIVITY_VISIBLE_SUFFIX,
 	type HistoryFallback,
@@ -211,8 +211,8 @@ import { getRecentSubagentModelInheritance } from "./subagent-model";
 import { loadNestedSubagentSummaries } from "./subagent-nested";
 import {
 	copyToolOutputsSync,
+	messageToolCallsQueryOptions,
 	toolCallRowColumns,
-	toolCallRowQueryOptions,
 	toolOutputJson,
 	toolOutputSideBytes,
 } from "./tool-call-output";
@@ -751,7 +751,7 @@ function planDerivedHistoryCleanup(
 				if (checkpoint) checkpoints.push(checkpoint);
 				for (const tool of toolsByMessage.get(id) ?? []) {
 					toolCallIds.push(tool.id);
-					if (tool.toolName === GEN_UI_TOOL_NAME) displayToolIds.push(tool.id);
+					if (isCanvasToolName(tool.toolName)) displayToolIds.push(tool.id);
 					pending.push({ call: tool, seq, shared: false, depth: depth + 1 });
 				}
 			}
@@ -931,7 +931,7 @@ function planBlockDeletions(
 		if (
 			!opts?.skipRevert &&
 			remaining.length === 0 &&
-			toolCalls.some((call) => !removedToolIds.has(call.toolUseId))
+			toolCalls.some((call) => !call.isInternal && !removedToolIds.has(call.toolUseId))
 		) {
 			throw new ValidationError("Message contains tool calls outside the selected block set");
 		}
@@ -977,7 +977,7 @@ function planBlockDeletions(
 	for (const plan of plans) {
 		if (!plan.isShared || !plan.remaining.length) continue;
 		for (const tool of plan.toolCalls) {
-			if (tool.narratorId === narratorId && tool.toolName === GEN_UI_TOOL_NAME)
+			if (tool.narratorId === narratorId && isCanvasToolName(tool.toolName))
 				derived.displayToolIds.push(tool.id);
 		}
 	}
@@ -1106,7 +1106,9 @@ function applyBlockDeletionTx(
 			original: message,
 			ref: { id: ref.id, narratorId },
 			changes: patch,
-			toolCalls: plan.toolCalls.filter((call) => retainedIds.has(call.toolUseId)),
+			toolCalls: plan.toolCalls.filter(
+				(call) => !call.isInternal && retainedIds.has(call.toolUseId),
+			),
 			receipt: "semantic_edit",
 		});
 	} else {
@@ -1301,7 +1303,7 @@ async function deleteBlockSelection(
 					.findFirst({
 						...bodyColumns(),
 						where: eq(narratorMessages.id, item.id),
-						with: { toolCalls: toolCallRowQueryOptions() },
+						with: { toolCalls: messageToolCallsQueryOptions() },
 					})
 					.sync(),
 			);
@@ -2276,7 +2278,7 @@ const SKIP_TRUNCATE_TOOLS = new Set(["ExitPlanMode"]);
 /**
  * Tool names whose inputJson should not be truncated. OutlineEdit's input is the markdown it
  * writes, bounded by the tool (200 edits, 256 KiB of text), and its card renders it whole.
- * GenUI `render` carries the UI itself in `source` (schema-capped at 12K chars): a truncated
+ * Canvas `render` carries the UI itself in `source` (schema-capped at 12K chars): a truncated
  * leaf is not markup, so the finished card would drop the UI and show the model-facing output.
  */
 const SKIP_INPUT_TRUNCATE_TOOLS = new Set([
@@ -2284,7 +2286,7 @@ const SKIP_INPUT_TRUNCATE_TOOLS = new Set([
 	"Task",
 	"Send",
 	OUTLINE_EDIT_TOOL,
-	GEN_UI_TOOL_NAME,
+	...CANVAS_TOOL_NAMES,
 ]);
 
 const SPEC_TASKS_URI = "spec://tasks.json";
@@ -2434,6 +2436,7 @@ export function enrichToolUseBlocks(tree: any[]): any[] {
 				tcCreatedAt: tc.createdAt,
 				...(tc._subagentActivity ? { _subagentActivity: tc._subagentActivity } : {}),
 				...(_metadata && { _metadata }),
+				...(tc.scriptCallsOmitted && { _scriptCallsOmitted: tc.scriptCallsOmitted }),
 			};
 		});
 		return {
@@ -2475,6 +2478,8 @@ export function enrichToolUseBlocks(tree: any[]): any[] {
  * `toolCalls` is replaced with `[]` rather than deleted: `segmentMessages` and
  * several call sites do `msg.toolCalls?.find(...)` / `Array.isArray(msg.toolCalls)`,
  * and an empty array keeps every one of those a well-typed no-op.
+ *
+ * Calls a script made stay: they have no block of their own to be copied onto.
  */
 // dynamic JSON structure
 export function stripRedundantToolCallRows(tree: any[]): any[] {
@@ -2482,7 +2487,11 @@ export function stripRedundantToolCallRows(tree: any[]): any[] {
 		const hasRows = Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0;
 		const children = msg.children?.length ? stripRedundantToolCallRows(msg.children) : msg.children;
 		if (!hasRows) return children === msg.children ? msg : { ...msg, children };
-		return { ...msg, toolCalls: [], children };
+		return {
+			...msg,
+			toolCalls: msg.toolCalls.filter((tc: { scriptToolCallId?: string }) => tc.scriptToolCallId),
+			children,
+		};
 	});
 }
 
@@ -3826,7 +3835,7 @@ const narratorMessageQueriesUnlocked = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 		const seqMap = new Map(refRows.map((row) => [row.messageId, row.seq]));
@@ -3894,7 +3903,7 @@ const narratorMessageQueriesUnlocked = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
-				with: { toolCalls: toolCallRowQueryOptions() },
+				with: { toolCalls: messageToolCallsQueryOptions() },
 			}),
 		);
 
@@ -4016,7 +4025,12 @@ const narratorMessageQueriesUnlocked = {
 				END`,
 			})
 			.from(narratorToolCalls)
-			.where(inArray(narratorToolCalls.messageId, messageIds))
+			.where(
+				and(
+					inArray(narratorToolCalls.messageId, messageIds),
+					eq(narratorToolCalls.isInternal, false),
+				),
+			)
 			.orderBy(sql`${narratorToolCalls.createdAt} DESC`)
 			.limit(CONTEXT_ASK_TOOL_CALL_LIMIT + 1);
 
@@ -4184,7 +4198,7 @@ const narratorMessageQueriesUnlocked = {
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
 				with: {
-					toolCalls: toolCallRowQueryOptions(),
+					toolCalls: messageToolCallsQueryOptions(),
 					creator: { columns: { username: true } },
 					narrator: { columns: { title: true } },
 				},
@@ -4444,6 +4458,7 @@ const narratorMessageQueriesUnlocked = {
 			SELECT COUNT(*) FROM narrator_tool_calls
 			WHERE narrator_tool_calls.message_id = ${narratorMessages.id}
 				AND narrator_tool_calls.is_file_history_checkpoint = 0
+				AND narrator_tool_calls.is_internal = 0
 		)`;
 		const byteSize = storedBodyBytesSql();
 		const rows = await db
@@ -4465,7 +4480,8 @@ const narratorMessageQueriesUnlocked = {
 					sql`(
 						(SELECT COUNT(*) FROM narrator_tool_calls
 						 WHERE narrator_tool_calls.message_id = ${narratorMessages.id}
-						   AND narrator_tool_calls.is_file_history_checkpoint = 0)
+						   AND narrator_tool_calls.is_file_history_checkpoint = 0
+						   AND narrator_tool_calls.is_internal = 0)
 						> ${HISTORY_RECOVERY_TOOL_COUNT}
 						OR ${byteSize} > ${HISTORY_RECOVERY_BYTE_SIZE}
 					)`,
@@ -4950,7 +4966,10 @@ const narratorMessageQueriesUnlocked = {
 
 		async function addOpenAnchorsForMessage(messageId: string) {
 			const rows = await db.query.narratorToolCalls.findMany({
-				where: eq(narratorToolCalls.messageId, messageId),
+				where: and(
+					eq(narratorToolCalls.messageId, messageId),
+					eq(narratorToolCalls.isInternal, false),
+				),
 				columns: { toolUseId: true },
 				limit: AGGREGATE_METADATA_LIMIT + 1,
 			});

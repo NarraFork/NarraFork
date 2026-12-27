@@ -126,6 +126,7 @@ const EXTRACT_SOURCE_COLUMNS = {
 	dangerReflectionOverride: narrators.dangerReflectionOverride,
 	questionReflectionOverride: narrators.questionReflectionOverride,
 	compactUsePrimaryModelOverride: narrators.compactUsePrimaryModelOverride,
+	codeModeOverride: narrators.codeModeOverride,
 	autoContinuationOverride: narrators.autoContinuationOverride,
 	behaviorFenceIntervalOverride: narrators.behaviorFenceIntervalOverride,
 	behaviorFenceAttachOverride: narrators.behaviorFenceAttachOverride,
@@ -313,6 +314,7 @@ export async function extractSubagentToPrimary(
 							dangerReflectionOverride: source.dangerReflectionOverride ?? "inherit",
 							questionReflectionOverride: source.questionReflectionOverride ?? "inherit",
 							compactUsePrimaryModelOverride: source.compactUsePrimaryModelOverride ?? "inherit",
+							codeModeOverride: source.codeModeOverride ?? "inherit",
 							autoContinuationOverride: source.autoContinuationOverride ?? "inherit",
 							behaviorFenceIntervalOverride: source.behaviorFenceIntervalOverride ?? null,
 							behaviorFenceAttachOverride: source.behaviorFenceAttachOverride ?? "inherit",
@@ -461,6 +463,11 @@ export async function extractSubagentToPrimary(
 	const { specVfsService } = await import("./spec-vfs-service");
 	try {
 		await specVfsService.forkSpecNamespace(sourceId, id);
+		const { readTaskBackend } = await import("./task-source/backend");
+		if ((await readTaskBackend(id)) === "steps") {
+			const { forkAgentSteps } = await import("./agent-steps");
+			await forkAgentSteps(sourceId, id, false);
+		}
 	} catch (err) {
 		logger.warn("extract: forkSpecNamespace failed (non-fatal)", {
 			sourceId,

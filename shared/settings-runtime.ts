@@ -24,6 +24,7 @@ export interface RuntimeSettings {
 		autoCompactKeepPairs?: number;
 		queueDuringCompaction?: boolean;
 		compactUsePrimaryModel?: boolean;
+		codeMode?: boolean;
 		behaviorFenceInterval?: number;
 		tasksReminderInterval?: number;
 		silentToolCallThreshold?: number;
@@ -31,7 +32,7 @@ export interface RuntimeSettings {
 		defaultRelaxedPlan?: boolean;
 		planModeAllowInlinePlan?: boolean;
 	};
-	outline: { enabled: boolean };
+	outline: { enabled: boolean; replaceSpec?: boolean };
 	requestEvidence: { autoPin: RequestEvidenceAutoPin };
 	/** null means routing/readiness has not been observed; only false forces setup. */
 	summaryModelAvailable: boolean | null;

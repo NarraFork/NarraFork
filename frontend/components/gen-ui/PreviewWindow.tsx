@@ -17,7 +17,7 @@ import { Button, Center, Loader, Stack, Text } from "@mantine/core";
 import { isCanvasRef } from "@shared/canvas";
 import { readGenUiFileReference } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
-import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-public";
+import { isCanvasToolName } from "@shared/gen-ui-tool-policy";
 import { classifyToolDetail } from "@shared/pretext-layout/tool-detail";
 import { isClearedToolOutput } from "@shared/storage-retention";
 import type { IDockviewPanelProps } from "dockview-react";
@@ -91,7 +91,7 @@ function resolvePreview(
 		row.toolUseId !== toolUseId ||
 		typeof row.narratorId !== "string" ||
 		!row.narratorId ||
-		row.toolName !== GEN_UI_TOOL_NAME ||
+		!isCanvasToolName(row.toolName) ||
 		row.isError ||
 		row.publicSummary ||
 		row.outputCleared ||

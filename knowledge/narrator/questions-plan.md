@@ -90,7 +90,7 @@ keywords:
   - /api/narrators/:id/gen-ui/requests/:requestId
   - UI_CANVAS_REQUEST_OPEN
 status: draft
-verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
+verified_at: 051f6fc09cb7cb1cf01bb566d21ab7eddb79b935
 ---
 # 提问与计划模式
 
@@ -100,11 +100,11 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 同步 `AskUserQuestion` 和 `ExitPlanMode` 走[审批流程](../security/tool-permissions/flow.md)。同步提问由权限闸挂起，回答后工具以 `answers` 返回 “User answered: …”；异步提问和只撤回问题的调用不等审批。选择问卷答案不等于授权执行受保护操作。
 - 工具说明要求题干写进问题 `description`，背景放顶层 `context`，`header` 只写短标题，含义明确时可省去选项说明。简单选择用 `AskUserQuestion`。需要交互预览或表单再用[画布](../agent/tools/interaction.md)。一次 1–4 个问题，每题选项 0–4 个（0 为自由输入），“Other” 由界面自动提供；单选题才支持 `preview`（schema 描述）。
 - 异步提问：`async: true` 且必须带非空 `context`（上限 2KiB，`QUESTION_CONTEXT_MAX_BYTES`）；先落一行 `narrator_questions`（状态 open / answered / dismissed / withdrawn，来源 `agent_async` 或 `user_deferred`），`tool_call_id` 唯一索引保证重放不产生第二行（`narrator-question-service.ts:createAsyncQuestion`）。
-- `origin=input_request` 是 [GenUI](../agent/tools/interaction.md) 的内置表单或画布待答，沿用同一套状态、事件和消息投递。只指派给工具的真实执行用户，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收这类请求；`Question` 与待唤醒检查仍包含它们。答复和明确结束的 `asyncQuestionAnswers` 展示体标明 `origin: input_request`，供分享和导出遮蔽；普通问卷不附此标记。
+- `origin=input_request` 是 [Canvas](../agent/tools/interaction.md) 的内置表单或画布待答，沿用同一套状态、事件和消息投递。只指派给工具的真实执行用户，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收这类请求；`Question` 与待唤醒检查仍包含它们。答复和明确结束的 `asyncQuestionAnswers` 展示体标明 `origin: input_request`，供分享和导出遮蔽；普通问卷不附此标记。
 - 答案回流：答案/驳回在一个同步事务内完成“条件更新状态 + 写消息 + 写历史引用”，失败则问题仍保持 open 可重试；撤回同样以 `status='open'` 为条件，先到者生效（返回 `stale`）。答案作为 `role: "user"` 的消息行经 `deliverInjection` 投递，因为模型每次请求都重放完整历史，改旧工具输出不会让正在运行的循环看到（见 [提示词与注入](prompts.md)）。
-- 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 或 `GenUI` 调用（按 origin、会话、主键和 toolUseId 核对，拒绝历史副本）及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
+- 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 或 `Canvas` 调用（按 origin、会话、主键和 toolUseId 核对，拒绝历史副本）及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
 - 启动恢复与旧会话升级：按索引合并已回答与已跳过两类未结案记录。已结案不再唤醒；未结案只凭同一答复的历史引用或当前收件版本上的持久采用标记判断已消费，后续助手文字或工具调用不算。无采用证据但具备受信主体的已保存答复，按原答复消息 ID 幂等恢复，不新增答案历史。旧记录没有受信主体时不自动唤醒。
-- `commitQuestionDecision` 将状态、提交标识、答复事件与历史消息引用一起提交。提交前仍可随 HTTP 取消，提交后调度使用已核实的执行主体和原正文，不继承已经结束的客户端请求。历史撤销导致 GenUI 请求重开时清除旧提交标识并递增责任代次。新表单只支持 SQLite 且不使用独立消息引用后端，不跨库投递。
+- `commitQuestionDecision` 将状态、提交标识、答复事件与历史消息引用一起提交。提交前仍可随 HTTP 取消，提交后调度使用已核实的执行主体和原正文，不继承已经结束的客户端请求。历史撤销导致 Canvas 请求重开时清除旧提交标识并递增责任代次。新表单只支持 SQLite 且不使用独立消息引用后端，不跨库投递。
 - 运行时采纳答案：`narrator-session.ts:deliverPendingInjectionsInOrder` 采纳已落库的答案回执、不另建消息；回执的历史引用先在读 Worker 上查到，再在收件箱 `materialize` 的事务里按同一 ref id 复核，引用已不存在则抛 `RuntimeReadConflictError`，不把回执绑到失效引用上。
 - 数量与大小：每个叙述者未答问题软上限 `ASYNC_QUESTION_SOFT_LIMIT = 20`（超出仍创建，只是提示 Agent 别再延后）；快照 64KiB、答案 16KiB、回执 80KiB、备注 2KiB（`shared/question-protocol.ts`）。`Question` 工具的 get/list/resolve/withdraw 用于压缩之后找回历史问题。
 - 限制：outline 任务后端的根会话不允许 `async: true`（改用 `Ask`，子代理仍可用 async）；bot 等运行时上限拒绝提问（`assertRuntimeCanAskQuestion`，见 [Bot](bot.md)）。
@@ -115,7 +115,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 
 - 提问反思：`generateAskUserQuestionAnswers` 用模型根据最近的对话（只取顶层消息，最多 24000 字符）替人回答 `AskUserQuestion`，答案按问题 `header` 为键；`mode: "suggest"`（`POST /:id/suggest-answers`，给人当建议）与 `mode: "reflection"`（权限闸里无人应答时自动代答，`narrator-permission.ts`；`POST /permissions/:requestId/reflect-question` 触发、`disarm-question-reflection` 取消）两种，缺省 reflection（`ask-user-question-reflection.ts`）。入参 `coerceAskQuestions` 把模型传来的各种形状归一为 `header` + `description` + 选项，前后端共用 `shared/ask-user-question-shape.ts`；`ask-user-question-coerce.ts` 无副作用，便于单测。
 - 计划批准归因：批准后的“开始执行”回合以 `role: "user"` 落库，作者按强到弱判定——带反馈文本则归反馈者；有真人批准者 ID 则归他（压过反思标记）；来源是 reflection 则标“计划反思”、无账号；都没有则是系统自动续跑（`plan-approval-attribution.ts:resolvePlanApprovalAttribution`）。
-- 计划反思：spec 会话的计划由反思循环评审，工具为 `ExitPlanConfirm`、`ExitPlanConfirmAndCompact`、`ExitPlanRevise`；outline 会话改用单个评审工具（留评论而非退回），状态 running / awaiting_user / confirmed / cancelled / failed / aborted（`lib/agent/tools/exit-plan-reflection.ts`）。
+- 计划反思：spec 会话的计划由反思循环评审，工具为 `ExitPlanConfirm`、`ExitPlanConfirmAndCompact`、`ExitPlanRevise`；outline 会话改用单个评审工具（留评论而非退回），这 4 个工具只发给能提交计划的会话（`PLAN_DECISION_TOOLS`，策略里 `planApproval` 被禁的子代理和 Bot 不带；已声明过它们的旧纪元不写卸载通知），状态 running / awaiting_user / confirmed / cancelled / failed / aborted（`lib/agent/tools/exit-plan-reflection.ts`）。
 - 按需计划反思：反思门没触发、计划已挂在审批卡上时，卡片上的「计划反思」按钮（`POST /permissions/:requestId/reflect-plan`）或把计划反思开关显式置为开，都可对挂起的非 outline `ExitPlanMode` 再跑一次审查，通过后以 `decidedBy: "reflection"` 自动批准（含 `confirm_compact`），要修改则按拒绝带反馈退回；无法判定则仍归人。审查不写人的待批行，运行器只在内存里（`pending-plan-reflection.ts`），重启后恢复出的请求没有按钮。完整规则见 [反思门](../security/tool-permissions/reflection.md)。
 - 模型侧瘦身：文件型 `ExitPlanMode` 的计划全文在重建的模型历史中被短引用句替换，`isModelPlanReference` 等判断前后端共用，卡片遇到引用句要回退显示权威计划正文（`lib/agent/strip-plan-body.ts`、`shared/plan-reference.ts`）；AskUserQuestion 输入/回执投影给模型时只保留作者字段（`lib/agent/question-model-input.ts`）。
 - 历史回退时的提问对账：回退/删除消息时按固定行程序删除对应提问事件、必要时把提问置为 withdrawn（原因 `Question creation was removed from history.`），并取消指向被删消息的缓冲收件；单次最多处理 2048 个提问、4 MiB（`narrator-question-history.ts`，由 `narrator-messages.ts` 与 `revert-history-commit.ts` 调用）。

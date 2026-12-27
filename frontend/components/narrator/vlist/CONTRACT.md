@@ -608,8 +608,8 @@ mock 调试台的 **Permission gate** 开关让 Bash / Write / Edit 在 `tool_st
 ## 7. 交付自检（每个子代理提交前）
 
 ```
-bunx tsgo --noEmit                                   # 无 vlist 类型错误
-bunx @biomejs/biome check --write frontend/components/narrator/vlist/<你的文件>
+bun check --no-script                                # 无 vlist 类型错误
+bun fmt frontend/components/narrator/vlist/<你的文件>
 bun test frontend/components/narrator/vlist/measure/<你的测试>
 ```
 - 不重启运行中的 NarraFork 进程。

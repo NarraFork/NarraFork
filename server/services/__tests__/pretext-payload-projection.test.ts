@@ -93,6 +93,16 @@ describe("stripRedundantToolCallRows", () => {
 		expect(stripped[0].contentJson[1].status).toBe("success");
 	});
 
+	test("keeps the calls a script made, which have no block to be copied onto", () => {
+		const nested = toolCallRow({ id: "n", toolUseId: "nested_call_1", scriptToolCallId: "tc-1" });
+		const enriched = enrichToolUseBlocks([
+			messageWithTool({ toolCalls: [toolCallRow({ scriptCallsOmitted: 3 }), nested] }),
+		]);
+		expect(enriched[0].contentJson).toHaveLength(2);
+		expect(enriched[0].contentJson[1]._scriptCallsOmitted).toBe(3);
+		expect(stripRedundantToolCallRows(enriched)[0].toolCalls).toEqual([nested]);
+	});
+
 	test("every field the row carried is still reachable on the block", () => {
 		// This is the invariant the whole projection rests on. `segmentMessages` reads
 		// `block.<field> ?? tc?.<field>`, with `id`/`createdAt` landing as

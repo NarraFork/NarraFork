@@ -587,6 +587,7 @@ test("the database card counts the prefix snapshot store beside the main file", 
 		walBytes: 0,
 		shmBytes: 0,
 		prefixSnapshotStore: { mainBytes: 8192, walBytes: 2048, shmBytes: 0 },
+		searchIndexStore: { mainBytes: 4096, walBytes: 1024, shmBytes: 0 },
 		categories: [
 			{
 				key: "sessions",
@@ -613,8 +614,12 @@ test("the database card counts the prefix snapshot store beside the main file", 
 	expect(card?.textContent).toContain(
 		i18n.t("storageDatabasePrefixSnapshotStore", { ns: "settings", size: "10.0 KB" }),
 	);
+	expect(card?.textContent).toContain(
+		i18n.t("storageDatabaseSearchIndexStore", { ns: "settings", size: "5.0 KB" }),
+	);
 	await click(button(en.storageDatabase));
 	const detail = document.querySelector('[data-storage-detail="database"]');
+	expect(detail?.textContent).toContain(en.storageDatabaseUsageSearchIndexStore);
 	expect(detail?.textContent).toContain(en.storageDatabaseUsagePrefixSnapshotStore);
 	expect(detail?.textContent).toContain(en.storageDatabaseUsagePrefixSnapshotStoreStats);
 	expect(detail?.textContent).toContain("10.0 KB");

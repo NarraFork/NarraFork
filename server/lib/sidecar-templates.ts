@@ -53,6 +53,10 @@ const MESSAGE_TABLE_KEYS = [
 	"tasksEmptyDoneContinue",
 	"tasksTooManyHeading",
 	"tasksTooManyReorganize",
+	// a subagent's steps
+	"stepsCurrentHeading",
+	"stepsCurrentUpdateNote",
+	"stepsEmpty",
 	// knowledge
 	"knowledgeHeading",
 	"knowledgeReadHint",

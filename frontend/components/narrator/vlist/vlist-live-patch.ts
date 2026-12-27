@@ -46,6 +46,7 @@ import type {
 	SubagentToolCallHeader,
 	TreeMessage,
 } from "@frontend/lib/api";
+import type { ScriptCallEvent, ToolCallRecord } from "@frontend/lib/api/types";
 import {
 	isCommunicationTool,
 	knownSendDeliveryTargets,
@@ -365,6 +366,35 @@ export function patchToolCallFields(
 	if (targets.length > 1) return { messages, changed: false, ambiguous: true };
 	if (!targets.length) return unchanged(messages);
 	return mergeOccurrence(messages, targets[0], withoutTerminalRegression(targets[0], fields));
+}
+
+/** Add a call a script made to the script's message, or merge what changed into its row. */
+export function patchScriptCall(
+	messages: readonly TreeMessage[],
+	{ scriptToolCallId, scriptToolUseId, call }: ScriptCallEvent,
+): LivePatchResult {
+	const [script, second] = matchingToolOccurrences(messages, scriptToolUseId, {
+		toolCallId: scriptToolCallId,
+	});
+	if (!script || second) return unchanged(messages);
+	const message = messages[script.messageIndex];
+	if (message.toolCalls?.some((row) => row.id === call.id))
+		return patchToolCallFields(
+			messages,
+			call.toolUseId,
+			// The frame's own identity is already on the row; a live frame leaves its name out.
+			Object.fromEntries(
+				Object.entries(call).filter(([key]) => !["id", "toolUseId", "toolName"].includes(key)),
+			),
+			{ toolCallId: call.id },
+		);
+	if (!call.toolName) return unchanged(messages);
+	const updated = [...messages];
+	updated[script.messageIndex] = {
+		...message,
+		toolCalls: [...(message.toolCalls ?? []), { ...call, scriptToolCallId } as ToolCallRecord],
+	};
+	return { messages: updated, changed: true };
 }
 
 /**

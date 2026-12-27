@@ -915,8 +915,10 @@ describe("stable inputs and actual private IO lifetime", () => {
 			});
 			expect(reads).toBe(beforeProbe);
 			if (!output) throw new Error("fixture missing merge output");
+			// Stored before the next calculation starts: a slow disk must not spend its 200ms.
+			const published = await store.putBytes(output, { expectedSize: output.byteLength });
 			const resumed = core.calculate({ identity, current: f.a, effects: [] });
-			held.resolve(await store.putBytes(output, { expectedSize: output.byteLength }));
+			held.resolve(published);
 			expect(success(await resumed).desired).toEqual(f.a);
 		} finally {
 			held.reject(new Error("test publication settled"));

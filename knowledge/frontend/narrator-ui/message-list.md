@@ -20,7 +20,7 @@ anchors:
   - frontend/components/narrator/vlist/{vlist-live,vlist-message,vlist-data,vlist-reload,vlist-pipeline,vlist-persisted,vlist-head,vlist-tail,vlist-tool,streaming,exact-streaming,useVList,useReasoning,reasoning-translation,compact-progress,communication-navigation}*
   - frontend/components/narrator/vlist/mermaid-height*
   - frontend/components/narrator/vlist/recent-history-reads*
-  - frontend/components/narrator/vlist/{VList,Question,Reminder,auxiliary,send-body,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
+  - frontend/components/narrator/vlist/{VList,Question,Reminder,line-join,auxiliary,send-body,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
   - frontend/components/narrator/vlist/{team-conversation.,team-conversation-}*
   - frontend/components/narrator/team-conversation-mode.ts
   - frontend/components/narrator/vlist/vlist-{ask,compact,content,edit,error,injection,interaction,outline,permission,reflection,spec,subagent,user}*
@@ -97,7 +97,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: b9ad4d55a
+verified_at: 70a6175fb
 ---
 # 消息列表
 
@@ -175,7 +175,7 @@ verified_at: b9ad4d55a
   - 偏好查询未完成时视为不启用，查询结束但无数据则回落为启用。
 - 流式：`streaming/streaming-delta-fold.ts` 按元素 id + 修订号 + 原始字符偏移折叠增量；`streaming-block-supersede.ts` 判断持久化块是否取代流式块；`vlist/streaming-handoff.ts` 与 `trace/render-units.ts` 保证流式行与落库行同 key（`tool-<toolUseId>`），交接时不换元素；`streaming-markdown-split.ts` 把增长文本切成“稳定前缀 + 活动尾部”，切点只落在空行处且不在围栏代码内，前缀含引用式链接/脚注定义则整条禁用切分。
 - 流式 Mermaid：`parse-markdown.ts` 给 mermaid 块带 `closed`（`isFencedCodeClosed`，照 marked 的收尾围栏规则：最多三格缩进、只允许尾随空格），`RenderMarkdown.tsx` 把未收尾的块以 `provisional` 交给 `markdown/MermaidDiagram.tsx`。它同时只渲染一次、完成后取最新源码（流式时两次至少隔 `mermaidStreamingTimings.renderIntervalMs`）；成功过就一直显示上一张好图（源码已变时标 `data-nf-mermaid-stale`），从没成功过时显示暗色源码和「正在生成图表…」（`data-nf-mermaid-state="streaming"`）；解析失败只在围栏收尾后、或源码停在失败状态超过 `stalledSourceMs` 才显示。每次渲染和每次复用缓存 SVG 都换新的 DOM id（`nextRenderId`）：mermaid 在整个文档里按 id 找目标 `<svg>`，沿用屏上那张的 id 会画进它并返回空图。按源码的 LRU 渲染缓存让行重挂载（滚回窗口、流式行换成落库行）不再闪「渲染中」。所有状态都是 `MERMAID_COLLAPSED_HEIGHT`，高度只随用户切换实际尺寸改变（`vlist/mermaid-height.browser.test.ts`）。
-- `RenderToolCall` 将 GenUI 的可见行 ID 交给 `GenUICard`。`PreviewHost` 把展开操作交给所在的 Dockview，只有无 dock 的抽屉在本地保留当前卡；滚出可视区、折叠或行回收不卸载预览。生成期间不提供侧开，临时卡只向同一挂载的首个正式行交接输入。`PreviewViewport` 仅缩放 iframe，宿主确认、取消和错误条不参与缩放。GenUI `request` 报告表单开闭，回执或不可用状态切为紧凑高度。普通异步问卷只按已挂载且展开的工具行 ID 批查，每批最多 32 个，不扫历史分页；按账本行和工具 ID 匹配，仅本页确认成功的决定收紧对应卡片。`ConfirmedQuestion` 只保存会话、问题、原始及可见工具行标识与结果，旧摘要或空批次不能把已提交的行还原为编辑器；查看详情仍按原身份校验并只读。定位原文校验消息和工具行，保持手动折叠和只读历史隔离。见[会话界面](index.md)。
+- `RenderToolCall` 将 Canvas 的可见行 ID 交给 `GenUICard`。`PreviewHost` 把展开操作交给所在的 Dockview，只有无 dock 的抽屉在本地保留当前卡；滚出可视区、折叠或行回收不卸载预览。生成期间不提供侧开，临时卡只向同一挂载的首个正式行交接输入。`PreviewViewport` 仅缩放 iframe，宿主确认、取消和错误条不参与缩放。Canvas `request` 报告表单开闭，回执或不可用状态切为紧凑高度。普通异步问卷只按已挂载且展开的工具行 ID 批查，每批最多 32 个，不扫历史分页；按账本行和工具 ID 匹配，仅本页确认成功的决定收紧对应卡片。`ConfirmedQuestion` 只保存会话、问题、原始及可见工具行标识与结果，旧摘要或空批次不能把已提交的行还原为编辑器；查看详情仍按原身份校验并只读。定位原文校验消息和工具行，保持手动折叠和只读历史隔离。见[会话界面](index.md)。
 - `pretext-window-choices.ts` 在窗口结构变化时读取 `settledQuestionRows`，仅为新出现的问卷选取首帧回执，已展示行沿用原选择。副本由带 `visibleToolCallId` 的同会话私有摘要绑定原始问题，详情与提交仍使用原账本行。
 - `QuestionMessagesContext` 只在启用私有问卷的原生列表提供消息索引，公开分享等外部数据源拿不到它。交互准入层直接渲染同一份窗口行，不为问卷另建行。`useReceiptAnswers` 只给已挂载、已回答的私有问卷取预览。用 `answerMessageId` 查现有消息索引，`answersFromMessage` 核对会话、题目、回答事件及已展示的题干和选项；窗口里没有可复用的答复时，按原工具身份只读补取详情。最多同时 4 个，含排队 15 秒超时，离屏取消。答案只参与绘制，不进测量缓存；`freeAnswerReceipt` 实测短回答、长回答全文、错误身份与下一行起点。
 - `AsyncQuestionSlot` 只携带权威问题记录和只读、摘要标记。正在等待的旧 Await 可接管可编辑表单，原 Ask 行显示摘要；两种宿主都走 `AsyncQuestionDetail`，没有第二套直接提交的临时表单。同步权限请求仍由原审批桥接。
@@ -184,7 +184,7 @@ verified_at: b9ad4d55a
 - `usePermissionPredictions` 以实际使用时的排版版本校验缓存，初次和改宽复用同一套预测。列表只用不可变问题与审批文案预排版，草稿不回写行数。编辑计划使用弹窗，未读的共享改动须先核对才能批准。
 - 有完整投影的异步问卷在同一外框内交替展示 `ProjectedQuestion` 与真实表单，题干和选项复用断行。`permission-textarea.browser.test.ts` 检查下一行起点、内容底边、横纵溢出、失权时无输入、核验不重发与批注往返；计划审批另测共享改稿时的 Enter 目标与换行。
 - 预览卡随可见性加载，文件应用不再按年龄判断是否运行。Dockview 预览和独窗将刷新、缩放与关闭集中在标题栏，应用填满其余区域。`preview.browser.test.ts` 验证面板复用、窗口按钮避让和刷新。
-- `gen-ui-layout.test.tsx` 跨细节级别验证默认展开和主动折叠。`measure-cache.ts` 将 GenUI 摘要及可见工具行 ID 纳入测量键；`committed-tool-frame.ts` 不按接口截断前的视口锁定表单回执高度。
+- `gen-ui-layout.test.tsx` 跨细节级别验证默认展开和主动折叠。`measure-cache.ts` 将 Canvas 摘要及可见工具行 ID 纳入测量键；`committed-tool-frame.ts` 不按接口截断前的视口锁定表单回执高度。
 - Mermaid 的尺寸选择（「实际大小」）记在组件外：`markdown/mermaid-view-state.ts` 的 `MermaidViewMemory`（LRU，按图的身份存模式、上次绘制的实际高度、上次显示的源码），由 `PretextExactMessageList` 持有、经 `MermaidViewMemoryContext` 提供，换叙述者时和高度覆盖一起清掉。`ExactRow` 用 `vlist-row-mermaid-view.ts:createMermaidViewRowScope` 提供行作用域：身份是 `resolveTextExpansionPreference` 的规范键（有 lifecycleId 时是 `text-lifecycle:<id>`，所以流式行交接成落库行后不丢）加体键（`RenderTextPreview` 的 `bodyKey`、钻入卡片是 `card:<行键>`，经 `MermaidViewBodyKeyContext`），再加图在该体里的序号（`RenderMarkdown` 按块顺序数，被截断的预览体不参与）。一行里有多个 Markdown 体时各包一层 `render/MermaidBodyPart.tsx`，在外层体键后面接上自己的部分名（`composeMermaidBodyKey`）：工具卡片每个分区是 `toolSectionMermaidPart` 的 `["tool", toolUseId, 分区键]`（同组多张卡也分开；待批准的 Send 批准后同一行变成通信气泡，气泡用同一个 `input.message` 部分名，所以卡片上选的尺寸在气泡展开后仍在），子代理卡片是 `subagent:prompt/result`。行滚出窗口再滚回：图从第一帧就是实际大小（`applySvgSize` 在 layout effect 里，行的高度上报前已是全高）；渲染缓存没了时「渲染中」占位用记下的高度，流式中最新源码还没渲染时先显示记下的那张旧图。回到适应大小即删记录。测试：`mermaid-height.browser.test.ts` 的滚出再滚回用例（单图、同行多图、流式→落库交接、缓存被清、流式中、换会话清空）、`mermaid-view-state.test.ts`、`vlist-row-mermaid-view.test.ts`、`render/RenderToolCall.mermaid-parts.test.tsx`。
 - 团队状态行（`team_status` 注入）画成一行可折叠的类工具行，默认折叠：`shared/pretext-layout/team-status-notice.ts:teamStatusNoticeFromInjection` 在 `segment-adapter.ts` 的 `system_injection` 分支把它变成 `team_status` 系统文本（标题、摘要芯片、全文），和 `tasks_notice` 一样走 `taskNoticeSpec`（`expanded` 取行键的折叠状态）。摘要芯片来自 `teamStatus` 侧车体（各状态工作项数、待批、重叠、已结束、人数、基线，待批只在文档里最新的一行团队状态上用橙色强调（`findLatestTeamStatusKey`，`PretextExactMessageList` 算出后经 `ExactRow` 的 `teamStatusLatest` 传给渲染，不进测量数据，高度不变），折叠按钮的无障碍名称是「展开/收起团队状态」，文案 `narrator.json` 的 `sidecar.teamStatusNotice.*`）；旧行没有体，只显示标题，展开仍是全文。高度：折叠为 `CARD_PADDING*2 + taskNoticeLineHeight()`，展开再加标题间距与按 pre-wrap 排的全文（`measure-system-text.ts:measureTeamStatus`）；绘制在 `RenderSystemText.tsx:TeamStatusCard`（窄于 420 时隐藏时间）。测试：`team-status-notice.test.tsx`、`team-status-notice.browser.test.ts`（Chromium，`NF_TEST_CHROMIUM_PATH`，中英文、两种宽度、折叠/展开、放大字号下绘制高度等于测量高度）。
 - 团队模式（协调者的对话：`team-conversation-mode.ts` 的 `TeamConversationModeContext` 只由协调者自己会话页上的 `TeamSessionProvider` 提供；其他会话页、工作区和窗口不提供，构建选项 `teamConversation` 缺省，变换根本不调用）：`buildPretextDocumentLayout` 在分组后对渲染单元跑 `vlist/team-conversation-transform.ts:applyTeamConversationMode`，产出 `element` 单元：
@@ -198,6 +198,7 @@ verified_at: b9ad4d55a
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
 - `MarkdownContent` 在文件视图开启 `sourceLines` 时保留原始缩进和开头空行，从语法树取 `data-line` 和 `data-line-end`（从 0 开始，含末行），用于滚动同步和源码行号。`rehypeMathSourceLines` 在 KaTeX 替换独立公式或 math 围栏前把源码范围保留在外层，行内公式沿用段落锚点。普通聊天不生成这些属性。
 - 文件源码的 `lineNumbers` 是显式开关：`ContentViewer` 的内嵌和全屏视图都传给 `ContentBody`，共享文件的源码视图也启用。普通聊天代码、渲染后的 Markdown 和差异视图不变。`content/NumberedText.tsx` 为纯文本生成行号，Shiki 直接复用 `.line`；两者都用 CSS 生成左栏，不改复制内容。
+- 选中文字的复制：`vlist/vlist-copy-text.ts:installVListCopyHandler` 在列表容器上接管 copy/cut，文本由 `content/selection-copy-text.ts:buildSelectionCopyText` 从列表结构还原，[划词引用](composer.md)用同一个函数。折行和真换行在 DOM 里长得一样，所以由绘制端说明：每个视觉行用 `data-vlist-line-join` 带上它到下一行之间的原文字符（`vlist/line-join.ts`：纯文本走 `layoutTextLines`，富文本行走 `richLineJoin`），只对紧邻的下一行生效；没带时，`data-vlist-inline-block` 内的 `data-vlist-line` 直接相连，其余一个框算一行。表格单元格之间是制表符，差异视图和用户消息里的空行保留，`user-select: none` 的控件文字不进复制。Markdown 复制的是渲染后的文字，段落之间只有一个换行；和标签混排的用户消息、Markdown 正文会先把连续空格折叠成一个，复制出来也是一个。
 - 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 - 折叠轨迹行的外壳（`trace/TraceRowInteraction.tsx`）只留手势、多选和选中样式。菜单要用的翻译、平台查询、剪贴板、文件跳转和各菜单项都在 `trace/TraceRowInteractionControls.tsx`，到这一行第一次右键或左滑时才挂上，之后一直留到该行卸载，因为从菜单打开的弹窗和「已复制」提示要活得比菜单久。滚动时折叠行挂得最多，往外壳里加 hook 就是给每一行加开销。测试：`TraceRowInteraction.idle.test.tsx`。
 - 屏幕外多挂 600px（`vlist/vlist-jump-overscan.ts:ITEM_OVERSCAN`）。一帧滚动超过一整个视口时（拖滚动条），这一帧只挂视口里的行；停下 120 毫秒，或接着小幅滚动，再补齐上下两段。缩窄只对落点那个 `scrollTop` 有效，别的滚动写入自动用完整的 600px。`processScrollFrame` 判断窗口有没有变，和渲染用的 `visible`，必须用同一个值，否则每帧都会重渲染。测试：`vlist-jump-overscan.test.tsx`。
@@ -213,6 +214,7 @@ verified_at: b9ad4d55a
 - [模型鉴别](../../agent/modeltrace.md)的进度卡与最终结果使用同一消息键。`prepareModelTraceResult` 同时供测量和缓存签名使用，进度期每个样本占两行，计数或末尾文本变化都要重绘；最终卡片不为样本预留行高。
 - `vlist-typography.browser-fixture.tsx` 需挂载真实 `mantineTheme`，否则浏览器参考段落使用的字体栈与会话测量不同，特定字号、字距下会出现虚假的整行偏差。
 - 新增一种行元件：`measure/measure-xxx.ts` + `render/RenderXxx.tsx` + `registry.ts`/`render-registry.tsx` 注册；测量文件放进 `zero-dom-measure.guard.test.ts` 的纯路径清单后必须零 DOM API。
+- 新的绘制端按视觉行画文字时，每行都要带 `lineJoinProps(...)`，否则折行处会多出换行；往 `render/copy-fidelity.test.tsx` 加一条，真实选区、剪贴板和粘贴由 `vlist-copy.browser.test.ts` 验证。
 - 改 LOD 档位或数量：同步 `lod/RenderLodCtx.ts`、`hooks/useNarratorLod.ts` 的迁移与 `SCHEMA_VERSION`，否则已存的档位会被误读。
 - 从 vlist 之外引用 vlist 内容必须动态 import，否则 `vlist-isolation.guard.test.ts` 失败。
 - 移动 `vlist/*.ts` 前全仓搜旧路径：多个守卫测试用 `readFileSync` 读源文件（`guard-source.ts`）。

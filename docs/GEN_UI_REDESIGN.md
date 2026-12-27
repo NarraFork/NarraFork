@@ -119,6 +119,8 @@
 
 ### 已定：工具名 `GenUI`，不保留旧名
 
+> 2026-12-25：工具名已改为 `Canvas`，旧名 `GenUI` 只在读取旧数据时识别。本节是当时的决定。
+
 与 `AskUserQuestion`、`ShareFile` 等保持 PascalCase；例程 id、工作区目录与代码路径用 `gen_ui` / `gen-ui`。
 
 还没有发布过包含 IntelligentUI 的版本，所以**不做任何旧名兼容**（用户确认）：工具名、例程 id、元数据键、工作区目录、公开摘要码（`GEN_UI_PRIVATE`）、组件包签名密钥文件（`gen-ui-kit-signing.key`）全部只用新名。开发环境里用旧版本留下的 `.narrafork/intelligent_ui` 和已构建组件包需要重新生成。

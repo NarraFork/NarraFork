@@ -1,4 +1,4 @@
-import { GEN_UI_TOOL_NAME } from "../../../shared/gen-ui-tool-policy";
+import { isCanvasToolName } from "../../../shared/gen-ui-tool-policy";
 import { legacyClearedToolOutputSql } from "../../../shared/narrator-blocks/retention";
 import {
 	TOOL_IO_BUDGETS,
@@ -42,11 +42,16 @@ export function boundedToolColumnSql(
 	alias: string,
 	column: "input_json" | "output_json",
 	backend: "sqlite" | "postgres",
+	/** Instead of the page's own limits, for rows of which a page can have many. */
+	own?: { fieldBytes: number; prefixChars: number },
 ): { selection: string; storedBytes: string } {
 	const input = column === "input_json";
 	const field: IoField = input ? "inputJson" : "outputJson";
 	const cardNames = [...(input ? CARD_INPUT : CARD_OUTPUT)].map((name) => `'${name}'`).join(",");
-	const limit = `(CASE WHEN ${alias}.tool_name IN (${cardNames}) THEN ${CARD_BYTES} ELSE ${FIELD_BYTES} END)`;
+	const prefixChars = own?.prefixChars ?? PREFIX_CHARS;
+	const limit = own
+		? `${own.fieldBytes}`
+		: `(CASE WHEN ${alias}.tool_name IN (${cardNames}) THEN ${CARD_BYTES} ELSE ${FIELD_BYTES} END)`;
 	const text = (c: string) => (backend === "postgres" ? `${c}::text` : c);
 	const size = (c: string) => `octet_length(${text(c)})`;
 	const output = (project: (c: string) => string) => {
@@ -62,7 +67,7 @@ export function boundedToolColumnSql(
 		effective(
 			(c) => `CASE
 		WHEN ${size(c)} > ${TOOL_DETAIL_PAYLOAD_BYTE_LIMIT} THEN ${charge ? "0" : "''"}
-		WHEN ${size(c)} > ${limit} THEN ${charge ? PREFIX_CHARS * 4 : `substr(${text(c)},1,${PREFIX_CHARS})`}
+		WHEN ${size(c)} > ${limit} THEN ${charge ? prefixChars * 4 : `substr(${text(c)},1,${prefixChars})`}
 		ELSE ${charge ? size(c) : text(c)} END`,
 		);
 	let value = project(false);
@@ -137,8 +142,8 @@ function preview(
 			return { _text: value.text, _omitted: leaf() };
 		return { _text: leaf(value?.text) };
 	}
-	// Never turn incomplete GenUI source/path into a runnable card.
-	if (toolName === GEN_UI_TOOL_NAME || !start.startsWith("{")) return leaf();
+	// Never turn incomplete Canvas source/path into a runnable card.
+	if (isCanvasToolName(toolName) || !start.startsWith("{")) return leaf();
 	const fields: Record<string, unknown> = {};
 	let rest = start.slice(1).trimStart();
 	// Only flat top-level fields, in storage order. Stop at any unrecognized grammar;

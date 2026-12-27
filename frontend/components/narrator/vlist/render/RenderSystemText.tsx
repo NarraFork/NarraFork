@@ -4,7 +4,7 @@
  *
  * Each card is a Paper (p="xs", radius=sm) with fixed chrome (icons / badges /
  * buttons / titles) plus a WRAPPING body. The body is materialized with pretext
- * (layoutWithLines) and painted line-by-line with the EXACT font the measure
+ * (layoutTextLines) and painted line-by-line with the EXACT font the measure
  * layer used, so rendered wrapping matches the predicted height (zero drift,
  * zero DOM measurement).
  *
@@ -16,7 +16,6 @@
  * @tabler icons — WITHOUT importing anything outside vlist/.
  */
 
-import { layoutWithLines } from "@chenglou/pretext";
 import { OutlineStatusChip } from "@frontend/components/outline/OutlineStatusIcon";
 import { useOutlineLinkProps } from "@frontend/lib/outline-opener";
 import {
@@ -61,6 +60,7 @@ import {
 	IconUsersGroup,
 } from "@tabler/icons-react";
 import { type MouseEvent, type ReactNode, useMemo } from "react";
+import { layoutTextLines, lineJoinProps } from "../line-join";
 import {
 	BUTTON_COMPACT_XS,
 	CARD_PADDING,
@@ -81,6 +81,7 @@ import {
 import type { MeasuredElement, PreparedCodeBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
 import { swallowSelectionClick } from "./key-activate";
+import { SoftHyphen } from "./line-fragments";
 
 /** Matches the original SYSTEM_MESSAGE_BG in MessageBubble.tsx (copied, not imported). */
 const SYSTEM_MESSAGE_BG = "light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6))";
@@ -317,10 +318,7 @@ function SystemTextBody({
 	/** Optional CSS colour for the text (else inherits). */
 	color?: string;
 }) {
-	const lines = useMemo(
-		() => layoutWithLines(body.prepared, Math.max(1, width), body.lineHeight).lines,
-		[body, width],
-	);
+	const lines = useMemo(() => layoutTextLines(body.prepared, Math.max(1, width)), [body, width]);
 	const bodyHeight = lines.length * body.lineHeight;
 
 	return (
@@ -329,6 +327,7 @@ function SystemTextBody({
 				<div
 					// body lines are a stable ordered list
 					key={i}
+					{...lineJoinProps(line.join)}
 					style={{
 						position: "absolute",
 						top: i * body.lineHeight,
@@ -340,6 +339,7 @@ function SystemTextBody({
 					}}
 				>
 					{line.text}
+					<SoftHyphen line={line} />
 				</div>
 			))}
 		</div>

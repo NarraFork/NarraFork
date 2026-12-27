@@ -81,6 +81,9 @@ afterEach(() => {
 		"narrator_tool_calls",
 		"narrator_block_sync_queue",
 		"narrator_blocks",
+		// The deletions just recorded, as the index worker settles them: the next test's blocks
+		// reuse these rowids.
+		"narrator_block_index_changes",
 		"narrator_message_refs",
 		"narrator_messages",
 		"narrators",

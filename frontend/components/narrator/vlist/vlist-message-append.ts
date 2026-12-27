@@ -27,6 +27,7 @@
  * Pure: no React, no DOM, no network.
  */
 
+import type { ToolCallRecord } from "@frontend/lib/api/types";
 import {
 	mapRowElements,
 	messageBody,
@@ -234,10 +235,18 @@ export function upsertLoadedMessage<T extends AppendCandidate>(
 		}
 		const incomingToolCalls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
 		const toolCalls = incomingToolCalls.length
-			? incomingToolCalls.map((call, index) => {
-					const prior = previousTools.calls.get(index);
-					return prior ? mergeToolRecordWithSubagentActivity({ ...prior }, call) : call;
-				})
+			? [
+					...incomingToolCalls.map((call, index) => {
+						const prior = previousTools.calls.get(index);
+						return prior ? mergeToolRecordWithSubagentActivity({ ...prior }, call) : call;
+					}),
+					// A message frame carries the model's own calls, not those its scripts made.
+					...((previous.toolCalls ?? []) as ToolCallRecord[]).filter(
+						(call) =>
+							call.scriptToolCallId &&
+							!incomingToolCalls.some((row) => (row as ToolCallRecord).id === call.id),
+					),
+				]
 			: previous.toolCalls?.filter((_, index) => previousTools.retainedCalls.has(index));
 		const messages = [...loaded];
 		messages[sameId] = {

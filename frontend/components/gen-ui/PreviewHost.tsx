@@ -1,3 +1,4 @@
+import { ArtifactLinkHost } from "@frontend/components/artifacts/ArtifactLinkHost";
 import {
 	type NarratorDockContextValue,
 	useNarratorDockContext,
@@ -309,7 +310,7 @@ export function PreviewHost({
 	return (
 		<CanvasHostContext.Provider value={canvas}>
 			<Actions.Provider value={enabled ? actions : null}>
-				{children}
+				<ArtifactLinkHost enabled={enabled}>{children}</ArtifactLinkHost>
 				{showDrawer && drawer && (
 					<Suspense fallback={null}>
 						<PreviewDrawer target={"kind" in drawer ? drawer : undefined} onClose={closeDrawer}>

@@ -691,6 +691,7 @@ export const updateSettingsSchema = z
 				compactMaxRetries: z.number().int().min(-1),
 				queueDuringCompaction: z.boolean().optional(),
 				compactUsePrimaryModel: z.boolean().optional(),
+				codeMode: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
 				computerUse: z
 					.object({ enabled: z.boolean().optional(), binaryPath: z.string().max(4096).optional() })
@@ -761,7 +762,7 @@ export const updateSettingsSchema = z
 			})
 			.partial()
 			.optional(),
-		outline: z.object({ enabled: z.boolean() }).partial().optional(),
+		outline: z.object({ enabled: z.boolean(), replaceSpec: z.boolean() }).partial().optional(),
 		narratorBlocks: z
 			.object({
 				write: z.boolean(),

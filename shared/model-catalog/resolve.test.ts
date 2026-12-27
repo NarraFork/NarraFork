@@ -32,6 +32,27 @@ describe("identity", () => {
 			expect(identifyModel(catalog, { upstreamModelId: id }).modelId).toBe("claude-opus-4-6");
 	});
 
+	test("Claude 5.6 Copilot cards inherit the right model without stealing pinned 5.5 IDs", () => {
+		for (const tier of ["opus", "sonnet"]) {
+			const upstreamModelId = `claude-${tier}-5.6`;
+			const card = resolveModelCard({
+				catalog,
+				query: { providerKey: "github-copilot", upstreamModelId },
+			});
+			expect(card.modelId).toBe(`claude-${tier}-5-6`);
+			expect(card.variantId).toBe(`${upstreamModelId}@github-copilot`);
+			expect(card.metadata).toMatchObject({
+				default_reasoning_effort: "medium",
+				reasoning_effort_levels: ["low", "medium", "high", "xhigh", "max"],
+				can_disable_reasoning: false,
+				cache_read_input_token_cost: tier === "opus" ? 2e-7 : 1e-7,
+			});
+			expect(identifyModel(catalog, { upstreamModelId: `claude-${tier}-5.5` }).modelId).toBe(
+				`claude-${tier}-5-5`,
+			);
+		}
+	});
+
 	test("a provider variant wins for its own channel only", () => {
 		expect(
 			identifyModel(catalog, { upstreamModelId: "gpt-5.5", providerKey: "codex" }),
