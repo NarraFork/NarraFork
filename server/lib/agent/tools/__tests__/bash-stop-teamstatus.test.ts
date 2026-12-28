@@ -20,7 +20,13 @@ import { localBackend } from "../../execution/local-backend";
 import { toolRegistry } from "../../tool-registry";
 import { PLAN_MODE_ALLOWED_TOOLS, type ToolContext } from "../../types";
 import "../index";
-import { bashTool, resolveBashTimeoutMs, setBashKillSettleGraceMsForTests } from "../bash";
+import {
+	bashTool,
+	detachBashProcess,
+	resolveBashTimeoutMs,
+	setBashKillSettleGraceMsForTests,
+	updateBashTimeout,
+} from "../bash";
 import { stopTool } from "../stop";
 import { teamStatusTool } from "../team-status";
 
@@ -2043,5 +2049,88 @@ describe("Foreground Bash that survives its kill", () => {
 		} finally {
 			setBashKillSettleGraceMsForTests(undefined);
 		}
+	});
+});
+
+describe("Foreground Bash that outlives its timeout", () => {
+	const alias = (output: string) =>
+		output.match(/<background_task_id>(.+)<\/background_task_id>/)?.[1];
+	const ended = async (count = 1) => {
+		const deadline = Date.now() + 5_000;
+		const running = () => [...tasks.values()].filter((task) => task.status === "running");
+		while (running().length && Date.now() < deadline) await Bun.sleep(10);
+		expect(tasks.size).toBe(count);
+		return [...tasks.values()].map((task) => task.status);
+	};
+	const context = (toolUseId: string): ToolContext => ({
+		...makeCtx("parent"),
+		currentToolUseId: toolUseId,
+	});
+
+	test("goes on in the background, with the output so far", async () => {
+		seed();
+		const result = await bashTool.execute(
+			{ command: "echo first; sleep 0.8; echo last", timeout: 300 },
+			context("outlives"),
+		);
+		expect(result.isError).toBeFalsy();
+		expect(result.output).toContain("Still running after 300ms");
+		expect(result.output).toEndWith("Output so far:\nfirst\n");
+		const id = alias(result.output);
+		expect(result.output).toContain(`Stop({ type: "bash", id: "${id}" })`);
+		expect(await ended()).toEqual(["completed"]);
+		expect([...taskOutput.values()].join("")).toContain("last");
+	});
+
+	test("a script gets a value that says so", async () => {
+		seed();
+		const result = await bashTool.execute(
+			{ command: "echo first; sleep 0.8", timeout: 300 },
+			{ ...context("outlives-script"), fromScript: true },
+		);
+		expect(result.scriptValue).toEqual({
+			exitCode: null,
+			output: "first\n",
+			backgroundTask: alias(result.output),
+		});
+		expect(await ended()).toEqual(["completed"]);
+	});
+
+	test("moved by hand, it is not stopped at the timeout it had in the foreground", async () => {
+		seed();
+		const running = bashTool.execute(
+			{ command: "sleep 1.6; echo last", timeout: 1000 },
+			context("by-hand"),
+		);
+		while (!(await detachBashProcess("by-hand", "parent").catch(() => null))) await Bun.sleep(10);
+		expect((await running).output).toContain("Bash moved to background");
+		expect(await ended()).toEqual(["completed"]);
+		expect([...taskOutput.values()].join("")).toContain("last");
+	});
+
+	test("in the background a new timeout stops it", async () => {
+		seed();
+		await bashTool.execute({ command: "sleep 30", timeout: 100 }, context("limited"));
+		expect(updateBashTimeout("limited", 1000)).toBe(1000);
+		expect(await ended()).toEqual(["failed"]);
+	});
+
+	test("it is stopped where nothing can run in the background", async () => {
+		seed();
+		const review = await bashTool.execute(
+			{ command: "sleep 30", timeout: 100 },
+			{
+				...context("review"),
+				runtimePolicy: { ...UNRESTRICTED_RUNTIME_POLICY, readOnlyGitShell: true },
+			},
+		);
+		expect(review.output).toContain("Command timed out after 100ms");
+		bashLifecycle.stop();
+		const stopping = await bashTool.execute(
+			{ command: "sleep 30", timeout: 100 },
+			context("stopping"),
+		);
+		expect(stopping.output).toContain("Command timed out after 100ms");
+		expect(tasks.size).toBe(0);
 	});
 });

@@ -31,6 +31,7 @@ import {
 	createStreamingToolStore,
 } from "./streaming-tool-chunks";
 import {
+	backgroundTaskPatch,
 	reflectionResolvedPatch,
 	toolCompletedPatch,
 	toolExecutingPatch,
@@ -406,6 +407,21 @@ describe("patchToolCallFields", () => {
 		});
 		const block = findBlock(result.messages, "tu-1");
 		expect(block?.inputJson).toEqual({ file_path: "/a.ts", _streamingChars: 12 });
+	});
+
+	it("shows what a background command printed as text, not as JSON", () => {
+		const patch = backgroundTaskPatch({ toolUseId: "tu-1", status: "success", text: "one\ntwo" });
+		const { messages } = patch([assistantWithTools("m1", [{ toolUseId: "tu-1" }])]);
+		const output = findBlock(messages, "tu-1")?.outputJson;
+		const detail = classifyToolDetail({
+			toolUseId: "tu-1",
+			toolName: "Bash",
+			category: "bash",
+			status: "success",
+			inputJson: { command: "make" },
+			outputJson: output,
+		});
+		expect(JSON.stringify(detail)).toContain('"text":"one\\ntwo"');
 	});
 
 	it("keeps an existing output when the patch omits outputJson", () => {

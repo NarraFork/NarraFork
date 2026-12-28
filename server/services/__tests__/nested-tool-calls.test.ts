@@ -141,6 +141,22 @@ afterAll(() => {
 	dispose();
 });
 
+test("the wait for permission is the script's to time, and only that", async () => {
+	const seen: string[] = [];
+	action = async (ctx) => {
+		await ctx.callTool?.("Read", { file_path: "/test" }, ctx.signal, async (ask) => {
+			seen.push(`asked, read ${readCount}`);
+			const decision = await ask();
+			seen.push(`answered, read ${readCount}`);
+			return decision;
+		});
+		return { output: "done" };
+	};
+	await run();
+	expect(seen).toEqual(["asked, read 0", "answered, read 0"]);
+	expect(readCount).toBe(1);
+});
+
 test("a script's call has its own row under the script and is not in the message", async () => {
 	let value: unknown;
 	action = async (ctx) => {
