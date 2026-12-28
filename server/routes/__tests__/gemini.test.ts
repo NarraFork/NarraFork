@@ -121,6 +121,30 @@ describe("Gemini model refresh bounds", () => {
 		expect(urls[0]).toContain("/models?");
 		expect(urls[0]).not.toContain("/interactions");
 	});
+	test("the provider's own User-Agent and extra headers reach the model list request", async () => {
+		const capture = async (extra: Partial<GeminiProviderConfig>) => {
+			let captured = new Headers();
+			await fetchGeminiModels(
+				{ ...provider("headers", "gemini"), ...extra },
+				{
+					fetcher: async (_config, _url, init) => {
+						captured = new Headers(init?.headers);
+						return modelsResponse({ models: [] });
+					},
+				},
+			);
+			return captured;
+		};
+		const configured = await capture({
+			userAgentMode: "custom",
+			customUserAgent: "my-client/1.0",
+			extraHeaders: { "X-Team": "infra" },
+		});
+		expect(configured.get("user-agent")).toBe("my-client/1.0");
+		expect(configured.get("x-team")).toBe("infra");
+		expect(configured.get("x-goog-api-key")).toBe("test-key");
+		expect((await capture({})).get("user-agent")).toBeNull();
+	});
 	test("rejects repeated pagination tokens", async () => {
 		let calls = 0;
 		await expect(

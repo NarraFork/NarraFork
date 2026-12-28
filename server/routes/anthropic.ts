@@ -20,6 +20,7 @@ import {
 import { registerModelListReader } from "../lib/sourcing/model-list-readers";
 import { sourceGroupForConnection } from "../lib/sourcing/source-groups";
 import { getServiceTemplate } from "../lib/sourcing/templates";
+import { mergeExtraHeaders, resolveHttpUserAgent } from "../lib/user-agent";
 
 export const anthropicRoutes = new Hono();
 
@@ -180,6 +181,15 @@ export async function fetchAnthropicModels(
 	} else {
 		headers["x-api-key"] = config.apiKey;
 	}
+	// The operator's own User-Agent and headers, merged as for inference. Without
+	// a configured User-Agent this request keeps the runtime's default one.
+	const userAgent = resolveHttpUserAgent({
+		mode: config.userAgentMode,
+		custom: config.customUserAgent,
+		fallback: "",
+	});
+	if (userAgent) headers["user-agent"] = userAgent;
+	mergeExtraHeaders(headers, config.extraHeaders, "user-agent");
 
 	// Ordered list of candidate base URLs to try for the /models endpoint. The
 	// first entry is always the user-configured base URL, so its error (if any)
