@@ -471,6 +471,11 @@ export interface RunnerStartOptions {
 	onExit?: (exitCode: number) => void;
 	spawnTimeoutMs?: number;
 	idleTimeoutMs?: number;
+	/**
+	 * Decides what a used-up idle budget means: true stops the process quietly, false starts
+	 * another idle period. Without it, or once the process itself is gone, idling is an error.
+	 */
+	onIdle?: () => boolean;
 	totalTimeoutMs?: number;
 	maxStderrBytes?: number;
 	maxStderrBytesPerSecond?: number;
@@ -719,6 +724,7 @@ class LocalProcessHandleImpl implements PluginProcessHandle {
 	private stderrWindowBytes = 0;
 	private closed = false;
 	private killed = false;
+	private processExited = false;
 	private termination?: Promise<void>;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 	private totalTimer: ReturnType<typeof setTimeout> | undefined;
@@ -748,6 +754,12 @@ class LocalProcessHandleImpl implements PluginProcessHandle {
 			return exitCode;
 		});
 		void this.exited.catch((error) => this.emitError(asError(error)));
+		void process.exited.then(
+			() => {
+				this.processExited = true;
+			},
+			() => {},
+		);
 
 		void this.readStdout().then(
 			() => this.resolveStdoutDrained(),
@@ -1004,7 +1016,16 @@ class LocalProcessHandleImpl implements PluginProcessHandle {
 
 	private resetIdleTimer(): void {
 		if (this.idleTimer) clearTimeout(this.idleTimer);
-		this.idleTimer = setTimeout(() => this.timeout("idle"), this.options.idleTimeoutMs);
+		this.idleTimer = setTimeout(() => this.handleIdle(), this.options.idleTimeoutMs);
+	}
+
+	private handleIdle(): void {
+		if (this.closed || this.killed) return;
+		// A descendant can hold stdout open after the plugin itself died: that is a crash
+		// nobody has seen yet, not a quiet plugin.
+		if (!this.options.onIdle || this.processExited) this.timeout("idle");
+		else if (this.options.onIdle()) this.kill("idle");
+		else this.resetIdleTimer();
 	}
 
 	private timeout(kind: "idle" | "total"): void {
@@ -1338,7 +1359,12 @@ export interface PluginRuntimeOptions {
 	runnerOptions?: LocalProcessRunnerOptions;
 	healthRegistry?: PluginHealthRegistry;
 	timeouts?: Partial<RuntimeTimeouts>;
+	/** Quiet time after which the process is stopped; the next use starts it again. */
 	idleTimeoutMs?: number;
+	/** Never stop for being idle: the plugin works on its own and nothing would wake it. */
+	keepAlive?: boolean;
+	/** Recoveries counted before this instance existed. */
+	restartCount?: number;
 	totalTimeoutMs?: number;
 	maxInFlight?: number;
 	/** Host-owned identity fields used by the injected Plugin -> Host dispatcher. */
@@ -1385,6 +1411,8 @@ export interface RuntimeDiagnostics {
 	stderr: string;
 	lastError?: { code?: string; message: string; phase?: string };
 	lateMessages: number;
+	/** Recoveries after a failure. Starting on demand is not one, although it is a new generation. */
+	restartCount: number;
 	startedAt?: string;
 	stoppedAt?: string;
 }
@@ -1413,6 +1441,7 @@ export class PluginRuntime {
 	private negotiatedFeatures: PluginToHostFeature[] = [];
 	private lastError?: PluginRuntimeError;
 	private lateMessages = 0;
+	private restartCount: number;
 	private startedAt?: string;
 	private stoppedAt?: string;
 
@@ -1421,6 +1450,7 @@ export class PluginRuntime {
 		this.pluginVersion = options.pluginVersion ?? options.version;
 		this.runtimeId = options.runtimeId ?? `rt_${generateId(12)}`;
 		this._generation = options.generation ?? 0;
+		this.restartCount = options.restartCount ?? 0;
 		this.options = options;
 		this.healthRegistry = options.healthRegistry ?? pluginHealthRegistry;
 		this.healthBreaker = this.healthRegistry.get(this.pluginId, undefined, "runtime");
@@ -1535,6 +1565,7 @@ export class PluginRuntime {
 				signal,
 				generation,
 				idleTimeoutMs: this.options.idleTimeoutMs,
+				onIdle: () => this.stopIfIdle(generation),
 				totalTimeoutMs: this.options.totalTimeoutMs,
 				maxInboundBodyBytes: this.options.maxFrameBytes,
 				maxOutboundBodyBytes: this.options.maxOutboundFrameBytes ?? this.options.maxFrameBytes,
@@ -1701,6 +1732,7 @@ export class PluginRuntime {
 		if (this._state !== "stopped" && this._state !== "crashed" && this._state !== "failed") {
 			await this.shutdown();
 		}
+		this.restartCount += 1;
 		await this.start(signal);
 	}
 
@@ -1916,6 +1948,7 @@ export class PluginRuntime {
 					}
 				: undefined,
 			lateMessages: this.lateMessages + (this.connection?.lateMessages ?? 0),
+			restartCount: this.restartCount,
 			startedAt: this.startedAt,
 			stoppedAt: this.stoppedAt,
 		};
@@ -1997,6 +2030,23 @@ export class PluginRuntime {
 			};
 		}
 		return this.connection.createWaiter(predicate, timeoutMs, label);
+	}
+
+	/** Settle as stopped before the process is killed, so its exit is not mistaken for a crash. */
+	private stopIfIdle(generation: number): boolean {
+		if (
+			generation !== this.generation ||
+			this.options.keepAlive ||
+			this._state !== "active" ||
+			this.activeRequestCount() > 0
+		) {
+			return false;
+		}
+		this.acceptingRequests = false;
+		this.clearSubscriptions();
+		this.stoppedAt = new Date().toISOString();
+		this.setState("stopped");
+		return true;
 	}
 
 	private handleProcessError(error: Error, generation: number): void {

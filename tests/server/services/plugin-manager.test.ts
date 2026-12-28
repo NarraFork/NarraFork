@@ -130,6 +130,7 @@ class FakeRuntime {
 			capabilities: [...(this.options.grantedCapabilities ?? [])],
 			stderr: "",
 			lateMessages: 0,
+			restartCount: 0,
 		};
 	}
 }
@@ -669,6 +670,46 @@ describe("PluginManager", () => {
 			}
 		},
 	);
+
+	test.each<[string, Record<string, unknown>, { idleTimeoutMs?: number; keepAlive: boolean }]>([
+		["on-demand", {}, { keepAlive: false }],
+		[
+			"provider",
+			{ contributes: { providers: [{ id: "model", title: "Model" }] } },
+			{ idleTimeoutMs: 6 * 60 * 60_000, keepAlive: false },
+		],
+		["startup", { activationEvents: ["onStartup"] }, { keepAlive: true }],
+		["schedule", { activationEvents: ["onSchedule:nightly"] }, { keepAlive: true }],
+		[
+			"events",
+			{ contributes: { events: [{ id: "projects", topic: "narrafork.project.changed" }] } },
+			{ keepAlive: true },
+		],
+		["subscriber", { permissions: { host: ["event.subscribe.project"] } }, { keepAlive: true }],
+	])("derives the idle policy of a %s plugin from its manifest", async (kind, fields, expected) => {
+		const root = await makeTempRoot();
+		const supervisor = new FakeSupervisor();
+		const manager = new PluginManager({
+			root: join(root, "plugins"),
+			disabled: false,
+			runtimeSupervisor: supervisor,
+		});
+		const settle = trackRuntimeLifecycle(manager);
+		try {
+			const source = await makePackage(root, `com.example.idle-${kind}`, (manifest) => {
+				Object.assign(manifest, { activationEvents: [], contributes: {} }, fields);
+			});
+			const { pluginId } = await manager.install(source);
+			await manager.enable(pluginId);
+			await manager.activate(pluginId);
+			const options = supervisor.get(pluginId)?.options;
+			expect(options?.idleTimeoutMs).toBe(expected.idleTimeoutMs);
+			expect(options?.keepAlive).toBe(expected.keepAlive);
+		} finally {
+			await manager.shutdown();
+			await settle();
+		}
+	});
 
 	test("canonicalizes an aliased temporary parent before scanning fixture packages", async () => {
 		const parent = await makeTempRoot();

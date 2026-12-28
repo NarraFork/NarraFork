@@ -37,7 +37,7 @@ keywords:
   - 插件工具
   - 插件主题
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 7476b143f
 ---
 # 插件贡献点
 
@@ -46,7 +46,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 ## 关键规则
 - 种类：`providers、searchProviders、tools、commands、events、views、themes、configuration`。提供商见 [提供商插件](providers.md)。`activationEvents` 支持 `onStartup/onCommand/onView/onProvider/onTool/onEvent/onSchedule`，由 `ActivationIndex` 建立“事件 → 目标”索引（`plugin-contribution-registry.ts`）。
 - 工具（`PluginToolRegistry`）：清单里 `execution` 为 `server` 或 `ui`；只有 `server` 工具会被 `PluginAgentToolBridge` 作为名为 `plugin__<插件>__<贡献>` 的 Agent 工具暴露（点号折叠），首次调用才激活插件。调用走 RPC `tools.invoke`，默认 30s、最长 5 分钟，工具 schema 校验有 256KiB/深度 24/5000 节点的上限，调用经能力代理授权（`DEFAULT_AUTHORIZATION_CAPABILITY`）。`allowBackground` 默认 false。
-- 命令（`PluginCommandRegistry`）：`handler: "server"` 的命令才派发给插件后端，默认 30s、最长 120s，输入 ≤256KiB、输出 ≤2MiB；`handler: "ui"` 由插件界面自己处理。创建界面会话本身不启动进程，视图要懒启动后端须声明对应的 `onView:<视图>` 激活事件，否则 iframe 能加载但后端调用面对的是未激活运行时（`routes/plugin-ui.ts:activationEventForView`）。
+- 命令（`PluginCommandRegistry`）：`handler: "server"` 的命令才派发给插件后端，默认 30s、最长 120s，输入 ≤256KiB、输出 ≤2MiB；`handler: "ui"` 由插件界面自己处理。创建界面会话本身不启动进程，视图要懒启动后端须声明对应的 `onView:<视图>` 激活事件，否则 iframe 能加载但后端调用面对的是未激活运行时（`routes/plugin-ui.ts:activationEventForView`）。启动过、后来因闲置停下的后端由命令自己唤醒（`plugin-platform-services.ts` 的命令注册表 `resolveRuntime`），面板不必重开。
 - 搜索源（`PluginSearchRegistry`）：必须挂在某个提供商贡献下（`providerId`），配置与凭证来自该提供商；`isUsable()` 只读已加载状态（生命周期、配置必填项 `requiresConfig`），不激活插件、不发 RPC，所以“可用”不代表凭证有效，失败后搜索路由会落到下一个渠道；`execute()` 不经能力代理。
 - 事件：`events[].topic` 必须是宿主公开主题（`PUBLIC_EVENT_TOPICS`，如 `narrafork.narrator.lifecycle`、`narrafork.project.changed`），`allowBackground` 与 `maxRatePerSecond`（1–10000）可选。
 - 界面：`views` 可挂的位置为 `workspace、director、focus、settings、provider-settings、overlay`（`VIEW_SURFACES`），作用域 `workspace/narrator/project/global`，`overlay` 只能 global。视图在 iframe 里渲染，页面响应头 CSP 含 `sandbox allow-scripts`、`connect-src 'none'`、`default-src 'none'`（`routes/plugin-ui.ts` 的 shell 路由）；界面经会话化 RPC（`/ui/sessions/...`）调宿主，请求 ≤5MiB、响应 ≤1MiB、超时 10s（`plugin-ui-host.ts`）。主题通过 `/ui/themes` 下发。

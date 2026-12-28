@@ -112,6 +112,8 @@ import { PluginToolRegistry, type PluginToolRuntime } from "./plugin-tool-regist
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_TRUST_ARTIFACT_BYTES = 1024 * 1024;
 const HOST_API_VERSION = "1.0";
+/** Providers are used in bursts with long gaps; stopping sooner would delay the next reply. */
+const PROVIDER_IDLE_TIMEOUT_MS = 6 * 60 * 60_000;
 
 interface RuntimeLike {
 	state: string;
@@ -428,6 +430,21 @@ function mapRuntimeState(state: string): PluginStateRecord["runtimeState"] {
 		default:
 			return "failed";
 	}
+}
+
+/**
+ * Whether a plugin works on its own while nobody calls it: started with the host, following
+ * host events (it polls for them) or running its own schedule. The host never wakes a stopped
+ * plugin for any of these, so stopping it when idle would silently end that work.
+ */
+function worksUnprompted(manifest: Manifest): boolean {
+	return (
+		manifest.contributes.events.length > 0 ||
+		manifest.activationEvents.some(
+			(event) => event === "onStartup" || event.startsWith("onSchedule:"),
+		) ||
+		manifest.permissions.host.some((capability) => capability.startsWith("event.subscribe"))
+	);
 }
 
 function shouldQuarantine(error: unknown): boolean {
@@ -1997,7 +2014,7 @@ export class PluginManager {
 						...current,
 						runtimeState: "active",
 						runtimeGeneration: Math.max(current.runtimeGeneration, diagnostics.generation),
-						restartCount: Math.max(current.restartCount, Math.max(0, diagnostics.generation - 1)),
+						restartCount: Math.max(current.restartCount, diagnostics.restartCount),
 						consecutiveFailures: 0,
 						lastError: null,
 						updatedAt: this.timestamp(),
@@ -2088,6 +2105,7 @@ export class PluginManager {
 				...created,
 				runtimeId,
 				generation: nextGeneration - 1,
+				restartCount: state.restartCount,
 				installationId,
 				dispatcher: binding.dispatcher,
 			};
@@ -2444,6 +2462,8 @@ export class PluginManager {
 						),
 					}
 				: {}),
+			...(hasProviders ? { idleTimeoutMs: PROVIDER_IDLE_TIMEOUT_MS } : {}),
+			keepAlive: worksUnprompted(context.manifest),
 			hostApiVersion: HOST_API_VERSION,
 			grantedCapabilities: context.state.grants.capabilities,
 			activationReason: context.reason,
@@ -2651,7 +2671,7 @@ export class PluginManager {
 							...state,
 							runtimeState: mapRuntimeState(runtimeState),
 							runtimeGeneration: diagnostics.generation,
-							restartCount: Math.max(state.restartCount, Math.max(0, diagnostics.generation - 1)),
+							restartCount: Math.max(state.restartCount, diagnostics.restartCount),
 							...(runtimeState === "active" ? { lastError: null, consecutiveFailures: 0 } : {}),
 							updatedAt: this.timestamp(),
 						}
@@ -2682,10 +2702,7 @@ export class PluginManager {
 						...state,
 						runtimeState: quarantine ? "quarantine" : "failed",
 						crashCount: state.crashCount + 1,
-						restartCount: Math.max(
-							state.restartCount,
-							Math.max(0, (diagnostics?.generation ?? 1) - 1),
-						),
+						restartCount: Math.max(state.restartCount, diagnostics?.restartCount ?? 0),
 						consecutiveFailures: state.consecutiveFailures + 1,
 						runtimeGeneration: Math.max(state.runtimeGeneration, diagnostics?.generation ?? 0),
 						lastError: pluginStateError(error, { phase, at: this.timestamp() }),
