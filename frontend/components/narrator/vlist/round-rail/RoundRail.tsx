@@ -763,7 +763,8 @@ export function RoundRail({
 					border: "none",
 					background: "transparent",
 					cursor: "pointer",
-					visibility: open ? "hidden" : "visible",
+					// 平时不写 visible：它会盖过祖先的 hidden，后台标签页的导航轨就会透到前台标签上。
+					visibility: open ? "hidden" : undefined,
 					// 在轨道上按住拖动是选轮，不是滚正文：禁掉浏览器的平移 / 缩放手势。
 					touchAction: "none",
 					userSelect: "none",

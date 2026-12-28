@@ -172,7 +172,7 @@ describe("fenced code copy button (virtual list)", () => {
 		view.hover();
 		const overlay = copyOverlay(view.container) as unknown as HTMLElement;
 		expect(overlay).not.toBeNull();
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 		expect(overlay.querySelector("button")).not.toBeNull();
 
 		view.unhover();
@@ -334,7 +334,7 @@ describe("fenced code copy button keyboard accessibility", () => {
 		const view = await renderMarkdownBody(`\`\`\`js\n${CODE}\n\`\`\``);
 		view.hover();
 		const overlay = copyOverlay(view.container) as unknown as HTMLElement;
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 		const button = overlay.querySelector("button");
 		expect(button?.getAttribute("tabindex")).toBe("0");
 		view.unhover();
@@ -349,7 +349,7 @@ describe("fenced code copy button keyboard accessibility", () => {
 			view.panel.dispatchEvent(makeMouseEvent("focusin"));
 		});
 		const overlay = copyOverlay(view.container) as unknown as HTMLElement;
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 		const button = overlay.querySelector("button");
 		expect(button?.getAttribute("tabindex")).toBe("0");
 		view.unmount();

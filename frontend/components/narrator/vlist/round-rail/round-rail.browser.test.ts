@@ -138,6 +138,27 @@ test("round preview tracks the first user line and fits the pane after wrapping,
 
 // Portrait, landscape and a pane squeezed by the on-screen keyboard: in the short ones the
 // rail shows only the newest rounds and the card has to give way at both edges.
+test("a hidden dock tab hides its rail too", async () => {
+	const browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
+	try {
+		const page = await openRail(browser, "width:320px; height:300px;");
+		const state = () =>
+			page.$eval("button[aria-haspopup]", (rail) => {
+				const { left, top, width, height } = rail.getBoundingClientRect();
+				const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+				return { visibility: getComputedStyle(rail).visibility, clickable: rail.contains(hit) };
+			});
+		expect(await state()).toEqual({ visibility: "visible", clickable: true });
+		// Dockview hides an inactive tab with `visibility` on an ancestor of the session.
+		await page.$eval("main", (pane) => {
+			pane.style.visibility = "hidden";
+		});
+		expect(await state()).toEqual({ visibility: "hidden", clickable: false });
+	} finally {
+		await browser.close();
+	}
+}, 30_000);
+
 for (const [name, width, height] of [
 	["portrait", 390, 760],
 	["landscape", 760, 330],

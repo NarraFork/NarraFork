@@ -97,7 +97,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 70a6175fb
+verified_at: 93860df79866f579ca06d9fedc3dc6ac9b2e346c
 ---
 # 消息列表
 
@@ -135,7 +135,7 @@ verified_at: 70a6175fb
 - LOD 存取（`hooks/useNarratorLod.ts`）：每个叙述者各记一个 `narrafork_lod:<id>`；只有“设为默认”才写 `narrafork_lod_default`；打开时先用叙述者自己的，其次全局默认，再次 4。`narrafork_lod_schema`=4（v1→v2 把旧 1–6 迁到 1–5，v3→v4 把曾附加的 L6 收回 5）。
 - 左侧轮次导航轨（`vlist/round-rail/`）：
   - 叙述者正文左右各留 24px，桌面和移动端共用 `NARRATOR_ROW_GUTTER_PX`，左侧轮轨的点击区域与边距等宽。自定义 `dataSource` 仍用每侧 16px。
-  - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引。订阅后的核验完成时，`onRecoveredRounds` 用新尾页附带的索引更新查询缓存，缺失时才单独重取。WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
+  - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引。订阅后的核验完成时，`onRecoveredRounds` 用新尾页附带的索引更新查询缓存，缺失时才单独重取。WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。轨道和代码块复制按钮（`VListCodeCopyButton.tsx`）平时不写 `visibility`：写成 `visible` 会盖过 dockview 给后台标签页加的 `hidden`，透到前台标签上并抢走点击。
   - 轨道按指针类型分流：鼠标划过即出摘要卡、点哪根跳哪根，窄屏也一样；触屏 / 触控笔按住上下拖动实时出摘要卡（位置和鼠标悬停同一套算法，见下），松手跳转，轻点就是按下即松手，往右拖离轨道超过 `SCRUB_CANCEL_DISTANCE_PX` 再松手取消，拖出窗口上下沿按距离持续翻页（`scrubEdgeDirection` / `scrubEdgeIntervalMs`）；轨道设 `touch-action: none`，拖动不滚正文，拖动中的 touch 事件不冒泡给消息列表（否则会解除贴底跟随），松手后补发的 click 忽略。只有键盘 / 辅助技术激活（`detail === 0`）才弹列表。收藏开关在摘要卡和键盘列表里，触屏点不到它们，所以轮首消息的行菜单（左滑 / 右键）也有一项收藏（`PretextExactMessageList.tsx` 的 `interactionsByKey` 给 `isRoundHeadMessage` 的行带上 `roundFavorited` / `onToggleRoundFavorite`；没有轮次索引的列表不带）。横条行高钉死为 `TICK_HEIGHT_PX`，收藏圆点只外溢，窗口按固定节距算的位置才与实际一致；摘要卡按窗口和各裁剪祖先（含消息滚动区）的可见交集定宽，折行后再量高；视口坐标按 CSS 缩放换算到轨道内，分屏变化或长文本到达时重新夹边。仅当卡片高于可用空间时允许卡片内部滚动；切到另一轮时从头显示，同轮异步补充内容或改宽不重置滚动位置。
   - 摘要卡（`RoundCard` 的 `preview` 形态）原话最多 4 行、回复缩略最多 5 行，宽度最多 360px、窄屏按可用宽度收窄；列表行仍是一行 / 两行。索引只带短文本，摘要卡的长文本在出卡时按轨道当前这一屏经 WebSocket 取（`round-rail/round-previews.ts:RoundPreviewLoader`、`useRoundPreviews.ts`，轨道的 `getPreview` / `onPreviewWindow`）：按 seq 缓存、在途去重；缓存项记下取时的短文本与回复时间，变了就作废重取；失败 / 超时（8s）/ 没连上时卡片用短文本，失败的轮冷却 15s 再试。
   - 鼠标悬停和触屏拖动都由 `pickerCardTop` 把用户原话首行中心对准指针，只在碰到窗格边缘时避让；手指拖出轨道上下沿时按轨道边沿算。定位用首行旁横条（`data-round-preview-anchor`）相对卡顶的实测偏移，包含上方压缩说明，不随下方回复长度变化。同一刻度内移动只更新卡片 `top`。

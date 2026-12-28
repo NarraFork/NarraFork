@@ -386,17 +386,17 @@ describe("the mounted real RenderMarkdown memo", () => {
 		expect(reads).toBeGreaterThan(0);
 		expect(overlay.style.visibility).toBe("hidden");
 		await act(async () => panel.dispatchEvent(new window.Event("mouseover", { bubbles: true })));
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 		await render({ measured: { ...stable } });
 		expect(node("[data-md-body]")).toBe(host);
 		expect(node("[tabindex='0']")).toBe(panel);
 		expect(node("[data-vlist-code-copy]")).toBe(overlay);
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 		expect(flowReads).toBe(reads);
 		// A legitimate outer prop change rerenders the body without clearing child useMemo/state.
 		await render({ measured: { ...stable }, onUnknownHeight: noop });
 		expect(flowReads).toBe(reads);
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 	});
 	test("lets a real child context update pass through equal markdown props", async () => {
 		const measured = measureMarkdown(codeMarkdown, 640);
@@ -425,7 +425,7 @@ describe("the mounted real RenderMarkdown memo", () => {
 		});
 		expect(node("[data-md-body]")).toBe(host);
 		expect(node("[data-vlist-code-copy]")).toBe(overlay);
-		expect(overlay.style.visibility).toBe("visible");
+		expect(overlay.style.visibility).toBe("");
 		expect(overlay.hasAttribute("data-vlist-code-copy-touch")).toBe(true);
 	});
 	test("paints asynchronously resolved Shiki tokens through the real child external store", async () => {

@@ -185,7 +185,7 @@ describe("fenced code copy button on a touch pointer", () => {
 		const overlay = copyOverlay(view.container);
 		expect(overlay).not.toBeNull();
 		// The whole point: no mouseenter was dispatched, and it is still painted.
-		expect(overlay?.style.visibility).toBe("visible");
+		expect(overlay?.style.visibility).toBe("");
 		expect(overlay?.style.opacity).toBe("1");
 		// ...and operable, rather than parked outside the tab order.
 		expect(overlay?.querySelector("button")?.getAttribute("tabindex")).toBe("0");
@@ -214,7 +214,7 @@ describe("fenced code copy button on a touch pointer", () => {
 		const view = await renderMarkdownBody("```\nconst a = 1;\n```");
 		const overlay = copyOverlay(view.container);
 		expect(overlay).not.toBeNull();
-		expect(overlay?.style.visibility).toBe("visible");
+		expect(overlay?.style.visibility).toBe("");
 		expect(overlay?.getAttribute("data-vlist-code-copy-value")).toBe("const a = 1;");
 		view.unmount();
 	});
@@ -283,7 +283,7 @@ describe("fenced code copy button on a desktop-width touch screen", () => {
 		const view = await renderMarkdownBody(`\`\`\`js\n${CODE}\n\`\`\``);
 		const overlay = copyOverlay(view.container);
 		expect(overlay?.getAttribute("data-vlist-code-copy-placement")).toBe("top-right");
-		expect(overlay?.style.visibility).toBe("visible");
+		expect(overlay?.style.visibility).toBe("");
 		view.unmount();
 	});
 });
