@@ -152,7 +152,8 @@ export function VListCodeCopyButton({
 		<div
 			style={{
 				...(effectivePlacement === "bottom-right" ? bottomOverlayStyle : overlayStyle),
-				visibility: isHidden ? "hidden" : "visible",
+				// Never write "visible": it would override a hidden dock tab and show through it.
+				visibility: isHidden ? "hidden" : undefined,
 				opacity: isHidden ? 0 : 1,
 				transition: "opacity 0.15s, visibility 0.15s",
 			}}
