@@ -235,7 +235,17 @@ for (const [name, width, height] of [
 					String(getSelection()),
 				]),
 			).toEqual([0, ""]);
-			await touch.move(200, middle);
+			// Off the rail the scrub goes on; only the right third of the screen cancels it.
+			const cancelled = async () => {
+				await card(); // Waits for the frames that commit the move.
+				return page.$eval("[data-round-hover-card]", (element) =>
+					element.hasAttribute("data-round-hover-cancel"),
+				);
+			};
+			await touch.move(Math.round(width * 0.6), middle);
+			expect(await cancelled()).toBe(false);
+			await touch.move(Math.round(width * 0.7), middle);
+			expect(await cancelled()).toBe(true);
 			await touch.end();
 			expect(await page.evaluate(() => document.body.dataset.jumped)).toBeUndefined();
 

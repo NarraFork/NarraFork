@@ -18,7 +18,6 @@ import {
 	railCapacity,
 	railWindowStart,
 	resolveActiveRoundIndex,
-	SCRUB_CANCEL_DISTANCE_PX,
 	scrubEdgeDirection,
 	scrubEdgeIntervalMs,
 	TICK_HEIGHT_PX,
@@ -147,10 +146,19 @@ describe("scrubEdgeDirection / scrubEdgeIntervalMs / isScrubCancelled", () => {
 		expect(scrubEdgeIntervalMs(Number.NaN)).toBe(140);
 	});
 
-	it("往右拖离轨道超过阈值才算取消", () => {
-		expect(isScrubCancelled(40 + SCRUB_CANCEL_DISTANCE_PX, 40)).toBe(false);
-		expect(isScrubCancelled(41 + SCRUB_CANCEL_DISTANCE_PX, 40)).toBe(true);
-		expect(isScrubCancelled(Number.NaN, 40)).toBe(false);
+	it("进入屏幕右侧三分之一才算取消，会话栏在左边时与它多宽无关", () => {
+		expect(isScrubCancelled(800, 24, 1200)).toBe(false);
+		expect(isScrubCancelled(801, 24, 1200)).toBe(true);
+		expect(isScrubCancelled(800, 324, 1200, { left: 300, right: 700 })).toBe(false);
+		expect(isScrubCancelled(801, 324, 1200, { left: 300, right: 700 })).toBe(true);
+		expect(isScrubCancelled(Number.NaN, 24, 1200)).toBe(false);
+	});
+
+	it("会话栏在窗口右半边时按它自己的右侧三分之一算，不会一按就取消", () => {
+		const pane = { left: 900, right: 1200 };
+		expect(isScrubCancelled(912, 924, 1200, pane)).toBe(false);
+		expect(isScrubCancelled(1100, 924, 1200, pane)).toBe(false);
+		expect(isScrubCancelled(1101, 924, 1200, pane)).toBe(true);
 	});
 });
 

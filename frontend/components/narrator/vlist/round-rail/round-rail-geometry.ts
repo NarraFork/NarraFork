@@ -96,12 +96,9 @@ export function pickerCardTop(
 	return clamp(anchorY - anchorOffset, minTop, maxBottom - cardHeight);
 }
 
-/** 触屏拖动时，手指往右离开轨道超过这么远松手 = 取消（不跳转）。 */
-export const SCRUB_CANCEL_DISTANCE_PX = 64;
-
 /**
- * 触屏拖动时手指是否越过了轨道窗口的上 / 下边：-1 往前翻、1 往后翻、0 在窗口里。
- * 轨道只露一个窗口的横条，手指拖出窗口上下沿就持续翻，长会话里窗口外的轮才够得着。
+ * 按住拖动时指针是否越过了轨道窗口的上 / 下边：-1 往前翻、1 往后翻、0 在窗口里。
+ * 轨道只露一个窗口的横条，拖出窗口上下沿就持续翻，长会话里窗口外的轮才够得着。
  */
 export function scrubEdgeDirection(y: number, top: number, bottom: number): -1 | 0 | 1 {
 	if (!Number.isFinite(y)) return 0;
@@ -116,9 +113,20 @@ export function scrubEdgeIntervalMs(distancePx: number): number {
 	return Math.round(clamp(140 - distance * 2, 40, 140));
 }
 
-/** 松手时手指已往右拖离轨道足够远 → 取消这次跳转。 */
-export function isScrubCancelled(clientX: number, railRight: number): boolean {
-	return Number.isFinite(clientX) && clientX > railRight + SCRUB_CANCEL_DISTANCE_PX;
+/**
+ * 指针已进入屏幕右侧三分之一 → 松手不跳转。
+ *
+ * 分屏时轨道本身就在窗口右半边的话，按窗口算会一按下（或稍微一动）就取消，
+ * 改按会话栏自己的右侧三分之一算。
+ */
+export function isScrubCancelled(
+	clientX: number,
+	railRight: number,
+	windowWidth: number,
+	pane?: { left: number; right: number },
+): boolean {
+	const area = pane && railRight > windowWidth / 2 ? pane : { left: 0, right: windowWidth };
+	return clientX > area.left + ((area.right - area.left) * 2) / 3;
 }
 
 /**

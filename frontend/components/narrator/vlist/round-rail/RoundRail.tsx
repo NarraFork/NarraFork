@@ -7,10 +7,11 @@
  *   与前端加载了多少消息无关 —— 这就是它能跳到很早就被窗口裁掉的轮的原因。
  *
  * 形态（按指针类型分流）：
- *   - 鼠标：划进轨道即出摘要卡（不用点），用户原话首行对准鼠标，贴边时避让；
- *   - 触屏 / 触控笔：按住轨道上下拖 = 鼠标悬停移动，实时出摘要卡，位置和鼠标悬停
- *     用同一套算法；松手跳到那一轮，往右拖离轨道再松手取消；拖出窗口上下沿持续
- *     翻页。轻点就是按下即松手，跳到点的那一轮；
+ *   - 鼠标：划进轨道即出摘要卡（不用点），用户原话首行对准鼠标，贴边时避让。在别处
+ *     按下的鼠标键还没松开（拖选正文）时划过不出卡；
+ *   - 按住轨道拖动（鼠标左键 / 触屏 / 触控笔）：实时出摘要卡，位置和鼠标悬停用同一套
+ *     算法；离开轨道也继续判定，松手跳到那一轮，进入屏幕右侧三分之一再松手取消；拖出
+ *     窗口上下沿持续翻页。点一下就是按下即松手，跳到点的那一轮；
  *   - 键盘 / 辅助技术：激活轨道展开就地列表。
  *
  * 触屏没有悬停，点不到摘要卡上的收藏按钮：收藏走用户消息的行菜单（左滑 / 右键）。
@@ -58,7 +59,7 @@ const FAVORITE_DOT_PX = 4;
 const HOVER_CARD_MAX_WIDTH_PX = 360;
 /** 量到卡片高度之前用的估计值（px）。 */
 const HOVER_CARD_ESTIMATED_HEIGHT_PX = 120;
-/** 触屏拖动松手后，浏览器紧跟着补发的 click 在这段时间内忽略（ms）。 */
+/** 拖动松手后，浏览器紧跟着补发的 click 在这段时间内忽略（ms）。 */
 const SCRUB_CLICK_SUPPRESS_MS = 600;
 /** 摘要卡里原话 / 回复缩略最多显示几行（列表行仍是一行 / 两行）。 */
 const PREVIEW_USER_TEXT_LINES = 4;
@@ -248,7 +249,7 @@ export function RoundRail({
 	// 同一刻度内只更新 top，不为每个像素重渲染轨道、重测卡片。
 	const pointerYRef = React.useRef(0);
 	const followPointerRef = React.useRef<(() => void) | null>(null);
-	// 触屏拖动：按下的那根手指。`y` 是最新位置，越界翻页的定时器读它。
+	// 按住拖动：按下的那个指针（鼠标 / 手指 / 笔）。`y` 是最新位置，越界翻页的定时器读它。
 	const scrubRef = React.useRef<{ pointerId: number; y: number } | null>(null);
 	const [scrubbing, setScrubbing] = React.useState(false);
 	const [scrubCancel, setScrubCancel] = React.useState(false);
@@ -446,7 +447,7 @@ export function RoundRail({
 		[rounds],
 	);
 
-	// ── 触屏拖动 ──
+	// ── 按住拖动 ──
 	const clearScrubEdgeTimer = React.useCallback(() => {
 		if (scrubEdgeTimerRef.current !== null) {
 			window.clearTimeout(scrubEdgeTimerRef.current);
@@ -515,16 +516,26 @@ export function RoundRail({
 		}, scrubEdgeIntervalMs(distance));
 	}
 
+	const scrubCancelledAt = (clientX: number) => {
+		const rail = railRef.current;
+		if (!rail) return false;
+		return isScrubCancelled(
+			clientX,
+			rail.getBoundingClientRect().right,
+			window.innerWidth,
+			rail.closest("[data-round-rail-bounds]")?.getBoundingClientRect(),
+		);
+	};
+
 	const moveScrub = (clientX: number, clientY: number) => {
 		const scrub = scrubRef.current;
 		if (!scrub) return;
 		scrub.y = clientY;
 		cancelHoverClose();
-		const railRect = railRef.current?.getBoundingClientRect();
-		setScrubCancel(railRect ? isScrubCancelled(clientX, railRect.right) : false);
+		setScrubCancel(scrubCancelledAt(clientX));
 		const rect = viewportRef.current?.getBoundingClientRect();
 		const direction = rect ? scrubEdgeDirection(clientY, rect.top, rect.bottom) : 0;
-		// 手指拖出上下沿时预览的是边上那根横条，卡片也停在边上，不跟着手指跑远。
+		// 拖出上下沿时预览的是边上那根横条，卡片也停在边上，不跟着指针跑远。
 		pointerYRef.current = rect ? Math.min(rect.bottom, Math.max(rect.top, clientY)) : clientY;
 		followPointerRef.current?.();
 		if (direction === 0) {
@@ -534,7 +545,7 @@ export function RoundRail({
 			if (round) setScrubHover(round.seq);
 			return;
 		}
-		// 手指刚越过边沿：先把悬停停在边上那根，之后由定时器按距离持续翻。
+		// 刚越过边沿：先把悬停停在边上那根，之后由定时器按距离持续翻。
 		if (scrubEdgeTimerRef.current === null) {
 			const tick = nearestTickAt(clientY);
 			const round = tick >= 0 ? rounds[tick] : undefined;
@@ -550,14 +561,9 @@ export function RoundRail({
 		clearScrubEdgeTimer();
 		setScrubbing(false);
 		setScrubCancel(false);
-		// 触屏松手后浏览器还会补发一次 click：它不该再被当成「点轨道」。
+		// 松手后浏览器还会补发一次 click：它不该再被当成「点轨道」。
 		suppressClickUntilRef.current = performance.now() + SCRUB_CLICK_SUPPRESS_MS;
-		const railRect = railRef.current?.getBoundingClientRect();
-		const cancelled =
-			!commit ||
-			(railRect !== undefined &&
-				clientX !== undefined &&
-				isScrubCancelled(clientX, railRect.right));
+		const cancelled = !commit || (clientX !== undefined && scrubCancelledAt(clientX));
 		const seq = hoverSeqRef.current;
 		const target = seq === null ? undefined : rounds.find((r) => r.seq === seq);
 		if (cancelled || !target) {
@@ -676,11 +682,12 @@ export function RoundRail({
 				title={hoverSeq === null ? labels.railTitle(rounds.length) : undefined}
 				data-round-rail-scrubbing={scrubbing ? "1" : undefined}
 				onPointerDown={(event) => {
-					// 触屏 / 触控笔：按住即进入拖动预览（等价于鼠标划进轨道）。
-					if (event.pointerType === "mouse" || open || !event.isPrimary) return;
+					// 按住即进入拖动预览；鼠标只认左键。
+					if (open || !event.isPrimary) return;
+					if (event.pointerType === "mouse" && event.button !== 0) return;
 					if (scrubRef.current) return;
 					try {
-						// 捕获指针：手指拖出这条细轨道（甚至拖到卡片上）也继续归它管。
+						// 捕获指针：拖出这条细轨道（甚至拖到卡片上）也继续归它管。
 						event.currentTarget.setPointerCapture?.(event.pointerId);
 					} catch {
 						// 某些环境（测试 DOM / 已松开的指针）不支持捕获：不影响拖动本身。
@@ -697,6 +704,8 @@ export function RoundRail({
 						return;
 					}
 					if (event.pointerType !== "mouse" || open) return;
+					// 在别处按下的鼠标键还没松开（拖选正文经过这里）：不出卡，已开的也照常收起。
+					if (event.buttons !== 0) return;
 					cancelHoverClose();
 					pointerYRef.current = event.clientY;
 					const tick = nearestTickAt(event.clientY);
@@ -724,7 +733,7 @@ export function RoundRail({
 					if (event.pointerType === "mouse") scheduleHoverClose();
 				}}
 				onClick={(event) => {
-					// 触屏拖动已在松手时处理（跳转或取消），浏览器补发的 click 不再算一次点击。
+					// 拖动和点击已在松手时处理（跳转或取消），浏览器补发的 click 不再算一次点击。
 					if (performance.now() < suppressClickUntilRef.current) {
 						suppressClickUntilRef.current = 0;
 						return;
@@ -794,7 +803,7 @@ export function RoundRail({
 							alignItems: "flex-start",
 							gap: TICK_PITCH_PX - TICK_HEIGHT_PX,
 							transform: `translateY(${-nextStart * TICK_PITCH_PX}px)`,
-							// 拖动中跟手：不做过渡，否则越界翻页时横条位置落后于手指。
+							// 拖动中跟手：不做过渡，否则越界翻页时横条位置落后于指针。
 							transition: scrubbing ? "none" : "transform 250ms ease",
 						}}
 					>
@@ -859,7 +868,7 @@ export function RoundRail({
 				</span>
 			</button>
 
-			{/* 摘要卡：原话首行对准指针（鼠标悬停和触屏拖动一样）；鼠标可点它跳转到该轮。 */}
+			{/* 摘要卡：原话首行对准指针（悬停和拖动一样）；鼠标可点它跳转到该轮。 */}
 			{shownHover && !open ? (
 				<div
 					key={shownHover.messageId}
@@ -867,7 +876,8 @@ export function RoundRail({
 					data-round-hover-card=""
 					data-round-hover-cancel={scrubCancel ? "1" : undefined}
 					onPointerEnter={(event) => {
-						if (event.pointerType === "mouse") cancelHoverClose();
+						// 同上：拖选经过正要收起的卡片，不把它留住。
+						if (event.pointerType === "mouse" && event.buttons === 0) cancelHoverClose();
 					}}
 					onPointerLeave={(event) => {
 						if (event.pointerType === "mouse") scheduleHoverClose();
@@ -876,7 +886,7 @@ export function RoundRail({
 						position: "absolute",
 						overscrollBehavior: "contain",
 						zIndex: 50,
-						// 拖动中卡片只是预览，不接指针（捕获已在轨道上）；往右拖离轨道 = 将取消，卡片变淡。
+						// 拖动中卡片只是预览，不接指针（捕获已在轨道上）；进入屏幕右侧三分之一 = 将取消，卡片变淡。
 						pointerEvents: scrubbing ? "none" : undefined,
 						opacity: scrubCancel ? 0.45 : 1,
 						transition: "opacity 120ms ease",

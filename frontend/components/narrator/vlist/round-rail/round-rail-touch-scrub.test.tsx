@@ -1,5 +1,5 @@
 /**
- * round-rail-touch-scrub.test.tsx — 触屏按住拖动轨道：实时预览、松手跳转。
+ * round-rail-touch-scrub.test.tsx — 按住拖动轨道（触屏和鼠标）：实时预览、松手跳转。
  *
  * 失败都是静默的：拖动不出卡 → 又回到「点开列表再滚」的割裂体验；松手不跳 /
  * 补发的 click 又弹列表 → 一次手势触发两件事；越界不翻页 → 长会话里窗口外的轮够不着。
@@ -43,7 +43,10 @@ function rect(top: number, height: number, left = 0, right = RAIL_RIGHT): Rect {
 	return { top, bottom: top + height, left, right, height, width: right - left };
 }
 
-describe("RoundRail 触屏拖动（DOM）", () => {
+/** linkedom 没有 innerWidth：右侧三分之一从 800 开始。 */
+const WINDOW_WIDTH = 1200;
+
+describe("RoundRail 按住拖动（DOM）", () => {
 	const originalWindow = globalThis.window;
 	const originalDocument = globalThis.document;
 	const originalHTMLElement = globalThis.HTMLElement;
@@ -63,6 +66,7 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 		const dom = parseHTML("<!doctype html><html><body><div id='root'></div></body></html>");
 		globalThis.window = dom.window as unknown as Window & typeof globalThis;
+		(dom.window as unknown as { innerWidth: number }).innerWidth = WINDOW_WIDTH;
 		globalThis.document = dom.document as unknown as Document;
 		globalThis.HTMLElement = dom.HTMLElement as unknown as typeof HTMLElement;
 		const raf = (cb: FrameRequestCallback) => {
@@ -114,7 +118,13 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		const pointer = (
 			type: string,
 			clientY: number,
-			options: { clientX?: number; pointerType?: string; pointerId?: number } = {},
+			options: {
+				clientX?: number;
+				pointerType?: string;
+				pointerId?: number;
+				button?: number;
+				buttons?: number;
+			} = {},
 		) => {
 			const event = Object.assign(new dom.window.Event(type, { bubbles: true, cancelable: true }), {
 				pointerType: options.pointerType ?? "touch",
@@ -122,8 +132,8 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 				isPrimary: true,
 				clientX: options.clientX ?? 10,
 				clientY,
-				button: 0,
-				buttons: 1,
+				button: options.button ?? 0,
+				buttons: options.buttons ?? 1,
 			});
 			act(() => {
 				railButton().dispatchEvent(event);
@@ -189,7 +199,7 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		act(() => root.unmount());
 	});
 
-	it("往右拖离轨道再松手 → 取消；系统手势打断（pointercancel）→ 不跳", () => {
+	it("拖进屏幕右侧三分之一再松手 → 取消；系统手势打断（pointercancel）→ 不跳", () => {
 		const { root, tickY, pointer, card } = setup();
 		const rounds = [1, 2, 3, 4, 5].map(round);
 		const jumped: string[] = [];
@@ -205,9 +215,13 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		});
 
 		pointer("pointerdown", tickY(1));
-		pointer("pointermove", tickY(3), { clientX: RAIL_RIGHT + 200 });
+		// 离开轨道但还没到右侧三分之一：照样判定。
+		pointer("pointermove", tickY(3), { clientX: 790 });
+		expect(card()?.textContent).toContain("round-4-text");
+		expect(card()?.getAttribute("data-round-hover-cancel")).toBeNull();
+		pointer("pointermove", tickY(3), { clientX: 810 });
 		expect(card()?.getAttribute("data-round-hover-cancel")).toBe("1");
-		pointer("pointerup", tickY(3), { clientX: RAIL_RIGHT + 200 });
+		pointer("pointerup", tickY(3), { clientX: 810 });
 		expect(jumped).toEqual([]);
 		expect(card()).toBeNull();
 
@@ -276,8 +290,46 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		act(() => root.unmount());
 	});
 
-	it("鼠标按下不进入拖动（桌面仍是悬停 + 点击）", () => {
-		const { root, railButton, tickY, pointer } = setup();
+	it("鼠标左键按住拖动与触屏一致：离开轨道继续判定，松手只跳一次；右键不算", () => {
+		const { dom, root, railButton, tickY, pointer, card } = setup();
+		const jumped: string[] = [];
+		act(() => {
+			root.render(
+				<RoundRail
+					rounds={[1, 2, 3, 4, 5].map(round)}
+					activeIndex={0}
+					onJumpToRound={(r) => jumped.push(r.messageId)}
+					favorites={new Set()}
+				/>,
+			);
+		});
+		const mouse = { pointerType: "mouse" };
+		pointer("pointerdown", tickY(1), { ...mouse, button: 2, buttons: 2 });
+		expect(railButton().getAttribute("data-round-rail-scrubbing")).toBeNull();
+
+		pointer("pointerdown", tickY(1), mouse);
+		expect(railButton().getAttribute("data-round-rail-scrubbing")).toBe("1");
+		pointer("pointermove", tickY(3), { ...mouse, clientX: 500 });
+		expect(card()?.textContent).toContain("round-4-text");
+		// 进过右侧三分之一又回来：以松手时的位置为准。
+		pointer("pointermove", tickY(3), { ...mouse, clientX: 900 });
+		expect(card()?.getAttribute("data-round-hover-cancel")).toBe("1");
+		pointer("pointermove", tickY(4), { ...mouse, clientX: 500 });
+		pointer("pointerup", tickY(4), { ...mouse, clientX: 500, buttons: 0 });
+		act(() => {
+			railButton().dispatchEvent(
+				Object.assign(new dom.window.Event("click", { bubbles: true }), {
+					detail: 1,
+					clientY: tickY(4),
+				}),
+			);
+		});
+		expect(jumped).toEqual(["m5"]);
+		act(() => root.unmount());
+	});
+
+	it("在别处按下的鼠标键没松开时划过轨道不出卡，松开后再移动才出", () => {
+		const { root, tickY, pointer, card } = setup();
 		act(() => {
 			root.render(
 				<RoundRail
@@ -288,8 +340,10 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 				/>,
 			);
 		});
-		pointer("pointerdown", tickY(1), { pointerType: "mouse" });
-		expect(railButton().getAttribute("data-round-rail-scrubbing")).toBeNull();
+		pointer("pointermove", tickY(1), { pointerType: "mouse", buttons: 1 });
+		expect(card()).toBeNull();
+		pointer("pointermove", tickY(1), { pointerType: "mouse", buttons: 0 });
+		expect(card()?.textContent).toContain("round-2-text");
 		act(() => root.unmount());
 	});
 
