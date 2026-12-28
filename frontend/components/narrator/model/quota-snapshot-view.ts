@@ -86,8 +86,16 @@ export function quotaSnapshotView(
 		const values = [
 			{ label: balance.unit || t("quotaSnapshot.balance"), value: balanceText(balance, t) },
 		];
+		const suffix = balance.unit ? ` (${balance.unit})` : "";
+		for (const part of ["granted", "toppedUp"] as const) {
+			const amount = balance[part];
+			if (amount == null || !Number.isFinite(amount)) continue;
+			values.push({
+				label: `${t(`quotaSnapshot.${part}`)}${suffix}`,
+				value: balanceText({ unit: balance.unit, remaining: amount }, t),
+			});
+		}
 		if (balance.total != null && Number.isFinite(balance.total)) {
-			const suffix = balance.unit ? ` (${balance.unit})` : "";
 			values.push({
 				label: `${t("quotaSnapshot.total")}${suffix}`,
 				value: balanceText({ ...balance, unlimited: false, remaining: balance.total }, t),

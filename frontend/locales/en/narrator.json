@@ -3504,6 +3504,8 @@
 		"plan": "Plan",
 		"total": "Total",
 		"used": "Used",
+		"granted": "Granted",
+		"toppedUp": "Topped up",
 		"resetsAt": "Resets at {{time}}",
 		"expired": "Subscription expired",
 		"expiresAt": "Expires at",

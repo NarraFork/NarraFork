@@ -27,6 +27,9 @@ export interface QuotaBalance {
 	remaining: number | null;
 	total?: number;
 	unlimited?: boolean;
+	/** What `remaining` consists of, when upstream tells free credit from paid credit. */
+	granted?: number;
+	toppedUp?: number;
 	/**
 	 * Epoch ms of the remaining observation, not a later partial update.
 	 * Null = never observed; omitted = legacy snapshot.fetchedAt.

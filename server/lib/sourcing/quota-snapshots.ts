@@ -84,11 +84,22 @@ export function publicQuotaSnapshot(
 			}),
 		),
 		balances: snapshot.balances.map(
-			({ unit, remaining, total, unlimited, remainingObservedAt, totalObservedAt }) => ({
+			({
+				unit,
+				remaining,
+				total,
+				unlimited,
+				granted,
+				toppedUp,
+				remainingObservedAt,
+				totalObservedAt,
+			}) => ({
 				unit,
 				remaining,
 				...(total !== undefined ? { total } : {}),
 				...(unlimited !== undefined ? { unlimited } : {}),
+				...(typeof granted === "number" && Number.isFinite(granted) ? { granted } : {}),
+				...(typeof toppedUp === "number" && Number.isFinite(toppedUp) ? { toppedUp } : {}),
 				...(isObservationTime(remainingObservedAt) ? { remainingObservedAt } : {}),
 				...(isObservationTime(totalObservedAt) ? { totalObservedAt } : {}),
 			}),

@@ -417,7 +417,13 @@ describe("DeepSeek quota probe", () => {
 		const snapshot = quotaStore.peek(config.id);
 		expect(snapshot?.scope).toBe("wallet");
 		expect(snapshot?.windows).toEqual([]);
-		expect(snapshot?.balances).toEqual([{ unit: "CNY", remaining: 12.5 }]);
+		expect(snapshot?.balances).toEqual([
+			{ unit: "CNY", remaining: 12.5, granted: 2.5, toppedUp: 10 },
+		]);
+		const entry = readQuotaSnapshots(false, false).entries.find((e) => e.groupId === config.id);
+		expect(entry?.snapshot?.balances).toEqual(snapshot?.balances);
+		expect(entry?.snapshot).not.toHaveProperty("available");
+		expect(entry?.snapshot).not.toHaveProperty("detail");
 		expect(cache).toEqual({
 			isAvailable: true,
 			balanceInfos: body.balance_infos.map((info) => ({

@@ -3500,6 +3500,8 @@
 		"plan": "套餐",
 		"total": "总量",
 		"used": "已用",
+		"granted": "赠送余额",
+		"toppedUp": "充值余额",
 		"resetsAt": "重置于 {{time}}",
 		"expired": "订阅已过期",
 		"expiresAt": "到期时间",

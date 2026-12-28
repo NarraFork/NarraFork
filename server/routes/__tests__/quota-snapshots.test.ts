@@ -193,6 +193,16 @@ describe("unified quota API", () => {
 			/private-identity|private-balance|identity|extra|detail/,
 		);
 	});
+	test("public balances keep only finite granted and topped-up parts", () => {
+		const project = (granted: unknown, toppedUp: unknown) =>
+			publicQuotaSnapshot({
+				...snap(),
+				balances: [{ unit: "CNY", remaining: 3, granted, toppedUp }],
+			} as unknown as QuotaSnapshot)?.balances[0];
+		expect(project(0, 3)).toEqual({ unit: "CNY", remaining: 3, granted: 0, toppedUp: 3 });
+		for (const value of [NaN, Infinity, null, "private-token", { secret: "private" }])
+			expect(project(value, value)).toEqual({ unit: "CNY", remaining: 3 });
+	});
 	test("invalid observation times are omitted, not converted into never-observed null markers", () => {
 		for (const value of [NaN, Infinity, -1, "private-token", { identity: "private-identity" }]) {
 			const projected = publicQuotaSnapshot({

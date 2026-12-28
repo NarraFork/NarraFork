@@ -103,7 +103,7 @@ verified_at: 7476b143f
   - [Kimi Code](../../server/lib/kimi-usage-cache.ts)：上游 `/coding/v1/usages`，新鲜期 60s、请求超时 15s，按 kimi-code 模板识别，按 Key 探测。
   展示、选 Key 和额度墙等待只看 5 小时与月限额。优先读取 `usages.limit_5h`、`usages.limit_month_total` 的 `used_ratio`（比例）和 `reset_time`；月总量缺失时才用 `limit_month_code`，不累加。旧 `limits[]` / `data[]` 只补明确的这两种窗口，不再使用 `usage`、`all` 或周窗口。
   - [OpenCode Go](../../server/lib/opencode-usage-cache.ts)：新鲜期 60s，失败退避 60s 起翻倍至 10 分钟，请求后刷新最短 20s，15s / 64 KiB；家族端点映射到 `/inference/go/v1/usage`。
-  - [DeepSeek](../../server/lib/deepseek-balance-cache.ts)：上游 `api.deepseek.com/user/balance`，新鲜期 60s，15s / 64 KiB，结果与具体凭据身份绑定。
+  - [DeepSeek](../../server/lib/deepseek-balance-cache.ts)：上游 `api.deepseek.com/user/balance`，新鲜期 60s，15s / 64 KiB，结果与具体凭据身份绑定；赠送与充值两部分写在 balance 的 `granted` / `toppedUp`，经公开白名单后在额度面板逐币种列出。
   - [NUG](../../server/lib/nug-quota-cache.ts) 与 [自定义 API STREAM](../../server/lib/custom-api-quota-cache.ts)：流内 `quota_balance` 事件和主动 probe 分槽；NUG owner 可按 CID 主动取网关额度，晚到响应不能改写新身份。
   - [TokenDance](../../server/services/tokendance-service.ts)：余额 TTL 30s，CNY 钱包；逐 Key 额度 owner 与门户登录身份分开，门户不随池排序切换。能查询余额不代表能充值，充值需要唯一、已启用的登录凭证，见[网关类提供商](providers/gateways.md)。
   - [Command Code](../../server/lib/commandcode-usage.ts)：上游 `/alpha/billing/credits`，5 小时 / 每周窗口与月度点数，已接逐 Key owner；CLI 额度没有统一凭据，只共用运行中的请求、不保留结果。
