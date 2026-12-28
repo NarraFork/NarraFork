@@ -40,6 +40,7 @@ export const EXECUTOR_LICENSE_FILES = [
 	"go-x-sys.txt",
 	"go-purego.txt",
 	"go-quickjs.txt",
+	"go-chardet.txt",
 ] as const;
 export type HelperReleaseKind = "helpers" | "executor" | "remote-peer";
 export function helperReleaseManifestFilename(kind: HelperReleaseKind): string {

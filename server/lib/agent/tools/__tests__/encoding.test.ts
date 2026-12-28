@@ -128,6 +128,32 @@ describe("Legacy encoding support", () => {
 		expect(decoded).toContain("第二行");
 	});
 
+	test("Chinese added to an English file is written as UTF-8", async () => {
+		settings.agent.legacyEncoding = true;
+		const file = join(TEST_DIR, "english.txt");
+		const english = "This is a file that contains plain text for the test of the reader.\n";
+		writeFileSync(file, english.repeat(10));
+		const result = await editTool.execute(
+			{ file_path: file, old_string: "This is", new_string: "这是", replace_all: true },
+			makeCtx(),
+		);
+		expect(result.isError).toBeFalsy();
+		expect(await Bun.file(file).text()).toStartWith("这是 a file");
+	});
+
+	test("an edited UTF-16 file can still be recognized", async () => {
+		settings.agent.legacyEncoding = true;
+		const file = join(TEST_DIR, "utf16.txt");
+		writeFileSync(file, iconv.encode(GBK_CONTENT, "utf-16le", { addBOM: true }));
+		const result = await editTool.execute(
+			{ file_path: file, old_string: "你好世界", new_string: "再见世界" },
+			makeCtx(),
+		);
+		expect(result.isError).toBeFalsy();
+		const read = await readTool.execute({ file_path: file }, makeCtx());
+		expect(read.output).toContain("     1│再见世界\n     2│这是GBK编码的文件");
+	});
+
 	test("write uses UTF-8 for new files even with legacyEncoding on", async () => {
 		settings.agent.legacyEncoding = true;
 		const NEW_FILE = join(TEST_DIR, "new-file.txt");

@@ -1604,6 +1604,7 @@ for (const transport of ["direct", "pull-service"] as const) {
 				"go-x-sys.txt",
 				"go-purego.txt",
 				"go-quickjs.txt",
+				"go-chardet.txt",
 			].map((name) => {
 				const content = `Canonical upstream licence text for ${name}\n`;
 				return {

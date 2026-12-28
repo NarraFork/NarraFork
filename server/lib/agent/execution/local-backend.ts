@@ -50,7 +50,7 @@ import {
 	exclusiveLocalIo,
 	validateExclusiveCreateInput,
 } from "./exclusive-create";
-import { scanLineRange } from "./line-range";
+import { scanEncodedLineRange, scanLineRange } from "./line-range";
 import { resolveCanonicalPath, resolveLocalPathIdentity } from "./local-path-identity";
 import { localPathSemantics } from "./path-semantics";
 
@@ -558,12 +558,15 @@ export class LocalBackend implements ExecutionBackend {
 			(file) => {
 				const buffer = new Uint8Array(FILE_READ_CHUNK_BYTES);
 				let position = 0;
-				return scanLineRange(async () => {
+				const nextChunk = async () => {
 					throwIfReadAborted(opts.signal);
 					const { bytesRead } = await file.read(buffer, 0, buffer.byteLength, position);
 					position += bytesRead;
 					return buffer.subarray(0, bytesRead);
-				}, opts);
+				};
+				return opts.detectEncoding
+					? scanEncodedLineRange(nextChunk, opts)
+					: scanLineRange(nextChunk, opts);
 			},
 		);
 		return { ...result, totalSize, resolvedPath };

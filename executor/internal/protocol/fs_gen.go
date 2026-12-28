@@ -9,6 +9,7 @@ const (
 	FeatureFsReadBoundedV1             = "fs.read.bounded.v1"
 	FeatureFsReadOffsetV1              = "fs.read.offset.v1"
 	FeatureFsReadLinesV1               = "fs.read.lines.v1"
+	FeatureFsReadEncodingV1            = "fs.read.encoding.v1"
 	FeatureFsConditionalWriteV1        = "fs.write.conditional.v1"
 	FeatureFsMkdirExclusiveV1          = "fs.mkdir.exclusive.v1"
 	FeatureFsCreateBoundParentV1       = "fs.create.bound-parent.v1"
@@ -69,6 +70,8 @@ type FsReadParams struct {
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
 	// First byte to read (fs.read.offset.v1); absent means 0.
 	Offset *int64 `json:"offset,omitempty"`
+	// Also judge the encoding of the returned bytes (fs.read.encoding.v1).
+	DetectEncoding bool `json:"detectEncoding,omitempty"`
 	// Canonical identity from an earlier fs.stat; the opened file must still have it (fs.read.atomic-resolved-path.v1).
 	ExpectedResolvedPath string `json:"expectedResolvedPath,omitempty"`
 }
@@ -78,6 +81,8 @@ type FsReadResult struct {
 	DataB64   string `json:"dataB64"`
 	Truncated bool   `json:"truncated"`
 	TotalSize int64  `json:"totalSize"`
+	// With detectEncoding: lower-case name, "utf-8" when nothing else is likely.
+	Encoding string `json:"encoding,omitempty"`
 	// Canonical identity verified for the opened file.
 	ResolvedPath string `json:"resolvedPath,omitempty"`
 }
@@ -93,6 +98,8 @@ type FsReadLinesParams struct {
 	MaxBytes *int64 `json:"maxBytes,omitempty"`
 	// Bytes to keep of each line, at least 1024; absent means whole lines.
 	MaxLineBytes *int64 `json:"maxLineBytes,omitempty"`
+	// Also judge the encoding from the first 5 MB of the file, and convert UTF-16 and UTF-32 to UTF-8, because their newlines are not single bytes (fs.read.encoding.v1).
+	DetectEncoding bool `json:"detectEncoding,omitempty"`
 	// 1 to 120000; absent means 120000.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
 	// Canonical identity from an earlier fs.stat; the opened file must still have it (fs.read.atomic-resolved-path.v1).
@@ -117,6 +124,8 @@ type FsReadLinesResult struct {
 	Truncated bool `json:"truncated"`
 	// Returned lines that maxLineBytes shortened, in order; absent when none were.
 	CutLines []FsCutLine `json:"cutLines,omitempty"`
+	// With detectEncoding: what dataB64 is encoded in, as a lower-case name.
+	Encoding string `json:"encoding,omitempty"`
 	// The file's full size in bytes.
 	TotalSize int64 `json:"totalSize"`
 	// Canonical identity verified for the opened file.

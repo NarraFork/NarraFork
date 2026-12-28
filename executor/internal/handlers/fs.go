@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/narrafork/executor/internal/charset"
 	"github.com/narrafork/executor/internal/protocol"
 )
 
@@ -175,12 +176,17 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		return nil, err
 	}
 	totalSize := max(opened.totalSize, int64(len(buf)))
-	return map[string]any{
+	truncated := probeTruncated || totalSize > offset+int64(len(buf))
+	result := map[string]any{
 		"dataB64":      base64.StdEncoding.EncodeToString(buf),
-		"truncated":    probeTruncated || totalSize > offset+int64(len(buf)),
+		"truncated":    truncated,
 		"totalSize":    totalSize,
 		"resolvedPath": opened.resolvedPath,
-	}, nil
+	}
+	if p.DetectEncoding {
+		result["encoding"] = charset.Detect(buf, truncated)
+	}
+	return result, nil
 }
 
 // boundedReadBytes is the byte limit of one read result: never above the RPC limit.

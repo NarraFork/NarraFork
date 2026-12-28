@@ -54,7 +54,7 @@ import {
 	type GitWorkspaceRequest,
 	type GitWorkspaceResult,
 } from "../lib/agent/execution/git-workspace-rpc";
-import { scanLineRange } from "../lib/agent/execution/line-range";
+import { scanEncodedLineRange, scanLineRange } from "../lib/agent/execution/line-range";
 import { platformPathFlavor, targetPathSemantics } from "../lib/agent/execution/path-semantics";
 import type {
 	ExecStartResult,
@@ -76,6 +76,7 @@ import {
 	FEATURE_FS_CREATE_BOUND_PARENT_V1,
 	FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FEATURE_FS_READ_BOUNDED_V1,
+	FEATURE_FS_READ_ENCODING_V1,
 	FEATURE_FS_READ_LINES_V1,
 	FEATURE_FS_READ_OFFSET_V1,
 	FEATURE_GLOB_BOUNDED_V1,
@@ -516,6 +517,7 @@ export class ExecutorBackend implements ExecutionBackend {
 				maxBytes: opts?.maxBytes ?? this.maxBytes,
 				...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
 				timeoutMs: opts?.timeoutMs,
+				...(opts?.detectEncoding ? { detectEncoding: true } : {}),
 				...(expectedResolvedPath ? { expectedResolvedPath } : {}),
 			},
 			{
@@ -536,13 +538,17 @@ export class ExecutorBackend implements ExecutionBackend {
 			truncated: res.truncated,
 			totalSize: res.totalSize,
 			resolvedPath: res.resolvedPath,
+			...(res.encoding && { encoding: res.encoding }),
 		};
 	}
 
 	async readLines(path: string, opts: ReadLinesOptions): Promise<ReadLinesResult> {
 		// A larger result would exceed the device frame limit and close the connection.
 		const maxBytes = Math.min(opts.maxBytes, this.maxBytes);
-		if (!hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_LINES_V1))
+		if (
+			!hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_LINES_V1) ||
+			(opts.detectEncoding && !hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_ENCODING_V1))
+		)
 			return this.readLinesFromPrefix(path, { ...opts, maxBytes });
 		const expectedResolvedPath = opts.expectedResolvedPath;
 		const res = (await this.rpc(
@@ -553,12 +559,14 @@ export class ExecutorBackend implements ExecutionBackend {
 				...(opts.maxLines !== undefined ? { maxLines: opts.maxLines } : {}),
 				...(opts.maxLineBytes !== undefined ? { maxLineBytes: opts.maxLineBytes } : {}),
 				maxBytes,
+				...(opts.detectEncoding ? { detectEncoding: true } : {}),
 				...(expectedResolvedPath ? { expectedResolvedPath } : {}),
 			},
 			{
 				signal: opts.signal,
 				requiredFeatures: [
 					FEATURE_FS_READ_LINES_V1,
+					...(opts.detectEncoding ? [FEATURE_FS_READ_ENCODING_V1] : []),
 					...(expectedResolvedPath ? [FS_READ_ATOMIC_RESOLVED_PATH_FEATURE] : []),
 				],
 			},
@@ -571,6 +579,7 @@ export class ExecutorBackend implements ExecutionBackend {
 			...(res.totalLines !== undefined && { totalLines: res.totalLines }),
 			truncated: res.truncated,
 			...(res.cutLines && { cutLines: res.cutLines }),
+			...(res.encoding && { encoding: res.encoding }),
 			totalSize: res.totalSize,
 			resolvedPath: res.resolvedPath,
 		};
@@ -590,11 +599,15 @@ export class ExecutorBackend implements ExecutionBackend {
 			signal: opts.signal,
 		});
 		let next = prefix.bytes;
-		const range = await scanLineRange(async () => {
+		const nextChunk = async () => {
 			const chunk = next;
 			next = new Uint8Array();
 			return chunk;
-		}, opts);
+		};
+		const range = await (opts.detectEncoding ? scanEncodedLineRange : scanLineRange)(
+			nextChunk,
+			opts,
+		);
 		const { totalSize, resolvedPath } = prefix;
 		if (!prefix.truncated) return { ...range, totalSize, resolvedPath };
 		const { totalLines: prefixLines, ...lines } = range;

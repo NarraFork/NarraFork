@@ -1,7 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import iconv from "iconv-lite";
 import { settings } from "../../../settings";
 import type { ExecutionBackend, ReadLinesOptions } from "../../execution/backend";
-import { scanLineRange } from "../../execution/line-range";
+import { scanEncodedLineRange, scanLineRange } from "../../execution/line-range";
 import { posixPathSemantics } from "../../execution/path-semantics";
 import type { ToolContext } from "../../types";
 import { readTool } from "../read";
@@ -29,7 +30,7 @@ function remoteRead(content: string | Uint8Array, maxRpcBytes = Number.POSITIVE_
 		readLines: async (_path: string, opts: ReadLinesOptions) => {
 			ranges.push(opts);
 			let next = bytes;
-			const range = await scanLineRange(
+			const range = await (opts.detectEncoding ? scanEncodedLineRange : scanLineRange)(
 				async () => {
 					const chunk = next;
 					next = new Uint8Array();
@@ -158,14 +159,23 @@ describe("Read over a remote backend", () => {
 		expect((await read({ offset: 3 })).output).toBe("     3│\uFEFFb");
 	});
 
-	test("legacy encoding detection still sees the whole file", async () => {
+	test("with legacy encodings on, the backend judges the encoding and returns only the lines", async () => {
 		const previous = settings.agent.legacyEncoding;
 		settings.agent.legacyEncoding = true;
 		try {
-			const { readBytes, ranges, read } = remoteRead("alpha\nbeta\n");
-			expect((await read({ offset: 2, limit: 1 })).output).toBe("     2│beta");
-			expect(readBytes).toHaveBeenCalledTimes(1);
-			expect(ranges).toHaveLength(0);
+			const content = "这是一个用来判断编码的文件。\n第二行也是中文。\n".repeat(20);
+			for (const encoding of ["gbk", "utf-16le", "utf-8"]) {
+				const { readBytes, ranges, read } = remoteRead(
+					iconv.encode(content, encoding, { addBOM: encoding === "utf-16le" }),
+				);
+				expect((await read({ offset: 2, limit: 1 })).output).toBe("     2│第二行也是中文。");
+				expect(readBytes).not.toHaveBeenCalled();
+				expect(ranges[0]).toMatchObject({ startLine: 2, maxLines: 1, detectEncoding: true });
+			}
+			// A large file that starts as plain ASCII.
+			const late = iconv.encode(`${"plain text\n".repeat(600_000)}${content}`, "gbk");
+			const { read } = remoteRead(late);
+			expect((await read({ offset: 600_001, limit: 40 })).output).toContain("第二行也是中文。");
 		} finally {
 			settings.agent.legacyEncoding = previous;
 		}
