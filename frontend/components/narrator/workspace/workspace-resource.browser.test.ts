@@ -1379,6 +1379,8 @@ for (const director of [false, true]) {
 
 				await page.click(opener);
 				await page.waitForSelector(titleSelector(id));
+				// As above: a click aimed before the overlay is positioned lands beside the button.
+				await settle(page);
 				await page.click(pinSelector(id));
 				// Pinning is committed asynchronously by Dockview. DOM attachment and two RAFs do not
 				// prove that Escape will see a fixed grid panel rather than a closable floating one.
