@@ -67,6 +67,7 @@ export type ReflectionDecision = "allow" | "deny" | "aborted" | "failed" | (stri
 export function toolStartedPatch(opts: {
 	streamingEditOrigin?: StreamingEditOrigin;
 	toolUseId: string;
+	toolName?: string;
 	blockId?: string | null;
 	toolCallId?: string | null;
 	executionAttempt?: number;
@@ -80,7 +81,9 @@ export function toolStartedPatch(opts: {
 		startedAt: opts.streamStartedAt ?? Date.now(),
 		...(opts.streamStartedAt != null ? { streamStartedAt: opts.streamStartedAt } : {}),
 		...(opts.streamCompletedAt != null ? { streamCompletedAt: opts.streamCompletedAt } : {}),
-		...(opts.input
+		// A live Write frame carries only its path; the text travels as a document. The loaded
+		// row already has the text, so the frame must not replace it.
+		...(opts.input && !(opts.toolName === "Write" && !("content" in opts.input))
 			? {
 					inputJson: handoffStreamingEditOrigin(
 						opts.toolUseId,

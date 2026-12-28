@@ -14,6 +14,8 @@ export interface TextDocumentViewOptions extends TextDocumentTypography {
 	height: number;
 	left: number;
 	viewportWidth: number;
+	/** Show the end of the document, wherever it is once this prefix is laid out. */
+	followEnd?: boolean;
 }
 export interface DocumentPosition {
 	index: number;

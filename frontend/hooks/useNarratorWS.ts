@@ -714,6 +714,7 @@ export interface NarratorWSCallbacks {
 		toolUseId: string,
 		executionStartedAt: number,
 		parentToolUseId?: string,
+		binding?: { toolCallId?: string | null; executionAttempt?: number },
 	) => void;
 	onToolLongRunning?: (toolUseId: string, elapsed: number, parentToolUseId?: string) => void;
 	onTimeoutUpdated?: (toolUseId: string, timeoutMs: number) => void;
@@ -1444,6 +1445,10 @@ export function useNarratorWS(
 							data.toolUseId as string,
 							data.executionStartedAt as number,
 							data.parentToolUseId as string | undefined,
+							{
+								toolCallId: data.toolCallId as string | null | undefined,
+								executionAttempt: data.executionAttempt as number | undefined,
+							},
 						);
 						break;
 					case "tool_long_running":

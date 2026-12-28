@@ -55,6 +55,8 @@ interface SourceSync {
 	chain: Promise<void>;
 	controller: AbortController;
 }
+/** The shared worker went away because another view closed: the same request can run again. */
+export class DocumentWorkerReclaimedError extends Error {}
 const cancelledError = () => new DOMException("Aborted", "AbortError");
 const isCancelled = (signal?: AbortSignal) => {
 	if (signal?.aborted) throw cancelledError();
@@ -240,7 +242,11 @@ class WorkerLane {
 			Array.from(this.pending.values()).some((pending) => pending.ref.id === id) ||
 			Array.from(this.detached.values()).some((pending) => pending.docId === id)
 		) {
-			this.failAll(new Error("Document view closed; in-flight Worker reclaimed, source retained"));
+			this.failAll(
+				new DocumentWorkerReclaimedError(
+					"Document view closed; in-flight Worker reclaimed, source retained",
+				),
+			);
 			return;
 		}
 		const source = this.sources.get(id);

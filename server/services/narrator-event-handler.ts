@@ -2955,6 +2955,7 @@ export async function processEvent(
 			dualBroadcast(ctx, {
 				type: "tool_executing",
 				narratorId: broadcastTargetId,
+				...subagentToolRouting(ctx, event.toolUseId),
 				toolUseId: event.toolUseId,
 				executionStartedAt: event.executionStartedAt,
 				...(ctx.parentToolUseId && { parentToolUseId: ctx.parentToolUseId }),

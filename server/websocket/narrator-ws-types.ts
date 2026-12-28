@@ -419,6 +419,10 @@ export type NarratorServerMessage =
 	| {
 			type: "tool_executing";
 			narratorId: string;
+			/** Providers may reuse toolUseId within a turn; these name the exact call. */
+			toolCallId?: string | null;
+			executionAttempt?: number;
+			subagentNarratorId?: string;
 			toolUseId: string;
 			executionStartedAt: number;
 			parentToolUseId?: string;

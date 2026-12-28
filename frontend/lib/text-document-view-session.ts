@@ -1,6 +1,9 @@
 import type { TextDocumentRef } from "@shared/pretext-layout/text-document";
 import { type DocumentToken, documentTokensForRange } from "./text-document-pure-core";
-import type { TextDocumentViewResult } from "./text-document-worker-client";
+import {
+	DocumentWorkerReclaimedError,
+	type TextDocumentViewResult,
+} from "./text-document-worker-client";
 import type { DocumentRow, TextDocumentViewOptions } from "./text-document-worker-protocol";
 
 export interface DocumentViewOperations {
@@ -179,6 +182,7 @@ export class TextDocumentViewSession {
 		this.layoutController = controller;
 		this.layoutJobs++;
 		void (async () => {
+			let reclaimed = false;
 			try {
 				const view = await this.operations.view(target.ref, target.options, controller.signal);
 				if (this.stopped || this.layoutController !== controller || key !== this.layoutKey) return;
@@ -194,7 +198,13 @@ export class TextDocumentViewSession {
 				this.emit();
 				this.pumpTokens();
 			} catch (failure) {
-				if (!this.stopped && this.layoutController === controller && !controller.signal.aborted) {
+				reclaimed = failure instanceof DocumentWorkerReclaimedError;
+				if (
+					!reclaimed &&
+					!this.stopped &&
+					this.layoutController === controller &&
+					!controller.signal.aborted
+				) {
 					this.error = failure instanceof Error ? failure.message : String(failure);
 					this.emit();
 				}
@@ -202,7 +212,7 @@ export class TextDocumentViewSession {
 				if (this.layoutController === controller) {
 					this.layoutController = undefined;
 					// One latest replacement, not every obsolete intermediate prefix.
-					if (this.target !== target) this.pumpLayout();
+					if (reclaimed || this.target !== target) this.pumpLayout();
 				}
 			}
 		})();
@@ -233,7 +243,12 @@ export class TextDocumentViewSession {
 				this.tokenRanges = pending.view.rows.map(({ start, end }) => ({ start, end }));
 				this.emit();
 			} catch (failure) {
-				if (!this.stopped && this.tokenController === controller && !controller.signal.aborted) {
+				if (failure instanceof DocumentWorkerReclaimedError) this.pendingTokens ??= pending;
+				else if (
+					!this.stopped &&
+					this.tokenController === controller &&
+					!controller.signal.aborted
+				) {
 					this.error = failure instanceof Error ? failure.message : String(failure);
 					this.emit();
 				}

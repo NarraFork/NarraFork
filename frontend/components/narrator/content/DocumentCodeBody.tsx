@@ -75,6 +75,7 @@ export function DocumentCodeBody({
 		return viewport.subscribeViewport(setBox);
 	}, [viewport]);
 	useEffect(() => textDocumentStore.retain(input.id), [input.id]);
+	const followEnd = viewport?.live === true && viewport.following;
 	const view = useTextDocumentView(document, {
 		language: language ?? "text",
 		theme,
@@ -84,7 +85,10 @@ export function DocumentCodeBody({
 		tabSize,
 		width: (box?.viewportWidth ?? 0) > 0 ? (box?.contentWidth ?? 0) : 0,
 		wrap: wordWrap,
-		top: Math.max(0, (box?.scrollTop ?? 0) - (box?.contentOrigin ?? 0)),
+		// Following moves the scroll on every append; a target that moved with it would cancel
+		// each layout before it could paint.
+		...(followEnd ? { followEnd } : {}),
+		top: followEnd ? 0 : Math.max(0, (box?.scrollTop ?? 0) - (box?.contentOrigin ?? 0)),
 		height: box?.viewportHeight ?? 0,
 		left: box?.scrollLeft ?? 0,
 		viewportWidth: (box?.viewportWidth ?? 0) > 0 ? (box?.contentWidth ?? 0) : 0,

@@ -263,6 +263,20 @@ describe("isolated document worker lanes", () => {
 		expect(port.runtime.stats().documents).toBe(0);
 		expect(await store.readAll("doc")).toBe("abc");
 	});
+	test("a followed view gets the rows of its end together with the height", async () => {
+		const store = new TextDocumentStore();
+		const ref = store.importText("doc", Array.from({ length: 200 }, (_, i) => `l${i}`).join("\n"));
+		const client = new TextDocumentWorkerClient(
+			store,
+			() => new Port(),
+			() => "https://example.test/",
+		);
+		const view = await client.view(ref, { ...options, followEnd: true });
+		expect(view.contentHeight).toBe(200 * 18);
+		expect(view.rows.at(-1)?.index).toBe(199);
+		// The scroll passes over one more screen on its way down.
+		expect(view.rows[0]?.index).toBe(180);
+	});
 	test("long tokens are independently clipped to every wrapped row instead of consumed once", () => {
 		const token = [{ start: 0, end: 100, color: "#123" }];
 		for (let start = 0; start < 100; start += 10)

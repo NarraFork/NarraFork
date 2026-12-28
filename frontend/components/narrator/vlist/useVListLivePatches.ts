@@ -414,6 +414,7 @@ export function useVListLivePatches(
 				enqueue(
 					toolStartedPatch({
 						toolUseId,
+						toolName,
 						blockId: meta?.blockId,
 						toolCallId: meta?.toolCallId,
 						executionAttempt: meta?.executionAttempt,
@@ -454,6 +455,7 @@ export function useVListLivePatches(
 						toolStartedPatch({
 							...binding,
 							toolUseId: chunk.toolUseId,
+							toolName: chunk.toolName,
 							input: chunk.input as Record<string, unknown> | undefined,
 							streamStartedAt: chunk.streamStartedAt,
 							streamingEditOrigin: chunk.streamingEditOrigin,
@@ -562,9 +564,9 @@ export function useVListLivePatches(
 
 			// Execution began (permission granted). The persisted half of the same signal
 			// `useVListStreamingMessage` folds into the live store.
-			onToolExecuting: (toolUseId, _startedAt, parentToolUseId) => {
+			onToolExecuting: (toolUseId, _startedAt, parentToolUseId, binding) => {
 				if (!toolUseId || parentToolUseId) return;
-				enqueue(toolExecutingPatch(toolUseId));
+				enqueue(toolExecutingPatch(toolUseId, binding));
 			},
 
 			// ── Permissions (persisted status half; the live form is separate) ──
