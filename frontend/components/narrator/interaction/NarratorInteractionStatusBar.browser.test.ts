@@ -141,7 +141,7 @@ function layout(page: Page) {
 			(node) => node.getBoundingClientRect().width > 0,
 		)!;
 		const elapsed = [...row.querySelectorAll<HTMLElement>("button")].find((node) =>
-			node.getAttribute("aria-label")?.includes("10:00"),
+			/^1:2\d:\d\d,/.test(node.getAttribute("aria-label") ?? ""),
 		)!.firstElementChild as HTMLElement;
 		const fits = (node: HTMLElement) => node.scrollWidth <= node.clientWidth;
 		return {

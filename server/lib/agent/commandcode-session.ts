@@ -4,9 +4,9 @@ import { COMMAND_CODE_PREFIX } from "../commandcode-protocol";
 /**
  * Command Code 的对话会话头。
  *
- * 从 2026-12-23 00:00 UTC 起，Provider API 的推理端点（/chat/completions、/responses、
- * /messages）必须带 `CommandCode-Session-Id`，否则返回 400 `session_id_required`；MOAT API
- * 可选但推荐。同一对话内复用同一个值，上游才能命中 prompt cache。
+ * 从 2026-12-23 23:59 UTC 起，GOAT / Pro / Max 套餐调用 Provider API 的推理端点
+ * （/chat/completions、/responses、/messages）必须带 `CommandCode-Session-Id`，否则返回 400
+ * `session_id_required`。官方要求同一对话内每次请求用同一个值，下一个对话换新值。
  *
  * 两个 API 共用同一 host（`api.commandcode.ai`），所以按 host 判断即可同时覆盖；另外
  * Command Code provider 允许自定义 base（改址或走代理），它的请求即使目的地不是官方 host
@@ -51,7 +51,7 @@ const PROCESS_SESSION_ID = randomUUID();
  *
  * - 目的地不是 Command Code、provider 也不是 Command Code 时不发；
  * - 操作者已通过 `extraHeaders` 设置同名头（任意大小写）时不发，否则两个大小写不同的
- *   键会被 fetch 合并成畸形值。
+ *   键会被 fetch 合并成畸形值。空值不算设置：`mergeExtraHeaders` 会丢掉它，那样就没有头了。
  */
 export function buildCommandCodeSessionHeader(options: {
 	baseUrl: string | undefined;
@@ -63,9 +63,10 @@ export function buildCommandCodeSessionHeader(options: {
 		return {};
 	}
 	const target = COMMAND_CODE_SESSION_HEADER.toLowerCase();
-	if (Object.keys(options.extraHeaders ?? {}).some((key) => key.toLowerCase() === target)) {
-		return {};
-	}
+	const alreadySet = Object.entries(options.extraHeaders ?? {}).some(
+		([key, value]) => !!value && key.toLowerCase() === target,
+	);
+	if (alreadySet) return {};
 	const id = options.conversationId
 		? deriveCommandCodeSessionId(options.conversationId)
 		: PROCESS_SESSION_ID;

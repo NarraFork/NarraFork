@@ -24,7 +24,6 @@ export interface StatusBarFixtureOptions {
 	compact: boolean;
 	/** Concrete binding behind "follow the default model". */
 	target: string;
-	elapsed: string;
 }
 
 declare global {
@@ -55,16 +54,18 @@ const reflection = {
 	onSetAsDefault() {},
 };
 
+/** A turn that shows as 1:23:45, wide enough to compete for room. */
+const TURN_STARTED_AT = new Date(Date.now() - 5_025_000).toISOString();
+
 function Fixture() {
 	const [options, setOptions] = useState<StatusBarFixtureOptions>({
 		compact: false,
 		target: "relay:gpt-5.5",
-		elapsed: "1:23:45",
 	});
 	window.__statusBarFixture = {
 		setOptions: (next) => setOptions((previous) => ({ ...previous, ...next })),
 	};
-	const { compact, target, elapsed, width } = options;
+	const { compact, target, width } = options;
 	const props = {
 		narratorId: "session",
 		narrator: { model: "__default__", permissionMode: "bypassPermissions" },
@@ -79,8 +80,8 @@ function Fixture() {
 			color: "blue",
 			plan: { primary: "thinking" },
 			statusBarDisplay: { color: "blue", labelKey: "status_idle" },
-			turnElapsedText: elapsed,
-			turnStartedAtLabel: "10:00",
+			turnStartedAt: TURN_STARTED_AT,
+			substatus: [],
 		},
 		queue: {},
 		tasks: {},
