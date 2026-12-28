@@ -8,12 +8,14 @@ const (
 	FeatureFsWriteAtomicResolvedPathV1 = "fs.write.atomic-resolved-path.v1"
 	FeatureFsReadBoundedV1             = "fs.read.bounded.v1"
 	FeatureFsReadOffsetV1              = "fs.read.offset.v1"
+	FeatureFsReadTextV1                = "fs.read.text.v1"
 	FeatureFsConditionalWriteV1        = "fs.write.conditional.v1"
 	FeatureFsMkdirExclusiveV1          = "fs.mkdir.exclusive.v1"
 	FeatureFsCreateBoundParentV1       = "fs.create.bound-parent.v1"
 	MethodFsStat                       = "fs.stat"
 	MethodFsExists                     = "fs.exists"
 	MethodFsRead                       = "fs.read"
+	MethodFsReadText                   = "fs.readText"
 	MethodFsWrite                      = "fs.write"
 	MethodFsWriteConditional           = "fs.writeConditional"
 	MethodFsRemove                     = "fs.remove"
@@ -76,6 +78,34 @@ type FsReadResult struct {
 	DataB64   string `json:"dataB64"`
 	Truncated bool   `json:"truncated"`
 	TotalSize int64  `json:"totalSize"`
+	// Canonical identity verified for the opened file.
+	ResolvedPath string `json:"resolvedPath,omitempty"`
+}
+
+type FsReadTextParams struct {
+	// Path on the executor's machine.
+	Path string `json:"path"`
+	// Upper bound on bytes scanned from the start of the file; absent or out of range means the RPC limit.
+	MaxBytes *int64 `json:"maxBytes,omitempty"`
+	// 1 to 120000; absent means 120000.
+	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
+	// First 1-based line to return; absent means 1.
+	OffsetLine *int64 `json:"offsetLine,omitempty"`
+	// Number of lines to return; absent means to the end of the scanned bytes.
+	Limit *int64 `json:"limit,omitempty"`
+	// Canonical identity from an earlier fs.stat; the opened file must still have it (fs.read.atomic-resolved-path.v1).
+	ExpectedResolvedPath string `json:"expectedResolvedPath,omitempty"`
+}
+
+type FsReadTextResult struct {
+	// Requested lines split on \n; a leading UTF-8 BOM is stripped.
+	Lines []string `json:"lines"`
+	// Lines in the scanned bytes.
+	TotalLines int64 `json:"totalLines"`
+	// The scanned bytes are a prefix of a larger file.
+	Truncated bool `json:"truncated"`
+	// The scanned bytes are not valid UTF-8; lines and totalLines are empty and the caller must fall back to fs.read.
+	EncodingUnsupported bool `json:"encodingUnsupported,omitempty"`
 	// Canonical identity verified for the opened file.
 	ResolvedPath string `json:"resolvedPath,omitempty"`
 }

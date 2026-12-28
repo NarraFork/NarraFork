@@ -49,6 +49,7 @@ func AdvertisedCapabilities(c Capabilities) Capabilities {
 		protocol.FeatureGlobBoundedV1,
 		protocol.FeatureFsReadBoundedV1,
 		protocol.FeatureFsReadOffsetV1,
+		protocol.FeatureFsReadTextV1,
 		protocol.FeatureFsConditionalWriteV1,
 		protocol.FeatureFsMkdirExclusiveV1,
 		protocol.FeatureGitWorkspaceV1,

@@ -165,6 +165,32 @@ export interface ReadBytesResult {
 	resolvedPath?: string;
 }
 
+/** Read a requested line range of a UTF-8 text file over one RPC. */
+export interface ReadTextOptions {
+	/** 1-based first line to return; absent means 1. */
+	offsetLine?: number;
+	/** Number of lines to return; absent means to the end of the scanned bytes. */
+	limit?: number;
+	/** Upper bound on bytes scanned from the start of the file. */
+	maxBytes?: number;
+	/** Canonical path identity the opened file must still have. */
+	expectedResolvedPath?: string;
+	signal?: AbortSignal;
+	timeoutMs?: number;
+}
+
+export interface ReadTextResult {
+	lines: string[];
+	/** Lines in the scanned bytes. */
+	totalLines: number;
+	/** The scanned bytes are a prefix of a larger file. */
+	truncated: boolean;
+	/** The scanned bytes are not valid UTF-8; the caller must fall back to readFileBytes. */
+	encodingUnsupported: boolean;
+	/** Canonical path identity verified for the opened file, when available. */
+	resolvedPath?: string;
+}
+
 /** Read a complete file or fail closed when the backend only returned a prefix. */
 export async function readCompleteFileBytes(
 	backend: Pick<ExecutionBackend, "deviceId" | "readFileBytes">,
@@ -407,6 +433,10 @@ export interface ExecutionBackend {
 	// ── File primitives ──────────────────────────────────────────────
 	statFile(path: string, opts?: FileMetadataOptions): Promise<FileStat | null>;
 	readFileBytes(path: string, opts?: ReadBytesOptions): Promise<ReadBytesResult>;
+	/** Executor advertises fs.readText (a bounded UTF-8 line range in one RPC). */
+	readonly supportsFsReadText?: boolean;
+	/** Returns the requested lines; encodingUnsupported asks the caller to use readFileBytes. */
+	readTextFile?(path: string, opts?: ReadTextOptions): Promise<ReadTextResult>;
 	writeFileBytes(path: string, bytes: Uint8Array, opts?: WriteBytesOptions): Promise<void>;
 	/** Executor-serialized check-and-replace, not an OS-level CAS against external writers. */
 	conditionalWriteFileBytes?(
