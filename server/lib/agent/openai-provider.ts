@@ -1168,7 +1168,12 @@ export class OpenAIProvider implements ProviderAdapter {
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
 		applyOpenAIChatOptions(body, params, usesResponsesEndpoint(this.apiMode));
-		const requestHeaders = this.buildHeaders(apiKey, params.conversationId, codexIdentity);
+		const requestHeaders = this.buildHeaders(
+			apiKey,
+			params.conversationId,
+			codexIdentity,
+			params.promptCacheKey,
+		);
 
 		// Both tool continuations and strip-and-retry attempts use the first token.
 		const turnState = codexIdentity
@@ -1852,6 +1857,7 @@ export class OpenAIProvider implements ProviderAdapter {
 		apiKey: string,
 		conversationId?: string,
 		codexIdentity?: CodexRequestIdentity,
+		promptCacheKey?: string,
 	): Record<string, string> {
 		const fingerprint = this.resolveFingerprint(conversationId);
 		const headers: Record<string, string> = {
@@ -1884,7 +1890,8 @@ export class OpenAIProvider implements ProviderAdapter {
 			buildCommandCodeSessionHeader({
 				baseUrl: this.config.baseUrl,
 				providerId: this.config.id,
-				conversationId,
+				// 顺便提问和前缀重放借用宿主的缓存键，会话头也要跟着宿主才能命中同一份缓存。
+				conversationId: promptCacheKey ?? conversationId,
 				extraHeaders: this.config.extraHeaders,
 			}),
 		);

@@ -71,7 +71,7 @@ verified_at: 567af687c
 - NUG 路由 `/api/nug`：模型列表与 `/relay-status`、渠道健康、账单订单、登录与 OAuth（`routes/nug.ts`）；网关事件在 `gateway-events.ts`。NUG 模型缓存与刷新见 [模型目录与来源](../model-catalog/sourcing.md)。
 - TokenDance：`/api/tokendance/*`（OAuth 开始/完成/取消/恢复、连接、模型刷新、支付会话、余额）；恢复动作 `top_up_balance` / `reauthorize_api_key` / `api_key_quota` 由前端 `tokendance-recovery.ts` 转成对话框事件，只认自家诊断（`shared/tokendance.ts`、`services/tokendance-service.ts`）。
 - CommandCode：`/api/commandcode/{status,usage,models/refresh}`；凭据取设置页 API key，缺省回退 CLI 的 `~/.commandcode/auth.json`（`commandcode-manager.ts`）；按模型选 Anthropic 或 OpenAI 端点。
-- CommandCode 会话头：`commandcode-session.ts` 为每个对话派生稳定的 `CommandCode-Session-Id`（对话 id 加命名空间的 sha256 → v4 UUID；无对话的请求用进程级 id），发往 Provider API 与 MOAT API 的推理请求必须带（缺了 400 `session_id_required`），只看 `api.commandcode.ai` 主机；Command Code 提供商即使自定义 baseUrl（代理）也强制带；操作者 `extraHeaders` 已设同名头（任意大小写）时不覆盖。
+- CommandCode 会话头：`commandcode-session.ts` 为每个对话派生稳定的 `CommandCode-Session-Id`（对话 id 加命名空间的 sha256 → v4 UUID；无对话的请求用进程级 id），GOAT / Pro / Max 套餐发往 Provider API 的推理请求必须带（缺了 400 `session_id_required`），按 `commandcode.ai` 及其子域名判断；Command Code 提供商即使自定义 baseUrl（代理）也强制带；操作者 `extraHeaders` 已设非空同名头（任意大小写）时不覆盖。
 - OpenCode Go 的 `x-opencode-session` 路由头让同一会话落到同一上游以命中缓存，按主机判断是否 OpenCode 网关（`opencode-session.ts`）。
 - 逐模型协议切换集合里 tokendance 取目录声明、CommandCode 除 `gemini-compatible` 外全部、NUG 不可切换，见 [适配器与历史构造](adapters.md)。
 

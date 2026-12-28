@@ -1327,6 +1327,7 @@ export class AnthropicProvider implements ProviderAdapter {
 		model: string,
 		accept = "application/json",
 		conversationId?: string,
+		promptCacheKey?: string,
 	): Record<string, string> {
 		const headers: Record<string, string> = {
 			Accept: accept,
@@ -1380,7 +1381,8 @@ export class AnthropicProvider implements ProviderAdapter {
 			buildCommandCodeSessionHeader({
 				baseUrl: this.config.baseUrl,
 				providerId: this.config.id,
-				conversationId,
+				// 顺便提问和前缀重放借用宿主的缓存键，会话头也要跟着宿主才能命中同一份缓存。
+				conversationId: promptCacheKey ?? conversationId,
 				extraHeaders: this.config.extraHeaders,
 			}),
 		);
@@ -2043,6 +2045,7 @@ export class AnthropicProvider implements ProviderAdapter {
 			model,
 			"application/json",
 			sessionId,
+			params.promptCacheKey,
 		);
 		const toolBeta = toolLoadingBetaFlag(params.toolLoadingStrategy);
 		if (toolBeta) {
