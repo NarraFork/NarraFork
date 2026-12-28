@@ -12,6 +12,7 @@ anchors:
   - server/lib/agent/tools/skill.ts
   - frontend/hooks/useSkills.ts
   - server/lib/validators/skills.ts
+  - .agents/skills/pstack/sync.ts
 keywords:
   - /api/skills
   - SKILL.md
@@ -24,7 +25,7 @@ keywords:
   - 技能导入
   - $NARRAFORK_HOME/skills
 status: draft
-verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
+verified_at: 06c0ad18740b2fc5b7d71dac4290494bdc4744a7
 ---
 # 技能
 
@@ -33,6 +34,8 @@ verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
 ## 关键规则
 - 三类根：`global`（用户主目录）、`project`（项目的 gitPath）、`workspace`（叙述者 cwd 所在的 git 根，没有 git 则 cwd 本身）；路径相同的根只保留一个（`skill-service.ts:resolveSkillRootsForContext`）。
 - 每个根下依次扫描 `.narrafork/skills`、`.narrafork/skill`、`.claude/skills`、`.agents/skills`、`.codex/skills`；扫主目录时还加 `$NARRAFORK_HOME/skills` 和 `$CODEX_HOME/skills`（`getSkillSearchDirs`）。同名技能后者覆盖前者，项目层覆盖全局层（`loadAllSkills`）。
+- 只能手动触发：技能目录里的 `agents/openai.yaml` 写 `policy.allow_implicit_invocation: false`，它就不进 `<available_skills>`，仍能用 `/skill <名字>` 或 Skill 工具按名加载（`skill.ts:summarize`）。frontmatter 的 `disable-model-invocation` 不起作用。
+- 本仓库自带的技能在 `.agents/skills/`（`.narrafork/` 被 git 忽略）。其中 `pstack/` 来自上游，由 `sync.ts` 生成，来源与改动见 [UPSTREAM.md](../../.agents/skills/pstack/UPSTREAM.md)。
 - 禁用靠把文件改名为 `SKILL.md.disabled`（`toggleGlobalSkill`；加载时两种文件名都识别）。
 - 限额：每个根最多 200 个技能，描述截断到 1000 字符，附属文件最多 20 个、深 2 层；摘要刷新 TTL 15s；`skill_directory_caches` 表缓存目录扫描结果，最长保留 7 天，最多 200 个根，每小时清理一次（`SKILL_SUMMARY_REFRESH_TTL_MS`、`cleanupSkillDirectoryCaches`）。命中缓存时每行最多每分钟写一次访问时间（`SKILL_DIRECTORY_CACHE_TOUCH_INTERVAL_MS`）；重扫后签名没变只更新 `scanned_at` 等时间列，不重写 `signature_json`。
 - 数据库读取（`getRootCache`、`resolveSkillContextForNarrator`、`applyProjectRoutineSkillOverrides`、缓存清理的扫描与计数）走读 Worker（`worker-required`）；清理删除过期行时在 DELETE 里再判一次 `expiresAt < now`，读后续期的不删（`cleanupSkillDirectoryCaches`）。
