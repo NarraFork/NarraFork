@@ -24,8 +24,12 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
 const { listNarratorRounds, listNarratorRoundPreviews } = await import("../narrator-rounds");
+// narrator-service 先载入：narrator-store 单独先载会撞上两者的循环依赖。
+await import("../narrator-service");
+const { narratorStore } = await import("../narrator-store");
 const { narratorMessages, narratorMessageRefs, narrators } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
+const { getToolMessageWithParams } = await import("../../lib/prompt-i18n");
 
 const NARRATOR = "narr_rounds_test";
 const SUBAGENT = "narr_rounds_subagent";
@@ -714,6 +718,85 @@ describe("listNarratorRounds", () => {
 		const snippet = routeSource.slice(Math.max(0, blockIdx - 400), blockIdx + 120);
 		expect(snippet).toContain("timeoutMs: 1_500");
 		expect(snippet).toContain("if (c.req.raw.signal.aborted) throw error;");
+	});
+});
+
+describe("可选工具的加载 / 卸载通知不是轮首", () => {
+	const noticeText = (kind: "tool_loaded" | "tool_unloaded", locale: "zh-CN" | "en") =>
+		kind === "tool_loaded"
+			? getToolMessageWithParams("toolLoaded", locale, {
+					toolName: "Recall",
+					toolDescription: "回顾最近交流，按关键词找讨论和上下文，也可查找历史会话。",
+				})
+			: getToolMessageWithParams("toolUnloaded", locale, { toolName: "Recall" });
+	/** 与 `changeLoadedToolGroup` 写的行一致：role=user，不带 origin。 */
+	const appendNotice = (kind: "tool_loaded" | "tool_unloaded", locale: "zh-CN" | "en" = "zh-CN") =>
+		narratorStore.appendToolChange(NARRATOR, {
+			type: kind,
+			toolName: "recall",
+			toolNames: ["Recall"],
+			text: noticeText(kind, locale),
+		});
+	const ask = async (text: string, at: string) => {
+		const row = await narratorStore.appendInput(NARRATOR, text);
+		sqlite.run("UPDATE narrator_messages SET created_at = ? WHERE id = ?", [at, row.id]);
+		return row;
+	};
+
+	test("真实写入的通知不切轮，前后的回复仍归同一轮", async () => {
+		const first = await ask("第一句", "2026-01-01T00:00:00.000Z");
+		await appendNotice("tool_loaded");
+		insertMessage({
+			role: "assistant",
+			text: "加载之后的回复",
+			createdAt: "2026-01-01T00:03:00.000Z",
+			seq: 50,
+		});
+		sqlite.run("UPDATE narrator_runtime SET next_seq = 51 WHERE narrator_id = ?", [NARRATOR]);
+		await appendNotice("tool_unloaded", "en");
+
+		const page = await listNarratorRounds(NARRATOR, { limit: 50 });
+		expect(page.rounds.map((round) => round.userText)).toEqual(["第一句"]);
+		expect(page.rounds[0]).toMatchObject({
+			messageId: first.id,
+			repliedAt: Date.parse("2026-01-01T00:03:00.000Z"),
+			replyPreview: "加载之后的回复",
+		});
+	});
+
+	test("通知不占分页名额，也不当右边界", async () => {
+		await ask("第一句", "2026-01-01T00:00:00.000Z");
+		await appendNotice("tool_loaded");
+		insertMessage({ role: "assistant", text: "回复一", createdAt: NOW, seq: 50 });
+		sqlite.run("UPDATE narrator_runtime SET next_seq = 51 WHERE narrator_id = ?", [NARRATOR]);
+		const second = await ask("第二句", "2026-01-01T00:05:00.000Z");
+		await appendNotice("tool_unloaded");
+
+		const newest = await listNarratorRounds(NARRATOR, { limit: 1 });
+		expect(newest.rounds.map((round) => round.userText)).toEqual(["第二句"]);
+		expect(newest.hasMore).toBe(true);
+		const older = await listNarratorRounds(NARRATOR, { limit: 1, beforeSeq: second.seq });
+		expect(older.rounds.map((round) => round.userText)).toEqual(["第一句"]);
+		expect(older.rounds[0]!.replyPreview).toBe("回复一");
+		expect(older.hasMore).toBe(false);
+	});
+
+	test("旧格式的历史通知按固定文案认出，引用同样文字的人话仍是轮首", async () => {
+		let seq = 0;
+		const legacy = (text: string, extra: Partial<Parameters<typeof insertMessage>[0]> = {}) =>
+			insertMessage({ role: "user", text, createdAt: NOW, seq: ++seq, ...extra });
+		for (const locale of ["zh-CN", "en"] as const) {
+			legacy(noticeText("tool_loaded", locale));
+			legacy(noticeText("tool_unloaded", locale));
+		}
+		// 本列引入前的人话没有 origin。
+		legacy("老数据里的人话");
+		legacy(`为什么会出现 ${noticeText("tool_unloaded", "zh-CN")}`);
+		// 新数据里的人话带 origin=user，逐字粘贴通知也不会被误伤。
+		legacy(noticeText("tool_unloaded", "zh-CN"), { origin: "user" });
+
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
+		expect(rounds.map((round) => round.seq)).toEqual([5, 6, 7]);
 	});
 });
 

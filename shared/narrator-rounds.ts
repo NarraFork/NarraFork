@@ -15,12 +15,21 @@
  *   - `role === "user"`
  *   - `origin` 为空（本列引入前的老数据）或 `"user"`
  *   - 不是压缩点（`isCompact === 0`）
+ *   - 不是可选工具的加载 / 卸载通知（{@link TOOL_NOTICE_BLOCK_TYPES}）
  *
  * ⚠️ `origin` 这一条是承重的。`narrator_messages.origin` 与 `role` 正交：
  * 自动续跑、review 启动、rebase prompt 都是 `role="user"` 但 `origin="system"`。
  * 不排除它们，导航轨会被自动续跑刷满，而每一轮都短得没有内容。
  */
 export const ROUND_USER_ORIGINS = [null, "user"] as const;
+
+/**
+ * 可选工具加载 / 卸载通知的块类型，恒为该行的首个（也是唯一）块。
+ *
+ * `/load`、`/unload` 和 ToolSearch 写的通知是 `role="user"` 且不带 `origin`，只看
+ * 角色和来源会被当成一句人话。它们是用户或代理动作的回执，不是一轮的开始。
+ */
+export const TOOL_NOTICE_BLOCK_TYPES = ["tool_loaded", "tool_unloaded"] as const;
 
 /** 用户原话在索引里保留多少字（SQL 侧截断，绝不回传整段正文）。 */
 export const ROUND_USER_TEXT_MAX_CHARS = 80;

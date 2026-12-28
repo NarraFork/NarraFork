@@ -37,6 +37,7 @@
 
 import { isCommunicationTool, shouldShowCommunicationBubble } from "@shared/communication-tool";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
+import { TOOL_NOTICE_BLOCK_TYPES } from "@shared/narrator-rounds";
 import { isPreferOpenTool } from "@shared/prefer-open-tool";
 import { auxiliaryContentViews } from "@shared/pretext-layout/auxiliary-content";
 import type { RenderSegment, ToolRunItem } from "../message/message-segments";
@@ -228,14 +229,17 @@ type MessageActivityPart =
 /**
  * 这条消息是不是「一轮的开始」（与后端 `server/services/narrator-rounds.ts` 的判据对应）。
  *
- * 这里只有 msg 可看（spec 还没产出），所以只能按 role + origin 判断：
+ * 这里只有 msg 可看（spec 还没产出），所以按 role + origin + 首块类型判断：
  *   - 真人写的：`origin` 为 null / undefined / "user"；
  *   - 子代理派发的任务：`role="user"` + `origin="assistant"`。
  * `origin="system"` 的系统注入（silent_progress / review 启动）不是轮首 ——
  * 它们仍是同一轮里的动作，继续并入 activity。
+ * 可选工具的加载 / 卸载通知不带 origin，按块类型排除：它照常显示，但不开始新的一轮。
  */
 export function isRoundHeadMessage(msg: NarratorMsg): boolean {
 	if (msg.role !== "user") return false;
+	const type = messageBody(msg)[0]?.type;
+	if (TOOL_NOTICE_BLOCK_TYPES.some((notice) => notice === type)) return false;
 	const origin = (msg as { origin?: unknown }).origin;
 	if (origin === null || origin === undefined || origin === "user") return true;
 	return origin === "assistant";

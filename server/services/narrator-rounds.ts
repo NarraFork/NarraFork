@@ -9,10 +9,11 @@
  * `narrator_message_refs.seq` 与 `narrator_messages.created_at` 两列都能进索引，
  * 一条聚合 SQL 就能同时拿到轮首、回复时间与用时。
  *
- * ⚠️ 三条判据必须与前端 `trace/render-units.ts:isRoundHeadMessage` 对应（改一处就要改另一处）：
+ * ⚠️ 四条判据必须与前端 `trace/render-units.ts:isRoundHeadMessage` 对应（改一处就要改另一处）：
  *   1. `role = 'user'`；
  *   2. `origin IS NULL OR origin = 'user'` —— 排除自动续跑 / review 启动 / rebase prompt；
- *   3. `is_compact = 0` —— 排除压缩标记行本身（不把压缩标记当轮首）。
+ *   3. `is_compact = 0` —— 排除压缩标记行本身（不把压缩标记当轮首）；
+ *   4. 不是可选工具的加载 / 卸载通知 —— 见 `isToolNotice`。
  *
  * ⚠️ 绝不 SELECT `content_json`：那是列表接口禁止读取的大字段。用户原话取
  * `content_text`（纯文本列）的有界前缀；含引用时多读一小段以提取正文，返回长度不变。
@@ -34,10 +35,11 @@ import {
 	ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
 	ROUND_REPLY_PREVIEW_MAX_CHARS,
 	ROUND_USER_TEXT_MAX_CHARS,
+	TOOL_NOTICE_BLOCK_TYPES,
 } from "@shared/narrator-rounds";
-import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, not, or, sql } from "drizzle-orm";
 import { db } from "../db";
-import { narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
+import { narratorBlocks, narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 
 const ROUND_READ_TIMEOUT_MS = 10_000;
@@ -46,6 +48,38 @@ const QUOTE_PREFIX = "> [quote] ";
 const QUOTE_LOOKAHEAD = 1024;
 /** 单次索引请求最多扫描的 assistant 行数（硬上限，防超长工具轮拖垮 worker）。 */
 export const MAX_ROUND_REPLY_ROWS_SCANNED = 5_000;
+
+/**
+ * 旧格式（`body_format = 1`）通知的固定文案。这是已写入历史的原文，不随 `i18n.ts` 里
+ * `tool.toolLoaded` / `tool.toolUnloaded` 的后续改动变化，所以在这里单独冻结。
+ */
+const LEGACY_TOOL_NOTICE_PATTERNS = [
+	'[可选工具 "%" 刚刚被加载到本次会话中。%',
+	'[可选工具 "%" 刚刚从本次会话中卸载。%',
+	'[The optional tool "%" has just been loaded into this session. %',
+	'[The optional tool "%" has just been unloaded from this session. %',
+];
+
+/**
+ * 可选工具的加载 / 卸载通知（`role='user'`、不带 `origin`）。
+ *
+ * 块格式的行看它唯一那个块的类型，走 `idx_blocks_single`。旧格式的行没有块，类型只在
+ * `content_json` 里而这里不能读，所以按固定文案认，并要求没有触发者。只对 `origin` 为空的
+ * 行判断：现在的人话都带 `origin='user'`，逐字粘贴通知也不会被误伤。
+ */
+const isToolNotice = sql`case when ${narratorMessages.bodyFormat} = 2
+	then exists (
+		select 1 from ${narratorBlocks}
+		where ${narratorBlocks.messageId} = ${narratorMessages.id}
+			and ${narratorBlocks.kind} = 'context'
+			and ${inArray(narratorBlocks.subtype, [...TOOL_NOTICE_BLOCK_TYPES])}
+	)
+	else ${narratorMessages.createdBy} is null and coalesce((${or(
+		...LEGACY_TOOL_NOTICE_PATTERNS.map(
+			(pattern) => sql`${narratorMessages.contentText} like ${pattern}`,
+		),
+	)}), 0)
+	end`;
 
 export interface ListNarratorRoundsOptions {
 	beforeSeq?: number;
@@ -107,13 +141,11 @@ export async function listNarratorRounds(
 
 	/** 真人来源的判据。子代理不同：它的「用户」消息是父代理派发的任务（origin=assistant）。 */
 	const userOriginCondition = (sub: boolean) =>
-		sub
-			? or(
-					isNull(narratorMessages.origin),
-					eq(narratorMessages.origin, "user"),
-					eq(narratorMessages.origin, "assistant"),
-				)
-			: or(isNull(narratorMessages.origin), eq(narratorMessages.origin, "user"));
+		or(
+			eq(narratorMessages.origin, "user"),
+			and(isNull(narratorMessages.origin), not(isToolNotice)),
+			sub ? eq(narratorMessages.origin, "assistant") : undefined,
+		);
 
 	/**
 	 * 步骤一：取轮首（真人用户消息）。
@@ -148,7 +180,7 @@ export async function listNarratorRounds(
 				and(
 					eq(narratorMessageRefs.narratorId, narratorId),
 					eq(narratorMessages.role, "user"),
-					// 判据 2：真人来源（老数据 origin 为 null；子代理见 isSubagent）。
+					// 判据 2、4：真人来源（老数据 origin 为 null，其中要排除工具通知；子代理见 isSubagent）。
 					userOriginCondition(isSubagent),
 					// 判据 3：排除压缩标记行本身。
 					eq(narratorMessageRefs.isCompact, 0),
