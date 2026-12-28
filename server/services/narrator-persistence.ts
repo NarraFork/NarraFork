@@ -84,6 +84,7 @@ import {
 	parseTraits,
 } from "../lib/narrator-utils";
 import { forcesRelaxedPlan, type PermissionMode } from "../lib/permission-modes";
+import { isStoredProviderUnavailableError } from "../lib/provider-availability-error";
 import { policyDependentsWhere, runDeliverToOf } from "../lib/runtime-source";
 import { settings } from "../lib/settings";
 import {
@@ -380,6 +381,30 @@ export function deleteRecipientMessageRefs(tx: DbTx) {
 		},
 	};
 }
+
+/** Remove an error card from one session, and the message itself once no session shows it. */
+export function deleteErrorCardSync(tx: DbTx, narratorId: string, messageId: string): void {
+	deleteRecipientMessageRefs(tx)
+		.where(
+			and(
+				eq(narratorMessageRefs.narratorId, narratorId),
+				eq(narratorMessageRefs.messageId, messageId),
+			),
+		)
+		.run();
+	const otherRef = tx
+		.select({ id: narratorMessageRefs.id })
+		.from(narratorMessageRefs)
+		.where(eq(narratorMessageRefs.messageId, messageId))
+		.limit(1)
+		.get();
+	if (!otherRef) tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
+	writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+	bumpMessageVersionSync(tx, narratorId);
+}
+
+/** How far back from the newest row a session's current error card is looked for. */
+const CURRENT_ERROR_CARD_WINDOW = 20;
 const toolAttemptCreationLock = new AsyncMutex();
 
 /** A script's limit is 500 calls; the list the interface shows never needs more. */
@@ -3821,15 +3846,17 @@ const sqliteNarratorPersistence = {
 	 * delegator chose it, so later runs keep it. Without it the record survives only while the
 	 * model stays the same, and following the parent never carries one. A delegator restating a
 	 * person's pick leaves it the person's.
+	 *
+	 * A different model also takes a provider-unavailable error off the session.
 	 */
 	async updateModel(
 		narratorId: string,
 		model: string,
 		options: { pickedBy?: "user" | "delegator" } = {},
 	) {
-		await narratorTraitsLock.acquire(narratorId, async () => {
+		const changed = await narratorTraitsLock.acquire(narratorId, async () => {
 			const now = new Date().toISOString();
-			db.transaction((tx) => {
+			return db.transaction((tx) => {
 				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 				const current = tx
 					.select({ type: narrators.type, model: narrators.model, traits: narrators.traits })
@@ -3862,8 +3889,96 @@ const sqliteNarratorPersistence = {
 					})
 					.where(eq(narrators.id, narratorId))
 					.run();
+				return !!current && current.model !== model;
 			});
 		});
+		if (changed) await narratorPersistence.clearProviderUnavailableError(narratorId);
+	},
+
+	/**
+	 * Call after a session was given another model. When its last failure says that the provider
+	 * itself could not be used (deleted, disabled, no default model), that sentence is about the
+	 * model just left, so the error and its card go. Any other error, and a session that is
+	 * running, stay as they are.
+	 *
+	 * The switch is already saved, so a failure here is logged and never thrown.
+	 */
+	async clearProviderUnavailableError(narratorId: string): Promise<void> {
+		try {
+			const cleared = await withNarratorWorkAdmission(narratorId, () =>
+				// Same lock as updateStatus, which must not see its observed substatus change.
+				narratorSubstatusLock.acquire(narratorId, () =>
+					withDbRetry(
+						async () =>
+							db.transaction((tx) => {
+								const current = tx
+									.select({
+										status: narrators.status,
+										substatus: narrators.substatus,
+										errorMessage: narrators.errorMessage,
+									})
+									.from(narrators)
+									.where(eq(narrators.id, narratorId))
+									.get();
+								if (current?.status !== "idle") return undefined;
+								if (!isStoredProviderUnavailableError(current.errorMessage)) return undefined;
+								// Nothing ran since the failure, so its card is among the newest rows; a
+								// "context cleared" marker may follow it.
+								const cardText = `[Error] ${current.errorMessage}`;
+								const card = tx
+									.select({
+										id: narratorMessages.id,
+										matches: sql<number>`case when ${narratorMessages.role} = 'system' and ${narratorMessages.contentText} = ${cardText} then 1 else 0 end`,
+									})
+									.from(narratorMessageRefs)
+									.innerJoin(
+										narratorMessages,
+										eq(narratorMessages.id, narratorMessageRefs.messageId),
+									)
+									.where(eq(narratorMessageRefs.narratorId, narratorId))
+									.orderBy(desc(narratorMessageRefs.seq))
+									.limit(CURRENT_ERROR_CARD_WINDOW)
+									.all()
+									.find((message) => Number(message.matches) === 1);
+								if (card) deleteErrorCardSync(tx, narratorId, card.id);
+								const committed = tx
+									.update(narrators)
+									.set({
+										substatus: JSON.stringify(
+											parseSubstatus(current.substatus).filter((tag) => tag !== "error"),
+										),
+										errorMessage: null,
+										errorRetryable: null,
+									})
+									.where(eq(narrators.id, narratorId))
+									.returning(statusPatchColumns)
+									.get();
+								const status = versionNarratorStatusCommit(committed);
+								return status && { status, cardId: card?.id };
+							}),
+						{ label: "clearProviderUnavailableError" },
+					),
+				),
+			);
+			if (!cleared) return;
+			backgroundOccupancyStore.refreshNarrator(narratorId);
+			if (cleared.cardId)
+				broadcastToNarrator(narratorId, {
+					type: "messages_deleted",
+					narratorId,
+					deletedMessageIds: [cleared.cardId],
+				});
+			broadcastToNarrator(narratorId, {
+				type: "substatus_change",
+				narratorId,
+				...(await committedStatusPatch(narratorId, cleared.status)),
+			});
+		} catch (error) {
+			logger.warn("Failed to clear the old provider error after a model switch", {
+				narratorId,
+				error: String(error),
+			});
+		}
 	},
 
 	async updatePermissionMode(narratorId: string, permissionMode: PermissionMode) {

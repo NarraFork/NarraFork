@@ -37,6 +37,7 @@ import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
 import type { ImageRef } from "../lib/uploads";
 import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
 import { messageCountOf } from "../services/narrator-runtime-counters";
+import { narratorService } from "../services/narrator-service";
 import { sendMessage } from "../services/narrator-session";
 import { pendingPermissions } from "../services/narrator-session-state";
 import { getRecentTabUserIdsForNarrator, listAllRecentTabs } from "../services/recent-tabs-service";
@@ -1667,10 +1668,7 @@ class Gateway {
 				} else {
 					// Switch model
 					const newModel = command.args;
-					await db
-						.update(narrators)
-						.set({ model: newModel, updatedAt: new Date().toISOString() })
-						.where(eq(narrators.id, mapping.narratorId));
+					await narratorService.updateModel(mapping.narratorId, newModel, { pickedBy: "user" });
 					await adapter.send(msg.chatId, t("gateway.modelSwitched", locale, { model: newModel }));
 				}
 				break;
