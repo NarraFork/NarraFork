@@ -158,6 +158,7 @@ function fixture(
 			globs.push(opts);
 			return globHook ? globHook(opts) : results;
 		},
+		readLines: unexpected,
 		writeFileBytes: unexpected,
 		removeFile: unexpected,
 		mkdirp: unexpected,

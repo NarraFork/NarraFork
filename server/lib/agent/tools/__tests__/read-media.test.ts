@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { MAX_MEDIA_FILE_SIZE } from "@shared/media-attachments";
 import * as mediaUploads from "../../../media-uploads";
 import { narraforkDir } from "../../../settings";
-import type { ExecutionBackend, ReadBytesResult } from "../../execution/backend";
+import type { ExecutionBackend, ReadBytesResult, ReadLinesOptions } from "../../execution/backend";
+import { scanLineRange } from "../../execution/line-range";
 import { LocalBackend } from "../../execution/local-backend";
 import { posixPathSemantics, windowsPathSemantics } from "../../execution/path-semantics";
 import type { ToolContext } from "../../types";
@@ -124,10 +125,16 @@ function remote(bytes: Uint8Array = wav(), windows = false) {
 			truncated: false,
 			totalSize: bytes.byteLength,
 		}),
+		readLines: async (_path: string, opts: ReadLinesOptions) => {
+			const chunks = [bytes, new Uint8Array()];
+			const range = await scanLineRange(async () => chunks.shift() as Uint8Array, opts);
+			return { ...range, totalSize: bytes.byteLength };
+		},
 	} as unknown as ExecutionBackend;
 	const read = spyOn(backend, "readFileBytes");
-	spies.push(read);
-	return { backend, ctx: context(backend), read };
+	const readLines = spyOn(backend, "readLines");
+	spies.push(read, readLines);
+	return { backend, ctx: context(backend), read, readLines };
 }
 
 function expectMediaError(result: Awaited<ReturnType<typeof readTool.execute>>, pattern: RegExp) {
@@ -349,13 +356,13 @@ describe("Read native audio/video", () => {
 	}
 
 	test("unsupported container extensions follow the ordinary file read path", async () => {
-		const { ctx, read } = remote(Buffer.from("first line\nsecond line\n"));
+		const { ctx, readLines } = remote(Buffer.from("first line\nsecond line\n"));
 		const result = await readTool.execute({ file_path: "clip.avi", offset: 2, limit: 1 }, ctx);
 		expect(result.isError).not.toBe(true);
 		expect(result.output).toContain("second line");
 		expect(result.output).not.toContain("first line");
 		expect(result.media).toBeUndefined();
-		expect(read).toHaveBeenCalled();
+		expect(readLines).toHaveBeenCalled();
 	});
 
 	test("an already cancelled read never dispatches byte IO", async () => {

@@ -25,11 +25,10 @@ export const FEATURE_FS_READ_BOUNDED_V1 = "fs.read.bounded.v1";
 /** Bounded positional reads (`offset`); older executors must never silently return the prefix. */
 export const FEATURE_FS_READ_OFFSET_V1 = "fs.read.offset.v1";
 /**
- * fs.readText returns a requested line range of a UTF-8 text file instead of the
- * whole file as base64; bytes that are not valid UTF-8 are reported as
- * `encodingUnsupported` so the caller falls back to fs.read.
+ * fs.readLines: a line range as raw bytes, found by streaming the file. Without it a
+ * line range needs fs.read of everything before it.
  */
-export const FEATURE_FS_READ_TEXT_V1 = "fs.read.text.v1";
+export const FEATURE_FS_READ_LINES_V1 = "fs.read.lines.v1";
 /**
  * fs.writeConditional: an executor-serialized content check and replacement. It does
  * not exclude writers outside the executor.
@@ -50,7 +49,7 @@ export const FS_FEATURES = {
 	FeatureFsWriteAtomicResolvedPathV1: FEATURE_FS_WRITE_ATOMIC_RESOLVED_PATH_V1,
 	FeatureFsReadBoundedV1: FEATURE_FS_READ_BOUNDED_V1,
 	FeatureFsReadOffsetV1: FEATURE_FS_READ_OFFSET_V1,
-	FeatureFsReadTextV1: FEATURE_FS_READ_TEXT_V1,
+	FeatureFsReadLinesV1: FEATURE_FS_READ_LINES_V1,
 	FeatureFsConditionalWriteV1: FEATURE_FS_CONDITIONAL_WRITE_V1,
 	FeatureFsMkdirExclusiveV1: FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FeatureFsCreateBoundParentV1: FEATURE_FS_CREATE_BOUND_PARENT_V1,
@@ -148,28 +147,31 @@ export const FsReadResult = protocolType(
 	}),
 );
 
-export const FsReadTextParams = protocolType(
-	"FsReadTextParams",
+export const FsReadLinesParams = protocolType(
+	"FsReadLinesParams",
 	z.object({
 		path,
+		startLine: z
+			.number()
+			.int()
+			.optional()
+			.describe("First line to return, from 1; absent means 1."),
+		maxLines: z
+			.number()
+			.int()
+			.optional()
+			.describe("Lines to return, at least 1; absent means to the end of the file."),
 		maxBytes: z
 			.number()
 			.int()
 			.optional()
-			.describe(
-				"Upper bound on bytes scanned from the start of the file; absent or out of range means the RPC limit.",
-			),
+			.describe("Upper bound on returned bytes; absent or out of range means the RPC limit."),
+		maxLineBytes: z
+			.number()
+			.int()
+			.optional()
+			.describe("Bytes to keep of each line, at least 1024; absent means whole lines."),
 		timeoutMs: timeoutMs.optional().describe("1 to 120000; absent means 120000."),
-		offsetLine: z
-			.number()
-			.int()
-			.optional()
-			.describe("First 1-based line to return; absent means 1."),
-		limit: z
-			.number()
-			.int()
-			.optional()
-			.describe("Number of lines to return; absent means to the end of the scanned bytes."),
 		expectedResolvedPath: expectedResolvedPath
 			.optional()
 			.describe(
@@ -178,20 +180,39 @@ export const FsReadTextParams = protocolType(
 	}),
 );
 
-export const FsReadTextResult = protocolType(
-	"FsReadTextResult",
+export const FsCutLine = protocolType(
+	"FsCutLine",
 	z.object({
-		lines: z
-			.array(z.string())
-			.describe("Requested lines split on \\n; a leading UTF-8 BOM is stripped."),
-		totalLines: z.number().int().describe("Lines in the scanned bytes."),
-		truncated: z.boolean().describe("The scanned bytes are a prefix of a larger file."),
-		encodingUnsupported: z
-			.boolean()
-			.optional()
+		line: z.number().int().describe("Line number, from 1."),
+		bytes: z.number().int().describe("The whole line's length in bytes."),
+	}),
+);
+
+export const FsReadLinesResult = protocolType(
+	"FsReadLinesResult",
+	z.object({
+		dataB64: z
+			.string()
 			.describe(
-				"The scanned bytes are not valid UTF-8; lines and totalLines are empty and the caller must fall back to fs.read.",
+				"The lines' bytes, undecoded and joined by \\n, without the newline after the last one. Lines are what splitting the file on \\n gives: a final newline is followed by one empty line.",
 			),
+		lineCount: z
+			.number()
+			.int()
+			.describe("Lines in dataB64; 0 when the file ends before startLine."),
+		totalLines: z
+			.number()
+			.int()
+			.optional()
+			.describe("Lines in the file; absent when the scan stopped early because more follow."),
+		truncated: z
+			.boolean()
+			.describe("maxBytes ended the range before its last line; that line may be incomplete."),
+		cutLines: z
+			.array(FsCutLine)
+			.optional()
+			.describe("Returned lines that maxLineBytes shortened, in order; absent when none were."),
+		totalSize: z.number().int().describe("The file's full size in bytes."),
 		resolvedPath: z
 			.string()
 			.optional()
@@ -267,7 +288,11 @@ export const FS_METHODS = {
 	"fs.stat": { goName: "MethodFsStat", params: FsStatParams, result: FsStatResult },
 	"fs.exists": { goName: "MethodFsExists", params: FsPathParams, result: FsExistsResult },
 	"fs.read": { goName: "MethodFsRead", params: FsReadParams, result: FsReadResult },
-	"fs.readText": { goName: "MethodFsReadText", params: FsReadTextParams, result: FsReadTextResult },
+	"fs.readLines": {
+		goName: "MethodFsReadLines",
+		params: FsReadLinesParams,
+		result: FsReadLinesResult,
+	},
 	"fs.write": { goName: "MethodFsWrite", params: FsWriteParams },
 	"fs.writeConditional": {
 		goName: "MethodFsWriteConditional",
@@ -291,8 +316,9 @@ export const FS_TYPES = [
 	FsExistsResult,
 	FsReadParams,
 	FsReadResult,
-	FsReadTextParams,
-	FsReadTextResult,
+	FsReadLinesParams,
+	FsCutLine,
+	FsReadLinesResult,
 	FsWriteParams,
 	FsConditionalWriteParams,
 	FsConditionalWriteResult,
@@ -308,8 +334,8 @@ export type FsStatResult = z.infer<typeof FsStatResult>;
 export type FsExistsResult = z.infer<typeof FsExistsResult>;
 export type FsReadParams = z.infer<typeof FsReadParams>;
 export type FsReadResult = z.infer<typeof FsReadResult>;
-export type FsReadTextParams = z.infer<typeof FsReadTextParams>;
-export type FsReadTextResult = z.infer<typeof FsReadTextResult>;
+export type FsReadLinesParams = z.infer<typeof FsReadLinesParams>;
+export type FsReadLinesResult = z.infer<typeof FsReadLinesResult>;
 export type FsWriteParams = z.infer<typeof FsWriteParams>;
 export type FsConditionalWriteParams = z.infer<typeof FsConditionalWriteParams>;
 export type FsConditionalWriteResult = z.infer<typeof FsConditionalWriteResult>;

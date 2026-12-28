@@ -9,10 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/narrafork/executor/internal/protocol"
 )
@@ -153,134 +151,66 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	}
 	var p protocol.FsReadParams
 	decodeParams(params, &p)
+	maxBytes := h.boundedReadBytes(p.MaxBytes)
 	// The raw check stays strict: a fractional, negative or non-number offset is an
 	// error here, where the lenient decode would quietly read from another place.
 	offset := intOr(p.Offset, 0)
-	read, err := h.guardedRead(parent, guardedReadRequest{
-		path:                 p.Path,
-		expectedResolvedPath: p.ExpectedResolvedPath,
-		timeoutMs:            p.TimeoutMs,
-		maxBytes:             p.MaxBytes,
-		offset:               offset,
-		validate: func() error {
+	var buf []byte
+	var probeTruncated bool
+	opened, err := h.guardedRead(parent, guardedReadRequest{p.Path, p.ExpectedResolvedPath, p.TimeoutMs},
+		func(ctx context.Context, f *os.File, check func() error) (err error) {
 			if raw, exists := params["offset"]; exists {
 				n, ok := raw.(float64)
 				if !ok || n < 0 || n > 9007199254740991 || float64(offset) != n {
 					return fmt.Errorf("invalid read offset")
 				}
 			}
-			return nil
-		},
-	})
+			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+				return err
+			}
+			buf, probeTruncated, err = readFileChunks(ctx, f, maxBytes, check)
+			return err
+		})
 	if err != nil {
 		return nil, err
 	}
+	totalSize := max(opened.totalSize, int64(len(buf)))
 	return map[string]any{
-		"dataB64":      base64.StdEncoding.EncodeToString(read.buf),
-		"truncated":    read.truncated || read.totalSize > offset+int64(len(read.buf)),
-		"totalSize":    read.totalSize,
-		"resolvedPath": read.resolvedPath,
+		"dataB64":      base64.StdEncoding.EncodeToString(buf),
+		"truncated":    probeTruncated || totalSize > offset+int64(len(buf)),
+		"totalSize":    totalSize,
+		"resolvedPath": opened.resolvedPath,
 	}, nil
 }
 
-// FsReadText reads a line range of a UTF-8 text file. Bytes that are not valid
-// UTF-8 report encodingUnsupported so the caller can fall back to fs.read; a
-// leading UTF-8 BOM is stripped before splitting lines on '\n'.
-func (h *Handlers) FsReadText(params map[string]any) (any, error) {
-	return h.FsReadTextContext(context.Background(), params)
-}
-
-// FsReadTextContext shares fs.read's guarded open, bounded scan and identity
-// verification; only the requested lines cross the wire.
-func (h *Handlers) FsReadTextContext(parent context.Context, params map[string]any) (any, error) {
-	if err := parent.Err(); err != nil {
-		return nil, err
+// boundedReadBytes is the byte limit of one read result: never above the RPC limit.
+func (h *Handlers) boundedReadBytes(requested *int64) int64 {
+	maxBytes := intOr(requested, h.maxRpcBytes)
+	if maxBytes <= 0 || maxBytes > h.maxRpcBytes {
+		return h.maxRpcBytes
 	}
-	var p protocol.FsReadTextParams
-	decodeParams(params, &p)
-	offsetLine := intOr(p.OffsetLine, 1)
-	limit := intOr(p.Limit, 0)
-	_, hasLimit := params["limit"]
-	read, err := h.guardedRead(parent, guardedReadRequest{
-		path:                 p.Path,
-		expectedResolvedPath: p.ExpectedResolvedPath,
-		timeoutMs:            p.TimeoutMs,
-		maxBytes:             p.MaxBytes,
-		offset:               0,
-		validate: func() error {
-			if raw, exists := params["offsetLine"]; exists {
-				n, ok := raw.(float64)
-				if !ok || n < 1 || n > 9007199254740991 || float64(offsetLine) != n {
-					return fmt.Errorf("invalid offset line")
-				}
-			}
-			if raw, exists := params["limit"]; exists {
-				n, ok := raw.(float64)
-				if !ok || n < 1 || n > 9007199254740991 || float64(limit) != n {
-					return fmt.Errorf("invalid line limit")
-				}
-			}
-			return nil
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	truncated := read.truncated || read.totalSize > int64(len(read.buf))
-	buf := read.buf
-	if !utf8.Valid(buf) {
-		return map[string]any{
-			"lines":               []string{},
-			"totalLines":          int64(0),
-			"truncated":           truncated,
-			"encodingUnsupported": true,
-			"resolvedPath":        read.resolvedPath,
-		}, nil
-	}
-	buf = bytes.TrimPrefix(buf, []byte{0xEF, 0xBB, 0xBF})
-	lines := strings.Split(string(buf), "\n")
-	totalLines := int64(len(lines))
-	start := offsetLine - 1
-	if start > totalLines {
-		start = totalLines
-	}
-	end := totalLines
-	if hasLimit && start+limit < end {
-		end = start + limit
-	}
-	selected := lines[start:end]
-	if selected == nil {
-		selected = []string{}
-	}
-	return map[string]any{
-		"lines":        selected,
-		"totalLines":   totalLines,
-		"truncated":    truncated,
-		"resolvedPath": read.resolvedPath,
-	}, nil
+	return maxBytes
 }
 
 type guardedReadRequest struct {
 	path                 string
 	expectedResolvedPath string
 	timeoutMs            *int64
-	maxBytes             *int64
-	offset               int64
-	validate             func() error
 }
 
-type guardedReadResult struct {
-	buf          []byte
-	truncated    bool
+type guardedReadFile struct {
 	totalSize    int64
 	resolvedPath string
 }
 
-// guardedRead is the shared bounded read path for fs.read and fs.readText:
-// timeout, path guard, file mutation queue, verified open, cancellation watcher,
-// regular-file check, optional byte offset, bounded read and post-read identity
-// verification.
-func (h *Handlers) guardedRead(parent context.Context, req guardedReadRequest) (*guardedReadResult, error) {
+// guardedRead is the shared path of every bounded file read: timeout, path guard,
+// file mutation queue, verified open, cancellation watcher, regular-file check, the
+// caller's read, and the identity check after it.
+func (h *Handlers) guardedRead(
+	parent context.Context,
+	req guardedReadRequest,
+	read func(ctx context.Context, f *os.File, check func() error) error,
+) (*guardedReadFile, error) {
 	timeoutMs := intOr(req.timeoutMs, 120000)
 	if timeoutMs <= 0 || timeoutMs > 120000 {
 		return nil, fmt.Errorf("invalid read timeout")
@@ -316,10 +246,6 @@ func (h *Handlers) guardedRead(parent context.Context, req guardedReadRequest) (
 		case <-done:
 		}
 	}()
-	maxBytes := intOr(req.maxBytes, h.maxRpcBytes)
-	if maxBytes <= 0 || maxBytes > h.maxRpcBytes {
-		maxBytes = h.maxRpcBytes
-	}
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -333,16 +259,7 @@ func (h *Handlers) guardedRead(parent context.Context, req guardedReadRequest) (
 		}
 		return ctx.Err()
 	}
-	if req.validate != nil {
-		if err := req.validate(); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := f.Seek(req.offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	buf, probeTruncated, err := readFileChunks(ctx, f, maxBytes, check)
-	if err != nil {
+	if err := read(ctx, f, check); err != nil {
 		return nil, err
 	}
 	finalInfo, err := f.Stat()
@@ -368,17 +285,8 @@ func (h *Handlers) guardedRead(parent context.Context, req guardedReadRequest) (
 	if err := check(); err != nil {
 		return nil, err
 	}
-	totalSize := info.Size()
-	if finalInfo.Size() > totalSize {
-		totalSize = finalInfo.Size()
-	}
-	if int64(len(buf)) > totalSize {
-		totalSize = int64(len(buf))
-	}
-	return &guardedReadResult{
-		buf:          buf,
-		truncated:    probeTruncated,
-		totalSize:    totalSize,
+	return &guardedReadFile{
+		totalSize:    max(info.Size(), finalInfo.Size()),
 		resolvedPath: resolvedPath,
 	}, nil
 }

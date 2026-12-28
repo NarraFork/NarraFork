@@ -8,14 +8,14 @@ const (
 	FeatureFsWriteAtomicResolvedPathV1 = "fs.write.atomic-resolved-path.v1"
 	FeatureFsReadBoundedV1             = "fs.read.bounded.v1"
 	FeatureFsReadOffsetV1              = "fs.read.offset.v1"
-	FeatureFsReadTextV1                = "fs.read.text.v1"
+	FeatureFsReadLinesV1               = "fs.read.lines.v1"
 	FeatureFsConditionalWriteV1        = "fs.write.conditional.v1"
 	FeatureFsMkdirExclusiveV1          = "fs.mkdir.exclusive.v1"
 	FeatureFsCreateBoundParentV1       = "fs.create.bound-parent.v1"
 	MethodFsStat                       = "fs.stat"
 	MethodFsExists                     = "fs.exists"
 	MethodFsRead                       = "fs.read"
-	MethodFsReadText                   = "fs.readText"
+	MethodFsReadLines                  = "fs.readLines"
 	MethodFsWrite                      = "fs.write"
 	MethodFsWriteConditional           = "fs.writeConditional"
 	MethodFsRemove                     = "fs.remove"
@@ -82,30 +82,43 @@ type FsReadResult struct {
 	ResolvedPath string `json:"resolvedPath,omitempty"`
 }
 
-type FsReadTextParams struct {
+type FsReadLinesParams struct {
 	// Path on the executor's machine.
 	Path string `json:"path"`
-	// Upper bound on bytes scanned from the start of the file; absent or out of range means the RPC limit.
+	// First line to return, from 1; absent means 1.
+	StartLine *int64 `json:"startLine,omitempty"`
+	// Lines to return, at least 1; absent means to the end of the file.
+	MaxLines *int64 `json:"maxLines,omitempty"`
+	// Upper bound on returned bytes; absent or out of range means the RPC limit.
 	MaxBytes *int64 `json:"maxBytes,omitempty"`
+	// Bytes to keep of each line, at least 1024; absent means whole lines.
+	MaxLineBytes *int64 `json:"maxLineBytes,omitempty"`
 	// 1 to 120000; absent means 120000.
 	TimeoutMs *int64 `json:"timeoutMs,omitempty"`
-	// First 1-based line to return; absent means 1.
-	OffsetLine *int64 `json:"offsetLine,omitempty"`
-	// Number of lines to return; absent means to the end of the scanned bytes.
-	Limit *int64 `json:"limit,omitempty"`
 	// Canonical identity from an earlier fs.stat; the opened file must still have it (fs.read.atomic-resolved-path.v1).
 	ExpectedResolvedPath string `json:"expectedResolvedPath,omitempty"`
 }
 
-type FsReadTextResult struct {
-	// Requested lines split on \n; a leading UTF-8 BOM is stripped.
-	Lines []string `json:"lines"`
-	// Lines in the scanned bytes.
-	TotalLines int64 `json:"totalLines"`
-	// The scanned bytes are a prefix of a larger file.
+type FsCutLine struct {
+	// Line number, from 1.
+	Line int64 `json:"line"`
+	// The whole line's length in bytes.
+	Bytes int64 `json:"bytes"`
+}
+
+type FsReadLinesResult struct {
+	// The lines' bytes, undecoded and joined by \n, without the newline after the last one. Lines are what splitting the file on \n gives: a final newline is followed by one empty line.
+	DataB64 string `json:"dataB64"`
+	// Lines in dataB64; 0 when the file ends before startLine.
+	LineCount int64 `json:"lineCount"`
+	// Lines in the file; absent when the scan stopped early because more follow.
+	TotalLines *int64 `json:"totalLines,omitempty"`
+	// maxBytes ended the range before its last line; that line may be incomplete.
 	Truncated bool `json:"truncated"`
-	// The scanned bytes are not valid UTF-8; lines and totalLines are empty and the caller must fall back to fs.read.
-	EncodingUnsupported bool `json:"encodingUnsupported,omitempty"`
+	// Returned lines that maxLineBytes shortened, in order; absent when none were.
+	CutLines []FsCutLine `json:"cutLines,omitempty"`
+	// The file's full size in bytes.
+	TotalSize int64 `json:"totalSize"`
 	// Canonical identity verified for the opened file.
 	ResolvedPath string `json:"resolvedPath,omitempty"`
 }
