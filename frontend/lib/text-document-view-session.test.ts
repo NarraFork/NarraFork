@@ -6,7 +6,10 @@ import {
 	overlayDocumentTokens,
 	TextDocumentViewSession,
 } from "./text-document-view-session";
-import type { TextDocumentViewResult } from "./text-document-worker-client";
+import {
+	DocumentWorkerReclaimedError,
+	type TextDocumentViewResult,
+} from "./text-document-worker-client";
 import type { TextDocumentViewOptions } from "./text-document-worker-protocol";
 
 const options: TextDocumentViewOptions = {
@@ -260,4 +263,32 @@ describe("non-starving independent document view pumps", () => {
 			{ start: 50, end: 100, color: "#old" },
 		]);
 	});
+});
+
+test("a Worker reclaimed by another closing view is asked again instead of showing an error", async () => {
+	const target = ref(1);
+	let views = 0;
+	let highlights = 0;
+	let last: DocumentViewSnapshot | undefined;
+	const session = new TextDocumentViewSession(
+		{
+			view: async (document) => {
+				if (++views === 1) throw new DocumentWorkerReclaimedError("closed");
+				return view(document);
+			},
+			highlight: async () => {
+				if (++highlights === 1) throw new DocumentWorkerReclaimedError("closed");
+				return [];
+			},
+		},
+		(value) => {
+			last = value;
+		},
+	);
+	session.setTarget(target, options);
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(last).toMatchObject({ ready: true, highlightReady: true });
+	expect(last?.error).toBeUndefined();
+	expect([views, highlights]).toEqual([2, 2]);
+	session.stop();
 });

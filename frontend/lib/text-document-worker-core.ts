@@ -248,9 +248,15 @@ export class TextDocumentWorkerRuntime {
 					if (request.type === "position")
 						this.done(request, { position: layout.position(request.offset) });
 					else {
-						const { top, height, left, viewportWidth } = request.options;
+						const { height, left, viewportWidth, followEnd } = request.options;
+						// A live view scrolls to an end only this layout knows. Return the rows of that
+						// end with its height, plus the screen above it that the scroll passes over.
+						const top = followEnd
+							? Math.max(0, layout.rows.length * lineHeight - height)
+							: request.options.top;
 						const overscan = lineHeight * 3;
-						const from = Math.max(0, Math.floor((top - overscan) / lineHeight));
+						const above = followEnd ? Math.max(overscan, height) : overscan;
+						const from = Math.max(0, Math.floor((top - above) / lineHeight));
 						const to = Math.min(
 							layout.rows.length,
 							Math.ceil((top + height + overscan) / lineHeight),

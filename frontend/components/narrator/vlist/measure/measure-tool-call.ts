@@ -669,6 +669,8 @@ export interface ToolCallData {
 	errorMessage?: string | null;
 	/** Tool use id — lets the integration layer bind terminate / fetch actions. */
 	toolUseId?: string;
+	/** The call sends a message, so delivery rows may still arrive after it completes. */
+	sendsMessage?: boolean;
 	/**
 	 * How many payload fields are still a preview, and their combined original size.
 	 *
@@ -2249,7 +2251,7 @@ export function measureToolCall(
 		// A compact Send/TeamStatus may acquire any number of delivery rows
 		// after completion. Keep the detail (including its disclosure) scrollable
 		// within the same viewport, even if the first snapshot had no result.
-		const communication = data.toolName === "Send" || data.toolName === "TeamStatus";
+		const communication = data.sendsMessage === true;
 		if (communication && detail) {
 			const height = DETAIL_CAPS.code;
 			detail = { ...detail, height, scrollable: detail.scrollable || detail.height > height };

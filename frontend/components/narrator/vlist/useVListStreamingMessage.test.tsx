@@ -1440,3 +1440,36 @@ describe("streaming Write source ownership", () => {
 		});
 	});
 });
+
+describe("tool_executing for a call the document already shows", () => {
+	const saved = (id: string, tcId: string) =>
+		rowWithElements({ ...message([], id), toolCalls: [] }, [
+			{
+				type: "tool_use",
+				id: "call_0",
+				tcId,
+				name: "Bash",
+				input: { command: id },
+				inputJson: { command: id },
+				status: id === "first" ? "success" : "initializing",
+				executionAttempt: 1,
+			},
+		]);
+
+	for (const binding of [{}, { toolCallId: "tc-2", executionAttempt: 1 }])
+		it(`adds no second, empty card when a provider reuses its call id (${Object.keys(binding).length ? "bound" : "unbound"} frame)`, async () => {
+			await withStream(async (h) => {
+				await h.frame({ type: "message", message: saved("first", "tc-1") });
+				await h.frame({ type: "message", message: { ...saved("second", "tc-2"), seq: 2 } });
+				await h.frame({
+					type: "tool_executing",
+					toolUseId: "call_0",
+					executionStartedAt: 1,
+					...binding,
+				});
+				await h.raf();
+				expect(h.live()).toBeNull();
+				expect(h.text()).not.toContain("{}");
+			});
+		});
+});

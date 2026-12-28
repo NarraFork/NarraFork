@@ -5020,6 +5020,10 @@ function displayToolDetail(
 		)
 	)
 		return detail;
+	// A diff already shows the whole change: the cut report beside it is not painted, so it
+	// must not reserve an empty viewport under the diff.
+	if (detail?.sections.some(({ body }) => body.kind === "capped" && body.format === "diff"))
+		return detail;
 	return { kind: "sections", sections: detail?.sections ?? [], deferred: true };
 }
 
@@ -5127,6 +5131,7 @@ function buildToolCardData(
 		inRun: runContext.inRun,
 		isLast: runContext.isLast,
 		category,
+		...(isCommunicationTool(item.tc) ? { sendsMessage: true } : {}),
 		// ── Header timing / identity passthrough (all height-neutral) ──────────
 		...(item.tc.toolUseId
 			? { toolUseId: item.tc.toolUseId, toolDetailRef: resolveToolDetailRef(item) }

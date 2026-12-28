@@ -75,7 +75,7 @@ import {
 	dropPersistedStreamingTools,
 	isRetiredStreamingDocument,
 	isTextDocumentPersisted,
-	streamingToolChunks,
+	paintableToolChunks,
 } from "./streaming-tool-chunks";
 import { nextStreamAnimEpoch } from "./vlist-stream-anim-extra";
 import type { ToolBinding } from "./vlist-tool-occurrence";
@@ -755,9 +755,15 @@ export function useVListStreamingMessage(
 			},
 			// Execution actually began (permission granted). Separate from onToolStarted,
 			// which only means the input finished parsing — see streaming-tool-chunks.ts.
-			onToolExecuting: (toolUseId, executionStartedAt, rawParentToolUseId) => {
+			onToolExecuting: (toolUseId, executionStartedAt, rawParentToolUseId, binding) => {
 				if (rawParentToolUseId) return;
-				if (applyStreamingToolExecuting(toolStoreRef.current, { toolUseId, executionStartedAt }))
+				if (
+					applyStreamingToolExecuting(toolStoreRef.current, {
+						...binding,
+						toolUseId,
+						executionStartedAt,
+					})
+				)
 					flush();
 			},
 			onToolCompleted: (
@@ -834,7 +840,7 @@ export function useVListStreamingMessage(
 	return useMemo<NarratorMsg | null>(() => {
 		void version; // re-read the mutable refs on each version bump
 		if (!enabled || !narratorId || ownerRef.current !== narratorId) return null;
-		const chunks = streamingToolChunks(toolStoreRef.current);
+		const chunks = paintableToolChunks(toolStoreRef.current);
 		if (blocksRef.current.length === 0 && chunks.length === 0) return null;
 		// Both halves go through the chunked path's own builders, so the two lists
 		// render identical cards from identical state. Text/reasoning/native blocks

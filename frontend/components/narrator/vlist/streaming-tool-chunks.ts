@@ -384,6 +384,9 @@ export function applyStreamingToolStarted(
 }
 
 export interface ToolExecutingEvent {
+	blockId?: string | null;
+	toolCallId?: string | null;
+	executionAttempt?: number;
 	toolUseId: string;
 	executionStartedAt?: number;
 }
@@ -409,12 +412,14 @@ export function applyStreamingToolExecuting(
 ): boolean {
 	if (!event.toolUseId) return false;
 	const existing = store.get(event.toolUseId);
+	if (existing && differentTool(existing, event)) return false;
 	const nextStatus = resolveLiveToolStatus(existing?._status, "running");
 	// Nothing to do when a terminal status already won — avoids a pointless rerender.
 	if (existing && existing._status === nextStatus && existing._started) return false;
 	store.set(event.toolUseId, {
 		inputCharsTotal: existing?.inputCharsTotal ?? 0,
 		...existing,
+		...streamBinding(event),
 		toolUseId: event.toolUseId,
 		// This event carries NO tool name of its own. The placeholder only ever survives
 		// until `tool_started` lands (which may be after this frame, hence the ordering
@@ -691,6 +696,14 @@ export function isTextDocumentPersisted(
 /** Live chunks in arrival order, for the synthetic message builder. */
 export function streamingToolChunks(store: StreamingToolStore): TopLevelStreamingChunk[] {
 	return [...store.values()];
+}
+
+/**
+ * The chunks worth a card. An entry that only remembers `tool_executing` has no name or
+ * input to show yet, and is often the shadow of a call whose own card is already loaded.
+ */
+export function paintableToolChunks(store: StreamingToolStore): TopLevelStreamingChunk[] {
+	return streamingToolChunks(store).filter((chunk) => chunk.toolName !== UNKNOWN_TOOL_NAME);
 }
 
 /**
