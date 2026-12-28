@@ -30,6 +30,7 @@ export function ConversationSection({
 	);
 	const [lodAltGesture, setLodAltGesture] = useLocalPref("narrafork_lod_alt_gesture");
 	const [selectionButtons, setSelectionButtons] = useLocalPref("narrafork_selection_buttons");
+	const [canvasActions, setCanvasActions] = useLocalPref("narrafork_canvas_actions");
 	const [localPasteChars, setLocalPasteChars] = useState<number | string | null>(null);
 
 	return (
@@ -162,6 +163,13 @@ export function ConversationSection({
 					description={t("selectionButtonsDesc")}
 					checked={selectionButtons}
 					onChange={(e) => setSelectionButtons(e.currentTarget.checked)}
+				/>
+				<Switch
+					preferenceKey="narrafork_canvas_actions"
+					label={t("canvasActions")}
+					description={t("canvasActionsDesc")}
+					checked={canvasActions}
+					onChange={(e) => setCanvasActions(e.currentTarget.checked)}
 				/>
 				<Switch
 					preferenceKey="narrafork_lod_alt_gesture"

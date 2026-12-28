@@ -1,4 +1,5 @@
 import { useInternalFileViewer } from "@frontend/components/narrator/interaction/use-internal-file-viewer";
+import { readLocalPref, useLocalPref } from "@frontend/hooks/useLocalPref";
 import { ApiError, getAuthSnapshot, onTokenChange, request } from "@frontend/lib/api/client";
 import { narratorsApi } from "@frontend/lib/api/narrators";
 import { requestComposerAppend } from "@frontend/lib/composer-append-queue";
@@ -16,6 +17,7 @@ import {
 	isCanvasRef,
 	parseCanvasHref,
 } from "@shared/canvas";
+import { alwaysConfirmed, parseCanvasCommand } from "@shared/canvas-commands";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
 import {
 	type GenUiRequestSubmission,
@@ -23,8 +25,16 @@ import {
 	REQUEST_FIELD_LIMITS,
 } from "@shared/gen-ui-request";
 import { fileTargetFromHref } from "@shared/markdown-file-path";
-import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { prepareCanvasCommand, type PreparedCommand } from "./canvas-commands";
 import { useOpenCanvas, useViewConversation } from "./canvas-navigation";
 import { readAppState, writeAppState } from "./preview-state";
 import { previewIdentity, useCanvasView } from "./preview-target";
@@ -46,12 +56,16 @@ export interface CanvasAction {
 	value?: unknown;
 	message?: unknown;
 	fields?: unknown;
+	input?: unknown;
 	targetNarratorId?: unknown;
 }
 
 type ActionStatus =
 	| "sending"
 	| "sent"
+	| "sentTo"
+	| "commandDone"
+	| "commandFailed"
 	| "filled"
 	| "request.answered"
 	| "request.answeredElsewhere"
@@ -74,7 +88,12 @@ type Attempt = RequestIdentity & { submission: GenUiRequestSubmission };
 const unresolved = new Map<string, Attempt>();
 // A host can leave the virtual list while its action is in flight. Keep only the lock and
 // last outcome in page memory; never evict an in-flight lock or share it across logins.
-const outcomes = new Map<string, ActionStatus>();
+interface Outcome {
+	status: ActionStatus;
+	/** What was done or why it failed, for the statuses whose text names it. */
+	detail?: string;
+}
+const outcomes = new Map<string, Outcome>();
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
 	listeners.add(listener);
@@ -89,7 +108,7 @@ onTokenChange(() => {
 });
 
 function useActionStatus(key: string) {
-	const status = useSyncExternalStore(
+	const outcome = useSyncExternalStore(
 		subscribe,
 		() => outcomes.get(key),
 		() => undefined,
@@ -97,18 +116,18 @@ function useActionStatus(key: string) {
 	const busy = useMemo(
 		() => ({
 			get current() {
-				return outcomes.get(key) === "sending";
+				return outcomes.get(key)?.status === "sending";
 			},
 		}),
 		[key],
 	);
 	const setStatus = useCallback(
-		(next: ActionStatus) => {
+		(status: ActionStatus | null, detail?: string) => {
 			outcomes.delete(key);
-			outcomes.set(key, next);
+			if (status) outcomes.set(key, { status, detail });
 			if (outcomes.size > 100) {
 				for (const [entry, value] of outcomes) {
-					if (value !== "sending") outcomes.delete(entry);
+					if (value.status !== "sending") outcomes.delete(entry);
 					if (outcomes.size <= 100) break;
 				}
 			}
@@ -116,7 +135,7 @@ function useActionStatus(key: string) {
 		},
 		[key],
 	);
-	return { status, busy, setStatus };
+	return { status: outcome?.status, detail: outcome?.detail, busy, setStatus };
 }
 
 /** The first request seen by a draft owns it, even if the server later offers another one. */
@@ -352,7 +371,7 @@ export function useCanvasActions(
 		() => new CanvasDecision({ requestId, assignmentVersion }, stateKey),
 		[stateKey, requestId, assignmentVersion],
 	);
-	const { status, setStatus, busy } = useActionStatus(
+	const { status, detail, setStatus, busy } = useActionStatus(
 		JSON.stringify([
 			owner.generation,
 			owner.userId,
@@ -438,7 +457,7 @@ export function useCanvasActions(
 	}, [discoverable, decision, ref, owner]);
 
 	const dispatch = useCallback(
-		async (data: CanvasAction, confirmedTarget?: string) => {
+		async (data: CanvasAction, confirmedTarget?: string, recipientName?: string) => {
 			if (busy.current || getAuthSnapshot() !== owner || !isCanvasRef(ref)) return;
 			// Waiting answers have a separate host confirmation and a tool-row-bound endpoint.
 			if (formToolUseId !== undefined && (data.action === "submit" || data.action === "sendPrompt"))
@@ -484,13 +503,13 @@ export function useCanvasActions(
 			}
 			const signal = AbortSignal.timeout(45_000);
 			setStatus("sending");
-			const publish = (result: ActionStatus) => {
-				if (getAuthSnapshot() === owner) setStatus(result);
+			const publish = (result: ActionStatus, detail?: string) => {
+				if (getAuthSnapshot() === owner) setStatus(result, detail);
 			};
 			try {
 				if (recipient) {
 					await sendCanvasMessage(ref, recipient, text, signal);
-					publish("sent");
+					publish(recipientName ? "sentTo" : "sent", recipientName);
 				} else publish(await answerCanvas(ref, data, signal, sourceHash, decision));
 			} catch (error) {
 				if (error instanceof InvalidAnswer) publish("request.invalid");
@@ -522,9 +541,98 @@ export function useCanvasActions(
 			formToolUseId,
 		],
 	);
+	const [actsDirectly, setActsDirectly] = useLocalPref("narrafork_canvas_actions");
+	const ownCanvas = useRef<Promise<boolean> | undefined>(undefined);
+	/** The viewer's switch covers canvases of their own sessions. Someone else's agent wrote the
+	 * others, so there a button is always read out first. */
+	const isOwn = useCallback(() => {
+		ownCanvas.current ??= narratorsApi
+			.getNarrator(narratorId)
+			.then((row) => {
+				const { ownerUserId } = row as { ownerUserId?: string | null };
+				return !ownerUserId || ownerUserId === getAuthSnapshot().userId;
+			})
+			.catch(() => {
+				ownCanvas.current = undefined;
+				return false;
+			});
+		return ownCanvas.current;
+	}, [narratorId]);
+	const mayReadMessages = useCallback(
+		async ({ id, aclRootNarratorId }: Record<string, unknown>) =>
+			id === narratorId ||
+			id === conversationId ||
+			aclRootNarratorId === narratorId ||
+			(readLocalPref("narrafork_canvas_actions") && (await isOwn())),
+		[narratorId, conversationId, isOwn],
+	);
+
+	/** Look a clicked command up. Null when it cannot be done; the reason is on screen then. */
+	const prepare = useCallback(
+		async (data: CanvasAction) => {
+			if (getAuthSnapshot() !== owner || !isCanvasRef(ref)) return null;
+			const command = parseCanvasCommand(data.value, data.input);
+			if (!command) {
+				setStatus("actionFailed");
+				return null;
+			}
+			setStatus(null);
+			try {
+				const [prepared, own] = await Promise.all([
+					prepareCanvasCommand(
+						command,
+						(id, text) => sendCanvasMessage(ref, id, text, AbortSignal.timeout(45_000)),
+						AbortSignal.timeout(15_000),
+					),
+					isOwn(),
+				]);
+				const remember = own && !alwaysConfirmed(command);
+				return { prepared, remember, confirmed: remember && actsDirectly };
+			} catch {
+				if (getAuthSnapshot() === owner) setStatus("actionFailed");
+				return null;
+			}
+		},
+		[owner, ref, setStatus, isOwn, actsDirectly],
+	);
+	const runCommand = useCallback(
+		async ({ run }: PreparedCommand, text: string) => {
+			if (busy.current || getAuthSnapshot() !== owner) return;
+			setStatus("sending");
+			try {
+				await run();
+				if (getAuthSnapshot() === owner) setStatus("commandDone", text);
+			} catch (error) {
+				if (getAuthSnapshot() !== owner) return;
+				const reason = error instanceof ApiError ? error.message : "";
+				setStatus("commandFailed", reason ? `${text} (${reason})` : text);
+			}
+		},
+		[busy, owner, setStatus],
+	);
+	/** A message to another session: its name, and whether the switch already confirms it. */
+	const recipient = useCallback(
+		async (target: string) => {
+			const [name, own] = await Promise.all([
+				narratorsApi.getNarrator(target).then(
+					(row) => (row as { title?: string | null }).title || target,
+					() => undefined,
+				),
+				isOwn(),
+			]);
+			return { name, remember: own, confirmed: own && !!name && actsDirectly };
+		},
+		[isOwn, actsDirectly],
+	);
 	return {
 		dispatch,
+		prepare,
+		runCommand,
+		recipient,
+		mayReadMessages,
+		actDirectly: setActsDirectly,
 		status,
+		detail,
 		busy,
 		decision,
 		owner,

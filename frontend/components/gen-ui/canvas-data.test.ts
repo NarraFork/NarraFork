@@ -43,7 +43,10 @@ function setup() {
 			"narrators.list": source,
 			"narrators.get": source,
 			"narrators.graph": source,
+			"narrators.messages": source,
+			"narrators.tasks": source,
 			"projects.list": source,
+			"models.list": source,
 		},
 		(frame) => frames.push(frame),
 	);

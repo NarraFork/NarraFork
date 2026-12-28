@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { FilePanelNavigationProvider } from "@frontend/components/narrator/file-panel/file-panel-navigation";
+import { appearanceStore } from "@frontend/lib/appearance-preference-store";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { act } from "react";
 import { CanvasDecision, useCanvasActions } from "./canvas-actions";
@@ -308,6 +309,85 @@ test("an ordinary mounted canvas cannot send Q1's draft to Q2; a newly focused t
 		expect(await submit()).toBe("request.answered");
 		expect(posts).toEqual(["/api/narrators/asker/gen-ui/requests/later"]);
 	} finally {
+		await root.dispose();
+	}
+});
+
+test("the switch confirms commands of the viewer's own canvases only, and never a deletion", async () => {
+	const writes: string[] = [];
+	const root = setupGenUiDom("commands", (url, init) => {
+		if (init.method && init.method !== "GET") {
+			writes.push(`${init.method} ${url}`);
+			return url.endsWith("/title")
+				? Response.json({ error: "Not allowed" }, { status: 403 })
+				: Response.json({ ok: true });
+		}
+		const id = url.split("/").at(-1);
+		return Response.json({
+			id,
+			title: `Title ${id}`,
+			ownerUserId: id === "theirs" ? "x" : "reader",
+		});
+	});
+	let actions!: ReturnType<typeof useCanvasActions>;
+	function App({ source }: { source: string }) {
+		actions = useCanvasActions(source, file, undefined, source);
+		return null;
+	}
+	const show = (source: string) =>
+		act(async () => root.render(<App key={source} source={source} />));
+	const click = async (value: string, input: unknown) => {
+		let found!: Awaited<ReturnType<typeof actions.prepare>>;
+		await act(async () => {
+			found = await actions.prepare({ action: "run", value, input });
+		});
+		return found && { confirmed: found.confirmed, remember: found.remember };
+	};
+	const archive = ["narrators.archive", { id: "a" }] as const;
+	const remove = ["narrators.delete", { id: "a" }] as const;
+	try {
+		await show("mine");
+		expect(await click(...archive)).toEqual({ confirmed: false, remember: true });
+		expect(await click(...remove)).toEqual({ confirmed: false, remember: false });
+		expect(await click("narrators.archive", { id: "a", all: true })).toBeNull();
+		expect(actions.status).toBe("actionFailed");
+		const other = { id: "b", aclRootNarratorId: null };
+		expect(await actions.mayReadMessages({ ...other, id: "mine" })).toBe(true);
+		expect(await actions.mayReadMessages({ ...other, aclRootNarratorId: "mine" })).toBe(true);
+		expect(await actions.mayReadMessages(other)).toBe(false);
+
+		await act(async () => actions.actDirectly(true));
+		expect(await click(...archive)).toEqual({ confirmed: true, remember: true });
+		expect(await click(...remove)).toEqual({ confirmed: false, remember: false });
+		expect(await actions.recipient("b")).toEqual({
+			name: "Title b",
+			remember: true,
+			confirmed: true,
+		});
+		expect(await actions.mayReadMessages(other)).toBe(true);
+		expect(writes).toEqual([]);
+
+		await show("theirs");
+		expect(await click(...archive)).toEqual({ confirmed: false, remember: false });
+		expect(await actions.recipient("b")).toMatchObject({ remember: false, confirmed: false });
+		expect(await actions.mayReadMessages(other)).toBe(false);
+
+		await show("mine");
+		const run = async (value: string, input: unknown) =>
+			act(async () => {
+				const found = await actions.prepare({ action: "run", value, input });
+				if (found) await actions.runCommand(found.prepared, "What it does");
+			});
+		await run(...archive);
+		expect(actions).toMatchObject({ status: "commandDone", detail: "What it does" });
+		await run("narrators.update", { id: "a", title: "New" });
+		expect(actions).toMatchObject({
+			status: "commandFailed",
+			detail: "What it does (Not allowed)",
+		});
+		expect(writes).toEqual(["PATCH /api/narrators/a/archive", "PATCH /api/narrators/a/title"]);
+	} finally {
+		appearanceStore.set("narrafork_canvas_actions", false);
 		await root.dispose();
 	}
 });

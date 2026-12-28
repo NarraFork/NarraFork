@@ -196,11 +196,18 @@ export const CANVAS_APP_RUNTIME = String.raw`
           else reject(new Error(frame.code));
         });
       });
+      // The host checks the command, says what it does and runs it as the viewer.
+      const run = (name, input) => {
+        if (!config.interactive || typeof name !== "string") return false;
+        const key = dataKey(name, input);
+        return key !== null && directAction({action:"run", value:name, input:JSON.parse(key)[1]});
+      };
       const api = Object.freeze({
         interactive: config.interactive,
         useData,
         read,
         submit: answer,
+        run,
         sendPrompt: (text, target) => action("sendPrompt", text, target),
         fillPrompt: text => action("fillPrompt", text),
         openCanvas: (href, target) => action("openCanvas", href, target),

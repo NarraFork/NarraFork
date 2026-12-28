@@ -10,6 +10,7 @@ import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
 import type { AgentStepsResponse } from "@shared/agent-steps";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
+import type { CanvasMessage } from "@shared/canvas-data";
 import type { ComposerDocument } from "@shared/composer-document";
 import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type {
@@ -1304,6 +1305,12 @@ export const narratorsApi = {
 		}
 		return result;
 	},
+	/** The newest messages as plain text, oldest first (canvas data). */
+	getRecentMessages: (id: string, limit: number, signal?: AbortSignal) =>
+		request<{ items: CanvasMessage[] }>(
+			`/narrators/${encodeURIComponent(id)}/recent-messages?limit=${limit}`,
+			{ signal },
+		),
 	// Resolve a message id to its top-level seq coordinate (jump-to-message).
 	getMessageLocation: (id: string, messageId: string, signal?: AbortSignal) =>
 		request<MessageLocationResult>(

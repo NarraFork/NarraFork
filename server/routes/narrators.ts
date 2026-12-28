@@ -8,6 +8,7 @@ import {
 } from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { canvasLocator, parseCanvasHref } from "@shared/canvas";
+import { CANVAS_DATA_LIMITS } from "@shared/canvas-data";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import {
@@ -4810,6 +4811,49 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	return c.json({
 		...toBlockPage(result),
 		...(rounds ? { rounds } : {}),
+	});
+});
+
+/** The newest messages as plain text, oldest first: what a canvas shows of a conversation. */
+narratorRoutes.get("/:id/recent-messages", async (c) => {
+	const limit = Number(c.req.query("limit") ?? 20);
+	if (!Number.isInteger(limit) || limit < 1 || limit > CANVAS_DATA_LIMITS.messages)
+		throw new ValidationError(`limit must be 1 to ${CANVAS_DATA_LIMITS.messages}`);
+	const max = CANVAS_DATA_LIMITS.messageChars;
+	const rows = await readQuery(
+		db
+			.select({
+				id: narratorMessages.id,
+				role: narratorMessages.role,
+				// Cut in SQL: one message can be far larger than the whole answer may be.
+				text: sql<string>`substr(${narratorMessages.contentText}, 1, ${max + 1})`,
+				origin: narratorMessages.origin,
+				createdBy: narratorMessages.createdBy,
+				createdAt: narratorMessages.createdAt,
+			})
+			.from(narratorMessageRefs)
+			.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
+			.where(
+				and(
+					eq(narratorMessageRefs.narratorId, c.req.param("id")),
+					eq(narratorMessageRefs.isCompact, 0),
+					inArray(narratorMessages.role, ["user", "assistant"]),
+					// A message that only calls tools has no text to show.
+					ne(narratorMessages.contentText, ""),
+				),
+			)
+			.orderBy(desc(narratorMessageRefs.seq))
+			.limit(limit),
+		{ maxRows: limit, signal: c.req.raw.signal },
+	);
+	return c.json({
+		items: rows.reverse().map(({ text, origin, createdBy, role, ...row }) => ({
+			...row,
+			// Injected notices are stored as user turns; no person wrote them.
+			role: role === "user" && (origin === "system" || (!origin && !createdBy)) ? "system" : role,
+			text: text.slice(0, max),
+			truncated: text.length > max,
+		})),
 	});
 });
 
