@@ -302,6 +302,7 @@ export function useAllModels(enabled = true) {
 		const providerLabels: Record<string, string> = {
 			codex: "Codex",
 			gemini: "Gemini",
+			antigravity: "Antigravity",
 		};
 		const fetchedOpenaiModels: ModelOption[] = [];
 		const openaiByProvider: ProviderModels[] = [];
@@ -529,6 +530,17 @@ export function useAllModels(enabled = true) {
 				}))
 			: [];
 
+		// --- Antigravity models (discovered from local agy ACP catalog, cached server-side) ---
+		const antigravityModelIds: string[] = settingsData?.antigravityModels ?? [];
+		const antigravityModels: ModelOption[] = settingsData?.antigravityAvailable
+			? antigravityModelIds.map((id) => ({
+					value: modelValue("antigravity", id),
+					label: id,
+					provider: "antigravity",
+					bareModel: id,
+				}))
+			: [];
+
 		// --- Plugin provider models (from the host provider registry) ---
 		// Values are already `prefix:modelId`. Models from a disabled plugin arrive with
 		// `available: false` so the picker can show them as temporarily unusable rather
@@ -631,6 +643,7 @@ export function useAllModels(enabled = true) {
 			);
 		if (codexModels.length > 0) addGroup("codex", codexModels, "codex");
 		if (commandcodeModels.length > 0) addGroup("CommandCode", commandcodeModels, "CommandCode");
+		if (antigravityModels.length > 0) addGroup("antigravity", antigravityModels);
 		// Executable-plugin providers, after every builtin so a plugin never reorders
 		// the familiar provider list. Each group already carries fully-prefixed values.
 		for (const group of pluginProviderGroups) {
@@ -849,6 +862,8 @@ export function useAllModels(enabled = true) {
 			/** Codex models only. */
 			codexModels,
 			commandcodeModels,
+			/** Antigravity models only. */
+			antigravityModels,
 			/** OpenAI models grouped by provider. */
 			openaiByProvider,
 			/** Anthropic models grouped by provider. */

@@ -133,6 +133,7 @@ export {
 	getSummaryModelContextWindow,
 	getSummaryModelContextWindowDetail,
 	getVisibleModels,
+	hasConfiguredAntigravityProvider,
 	hasConfiguredCommandCodeProvider,
 	hasConfiguredGeminiProvider,
 	hasConfiguredNugProvider,

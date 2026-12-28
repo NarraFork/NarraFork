@@ -1,6 +1,7 @@
 import { DB_INTEGRITY_WORKER_FLAG } from "./db/integrity-protocol";
 import { DB_SNAPSHOT_WORKER_FLAG } from "./db/snapshot-protocol";
 import { WAL_CHECKPOINT_SUBPROCESS_FLAG } from "./db/wal-checkpointer-protocol";
+import { AGY_HOOK_CLI_FLAG } from "./lib/agent/agy/agy-hook-cli";
 import { captureManagerTokenFromEnv } from "./lib/manager-token";
 import { neutralizeAmbientProxyEnv } from "./lib/net/proxy-env";
 import { parseRevealActivation } from "./lib/reveal-protocol";
@@ -18,7 +19,12 @@ neutralizeAmbientProxyEnv();
 // 管理器令牌只留在本进程内存里。放在拉起任何子进程之前，终端和 Bash 就复制不到它。
 captureManagerTokenFromEnv();
 
-if (process.argv[2] === "changelists") {
+if (process.argv[2] === AGY_HOOK_CLI_FLAG) {
+	// Lightweight hook runner for compiled Antigravity (`agy`) sessions: never touches
+	// the manager, instance lock, database, or HTTP server.
+	const { runAgyHookCli } = await import("./lib/agent/agy/agy-hook-cli");
+	process.exit(runAgyHookCli(process.argv.slice(3)));
+} else if (process.argv[2] === "changelists") {
 	// Offline commands never initialize the application database, manager or HTTP service.
 	const { runGitChangelistCli } = await import("./services/git-changelist-cli");
 	process.exitCode = await runGitChangelistCli(process.argv);

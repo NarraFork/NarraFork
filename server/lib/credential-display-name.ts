@@ -1,3 +1,4 @@
+import { peekAgyAccountDisplayName } from "@server/lib/agent/agy/agy-accounts";
 import { getCodexManager } from "@server/lib/codex-manager";
 import { requestSourceName } from "@server/lib/request-source";
 
@@ -23,6 +24,9 @@ export function resolveCredentialDisplayName(
 			const snapshot = getCodexManager().snapshot();
 			const cred = snapshot.entries.find((c) => c.id === credentialId);
 			return cred?.displayName || cred?.email || cred?.accountId || credentialId;
+		}
+		if (provider === "antigravity") {
+			return peekAgyAccountDisplayName(credentialId) || credentialId;
 		}
 		const name = requestSourceName(credentialId);
 		if (name) return name;

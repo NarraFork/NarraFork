@@ -47,6 +47,8 @@ export interface ProviderGroup {
 	pluginId?: string;
 	/** Provider contribution id within the owning plugin. */
 	contributionId?: string;
+	/** Account labels displayed on platform provider overview cards (e.g. Antigravity). */
+	accountLabels?: string[];
 }
 
 export interface ModelOverviewTabProps {

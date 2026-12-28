@@ -11,6 +11,7 @@ import type {
 	ReasoningProviderMetadata,
 	WebSearchAction,
 } from "@shared/agent-protocol/types";
+import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import type { ContextInputCharacters } from "@shared/context-usage";
 import type { NativeMediaInput } from "@shared/media-attachments";
 import type { ProviderReadiness } from "@shared/provider-readiness";
@@ -40,6 +41,9 @@ import { getSourceGroup } from "../sourcing/source-groups";
 import { getServiceTemplate } from "../sourcing/templates";
 import { getTokenDanceCatalogModels, getTokenDanceRuntimeConfig } from "../tokendance-runtime";
 import type { UsageData } from "../usage-tracking";
+import { cachedAgyModels } from "./agy/agy-models";
+import { AntigravityProvider } from "./agy/agy-provider";
+import { agyPrefixOwner, isAgyEnabled } from "./agy/agy-settings";
 import { AnthropicProvider } from "./anthropic-provider";
 import { CodexProvider } from "./codex-provider";
 import type { CodexRequestLineage } from "./codex-request";
@@ -159,6 +163,15 @@ export interface ChatParams extends ProtocolChatParams {
 	 * chains do not continue from stale context.
 	 */
 	resetUpstreamSession?: boolean;
+	/**
+	 * Exact decision tools permitted when executing inside a nested reflection gate
+	 * (`dangerReflection`, `exitPlanMode`, `taskReflection`). HTTP and WebSocket adapters
+	 * ignore this: a reflection shares the parent's session, connection and prefix cache.
+	 * `AntigravityProvider` keeps one subprocess per conversation, which may be waiting for
+	 * the very tool under review, so it runs a reflection in a separate one-off session that
+	 * only offers these tools.
+	 */
+	reflectionAllowedTools?: readonly string[];
 	/**
 	 * Called after the provider has successfully assembled a concrete request and is
 	 * about to hand it to the upstream transport.  The agent loop uses this marker
@@ -506,6 +519,25 @@ builtinProviderSources.register("CommandCode", {
 	],
 });
 
+builtinProviderSources.register(ANTIGRAVITY_PROVIDER, {
+	// The adapter looks `agy` up itself and reports a missing installation on the first request.
+	resolve: (provider) =>
+		provider === ANTIGRAVITY_PROVIDER && isAgyEnabled(settings.antigravity)
+			? new AntigravityProvider()
+			: null,
+	listReadiness: () =>
+		!isAgyEnabled(settings.antigravity) && agyPrefixOwner(settings)
+			? []
+			: [
+					{
+						id: `builtin:${ANTIGRAVITY_PROVIDER}`,
+						prefix: ANTIGRAVITY_PROVIDER,
+						name: "Antigravity",
+						ready: cachedAgyModels(settings.antigravity).length > 0,
+					},
+				],
+});
+
 /** API families expose the same instances used to construct their adapters. */
 function registerCredentialProviderSource<
 	T extends {
@@ -653,6 +685,7 @@ export async function listProviderReadiness(): Promise<ProviderReadiness[]> {
 		"codex",
 		"tokendance",
 		"tutorial",
+		ANTIGRAVITY_PROVIDER,
 		...builtin.map((entry) => entry.prefix),
 	]);
 	return [...builtin, ...external.filter((entry) => !reserved.has(entry.prefix))];
@@ -691,6 +724,15 @@ function defaultModelForProvider(provider: string): string | null {
 		const codexCustom = custom.find((m) => m.provider === "codex")?.value;
 		const normalized = prefixProviderModel("codex", codexCustom);
 		return normalized ?? "codex:gpt-5.5";
+	}
+	if (provider === ANTIGRAVITY_PROVIDER && isAgyEnabled(settings.antigravity)) {
+		const configured = prefixProviderModel(
+			ANTIGRAVITY_PROVIDER,
+			settings.antigravity?.defaultModel,
+		);
+		if (configured) return configured;
+		const first = cachedAgyModels(settings.antigravity)[0]?.id;
+		return first ? `${ANTIGRAVITY_PROVIDER}:${first}` : null;
 	}
 
 	const openaiDefault = prefixProviderModel(

@@ -14,7 +14,7 @@ describe("service templates", () => {
 		const subscribed = listServiceTemplates()
 			.filter((template) => template.subscription)
 			.map((template) => template.id);
-		expect(subscribed).toEqual(["codex", "kimi-code", "opencode-go"]);
+		expect(subscribed).toEqual(["codex", "kimi-code", "opencode-go", "antigravity"]);
 	});
 
 	test("all model sources except opaque plugins support credential pools", () => {

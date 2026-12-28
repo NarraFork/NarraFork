@@ -74,6 +74,7 @@ export const ProviderOverviewView = React.memo(function ProviderOverviewView({
 				previewModels={previewModels}
 				disabled={group.disabled}
 				autoExcluded={group.autoExcluded}
+				accountLabels={group.accountLabels}
 				onToggleDisabled={() => onToggleProviderDisabled(group.prefix)}
 				onOpenConfig={
 					canOpenConfig ? () => onOpenProviderConfig(group.providerId ?? group.prefix) : undefined

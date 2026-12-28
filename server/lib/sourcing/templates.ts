@@ -318,6 +318,15 @@ const TEMPLATES: readonly Omit<ServiceTemplate, "listModels" | "dedupeKeys">[] =
 		personal: false,
 	},
 	{
+		id: "antigravity",
+		kind: "known",
+		preferredPrefix: "antigravity",
+		authKinds: ["oauth"],
+		multiCredential: true,
+		subscription: true,
+		personal: false,
+	},
+	{
 		id: "openai-compatible",
 		kind: "api",
 		authKinds: ["api_key"],

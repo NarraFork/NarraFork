@@ -5741,6 +5741,9 @@ async function* agentLoopInMetadataSnapshot(
 						signal: attemptAbort.signal,
 						stickySessionKey: config.narratorId,
 						...(config.stickySessionSeed ? { stickySessionSeed: config.stickySessionSeed } : {}),
+						...(config.reflectionLoop
+							? { reflectionAllowedTools: config.reflectionLoop.allowedTools }
+							: {}),
 						reasoningEffort: config.reasoningEffort,
 						serviceTier: requestServiceTier,
 						metadata: config.metadata,

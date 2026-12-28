@@ -5,6 +5,7 @@ import type { RoutingDecision, RoutingReason } from "@shared/model-routing";
 import type { DangerInfo, PermissionResult, ReasoningEffort } from "../lib/agent";
 import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import type { PendingPlanReflectionRunner } from "../lib/agent/pending-plan-reflection";
+import { notifyUpstreamSessionReset } from "../lib/agent/upstream-session-reset";
 import { AsyncMutex } from "../lib/async-mutex";
 import { withDbReadScope } from "../lib/db-worker/read-scope";
 import { AppError, NotFoundError } from "../lib/errors";
@@ -594,6 +595,7 @@ export function resetActiveUpstreamSession(
 	// it, active or not, so cached-prefix forks must wait for the next request.
 	forgetCachedPrefixAnchor(narratorId);
 	clearNarratorRuntimeModel(narratorId);
+	notifyUpstreamSessionReset(narratorId);
 	const active = activeNarrators.get(narratorId);
 	if (!active?.alive) return false;
 	active._lastRequestBinding = undefined;

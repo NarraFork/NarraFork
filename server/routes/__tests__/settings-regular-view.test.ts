@@ -84,6 +84,8 @@ describe("GET /settings by role", () => {
 			"agent",
 			"anthropicModelsGrouped",
 			"anthropicProviders",
+			"antigravityAvailable",
+			"antigravityModels",
 			"codexAvailable",
 			"codexModels",
 			"commandCode",

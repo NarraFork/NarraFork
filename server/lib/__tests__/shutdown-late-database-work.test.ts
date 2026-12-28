@@ -266,6 +266,7 @@ function sandbox(options: {
 			closeBrowser: settled,
 			closeAllComputerUseSessions: settled,
 			clearCodexResponsesWebSocketSessions: settled,
+			disposeAgySessionPool: settled,
 			closeEditTextWorkers: settled,
 			closeEditorDocumentService: settled,
 			closeFileChangePhysicalAudits: settled,

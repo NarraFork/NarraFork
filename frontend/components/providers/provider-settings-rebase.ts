@@ -107,5 +107,11 @@ export function rebaseProviderState(
 			local.tokenDanceToolResultImages !== baseline.tokenDanceToolResultImages
 				? local.tokenDanceToolResultImages
 				: fresh.tokenDanceToolResultImages,
+		// A draft or snapshot from before this field has no value: take the stored one.
+		antigravityEnabled:
+			typeof local.antigravityEnabled === "boolean" &&
+			local.antigravityEnabled !== baseline.antigravityEnabled
+				? local.antigravityEnabled
+				: fresh.antigravityEnabled,
 	});
 }

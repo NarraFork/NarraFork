@@ -38,7 +38,12 @@ export interface CommandCodeState {
  * 「放弃更改」随快照回滚。UI 里不允许直接调用后端接口去改启用状态 —— 新增平台 provider
  * 时把它加进这个数组，`SET_PLATFORM_DISABLED` 会强制你在这里落地对应字段。
  */
-export const PLATFORM_PROVIDER_PREFIXES = ["codex", "CommandCode", "tokendance"] as const;
+export const PLATFORM_PROVIDER_PREFIXES = [
+	"codex",
+	"CommandCode",
+	"tokendance",
+	"antigravity",
+] as const;
 
 export type PlatformProviderPrefix = (typeof PLATFORM_PROVIDER_PREFIXES)[number];
 
@@ -56,6 +61,8 @@ export interface ProvidersState {
 	/** TokenDance 的连接开关草稿（它存在自己的连接记录里，保存时单独提交）。 */
 	tokenDanceDisabled: boolean;
 	tokenDanceToolResultImages?: ToolResultImagesMode;
+	/** Antigravity stays off until someone turns it on, so a missing value means off. */
+	antigravityEnabled: boolean;
 	hiddenModels: Set<string>;
 	customModels: CustomModelEntry[];
 	providerOrder: string[];
@@ -73,6 +80,7 @@ export interface SavedSnapshot {
 	nugProviders: NUGProviderState[];
 	commandCode: CommandCodeState;
 	tokenDanceDisabled: boolean;
+	antigravityEnabled: boolean;
 	hiddenModels: string[];
 	customModels: CustomModelEntry[];
 	providerOrder: string[];
@@ -309,6 +317,7 @@ export const initialProvidersState: ProvidersState = {
 	nugProviders: [],
 	commandCode: { apiKey: "", disabled: false },
 	tokenDanceDisabled: false,
+	antigravityEnabled: false,
 	hiddenModels: new Set(),
 	customModels: [],
 	providerOrder: [],
@@ -497,6 +506,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 					s.tokendance?.toolResultImages === "separate"
 						? s.tokendance.toolResultImages
 						: undefined,
+				antigravityEnabled: s.antigravity?.enabled === true,
 				hiddenModels: new Set(hidden),
 				customModels: custom,
 				providerOrder,
@@ -552,6 +562,8 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 					};
 				case "tokendance":
 					return { ...state, tokenDanceDisabled: action.disabled };
+				case "antigravity":
+					return { ...state, antigravityEnabled: !action.disabled };
 			}
 			return state;
 		}
@@ -646,6 +658,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				commandCode: { ...snap.commandCode },
 				tokenDanceDisabled: snap.tokenDanceDisabled,
 				tokenDanceToolResultImages: snap.tokenDanceToolResultImages,
+				antigravityEnabled: snap.antigravityEnabled,
 				hiddenModels: new Set(snap.hiddenModels),
 				customModels: snap.customModels.map((m) => ({ ...m })),
 				providerOrder: [...snap.providerOrder],
@@ -680,6 +693,7 @@ export function useIsDirty(state: ProvidersState, savedSnapshot: SavedSnapshot):
 			return true;
 		if (state.tokenDanceDisabled !== savedSnapshot.tokenDanceDisabled) return true;
 		if (state.tokenDanceToolResultImages !== savedSnapshot.tokenDanceToolResultImages) return true;
+		if (state.antigravityEnabled !== savedSnapshot.antigravityEnabled) return true;
 		// Fast path: array length comparison
 		if (state.customApiProviders.length !== savedSnapshot.customApiProviders.length) return true;
 		if (state.nugProviders.length !== savedSnapshot.nugProviders.length) return true;
@@ -760,6 +774,7 @@ export function createSnapshot(state: ProvidersState): SavedSnapshot {
 		commandCode: { ...state.commandCode },
 		tokenDanceDisabled: state.tokenDanceDisabled,
 		tokenDanceToolResultImages: state.tokenDanceToolResultImages,
+		antigravityEnabled: state.antigravityEnabled,
 		hiddenModels: [...state.hiddenModels],
 		customModels: state.customModels.map((m) => ({ ...m })),
 		providerOrder: [...state.providerOrder],

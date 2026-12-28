@@ -51,6 +51,7 @@ import {
 	getIntegrityCheckShutdownSnapshot,
 } from "./db/integrity-check";
 import { stopWalCheckpointer } from "./db/wal-checkpointer";
+import { isAgyEnabled } from "./lib/agent/agy/agy-settings";
 import { registerExternalProviderResolver } from "./lib/agent/provider";
 import { claimBrowserShutdownOwnership } from "./lib/browser/pool";
 import { getCodexManager } from "./lib/codex-manager";
@@ -1285,6 +1286,13 @@ async function initializeDatabaseStartup(): Promise<void> {
 	}
 	if (!httpLifecycle.accepting) return cancelDatabaseStartup();
 
+	// Off by default: without an explicit opt-in nothing looks for `agy` or reads the keyring.
+	if (isAgyEnabled(settings.antigravity)) {
+		void import("./lib/agent/agy/agy-session-pool")
+			.then(({ warmupAgy }) => warmupAgy())
+			.catch((err) => logger.warn("Antigravity startup warmup failed", { error: String(err) }));
+	}
+
 	// A user's template in a built-in's directory moves aside without losing its contents.
 	void import("./services/custom-subagent-service")
 		.then(({ moveAsideReservedTemplates }) => moveAsideReservedTemplates())
@@ -2192,6 +2200,12 @@ async function performGracefulShutdown(
 		await step("authSessions.stop", () => {});
 		await step("gateway.stop", () => gateway.shutdown());
 		await step("nugRelays.stop", () => stopAllNugRelayClients());
+		await step(
+			"antigravitySessions.close",
+			() =>
+				import("./lib/agent/agy/agy-session-pool").then((owner) => owner.disposeAgySessionPool()),
+			5_000,
+		);
 		await step("prefixSnapshots.stop", () => prefixSnapshotsStop);
 		await step("notificationFanout.stop", () => fanoutStop);
 		await step("notificationMaintenance.stop", () => notificationMaintenanceStop);

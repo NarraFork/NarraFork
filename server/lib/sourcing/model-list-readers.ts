@@ -10,7 +10,7 @@ import type { SourceProtocol } from "@shared/sourcing/identify";
 import type { SourceGroupView } from "./source-groups";
 
 export type ModelListSource =
-	SourceProtocol | "codex" | "tokendance" | "command-code" | "nug" | "plugin";
+	SourceProtocol | "codex" | "tokendance" | "command-code" | "antigravity" | "nug" | "plugin";
 
 /** Catalog owners keep their complete model objects; only the shared id is required here. */
 export interface SourceModel {
@@ -23,6 +23,7 @@ const singletonSources: Partial<Record<SourceGroupView["templateId"], ModelListS
 	codex: "codex",
 	tokendance: "tokendance",
 	"command-code": "command-code",
+	antigravity: "antigravity",
 	nug: "nug",
 	plugin: "plugin",
 };

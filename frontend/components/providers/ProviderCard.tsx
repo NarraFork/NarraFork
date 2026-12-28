@@ -14,6 +14,7 @@ interface ProviderCardProps {
 	previewModels: ModelOption[];
 	disabled: boolean;
 	autoExcluded?: boolean;
+	accountLabels?: string[];
 	onToggleDisabled: () => void;
 	onOpenConfig?: () => void;
 }
@@ -27,6 +28,7 @@ export function ProviderCard({
 	previewModels,
 	disabled,
 	autoExcluded,
+	accountLabels,
 	onToggleDisabled,
 	onOpenConfig,
 }: ProviderCardProps) {
@@ -61,6 +63,20 @@ export function ProviderCard({
 						<Badge component="span" size="xs" variant="outline" color="gray">
 							{t("autoParticipation.excludedBadge")}
 						</Badge>
+					)}
+				</Box>
+			)}
+			{accountLabels && accountLabels.length > 0 && (
+				<Box component="span" className={classes.preview}>
+					{accountLabels.slice(0, 3).map((account) => (
+						<Text key={account} component="span" size="xs" c="dimmed" truncate>
+							{account}
+						</Text>
+					))}
+					{accountLabels.length > 3 && (
+						<Text component="span" size="xs" c="dimmed">
+							+{accountLabels.length - 3}
+						</Text>
 					)}
 				</Box>
 			)}
