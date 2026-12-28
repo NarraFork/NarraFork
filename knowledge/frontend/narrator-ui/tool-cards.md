@@ -60,6 +60,7 @@ verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 - `GlobalQuestionInbox` 的普通审批、计划和反思卡按登录身份、所属会话、请求与工具行共用 QueryClient 中的在途锁；面板重开和任务中心同时点击也不重复发起原审批。
 - 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、computerUse、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。协调者的 `Team` 调用在 `getSummary` 里单独处理（`teamToolSummary`）：动作名取 `@shared/team-tool-actions` 的表（`narrator:teamTool.*`，经 `useVListLabels` 的 `teamTool_*` 注入，与团队模式的芯片同一张表，且必须等于动态里同一动作的事件文案，`team-conversation.test.ts` 核对两种语言；`work.update` 可改依赖或基线（P3a），记两种事件之一，所以表里不对应事件、文案是中性的「更新工作项」），后接所指：`work.create` 的标题、按项动作的 item id、评审结论、自检的分钟数、决定的正文、`lock.assign`/`lock.release` 的路径（指定时再加 `→ 持有者`）；被截断的输入从 `preview` 读动作。不再显示 `Team · Team`。
 - `Agent` 摘要优先读可选的 `template`，兼容历史 `subagent_type`；只给 `task` 也能显示任务摘要，`update` 显示被调整的目标，不作新会话启动回执。
+- 卡头的用时按钮（`RenderToolCall.tsx:ToolTimingArea`，子代理卡和轨迹行共用）平时只画按钮，分阶段计时弹窗到第一次点开才挂载，之后留到该行卸载。弹窗挂在按钮旁边而不是包住它，首次点开不重建按钮、不丢焦点（`RenderToolCall.admission.test.tsx`）。
 - 默认展开（`measure-tool-call.ts:computeDefaultOpen`）：
   - 有待决权限、或状态 `pending`：展开。
   - 流式中：只有 `file` 类展开。

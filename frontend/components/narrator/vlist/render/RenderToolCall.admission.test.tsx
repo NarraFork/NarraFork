@@ -127,7 +127,6 @@ if (process.env.NF_TIMING_ADMISSION_CHILD !== "1") {
 	it("cold historical timing keeps real buttons/ARIA/body and no portal DOM", async () => {
 		const store = coldStore();
 		await mount(store);
-		expect(store.getDebugSnapshot()).toMatchObject({ active: 6, pending: 6 });
 		expect(container.querySelectorAll("button").length).toBe(6);
 		for (const button of container.querySelectorAll("button")) {
 			expect(button.getAttribute("type")).toBe("button");
@@ -138,17 +137,49 @@ if (process.env.NF_TIMING_ADMISSION_CHILD !== "1") {
 		expect(document.querySelectorAll("[data-portal]").length).toBe(0);
 		expect(container.textContent).toContain("synthetic body 5");
 	});
-	it("direct first click admits exactly one component and preserves its button identity", async () => {
+	// Mantine keeps one shared portal node for good: the two cases that expect none come first.
+	it("resting and returning to the bottom mount no popover for a duration nobody opened", async () => {
+		const store = coldStore();
+		await mount(store);
+		const before = container.innerHTML;
+		renderedIds.clear();
+		await act(async () => {
+			store.resume();
+			await new Promise((resolve) => setTimeout(resolve, 140));
+		});
+		await frame();
+		await act(async () => store.resume(true));
+		expect(document.querySelectorAll("[data-portal]").length).toBe(0);
+		expect([...renderedIds]).toEqual([]);
+		expect(container.innerHTML).toBe(before);
+		store.suspend();
+	});
+	it("a list without admission and a running call wait for the click too", async () => {
+		await mount(null, 1);
+		await mount(null, 1, true);
+		expect(document.querySelectorAll("[data-portal]").length).toBe(0);
+		await click(getButton());
+		await frame();
+		expect(getButton().getAttribute("aria-expanded")).toBe("true");
+	});
+	it("direct first click mounts exactly one popover and preserves its button identity", async () => {
 		const store = coldStore();
 		await mount(store);
 		const button = getButton();
 		await click(button);
 		expect(container.querySelector("button")).toBe(button);
-		expect(store.getDebugSnapshot()).toMatchObject({ pending: 5, active: 6 });
 		expect(document.querySelectorAll("[data-portal]").length).toBe(1);
 		expect(button.getAttribute("aria-expanded")).toBe("false");
 		await frame();
 		expect(button.getAttribute("aria-expanded")).toBe("true");
+		// The fade-in paints the dropdown a frame after it opens.
+		await frame();
+		const dropdown = document.getElementById(button.getAttribute("aria-controls") ?? "");
+		expect(dropdown?.getAttribute("aria-labelledby")).toBe(button.id);
+		expect(dropdown?.textContent).toContain("Execution");
+		await click(button);
+		expect(container.querySelector("button")).toBe(button);
+		expect(button.getAttribute("aria-expanded")).toBe("false");
 	});
 	it("Escape during priming cancels the first open request", async () => {
 		const store = coldStore();
@@ -180,40 +211,5 @@ if (process.env.NF_TIMING_ADMISSION_CHILD !== "1") {
 		await act(async () => root?.unmount());
 		root = undefined;
 		expect(frames.size).toBe(0);
-	});
-	it("idle admits only two timing subtrees per frame with identical body/button DOM", async () => {
-		const store = coldStore();
-		await mount(store);
-		const before = container.innerHTML;
-		const buttons = [...container.querySelectorAll("button")];
-		renderedIds.clear();
-		await act(async () => {
-			store.resume();
-			await new Promise((resolve) => setTimeout(resolve, 140));
-		});
-		await frame();
-		// Mantine defaults to one reused shared portal target, not one DOM node per Portal.
-		expect(document.querySelectorAll("[data-portal]").length).toBe(1);
-		expect([...renderedIds].sort()).toEqual(["0", "1"]);
-		expect(container.innerHTML).toBe(before);
-		expect([...container.querySelectorAll("button")]).toEqual(buttons);
-		expect(store.getDebugSnapshot().pending).toBe(4);
-		await frame();
-		expect(store.getDebugSnapshot().pending).toBe(2);
-		store.suspend();
-	});
-	it("bottom transition eagerly admits all pending timing components", async () => {
-		const store = coldStore();
-		await mount(store);
-		await act(async () => store.resume(true));
-		expect(store.getDebugSnapshot().pending).toBe(0);
-		expect(document.querySelectorAll("[data-portal]").length).toBe(1);
-		store.suspend();
-	});
-	it("no provider and running timing retain eager portal mount", async () => {
-		await mount(null, 1);
-		expect(document.querySelectorAll("[data-portal]").length).toBe(1);
-		await mount(coldStore(), 1, true);
-		expect(document.querySelectorAll("[data-portal]").length).toBe(1);
 	});
 }

@@ -88,8 +88,18 @@ import {
 	IconTool,
 	IconX,
 } from "@tabler/icons-react";
-import type { ComponentType, ReactNode } from "react";
-import { createContext, Fragment, use, useEffect, useMemo, useRef, useState } from "react";
+import type { ComponentType, ReactNode, Ref, RefObject } from "react";
+import {
+	createContext,
+	Fragment,
+	use,
+	useEffect,
+	useId,
+	useImperativeHandle,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { RemoteUnsupported } from "../../RemoteUnsupported";
 import { resolveToolRowStatusMark, TraceRowStatusGlyph } from "./trace-row-status";
 import "../vlist-markdown.css";
@@ -156,7 +166,6 @@ import {
 import type { BlockFrame, PreparedInlineBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
 import { findViewTarget, type VListViewTarget } from "../vlist-content-view-target";
-import { useDeferredInteractionMount } from "../vlist-interaction-admission-context";
 import { VListContentViewHost, type VListViewControls } from "../VListContentViewHost";
 import { CategoryChip } from "./category-chip";
 import { categoryIcon } from "./category-icons";
@@ -1122,6 +1131,20 @@ function TimeoutEditor({
 	);
 }
 
+/** Points a Popover at an element that is already on the page, without wrapping it. */
+function MountedPopoverTarget({
+	targetRef,
+	ref,
+}: {
+	targetRef: RefObject<HTMLElement | null>;
+	ref?: Ref<HTMLElement | null>;
+}) {
+	useImperativeHandle<HTMLElement | null, HTMLElement | null>(ref, () => targetRef.current, [
+		targetRef,
+	]);
+	return null;
+}
+
 /**
  * The header's interactive timing slot: the duration/elapsed text, the optional
  * `/ timeout` suffix, a lifecycle breakdown popover, and (for a running call with
@@ -1158,25 +1181,24 @@ export function ToolTimingArea({
 	const [editorOpened, setEditorOpened] = useState(false);
 	const pointerTypeRef = useRef<string | null>(null);
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
+	const breakdownId = useId();
 
 	const canEditTimeout = running && timeoutMs != null && onUpdateTimeout != null;
 	const showBreakdown = hasTimingDetails(timing);
-	const breakdownMount = useDeferredInteractionMount({
-		enabled: showBreakdown,
-		immediate: running || breakdownOpened || editorOpened,
-	});
-	const [breakdownPrimed, setBreakdownPrimed] = useState(showBreakdown && breakdownMount.ready);
+	// A finished card shows its duration on every row that scrolls by, and almost nobody opens
+	// it. The popover mounts with the first request and stays until the row unmounts.
+	const [breakdownPrimed, setBreakdownPrimed] = useState(false);
 	useEffect(() => {
-		if (!showBreakdown || !breakdownMount.ready) {
+		if (!showBreakdown) {
 			setBreakdownPrimed(false);
 			return;
 		}
-		if (breakdownPrimed) return;
+		if (!breakdownOpened || breakdownPrimed) return;
 		// Portal first mounts its closed Transition in a layout-effect update. Keep
-		// this cold request closed for one frame so first-open still fades in.
+		// this first request closed for one frame so first-open still fades in.
 		const frame = requestAnimationFrame(() => setBreakdownPrimed(true));
 		return () => cancelAnimationFrame(frame);
-	}, [showBreakdown, breakdownMount.ready, breakdownPrimed]);
+	}, [showBreakdown, breakdownOpened, breakdownPrimed]);
 	useEffect(() => {
 		if (!breakdownOpened || breakdownPrimed) return;
 		// Mantine cannot dismiss an opened request while its cold Transition is still
@@ -1221,6 +1243,7 @@ export function ToolTimingArea({
 	if (!text) return null;
 	if (!showBreakdown && !canEditTimeout) return text;
 
+	const breakdownVisible = breakdownOpened && breakdownPrimed;
 	const startLabel = timing ? earliestToolStartMs(timing) : null;
 	const ariaLabel =
 		startLabel != null
@@ -1233,7 +1256,15 @@ export function ToolTimingArea({
 			type="button"
 			className={ROW_BUTTON_CLASS}
 			aria-label={ariaLabel}
-			onFocus={breakdownMount.ensure}
+			{...(showBreakdown && {
+				id: breakdownId,
+				"aria-haspopup": "dialog" as const,
+				"aria-expanded": breakdownVisible,
+				"aria-controls": breakdownVisible ? `${breakdownId}-dropdown` : undefined,
+				// Popover.Target would set this: Escape on the button then closes the popover,
+				// not a dialog the transcript is shown in.
+				"data-mantine-escape-popover": breakdownVisible || undefined,
+			})}
 			style={{
 				display: "inline-flex",
 				alignItems: "center",
@@ -1246,7 +1277,6 @@ export function ToolTimingArea({
 			}}
 			onPointerDown={(event: React.PointerEvent) => {
 				event.stopPropagation();
-				breakdownMount.ensure();
 				pointerTypeRef.current = event.pointerType;
 			}}
 			onPointerCancel={(event: React.PointerEvent) => {
@@ -1256,11 +1286,9 @@ export function ToolTimingArea({
 			onKeyDown={(event: React.KeyboardEvent) => {
 				event.stopPropagation();
 				if (event.key === "Escape") setBreakdownOpened(false);
-				else breakdownMount.ensure();
 			}}
 			onClick={(event: React.MouseEvent) => {
 				event.stopPropagation();
-				breakdownMount.ensure();
 				const pointerType = pointerTypeRef.current;
 				pointerTypeRef.current = null;
 				if (pointerType === "mouse" && canEditTimeout) {
@@ -1275,31 +1303,37 @@ export function ToolTimingArea({
 		</button>
 	);
 
-	const withBreakdown = showBreakdown ? (
-		<Popover
-			opened={breakdownOpened && breakdownPrimed}
-			onChange={setBreakdownOpened}
-			position="top"
-			withArrow
-			withinPortal
-			shadow="md"
-		>
-			<Popover.Target>{trigger}</Popover.Target>
-			{breakdownMount.ready ? (
-				<Popover.Dropdown
-					onPointerDown={(event) => event.stopPropagation()}
-					onClick={(event) => event.stopPropagation()}
+	// The popover sits beside the button, not around it: wrapping would remount the button on
+	// the first click and drop its focus.
+	const withBreakdown = (
+		<>
+			{trigger}
+			{showBreakdown && (breakdownOpened || breakdownPrimed) ? (
+				<Popover
+					id={breakdownId}
+					opened={breakdownVisible}
+					onChange={setBreakdownOpened}
+					position="top"
+					withArrow
+					withinPortal
+					shadow="md"
 				>
-					<ToolTimingBreakdown
-						timing={timing as ToolTimingStamps}
-						displayDurationMs={durationMs}
-						labels={merged}
-					/>
-				</Popover.Dropdown>
+					<Popover.Target>
+						<MountedPopoverTarget targetRef={triggerRef} />
+					</Popover.Target>
+					<Popover.Dropdown
+						onPointerDown={(event) => event.stopPropagation()}
+						onClick={(event) => event.stopPropagation()}
+					>
+						<ToolTimingBreakdown
+							timing={timing as ToolTimingStamps}
+							displayDurationMs={durationMs}
+							labels={merged}
+						/>
+					</Popover.Dropdown>
+				</Popover>
 			) : null}
-		</Popover>
-	) : (
-		trigger
+		</>
 	);
 
 	if (!canEditTimeout || timeoutMs == null || onUpdateTimeout == null) return withBreakdown;
