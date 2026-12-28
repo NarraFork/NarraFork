@@ -32,6 +32,13 @@ tokendanceRoutes.onError((error, c) => {
 	const action = parseTokenDanceRecoveryAction(
 		(error as AppError & { extra?: { recoveryAction?: unknown } }).extra?.recoveryAction,
 	);
+	if (c.req.method === "POST" && c.req.path.endsWith("/payment/sessions")) {
+		console.warn("[TokenDance] Payment creation rejected", {
+			status: error.statusCode,
+			code: error.code,
+			recoveryAction: action,
+		});
+	}
 	// Only whitelisted recovery metadata reaches the browser; never upstream errors.
 	return c.json(
 		{ ...toErrorPayload(error), ...(action ? { recoveryAction: action } : {}) },

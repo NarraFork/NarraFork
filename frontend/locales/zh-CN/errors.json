@@ -1,5 +1,7 @@
 {
 	"tokendanceRechargeTitle": "TokenDance 充值",
+	"tokendanceRechargeLoginRequired": "充值需要有效的 TokenDance 登录授权。请到 TokenDance 设置中点击「重新授权」，再发起充值。",
+	"tokendanceRechargeBackToSettings": "返回 TokenDance 设置",
 	"tokendanceRechargeBackendNotReady": "当前后端尚不支持安全支付订单，请联系管理员更新；未创建任何订单。",
 	"tokendancePaymentFinalCheck": "订单已到期，正在进行最后一次付款核对…",
 	"tokendancePaymentUnconfirmed": "订单已到期，但未能确认付款状态。如果你已付款，请前往 TokenDance 官方网站核对，请勿盲目再次充值。",

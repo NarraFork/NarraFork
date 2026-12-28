@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useRefreshQuotaSnapshots } from "../../hooks/useQuotaSnapshots";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { createQrDataUrl } from "../../lib/qr";
 import { formatTokenDanceMoney } from "../../lib/tokendance-money";
 
@@ -19,6 +19,7 @@ export interface TokenDanceRechargeDialogProps {
 	opened: boolean;
 	generation: number;
 	onClose: () => void;
+	onManage?: () => void;
 	onPaid?: () => void;
 	disabled?: boolean;
 }
@@ -98,7 +99,7 @@ function OpenedTokenDanceRechargeDialog(props: TokenDanceRechargeDialogProps) {
 		connection.isFetchedAfterMount,
 	]);
 	// A new opening waits for an actual connection read, never a cached process marker.
-	if (!allowed || !connection.isFetchedAfterMount) return null;
+	if (!connection.data || !allowed || !connection.isFetchedAfterMount) return null;
 	if (!billingReady)
 		return (
 			<Modal opened onClose={props.onClose} title={t("tokendanceRechargeTitle")} centered>
@@ -110,22 +111,35 @@ function OpenedTokenDanceRechargeDialog(props: TokenDanceRechargeDialogProps) {
 				</Stack>
 			</Modal>
 		);
-	return <RechargeContent key={identity} {...props} billingInstance={billingInstance} />;
+	const needsLogin =
+		connection.data.billingLoginAvailable === false ||
+		!!connection.data.unboundKeys?.length ||
+		connection.data.recoveryAction === "reauthorize_api_key";
+	return (
+		<RechargeContent
+			key={identity}
+			{...props}
+			billingInstance={billingInstance}
+			needsLogin={needsLogin}
+		/>
+	);
 }
 
 function RechargeContent({
 	generation,
 	billingInstance,
 	onClose,
+	onManage,
+	needsLogin,
 	onPaid,
-}: TokenDanceRechargeDialogProps & { billingInstance: string }) {
+}: TokenDanceRechargeDialogProps & { billingInstance: string; needsLogin: boolean }) {
 	const { t, i18n } = useTranslation("errors");
 	const refreshQuota = useRefreshQuotaSnapshots(`${generation}:${billingInstance}`);
 	const refreshQuotaAsync = refreshQuota.mutateAsync;
 	const [amount, setAmount] = useState<string | number>(10);
 	const [session, setSession] = useState<TokenDancePaymentSession>();
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState(false);
+	const [error, setError] = useState<"failed" | "reauthorize">();
 	const [balanceRefreshFailed, setBalanceRefreshFailed] = useState(false);
 	const [finalCheckPending, setFinalCheckPending] = useState(false);
 	const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false);
@@ -159,7 +173,7 @@ function RechargeContent({
 		if (!valid || lock.current || session || controller.current.signal.aborted) return;
 		lock.current = true;
 		setBusy(true);
-		setError(false);
+		setError(undefined);
 		try {
 			if (!request.current) {
 				// getRandomValues also works on non-secure LAN HTTP; randomUUID does not.
@@ -171,8 +185,14 @@ function RechargeContent({
 				signal: controller.current.signal,
 			});
 			accept(result.session);
-		} catch {
-			if (!controller.current.signal.aborted) setError(true);
+		} catch (cause) {
+			if (!controller.current.signal.aborted) {
+				setError(
+					cause instanceof ApiError && cause.data?.recoveryAction === "reauthorize_api_key"
+						? "reauthorize"
+						: "failed",
+				);
+			}
 		} finally {
 			lock.current = false;
 			if (!controller.current.signal.aborted) setBusy(false);
@@ -224,7 +244,7 @@ function RechargeContent({
 						return;
 					}
 					setFinalCheckPending(false);
-					setError(false);
+					setError(undefined);
 					accept(
 						result.session.status === "pending"
 							? { ...result.session, status: "expired" }
@@ -247,7 +267,7 @@ function RechargeContent({
 				const result = await api.tokenDancePaymentSession(sessionId, { signal });
 				if (!signal.aborted && result.session.generation !== generation) {
 					pollController.abort();
-					setError(true);
+					setError("failed");
 					return;
 				}
 				if (
@@ -255,12 +275,12 @@ function RechargeContent({
 					result.session.id === sessionId &&
 					result.session.generation === generation
 				) {
-					setError(false);
+					setError(undefined);
 					accept(result.session);
 					if (result.session.status !== "pending") return;
 				}
 			} catch {
-				if (!signal.aborted) setError(true);
+				if (!signal.aborted) setError("failed");
 			}
 			if (!signal.aborted) timer = setTimeout(poll, 3000);
 		};
@@ -317,6 +337,21 @@ function RechargeContent({
 			return null;
 		}
 	}, [session, mobile]);
+	// Never discard an in-flight creation or an existing order on a background connection refresh.
+	if (!session && !busy && (needsLogin || error === "reauthorize")) {
+		return (
+			<Modal opened onClose={close} title={t("tokendanceRechargeTitle")} centered>
+				<Stack>
+					<Alert color="yellow">{t("tokendanceRechargeLoginRequired")}</Alert>
+					<Group justify="flex-end">
+						<Button onClick={onManage ?? close}>
+							{t(onManage ? "tokendanceRecoveryManage" : "tokendanceRechargeBackToSettings")}
+						</Button>
+					</Group>
+				</Stack>
+			</Modal>
+		);
+	}
 	return (
 		<Modal opened onClose={close} title={t("tokendanceRechargeTitle")} centered>
 			<Stack>
