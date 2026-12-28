@@ -25,7 +25,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PLUGIN_UI_RUNTIME_CSS_PATH, PLUGIN_UI_RUNTIME_JS_PATH } from "../plugin-runtime/paths";
+import { PLUGIN_UI_RUNTIME_CSS_PATH, PLUGIN_UI_RUNTIME_JS_PATH } from "../plugin-runtime/paths.ts";
 
 export interface PluginUiRuntimeBundle {
 	js: string;

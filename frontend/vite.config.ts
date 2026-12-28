@@ -6,32 +6,32 @@ import react from "@vitejs/plugin-react";
 import { bundledLanguagesAlias, bundledLanguagesInfo } from "shiki";
 import { defineConfig, type Plugin, resolveConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
-import { frontendBuildDirectory } from "../scripts/lib/build-profile";
-import { resolveBuildGitHubRepository } from "../scripts/lib/build-repository";
-import { DEFAULT_DEV_FRONTEND_PORT, DEV_ALL_BACKEND_PORT } from "../server/lib/dev-app-url";
-import { injectSpaBaseHref } from "../server/lib/spa-base-href";
+import { frontendBuildDirectory } from "../scripts/lib/build-profile.ts";
+import { resolveBuildGitHubRepository } from "../scripts/lib/build-repository.ts";
+import { DEFAULT_DEV_FRONTEND_PORT, DEV_ALL_BACKEND_PORT } from "../server/lib/dev-app-url.ts";
+import { injectSpaBaseHref } from "../server/lib/spa-base-href.ts";
 import {
 	assertAppShellJavaScriptIsPrecached,
 	assertNoBrandAssetsArePrecached,
 	type EmittedBundle,
 	extractEmittedHtml,
 	filterAppShellManifest,
-} from "./build/app-shell-precache";
-import { editorCodecBuffer } from "./build/editor-codec-buffer";
+} from "./build/app-shell-precache.ts";
+import { editorCodecBuffer } from "./build/editor-codec-buffer.ts";
 import {
 	buildPluginUiRuntime,
 	isMainApplicationBuild as isMainPluginRuntimeBuild,
 	PLUGIN_UI_RUNTIME_CSS_PATH,
 	PLUGIN_UI_RUNTIME_JS_PATH,
 	type PluginUiRuntimeBundle,
-} from "./build/plugin-ui-runtime";
-import { nativeModuleBoundary } from "./build/remote-boundaries";
-import { createShikiLanguageAliasMap } from "./build/shiki-language-aliases";
+} from "./build/plugin-ui-runtime.ts";
+import { nativeModuleBoundary } from "./build/remote-boundaries.ts";
+import { createShikiLanguageAliasMap } from "./build/shiki-language-aliases.ts";
 
 const vitePort = Number(process.env.VITE_PORT) || Number(DEFAULT_DEV_FRONTEND_PORT);
 const backendPort = Number(process.env.BACKEND_PORT) || Number(DEV_ALL_BACKEND_PORT);
 const frontendOutDir = frontendBuildDirectory(
-	resolve(__dirname, ".."),
+	resolve(import.meta.dirname, ".."),
 	process.env.NF_BUILD_ALPHA_FRONTEND === "1",
 );
 /**
@@ -42,7 +42,7 @@ const frontendOutDir = frontendBuildDirectory(
  * back into the browser graph with no error to notice.
  */
 const SHIKI_LANGUAGE_ALIASES_MODULE = normalizeModulePath(
-	resolve(__dirname, "lib/shiki-language-aliases.ts"),
+	resolve(import.meta.dirname, "lib/shiki-language-aliases.ts"),
 );
 
 /** Separator-agnostic module path for comparing against Vite/Rollup ids. */
@@ -50,7 +50,7 @@ function normalizeModulePath(path: string): string {
 	return path.replace(/\\/g, "/");
 }
 
-const pkg = JSON.parse(readFileSync(resolve(__dirname, "..", "package.json"), "utf-8"));
+const pkg = JSON.parse(readFileSync(resolve(import.meta.dirname, "..", "package.json"), "utf-8"));
 // Version string exposed to the frontend + service worker. The git commit is
 // appended so that ANY rebuilt frontend differs from the previously installed
 // service worker's APP_VERSION: the SW's activate-time health check then
@@ -149,7 +149,7 @@ function shikiLanguageAliases(required = true): Plugin {
  * `shared/` invalidate the module the same way an in-root edit does.
  */
 function watchSharedDirectory(): Plugin {
-	const sharedDir = resolve(__dirname, "..", "shared");
+	const sharedDir = resolve(import.meta.dirname, "..", "shared");
 	return {
 		name: "narrafork-watch-shared",
 		apply: "serve",
@@ -300,7 +300,7 @@ function pluginUiRuntimeAssets(): Plugin {
 		configureServer(server) {
 			// Editing the runtime entry (or the shared theme it imports) must invalidate the
 			// cache; otherwise a dev session keeps serving the first build forever.
-			server.watcher.add(resolve(__dirname, "plugin-runtime"));
+			server.watcher.add(resolve(import.meta.dirname, "plugin-runtime"));
 			server.watcher.on("all", (_event, file) => {
 				const normalized = normalizeModulePath(file);
 				if (
@@ -433,7 +433,7 @@ function webManifestAsset(appName: string, shortName: string): Plugin {
 
 /** Only flat public files are inputs. Don't mount or bundle leftover generated trees. */
 function publicRootAssets(): Plugin {
-	const directory = resolve(__dirname, "public");
+	const directory = resolve(import.meta.dirname, "public");
 	const files = readdirSync(directory, { withFileTypes: true })
 		.filter((entry) => entry.isFile())
 		.map((entry) => entry.name);
@@ -464,8 +464,8 @@ function publicRootAssets(): Plugin {
 
 function shikiRuntimeAssets(): Plugin {
 	const packageRoots = {
-		langs: resolve(__dirname, "..", "node_modules/@shikijs/langs/dist"),
-		themes: resolve(__dirname, "..", "node_modules/@shikijs/themes/dist"),
+		langs: resolve(import.meta.dirname, "..", "node_modules/@shikijs/langs/dist"),
+		themes: resolve(import.meta.dirname, "..", "node_modules/@shikijs/themes/dist"),
 	} as const;
 
 	function resolveAsset(kind: keyof typeof packageRoots, fileName: string) {
@@ -528,7 +528,7 @@ export default defineConfig(({ mode, command }) => {
 	let finalAppShellHtml: string | null = null;
 
 	return {
-		root: resolve(__dirname),
+		root: resolve(import.meta.dirname),
 		// Keep Vite's public asset URL handling for HTML in builds, but not its recursive dev mount.
 		publicDir: isServe ? false : "public",
 		/*
@@ -558,7 +558,7 @@ export default defineConfig(({ mode, command }) => {
 		define: {
 			__NF_REMOTE_BUILD__: "false",
 			__NARRAFORK_BUILD_REPOSITORY__: JSON.stringify(
-				resolveBuildGitHubRepository({ root: resolve(__dirname, "..") }),
+				resolveBuildGitHubRepository({ root: resolve(import.meta.dirname, "..") }),
 			),
 			// Inject dev ports whenever running the dev server (regardless of mode)
 			// so that WS URL rewriting works in start:dev (production mode + vite serve)
@@ -579,8 +579,10 @@ export default defineConfig(({ mode, command }) => {
 			TanStackRouterVite({
 				target: "react",
 				autoCodeSplitting: true,
-				routesDirectory: resolve(__dirname, "routes"),
-				generatedRouteTree: resolve(__dirname, "routeTree.gen.ts"),
+				routesDirectory: resolve(import.meta.dirname, "routes"),
+				generatedRouteTree: resolve(import.meta.dirname, "routeTree.gen.ts"),
+				// Tests sit next to their source, so a route's test file is not a route.
+				routeFileIgnorePattern: "\\.test\\.tsx?$",
 			}),
 			react(),
 			captureFinalAppShellHtml((html) => {
@@ -762,8 +764,8 @@ export default defineConfig(({ mode, command }) => {
 		},
 		resolve: {
 			alias: {
-				"@frontend": resolve(__dirname),
-				"@shared": resolve(__dirname, "..", "shared"),
+				"@frontend": resolve(import.meta.dirname),
+				"@shared": resolve(import.meta.dirname, "..", "shared"),
 			},
 		},
 	};
