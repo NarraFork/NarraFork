@@ -355,7 +355,7 @@ describe("epoch reconcile", () => {
 				current,
 				model: "claude",
 				provider: "anthropic",
-				noticeText: (kind, name) => `${kind}:${name}`,
+				noticeText: (kind, names) => `${kind}:${names.join(",")}`,
 				now,
 				resolveTarget: target(fingerprint),
 			})

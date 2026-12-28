@@ -296,6 +296,16 @@ You have completed {count} tool call(s) since your last visible text reply. Befo
 		"zh-CN":
 			'[可选工具 "{toolName}" 刚刚从本次会话中卸载。除非它再次被加载，否则不要使用这个工具。]',
 	},
+	"tool.toolsLoaded": {
+		en: "[{count} optional tools have just been loaded into this session. You can now use them when appropriate:\n{toolList}]",
+		"zh-CN":
+			"[刚刚有 {count} 个可选工具被加载到本次会话中。你现在可以在合适的时候使用它们：\n{toolList}]",
+	},
+	"tool.toolsUnloaded": {
+		en: "[{count} optional tools have just been unloaded from this session. Do not use them unless they are loaded again: {toolNames}]",
+		"zh-CN":
+			"[刚刚有 {count} 个可选工具从本次会话中卸载。除非它们再次被加载，否则不要使用：{toolNames}]",
+	},
 	"tool.forkNarratorSuccess": {
 		en: "New narrator forked successfully.\n\nNarrator ID: {narratorId}\nTitle: {title}\n\nThe new narrator is now running independently with your message.",
 		"zh-CN":
@@ -907,6 +917,8 @@ export type ToolMessageKey =
 	| "userContinue"
 	| "toolLoaded"
 	| "toolUnloaded"
+	| "toolsLoaded"
+	| "toolsUnloaded"
 	| "forkNarratorSuccess"
 	| "forkNarratorError"
 	| "forkNarratorDepthExceeded";

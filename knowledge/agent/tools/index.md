@@ -32,7 +32,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
+verified_at: 36c358f66ec61fde9c1795753b1321f02e7db142
 ---
 # 工具体系
 
@@ -47,7 +47,7 @@ verified_at: b6af456d1b3bfc53c7d74fa2b59c7080d31cdbd3
 - ToolSearch 加载哪些（`tool-search.ts:selectToolSearchHits`）：query 是工具名（可逗号分隔多个）就加载这些；`limit`（1–5，默认 1）大于 1 时加载前几个；否则只加载明显领先的第一名（得分至少是第二名的 1.25 倍）。没加载的匹配写进 `others`，由模型按名字再要一次，因为加载错工具会一直占用上下文，还可能重建提示词缓存。manual 工具不加载，返回 `status: "manual"` 和 `/load` 用法。MCP 工具在 `others` 里只给名字，它的描述来自外部服务器。
 - 内置工具的检索文本是工具名、中英短简介和 `builtin-routines.ts` 的 `searchKeywords`，不含完整工具说明（里面顺带提到的词会抢分）。`searchKeywords` 只给检索用，写简介里没有、但人会用来说这件事的词，中英都要写。
 - 定时运行可按当前模式收到 Recall 提示（`getScheduledRecallHint`）：`auto` 通过已可用的 ToolSearch 发现，`resident` 只有 Recall 可调用才提示。提示不预装工具，也不放宽能力限制或审批。
-- 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。加载/卸载通知由 `narrator-epochs.ts:reconcileEpoch` 在请求准备时按漂移补写；MCP 服务器或会话设备正在重连（重启后 2 分钟宽限，见 [MCP 集成](../mcp.md)、[设备与远程执行](../../remote/devices.md)）时，它的工具不写卸载通知、仍列在可用工具里，回来了也不写加载通知；宽限过后仍不在才写卸载通知。
+- 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。加载/卸载通知由 `narrator-epochs.ts:reconcileEpoch` 在请求准备时按漂移补写，同一次对账的加载合成一行、卸载合成一行（`toolNames` 列出全部工具，一个 `definitionSnapshotRef` 带全部定义，文案由 `toolChangeNoticeText` 生成，只有一个工具时与 `/load` 的文案相同）；旧历史里一个工具一行的通知不改写，读取方两种都认；MCP 服务器或会话设备正在重连（重启后 2 分钟宽限，见 [MCP 集成](../mcp.md)、[设备与远程执行](../../remote/devices.md)）时，它的工具不写卸载通知、仍列在可用工具里，回来了也不写加载通知；宽限过后仍不在才写卸载通知。
 - 工具定义的体量：core 工具的名称、描述和参数说明随每次请求发出，可选工具从加载起也一样（子代理一开始就带 Browser 和 Terminal）；`tools/__tests__/tool-definition-budget.test.ts` 给每个工具设了字符上限（正在重做的几个除外），并检查告诉模型的参数都有代码读取。参数怎么用只写一处：有 `rawJsonSchema` 的工具写在那里，zod 一侧只管校验。退役的参数（如 Bash 的 `strict_serial`、Send 的 `resume`）留在 zod 里照收，从 `rawJsonSchema` 去掉（没有手写 schema 的工具用 `tool-registry.ts:advertisedJsonSchema`），core 工具的名单在 `tools.test.ts` 的 `ACCEPTED_BUT_NOT_ADVERTISED`。
 - 并行与串行：Read/Grep/WebFetch/Watch/Send 等只读类工具可并行，Stop、Pipeline、计划模式、设备/目录切换、Worktree、Team 等是串行屏障（`shared/tool-parallel-groups.ts`）。
 - 知识库管理员类会话（Knowledge Steward）会在 toolFilter 中拒绝 WebSearch/WebFetch（`KNOWLEDGE_KIND_DENY_CORE`）。
