@@ -227,6 +227,69 @@ browserTests("isolated Canvas actions", () => {
 			},
 		]);
 	}, 20000);
+	test("live data follows its query, survives a reconnect and is unavailable in a saved copy", async () => {
+		const app = {
+			runtimeCss: "",
+			runtimeJs: source.runtimeJs + ";globalThis.__nfKit=globalThis.__nfPluginRuntime;",
+			js: `const {createElement:h, useState} = __nfKit.React;
+			globalThis.__nfGenUiApp = () => {
+				const [id, setId] = useState("a");
+				const [once, setOnce] = useState("");
+				const {status, data, error} = canvas.useData("narrators.graph", {id});
+				const waiting = canvas.useData(null);
+				const invalid = canvas.useData("narrators.graph", {text: "x".repeat(5000)});
+				return h("main", null,
+					h("output", null, [id, status, data, error, waiting.status, invalid.error, typeof RTCPeerConnection].join("|")),
+					h("button", {id:"switch", onClick: () => setId("b")}, "Switch"),
+					h("button", {id:"read", onClick: () => canvas.read("projects.list").then(setOnce, error => setOnce("refused: " + error.message))}, "Read"),
+					h("p", null, once));
+			};`,
+		};
+		const push = (frame: object) =>
+			page.evaluate(
+				(message) => document.querySelector("iframe")?.contentWindow?.postMessage(message, "*"),
+				{ type: "narrafork:canvas-data", ...frame },
+			);
+		const shell = await mount(page, app, { kit: true });
+		const shows = (text: string) =>
+			shell.waitForFunction(
+				(expected) => document.querySelector("output")?.textContent === expected,
+				{},
+				text,
+			);
+		await shows("a|loading|||loading|invalid|undefined");
+		await page.waitForSelector("output div");
+		const open = { type: "narrafork:canvas-data", op: "open" };
+		expect(await messages(page)).toEqual([
+			{ ...open, id: 1, query: "narrators.graph", input: { id: "a" }, live: true },
+		]);
+		await push({ id: 1, status: "live", data: "first" });
+		await shows("a|live|first||loading|invalid|undefined");
+		await push({ id: 1, status: "reconnecting" });
+		await shows("a|reconnecting|first||loading|invalid|undefined");
+		await shell.click("#switch");
+		await shows("b|loading|||loading|invalid|undefined");
+		await push({ id: 1, status: "live", data: "late" });
+		await push({ id: 2, status: "error", code: "denied" });
+		await shows("b|error||denied|loading|invalid|undefined");
+		await shell.click("#read");
+		await page.waitForSelector("output div:nth-child(4)");
+		expect((await messages(page)).slice(1)).toEqual([
+			{ type: "narrafork:canvas-data", op: "close", id: 1 },
+			{ ...open, id: 2, query: "narrators.graph", input: { id: "b" }, live: true },
+			{ ...open, id: 3, query: "projects.list", input: {}, live: false },
+		]);
+		await push({ id: 3, status: "error", code: "failed" });
+		await shell.waitForFunction(
+			() => document.querySelector("p")?.textContent === "refused: failed",
+		);
+
+		const saved = await mount(page, app, { kit: true, interactive: false });
+		await saved.waitForFunction(
+			() => document.querySelector("output")?.textContent?.startsWith("a|unavailable") === true,
+		);
+		expect(await messages(page)).toEqual([]);
+	}, 20000);
 	test("public and inspection shells keep local interactions but not session controls", async () => {
 		for (const options of [{ interactive: false }, { inspection: true }]) {
 			const app = await mount(page, source, options);

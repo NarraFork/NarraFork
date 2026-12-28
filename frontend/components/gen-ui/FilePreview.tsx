@@ -1,16 +1,21 @@
 import { LeftTruncatedPathText } from "@frontend/components/common/TruncatedPath";
 import { filePanelBaseName } from "@frontend/components/narrator/panels/panel-kind";
 import { subscribeHostPresentation } from "@frontend/components/plugins/host-presentation";
+import { communicationSubscriptions } from "@frontend/hooks/useCommunicationTopology";
 import { useGenUI } from "@frontend/hooks/useGenUI";
 import { useMobileDrawerHistory } from "@frontend/hooks/useMobileDrawerHistory";
 import { getAuthSnapshot } from "@frontend/lib/api/client";
+import { narratorsApi } from "@frontend/lib/api/narrators";
+import { projectsApi } from "@frontend/lib/api/projects";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
 	SAFE_AREA_DEFAULT_DRAWER_HEADER_STYLE,
 	SAFE_AREA_DRAWER_BODY_STYLE,
 	safeAreaDrawerBodyHeight,
 } from "@frontend/lib/safe-area";
 import { Alert, Center, Drawer, Group, Input, Loader, Stack, Text } from "@mantine/core";
+import { CANVAS_DATA_MESSAGE } from "@shared/canvas-data";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
 import {
 	lazy,
@@ -24,12 +29,15 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { type CanvasAction, useCanvasActions } from "./canvas-actions";
+import { CanvasDataHost } from "./canvas-data";
+import { createCanvasDataSources } from "./canvas-data-sources";
 import { useFormDelivery } from "./form-delivery";
 import type { PreviewBundle } from "./preview-loader";
 import { createIsolatedAppShell, readPreviewTheme } from "./preview-shell";
 import { trackCanvasPanel } from "./preview-updates";
 import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
 import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
+import { useOnScreen } from "./useOnScreen";
 
 interface FilePreviewProps {
 	narratorId: string;
@@ -50,6 +58,12 @@ const FilePanelContent = REMOTE_BUILD
 				default: module.FilePanelContent,
 			})),
 		);
+
+const dataSources = createCanvasDataSources({
+	api: { ...narratorsApi, listProjects: projectsApi.listProjects },
+	ws: narratorWSManager,
+	communication: communicationSubscriptions,
+});
 
 /** The ordinary file viewer keeps its router, query and file-authority contexts in this drawer. */
 function CanvasFileDrawer({
@@ -119,6 +133,7 @@ export function FilePreview(props: FilePreviewProps) {
 	const { t } = useTranslation("narrator");
 	const view = useRef<HTMLDivElement>(null);
 	const { bundle, error, reload, revision } = useGenUI(props.narratorId, props.file, view);
+	const onScreen = useOnScreen(view);
 	const actions = useCanvasActions(
 		props.narratorId,
 		bundle?.canvasId && !props.file.canvasId
@@ -160,6 +175,7 @@ export function FilePreview(props: FilePreviewProps) {
 					{...props}
 					actions={actions}
 					bundle={bundle}
+					onScreen={onScreen}
 				/>
 			) : (
 				<Group gap="xs" justify="center" flex={1}>
@@ -200,8 +216,9 @@ function PreviewFrame({
 	formToolUseId,
 	onSubmitted,
 	stateKey,
+	onScreen,
 	actions: { dispatch, busy, decision, owner, conversationId, targetNarratorId, messageRoute },
-}: FilePreviewProps & { bundle: PreviewBundle; actions: Actions }) {
+}: FilePreviewProps & { bundle: PreviewBundle; actions: Actions; onScreen: boolean }) {
 	const { t, i18n } = useTranslation("narrator");
 	const [request, setRequest] = useState<(PreviewAction & { recipient?: string }) | null>(null);
 	const pending = useRef(false);
@@ -218,6 +235,22 @@ function PreviewFrame({
 			restored: decision.restore(),
 		}),
 	);
+	// One per frame: a rebuilt app starts with no open queries.
+	const liveData = useRef<CanvasDataHost | null>(null);
+	useLayoutEffect(() => {
+		if (previewOnly || navigated) return;
+		const host = new CanvasDataHost(dataSources, (message) => {
+			if (getAuthSnapshot() === owner) frame.current?.contentWindow?.postMessage(message, "*");
+		});
+		liveData.current = host;
+		return () => {
+			liveData.current = null;
+			host.dispose();
+		};
+	}, [previewOnly, navigated, owner]);
+	useLayoutEffect(() => {
+		liveData.current?.setVisible(onScreen);
+	}, [onScreen, previewOnly, navigated, owner]);
 	const { prepareForm, formFailed, submitting } = useFormDelivery({
 		narratorId,
 		formToolUseId,
@@ -253,6 +286,10 @@ function PreviewFrame({
 			if (event.source !== frame.current?.contentWindow || owner !== getAuthSnapshot()) return;
 			if (event.data?.type === "narrafork:preview-left") setNavigated(true);
 			if (event.data?.type === "narrafork:preview-limited") onLimited(true);
+			if (event.data?.type === CANVAS_DATA_MESSAGE) {
+				liveData.current?.receive(event.data);
+				return;
+			}
 			const data = event.data as (CanvasAction & { type?: unknown }) | null;
 			// The relay forwards trusted actions only from its private port. Legacy
 			// postMessage requests and external links still require host confirmation.

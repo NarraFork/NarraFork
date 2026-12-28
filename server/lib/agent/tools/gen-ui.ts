@@ -128,7 +128,7 @@ const genUiArguments = z
 			ctx.addIssue({
 				code: "custom",
 				message:
-					"create takes prefix; show takes path (+ title, display, usage, size); render takes source or path (exactly one); inspect takes toolUseId and toolCallId (+ width, height, theme); kit_build and kit_status take nothing",
+					"create takes prefix; show takes path (+ title, display, usage, size); render takes source or path (exactly one); inspect takes toolUseId and toolCallId (+ width, height, theme); kit_build, kit_status and data_reference take nothing",
 			});
 	});
 
@@ -181,6 +181,7 @@ export type GenUiInput =
 			theme?: "light" | "dark";
 	  }
 	| { action: "kit_status" }
+	| { action: "data_reference" }
 	| { action: "kit_build"; skip_build?: boolean };
 
 export const canvasTool: ToolDefinition = {
@@ -210,7 +211,7 @@ render({title, size, source}) — display only. Draws markup inline in the chat 
 - Put title and size before source: "sm" (240px), "md" (400px, default) or "lg" (580px).
 Example: <Stack gap="sm"><Title order={4}>Card corners</Title><Slider bind="radius" defaultValue={12} min={0} max={48} /><Card withBorder radius={$radius}><Text>border-radius: {$radius}px</Text></Card></Stack>
 
-create({prefix}) writes ${GEN_UI_DIRECTORY}/<prefix>-<id>/App.tsx. Default-export a React component. Import react, @mantine/core, @mantine/hooks and relative files, or "kit" when the project has a kit. Offline, no other packages. For a real button click, use globalThis.canvas.sendPrompt(text,targetNarratorId?) for a new message, canvas.submit({choice:"blue"},"Adopt") for a pending decision, canvas.fillPrompt(text) for a draft, or canvas.openCanvas(link), openFile(path), openNarrator(id), openLink(url). Use nonempty named fields with simple values. One action per user click, no automatic submission. The host confirms messages sent to another conversation and records the canvas source. A waiting path app returns submit and sendPrompt to its original form. Only show conversation controls when canvas.interactive. Optional <canvas.Form fields={[{name:"notes",label:"Notes",type:"textarea"}]} submitLabel="Send" /> or <canvas.FloatingForm .../>; by default they answer the request, or use action="sendPrompt" or "fillPrompt".
+create({prefix}) writes ${GEN_UI_DIRECTORY}/<prefix>-<id>/App.tsx. Default-export a React component. Import react, @mantine/core, @mantine/hooks and relative files, or "kit" when the project has a kit. Offline, no other packages. For a real button click, use globalThis.canvas.sendPrompt(text,targetNarratorId?) for a new message, canvas.submit({choice:"blue"},"Adopt") for a pending decision, canvas.fillPrompt(text) for a draft, or canvas.openCanvas(link), openFile(path), openNarrator(id), openLink(url). Use nonempty named fields with simple values. One action per user click, no automatic submission. The host confirms messages sent to another conversation and records the canvas source. To show live sessions, their links, status, model or branch, call data_reference() first, then use canvas.useData; never hard-code them. A waiting path app returns submit and sendPrompt to its original form. Only show conversation controls when canvas.interactive. Optional <canvas.Form fields={[{name:"notes",label:"Notes",type:"textarea"}]} submitLabel="Send" /> or <canvas.FloatingForm .../>; by default they answer the request, or use action="sendPrompt" or "fillPrompt".
 
 kit_status() — optional: the project kit's components with props and examples, or how to author one. kit_build() — builds the project kit from ${GEN_UI_DIRECTORY}/kit/kit.json with the project's own Vite once the user confirms in the chat. The confirmation is requested for you; never ask for it repeatedly. A bundle you build yourself is never used.
 

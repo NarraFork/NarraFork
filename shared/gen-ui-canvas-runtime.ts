@@ -1,3 +1,4 @@
+import { CANVAS_DATA_LIMITS, CANVAS_DATA_MESSAGE } from "@shared/canvas-data";
 import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
 import { QUESTION_ANSWER_MAX_BYTES } from "@shared/question-protocol";
 
@@ -145,8 +146,60 @@ export const CANVAS_APP_RUNTIME = String.raw`
         const panel = h("div", {className:"nf-canvas-float", "data-open":open}, open ? body : toggle);
         return M ? h(M.Portal, null, panel) : panel;
       }
+      // Reads need no gesture: they carry the viewer's data into this offline frame and
+      // nothing out of it. The host decides what each query may return.
+      const dataType = ${JSON.stringify(CANVAS_DATA_MESSAGE)};
+      const dataListeners = new Map();
+      let lastData = 0;
+      const openData = (query, input, live, listener) => {
+        const id = ++lastData;
+        dataListeners.set(id, listener);
+        parent.postMessage({type:dataType, op:"open", id, query, input:input ?? {}, live}, "*");
+        return () => { if (dataListeners.delete(id)) parent.postMessage({type:dataType, op:"close", id}, "*"); };
+      };
+      if (config.interactive) window.addEventListener("message", event => {
+        if (event.source === parent && event.data?.type === dataType) dataListeners.get(event.data.id)?.(event.data);
+      });
+      // The key is also the request, so an input object made anew on each render is not a change.
+      const dataKey = (query, input) => {
+        try {
+          const key = JSON.stringify([query, input ?? {}]);
+          return typeof query === "string" && encoder.encode(key).length <= ${CANVAS_DATA_LIMITS.inputBytes} ? key : null;
+        } catch { return null; }
+      };
+      const dataView = (status, data = null, error = null) => ({status, data, error});
+      const useData = (query, input) => {
+        const idle = query === null || query === undefined;
+        const key = config.interactive && !idle ? dataKey(query, input) : null;
+        const [held, setHeld] = React.useState({key:null, view:null});
+        React.useEffect(() => {
+          if (key === null) return;
+          const [name, value] = JSON.parse(key);
+          return openData(name, value, true, frame => setHeld(previous => ({key, view:
+            frame.status === "live" ? dataView("live", frame.data)
+            : frame.status === "error" ? dataView("error", null, frame.code)
+            : dataView("reconnecting", previous.key === key ? previous.view?.data ?? null : null)})));
+        }, [key]);
+        if (!config.interactive) return dataView("unavailable");
+        if (idle) return dataView("loading");
+        if (key === null) return dataView("error", null, "invalid");
+        return held.key === key ? held.view : dataView("loading");
+      };
+      const read = (query, input) => new Promise((resolve, reject) => {
+        if (!config.interactive) return reject(new Error("unavailable"));
+        const key = dataKey(query, input);
+        if (key === null) return reject(new Error("invalid"));
+        const close = openData(query, JSON.parse(key)[1], false, frame => {
+          if (frame.status === "reconnecting") return;
+          close();
+          if (frame.status === "live") resolve(frame.data);
+          else reject(new Error(frame.code));
+        });
+      });
       const api = Object.freeze({
         interactive: config.interactive,
+        useData,
+        read,
         submit: answer,
         sendPrompt: (text, target) => action("sendPrompt", text, target),
         fillPrompt: text => action("fillPrompt", text),

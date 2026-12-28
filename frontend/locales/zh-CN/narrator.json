@@ -184,7 +184,8 @@
 			"preview": "画布预览",
 			"failed": "生成失败，展开查看详情",
 			"inspect": "检查预览",
-			"create": "创建预览"
+			"create": "创建预览",
+			"reference": "查看实时数据说明"
 		},
 		"reload": "刷新",
 		"offlineTitle": "离线预览 · {{title}}",

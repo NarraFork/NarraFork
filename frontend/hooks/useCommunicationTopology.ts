@@ -6,7 +6,8 @@ import {
 } from "../lib/communication-subscription";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 
-const subscriptions = new CommunicationTopologySubscriptions(narratorWSManager);
+/** Shared with canvases: one subscription per scope, however many views follow it. */
+export const communicationSubscriptions = new CommunicationTopologySubscriptions(narratorWSManager);
 const DISABLED: CommunicationView = { topology: null, status: "disconnected" };
 export function useCommunicationTopology(scope: CommunicationScope, enabled = true) {
 	const key = communicationScopeKey(scope);
@@ -17,16 +18,17 @@ export function useCommunicationTopology(scope: CommunicationScope, enabled = tr
 			: { kind: "team", projectId: parts[1], teamId: parts[2] };
 	}, [key]);
 	const subscribe = useCallback(
-		(callback: () => void) => (enabled ? subscriptions.watch(stableScope, callback) : () => {}),
+		(callback: () => void) =>
+			enabled ? communicationSubscriptions.watch(stableScope, callback) : () => {},
 		[stableScope, enabled],
 	);
 	const getSnapshot = useCallback(
-		() => (enabled ? subscriptions.getSnapshot(stableScope) : DISABLED),
+		() => (enabled ? communicationSubscriptions.getSnapshot(stableScope) : DISABLED),
 		[stableScope, enabled],
 	);
 	const view = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 	const retry = useCallback(() => {
-		if (enabled) subscriptions.retry(stableScope);
+		if (enabled) communicationSubscriptions.retry(stableScope);
 	}, [enabled, stableScope]);
 	return { ...view, retry };
 }

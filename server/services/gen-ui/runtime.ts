@@ -14,6 +14,7 @@ import {
 import { withFileWrite } from "@server/services/file-write-queue";
 import { freezeToolWorkspace } from "@server/services/tool-workspace-fence";
 import { canvasHref, type CanvasLocator, canvasLocator, parseCanvasHref } from "@shared/canvas";
+import { CANVAS_DATA_REFERENCE } from "@shared/canvas-data";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import {
@@ -131,6 +132,7 @@ export async function executeGenUiTool(
 	ctx: ToolContext,
 	dependencies: Partial<UiToolDependencies> = {},
 ): Promise<ToolResult> {
+	if (input.action === "data_reference") return { output: CANVAS_DATA_REFERENCE };
 	const deps = { ...defaults, ...dependencies };
 	const frozen = freezeToolWorkspace(ctx, {
 		label: "UI",

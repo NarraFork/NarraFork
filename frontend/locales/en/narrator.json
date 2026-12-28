@@ -185,7 +185,8 @@
 			"preview": "Canvas preview",
 			"failed": "Failed · expand for details",
 			"inspect": "Inspect preview",
-			"create": "Create preview"
+			"create": "Create preview",
+			"reference": "Read live data reference"
 		},
 		"reload": "Refresh",
 		"offlineTitle": "Offline preview · {{title}}",
