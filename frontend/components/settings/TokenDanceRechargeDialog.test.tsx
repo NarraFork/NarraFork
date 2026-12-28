@@ -10,7 +10,7 @@ import { createInstance } from "i18next";
 import { parseHTML } from "linkedom";
 import { act, StrictMode } from "react";
 import type { Root } from "react-dom/client";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { providerKeysApi } from "../../lib/api/provider-keys";
 import { openTokenDanceRecharge, TOKENDANCE_RECOVERY_EVENT } from "../../lib/tokendance-recovery";
 import errors from "../../locales/en/errors.json";
@@ -423,6 +423,56 @@ describe("TokenDance recharge behavior", () => {
 		);
 	});
 
+	const unavailableLogins: Partial<TokenDancePublicConnection>[] = [
+		{ billingLoginAvailable: false },
+		{ unboundKeys: [{ id: "old-slot", label: "Legacy" }] },
+		{ recoveryAction: "reauthorize_api_key" },
+	];
+	it.each(unavailableLogins)(
+		"checks fresh login state before offering checkout: %j",
+		async (state) => {
+			qc.setQueryData(["tokendance", "connection", "admin"], connection);
+			getConnection.mockResolvedValue({ ...connection, ...state });
+			await render();
+			expect(container.textContent).toContain(errors.tokendanceRechargeLoginRequired);
+			expect(container.textContent).not.toContain(errors.tokendanceRechargeConfirm);
+			expect(create).not.toHaveBeenCalled();
+			await act(() => button(errors.tokendanceRechargeBackToSettings).click());
+			expect(closed).toBe(1);
+		},
+	);
+	it("an authorization failure at checkout links to TokenDance settings without retrying", async () => {
+		create.mockRejectedValue(
+			new ApiError("PRIVATE", 409, { recoveryAction: "reauthorize_api_key" }),
+		);
+		const router = await renderHost();
+		await act(async () => {
+			openTokenDanceRecharge(window);
+		});
+		await settle();
+		await confirm();
+		expect(container.textContent).toContain(errors.tokendanceRechargeLoginRequired);
+		expect(container.textContent).not.toContain(errors.tokendanceRechargeConfirm);
+		expect(container.textContent).not.toContain("PRIVATE");
+		await act(() => button(errors.tokendanceRecoveryManage).click());
+		await settle();
+		expect(router.state.location.pathname).toBe("/settings/providers");
+		expect(router.state.location.search).toMatchObject({ provider: "tokendance" });
+		expect(create).toHaveBeenCalledTimes(1);
+	});
+	it("a login warning on refresh does not hide a pending payment", async () => {
+		await render();
+		await confirm();
+		await act(async () => {
+			qc.setQueryData(["tokendance", "connection", "admin"], {
+				...connection,
+				billingLoginAvailable: false,
+			});
+		});
+		await settle();
+		expect(container.textContent).toContain(errors.tokendancePayment_pending);
+		expect(container.textContent).not.toContain(errors.tokendanceRechargeLoginRequired);
+	});
 	it.each([undefined, "invalid"])(
 		"missing or malformed billing marker %s never creates an order",
 		async (billingInstance) => {

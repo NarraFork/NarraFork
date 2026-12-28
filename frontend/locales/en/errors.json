@@ -1,5 +1,7 @@
 {
 	"tokendanceRechargeTitle": "Top up TokenDance",
+	"tokendanceRechargeLoginRequired": "Topping up requires an authorized TokenDance account. Select Reauthorize in TokenDance settings, then try again.",
+	"tokendanceRechargeBackToSettings": "Back to TokenDance settings",
 	"tokendanceRechargeBackendNotReady": "This backend is not ready for safe payment orders. Ask the administrator to update it; no order has been created.",
 	"tokendancePaymentFinalCheck": "The order reached its deadline. Checking payment one final time…",
 	"tokendancePaymentUnconfirmed": "The order has expired, but payment could not be confirmed. If you have paid, verify it on the official TokenDance website. Do not recharge again blindly.",

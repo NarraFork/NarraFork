@@ -76,7 +76,7 @@ keywords:
   - cachedOnly
   - expectedGeneration
 status: draft
-verified_at: 47f79d733
+verified_at: 7476b143f
 ---
 
 # 供应商余额与额度
@@ -104,7 +104,7 @@ verified_at: 47f79d733
   - [OpenCode Go](../../server/lib/opencode-usage-cache.ts)：新鲜期 60s，失败退避 60s 起翻倍至 10 分钟，请求后刷新最短 20s，15s / 64 KiB；家族端点映射到 `/inference/go/v1/usage`。
   - [DeepSeek](../../server/lib/deepseek-balance-cache.ts)：上游 `api.deepseek.com/user/balance`，新鲜期 60s，15s / 64 KiB，结果与具体凭据身份绑定。
   - [NUG](../../server/lib/nug-quota-cache.ts) 与 [自定义 API STREAM](../../server/lib/custom-api-quota-cache.ts)：流内 `quota_balance` 事件和主动 probe 分槽；NUG owner 可按 CID 主动取网关额度，晚到响应不能改写新身份。
-  - [TokenDance](../../server/services/tokendance-service.ts)：余额 TTL 30s，CNY 钱包；逐 Key 额度 owner 与门户登录身份分开，门户不随池排序切换。
+  - [TokenDance](../../server/services/tokendance-service.ts)：余额 TTL 30s，CNY 钱包；逐 Key 额度 owner 与门户登录身份分开，门户不随池排序切换。能查询余额不代表能充值，充值需要唯一、已启用的登录凭证，见[网关类提供商](providers/gateways.md)。
   - [Command Code](../../server/lib/commandcode-usage.ts)：上游 `/alpha/billing/credits`，5 小时 / 每周窗口与月度点数，已接逐 Key owner；CLI 额度没有统一凭据，只共用运行中的请求、不保留结果。
   - [Codex](../../server/lib/codex-usage.ts)：`chatgpt.com/backend-api/wham/usage`，20s / 256 KiB；`limit_window_seconds` 的 18000 为 5h、604800 为 weekly、28–31 天为 monthly，其余 unknown。`projectCodexUsageSnapshot` 只投影；[CodexManager](../../server/lib/codex-manager.ts) 保留 5 分钟 TTL / 重置后补刷，[usage queue](../../server/lib/codex-usage-queue.ts) 串行且间隔 500ms，[usage summary](../../server/lib/codex-usage-summary.ts) 保留套餐档位、趋势与预测。credits 续用、`useCreditQuota`、`consumeCodexResetCredit` 与专属展示仍读原 canonical 结构；兼容公开概览 `GET /api/codex/quota-overview` 登录可读，其余 Codex 路由仍要管理员。
 - [NUG 标题栏](../../frontend/components/narrator/model/use-nug-quota.ts) 走同一 `GET /api/quota-snapshots?groupId=…&cachedOnly=true&expectedGeneration=…`，只读当前组身份保护缓存，15s / 64 KiB；无 token / provider generation、隐藏或禁用时停发，不轮询后台。409 `MODEL_RUNTIME_STALE` 只使当前会话的 runtime / 模型摘要失效，不回退旧 NUG 全量 GET 或显式付款 RPC。

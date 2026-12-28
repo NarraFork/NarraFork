@@ -54,7 +54,7 @@ keywords:
   - 渠道健康
   - relay-status
 status: draft
-verified_at: 567af687c
+verified_at: 7476b143f
 ---
 # 网关类提供商
 
@@ -70,6 +70,7 @@ verified_at: 567af687c
 - NUG 客户端出口中继（`server/lib/nug-relay/`）：出口模式为本地直连/代理的 NUG 提供商，保持一条到网关 `/v1/relay` 的 WSS 连接（走该提供商的代理设置，改了代理会重连），按严格白名单（默认只有 `chatgpt.com`）响应拨号请求；客户端随 `NugProvider` 构造惰性创建。
 - NUG 路由 `/api/nug`：模型列表与 `/relay-status`、渠道健康、账单订单、登录与 OAuth（`routes/nug.ts`）；网关事件在 `gateway-events.ts`。NUG 模型缓存与刷新见 [模型目录与来源](../model-catalog/sourcing.md)。
 - TokenDance：`/api/tokendance/*`（OAuth 开始/完成/取消/恢复、连接、模型刷新、支付会话、余额）；恢复动作 `top_up_balance` / `reauthorize_api_key` / `api_key_quota` 由前端 `tokendance-recovery.ts` 转成对话框事件，只认自家诊断（`shared/tokendance.ts`、`services/tokendance-service.ts`）。
+- 充值弹窗每次打开以新读的 `billingLoginAvailable` 判断：仅唯一、未停用的登录凭证可下单，旧后端还看 `unboundKeys`。本地登录不可用或收到 `reauthorize_api_key` 时引导去 TokenDance 设置重新授权，不自动下单；后台刷新不能遮掉已有订单。创建时 `billingConfig` 再校验，拒绝日志仅记状态码、错误码和白名单恢复动作。
 - CommandCode：`/api/commandcode/{status,usage,models/refresh}`；凭据取设置页 API key，缺省回退 CLI 的 `~/.commandcode/auth.json`（`commandcode-manager.ts`）；按模型选 Anthropic 或 OpenAI 端点。
 - CommandCode 会话头：`commandcode-session.ts` 为每个对话派生稳定的 `CommandCode-Session-Id`（对话 id 加命名空间的 sha256 → v4 UUID；无对话的请求用进程级 id），GOAT / Pro / Max 套餐发往 Provider API 的推理请求必须带（缺了 400 `session_id_required`），按 `commandcode.ai` 及其子域名判断；Command Code 提供商即使自定义 baseUrl（代理）也强制带；操作者 `extraHeaders` 已设非空同名头（任意大小写）时不覆盖。
 - OpenCode Go 的 `x-opencode-session` 路由头让同一会话落到同一上游以命中缓存，按主机判断是否 OpenCode 网关（`opencode-session.ts`）。
