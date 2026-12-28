@@ -1271,11 +1271,11 @@ export async function enqueueBufferedMessage(
 					communication,
 					submission,
 					assertCanvasAccess: canvas
-						? (tx) => canvas.access.assertCanvasAccessPg(canvas.actor, tx)
+						? (tx) => canvas.access.assertCanvasAccessPg(canvas.actor, tx, true)
 						: undefined,
 				})
 			: db.transaction((tx) => {
-					const canvasOrigin = canvas?.access.assertCanvasAccessTx(canvas.actor, tx);
+					const canvasOrigin = canvas?.access.assertCanvasMessageTx(canvas.actor, tx);
 					const rows = tx
 						.select({ id: mailbox.id, seq: mailbox.seq, priority: mailbox.priority })
 						.from(mailbox)

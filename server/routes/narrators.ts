@@ -3046,7 +3046,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		if (c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
 			throw new ValidationError("Canvas actions require a JSON text message");
 		canvasAdmission = { canvas: canvasLocator(link), signal: c.req.raw.signal };
-		await assertCanvasAccess({ narratorId: id, userId, ...canvasAdmission });
+		await assertCanvasAccess({ narratorId: id, userId, ...canvasAdmission }, "message");
 	}
 
 	const {
