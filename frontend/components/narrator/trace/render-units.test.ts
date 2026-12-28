@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { messageBody, rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
-import { groupRenderUnits, groupToolRunItemsForLod } from "./render-units";
+import { groupRenderUnits, groupToolRunItemsForLod, isRoundHeadMessage } from "./render-units";
 import { recentRunSegmentMessageIds } from "./run-segments";
 
 function toolMessage(
@@ -1070,6 +1070,35 @@ describe("L1 finished-round fold", () => {
 		expect(fold.roundFold).toEqual({ durationMs: 65_000 });
 		const text = fold.items[1];
 		expect(text).toMatchObject({ kind: "text", text: "Let me check the file.", blockIndex: 1 });
+	});
+
+	test("an optional tool's load notice stays visible without starting a round", () => {
+		for (const type of ["tool_loaded", "tool_unloaded"]) {
+			// What `/load` writes: a user row without an origin.
+			const notice = rowWithElements(
+				{ ...userAt("n1", "2026-07-19T00:00:40.000Z"), contentText: "[notice]" },
+				[{ type, toolName: "recall", toolNames: ["Recall"], text: "[notice]" }],
+			) as NarratorMsg;
+			expect(isRoundHeadMessage(notice)).toBe(false);
+			const [u1, a1, a2, u2, ...rest] = messages();
+			const latest = groupRenderUnits(segmentMessages([u1, a1, notice, a2]), true, {
+				foldFinishedRounds: true,
+			});
+			// The round is still open: nothing of it folds because of the notice.
+			expect(latest.some((unit) => unit.kind === "activity" && unit.roundFold)).toBe(false);
+			const units = groupRenderUnits(segmentMessages([u1, a1, notice, a2, u2, ...rest]), true, {
+				foldFinishedRounds: true,
+			});
+			expect(shape(units)).toEqual([
+				"msg:u1",
+				"activity[reasoning,text,tool]+round",
+				"msg:n1",
+				"msg:a2",
+				"msg:u2",
+				"activity[reasoning,tool]",
+				"msg:a4",
+			]);
+		}
 	});
 
 	test("L2 grouping (no round fold) leaves the text where it was", () => {

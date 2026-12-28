@@ -99,7 +99,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 136e6455021d2b3f1370960e5122cb9dd429190a
+verified_at: 36c358f66ec61fde9c1795753b1321f02e7db142
 ---
 # 消息列表
 
@@ -135,7 +135,7 @@ verified_at: 136e6455021d2b3f1370960e5122cb9dd429190a
   - L3：所有工具卡片折叠为头部（lodExempt / lodUserOverride 的卡片除外，恒展开）。
   - L2：推理与已完成工具合并成一条活动轨迹（`trace/render-units.ts`），文本完整。
   - L1：活动轨迹默认折叠（最近的 run 仍展开行）；`measure-reasoning.ts` 在 `lod <= 2` 时推理走计数行。RenderLodCtx 注释所说的“L1 长助手文本截断”未核实。
-  - L1 轮次折叠（无开关，只在 L1）：`groupRenderUnits` 的 `foldFinishedRounds`（`pretext-document-layout.ts` 在 `lod === 1` 时传入）把每个**已结束**的轮次（后面已有新的轮首，所以最新一轮永不折叠）里轮首到最终回复之间的推理、工具和中间的纯文本并成一个活动单元（`roundFold`），轮首和最终回复（该轮最后一个可见内容段）留在原位。中间文本是 `kind: "text"` 的行（标题取首行、正文可展开，蓝色消息图标，行键 `text-<msgId>-b<块>`）；非纯文本内容（图片、文件等）和保留卡片的工具（子代理、AskUserQuestion、最新 tasks.json）照旧留在原位并切开折叠。表头标签「过程」，计数只列出现过的种类（`roundFoldReasoning/Tools/Text`），再加轮首到该轮最后一条消息的用时，失败数作为 `headerFailure` 红色画在计数后；不论是否在最近窗口都默认折叠，展开/收起走普通活动轨迹的 `isExpanded(key)`，左侧不画范围线。形变分组扫描（morph group）在 L1 另跑一次不带轮次折叠的分组，和其他层级保持一致。
+  - L1 轮次折叠（无开关，只在 L1）：`groupRenderUnits` 的 `foldFinishedRounds`（`pretext-document-layout.ts` 在 `lod === 1` 时传入）把每个**已结束**的轮次（后面已有新的轮首，所以最新一轮永不折叠；可选工具的加载 / 卸载通知不算轮首，`isRoundHeadMessage` 按首块类型排除，通知照常留在原位）里轮首到最终回复之间的推理、工具和中间的纯文本并成一个活动单元（`roundFold`），轮首和最终回复（该轮最后一个可见内容段）留在原位。中间文本是 `kind: "text"` 的行（标题取首行、正文可展开，蓝色消息图标，行键 `text-<msgId>-b<块>`）；非纯文本内容（图片、文件等）和保留卡片的工具（子代理、AskUserQuestion、最新 tasks.json）照旧留在原位并切开折叠。表头标签「过程」，计数只列出现过的种类（`roundFoldReasoning/Tools/Text`），再加轮首到该轮最后一条消息的用时，失败数作为 `headerFailure` 红色画在计数后；不论是否在最近窗口都默认折叠，展开/收起走普通活动轨迹的 `isExpanded(key)`，左侧不画范围线。形变分组扫描（morph group）在 L1 另跑一次不带轮次折叠的分组，和其他层级保持一致。
 - LOD 存取（`hooks/useNarratorLod.ts`）：每个叙述者各记一个 `narrafork_lod:<id>`；只有“设为默认”才写 `narrafork_lod_default`；打开时先用叙述者自己的，其次全局默认，再次 4。`narrafork_lod_schema`=4（v1→v2 把旧 1–6 迁到 1–5，v3→v4 把曾附加的 L6 收回 5）。
 - 左侧轮次导航轨（`vlist/round-rail/`）：
   - 叙述者正文左右各留 24px，桌面和移动端共用 `NARRATOR_ROW_GUTTER_PX`，左侧轮轨的点击区域与边距等宽。自定义 `dataSource` 仍用每侧 16px。
