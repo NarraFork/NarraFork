@@ -1,5 +1,13 @@
 import { formatShortMessageTime } from "@frontend/lib/intl-format";
-import { memo, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+	memo,
+	type MouseEvent,
+	type RefObject,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 
 interface UserMarkerEntry {
 	/** Element index in the flat elements array */
@@ -110,6 +118,16 @@ export const ScrollbarUserMarkers = memo(function ScrollbarUserMarkers({
 		>
 			{markers.map((m, i) => {
 				const pct = (m.index / (totalCount - 1)) * 100;
+				const showTooltip = (e: MouseEvent<HTMLButtonElement>) => {
+					// A held button means a text selection is being dragged across the mark.
+					if (e.buttons !== 0 || hoveredTooltip?.id === m.id) return;
+					e.currentTarget.style.width = `${MARKER_HOVER_WIDTH}px`;
+					// Formatted on hover, not per render: a long conversation renders a
+					// hundred marks, and a hundred Intl.DateTimeFormat calls per render
+					// pass would be paid to show one tooltip at a time.
+					const timeLabel = m.createdAt ? formatShortMessageTime(m.createdAt) : "";
+					setHoveredTooltip({ id: m.id, label: `#${i + 1}`, timeLabel, pct });
+				};
 				return (
 					<button
 						type="button"
@@ -131,14 +149,10 @@ export const ScrollbarUserMarkers = memo(function ScrollbarUserMarkers({
 							border: "none",
 							padding: 0,
 						}}
-						onMouseEnter={(e) => {
-							e.currentTarget.style.width = `${MARKER_HOVER_WIDTH}px`;
-							// Formatted on hover, not per render: a long conversation renders a
-							// hundred marks, and a hundred Intl.DateTimeFormat calls per render
-							// pass would be paid to show one tooltip at a time.
-							const timeLabel = m.createdAt ? formatShortMessageTime(m.createdAt) : "";
-							setHoveredTooltip({ id: m.id, label: `#${i + 1}`, timeLabel, pct });
-						}}
+						onMouseEnter={showTooltip}
+						// Entering with the button held shows nothing, and releasing it on the
+						// mark fires no second enter: the next move has to.
+						onMouseMove={showTooltip}
 						onMouseLeave={(e) => {
 							e.currentTarget.style.width = `${MARKER_WIDTH}px`;
 							setHoveredTooltip((current) => (current?.id === m.id ? null : current));

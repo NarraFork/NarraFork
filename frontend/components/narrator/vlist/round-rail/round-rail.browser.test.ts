@@ -236,10 +236,12 @@ for (const [name, width, height] of [
 				]),
 			).toEqual([0, ""]);
 			// Off the rail the scrub goes on; only the right third of the screen cancels it.
-			const cancelled = () =>
-				page.$eval("[data-round-hover-card]", (card) =>
-					card.hasAttribute("data-round-hover-cancel"),
+			const cancelled = async () => {
+				await card(); // Waits for the frames that commit the move.
+				return page.$eval("[data-round-hover-card]", (element) =>
+					element.hasAttribute("data-round-hover-cancel"),
 				);
+			};
 			await touch.move(Math.round(width * 0.6), middle);
 			expect(await cancelled()).toBe(false);
 			await touch.move(Math.round(width * 0.7), middle);
