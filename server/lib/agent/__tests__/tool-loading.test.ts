@@ -437,6 +437,40 @@ describe("history projection", () => {
 		expect(projected[2].contentText).toBe("[tool_loaded Eval]");
 	});
 
+	test("one notice for several tools declares what a notice each would, in the same order", () => {
+		const names = ["Eval", "Terminal"];
+		const epoch = { toolNames: [], markerId: undefined };
+		const declared = (messages: DbMessage[], strategy: ToolLoadingStrategy) => {
+			const loading = deriveToolLoadingState(messages, MANAGED, names, epoch);
+			const projected = projectToolLoadingHistory(messages, loading, strategy, resolveDefinition);
+			return {
+				additions: projected.flatMap((row) => toolLoadingChangeOf(row)?.additions ?? []),
+				schemas: projected
+					.flatMap((row) => (row.contentText ?? "").split("\n"))
+					.filter((line) => line.startsWith('{"name"')),
+				drift: toolLoadingDrift(messages, loading),
+				tools: formatRequestTools(format, CANDIDATES, loading, strategy),
+			};
+		};
+		for (const strategy of [
+			"anthropic_tool_addition",
+			"anthropic_deferred_tail",
+			"openai_additional_tools",
+			"kimi_system_tools",
+			"custom_injection",
+		] as const) {
+			const merged = declared([notice("tool_loaded", names)], strategy);
+			expect(merged).toEqual(
+				declared(
+					names.map((name) => notice("tool_loaded", [name])),
+					strategy,
+				),
+			);
+			expect(merged.additions.length + merged.schemas.length).toBe(2);
+			expect(merged.drift).toEqual({ loads: [], unloads: [] });
+		}
+	});
+
 	test("the deferred tail references tools by name and sends no removals", () => {
 		const changes = project("anthropic_deferred_tail").map(toolLoadingChangeOf);
 		expect(changes[0]?.additions).toEqual([{ name: "Eval" }]);

@@ -68,7 +68,8 @@ async function fixture(model: string) {
 		provider,
 		registryRevision: "initial-registry",
 		prompt: { contract: "Fixed contract", parts: [{ key: "workspace", text: "/repo" }] },
-		noticeText: (kind: "tool_loaded" | "tool_unloaded", name: string) => `${kind}: ${name}`,
+		noticeText: (kind: "tool_loaded" | "tool_unloaded", names: readonly string[]) =>
+			`${kind}: ${names.join(",")}`,
 		resolveTarget: (target: string, from: string) => ({
 			fingerprint: `${from}:${target}`,
 			cacheTtlMs: 1,

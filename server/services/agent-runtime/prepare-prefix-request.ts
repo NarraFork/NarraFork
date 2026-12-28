@@ -1,18 +1,17 @@
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
-import { toolDisplayName } from "@shared/tool-display-name";
 import type { ModelHistoryPreparation } from "../../lib/model-history-preparation";
-import { getToolMessageWithParams, type Locale } from "../../lib/prompt-i18n";
+import type { Locale } from "../../lib/prompt-i18n";
 import {
 	CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS,
 	isConversationIdentityChanged,
 } from "../narrator-conversation-identity";
 import {
 	currentCompactMessageId,
-	optionalToolDescription,
 	PrefixContextChangedError,
 	type ReconciledEpoch,
 	reconcileEpoch,
 	type ReconcileEpochInput,
+	toolChangeNoticeText,
 } from "../narrator-epochs";
 import { narratorService } from "../narrator-service";
 import type { RuntimeHistoryOptions } from "./history";
@@ -134,15 +133,7 @@ export async function preparePrefixRequest<Prompt extends RequestPrefixPrompt>(
 					prompt = await options.buildPrefixPrompt?.(identity, replyContext, options.preparation);
 					return { ...(options.getToolLoading?.(identity) ?? capturedLoading), prompt };
 				},
-				noticeText: (kind, toolName) =>
-					kind === "tool_loaded"
-						? getToolMessageWithParams("toolLoaded", locale, {
-								toolName: toolDisplayName(toolName),
-								toolDescription: optionalToolDescription(toolName, locale),
-							})
-						: getToolMessageWithParams("toolUnloaded", locale, {
-								toolName: toolDisplayName(toolName),
-							}),
+				noticeText: (kind, toolNames) => toolChangeNoticeText(kind, toolNames, locale),
 			});
 			signal?.throwIfAborted();
 			if (reconciled.changed) sourceMessages = await readHistory();

@@ -12,6 +12,7 @@ import {
 	type PromptPart,
 	renderContextUpdate,
 } from "@shared/prefix-context";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { activeDatabaseBackend, db, sqlite } from "../db";
 import { narratorMessageRefs, narratorMessages } from "../db/schema";
@@ -33,7 +34,7 @@ import { resolveToolJsonSchema, toolRegistry } from "../lib/agent/tool-registry"
 import type { ToolDefinition } from "../lib/agent/types";
 import { getBuiltinToolNames, getBuiltinToolRoutines } from "../lib/builtin-routines";
 import { sqliteErrorCode } from "../lib/db-resilience";
-import type { Locale } from "../lib/i18n";
+import { getToolMessageWithParams, type Locale } from "../lib/i18n";
 import { logger } from "../lib/logger";
 import type { ModelHistoryPreparation } from "../lib/model-history-preparation";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
@@ -65,6 +66,49 @@ export function optionalToolDescription(toolName: string, locale: Locale): strin
 		routine?.tool?.descriptionEn ??
 		toolName
 	);
+}
+
+export type ToolChangeKind = "tool_loaded" | "tool_unloaded";
+
+/** The notice of a runtime tool change: what a single tool's `/load` says, or one list for several. */
+export function toolChangeNoticeText(
+	kind: ToolChangeKind,
+	toolNames: readonly string[],
+	locale: Locale,
+): string {
+	const loaded = kind === "tool_loaded";
+	if (toolNames.length === 1) {
+		const toolName = toolDisplayName(toolNames[0]);
+		return loaded
+			? getToolMessageWithParams("toolLoaded", locale, {
+					toolName,
+					toolDescription: optionalToolDescription(toolNames[0], locale),
+				})
+			: getToolMessageWithParams("toolUnloaded", locale, { toolName });
+	}
+	const list = (names: readonly string[]) =>
+		names.map(toolDisplayName).join(locale === "zh-CN" ? "、" : ", ");
+	const count = toolNames.length;
+	if (!loaded)
+		return getToolMessageWithParams("toolsUnloaded", locale, { count, toolNames: list(toolNames) });
+	// The tools of one routine share its description; an MCP tool has only its name here (its
+	// schema and description reach the model through the declaration).
+	const groups = new Map<string, string[]>();
+	for (const name of toolNames) {
+		const description = optionalToolDescription(name, locale);
+		const key = description === name ? "" : description;
+		groups.set(key, [...(groups.get(key) ?? []), name]);
+	}
+	return getToolMessageWithParams("toolsLoaded", locale, {
+		count,
+		toolList: [...groups]
+			.map(([description, names]) =>
+				description
+					? `- ${list(names)}${locale === "zh-CN" ? "：" : ": "}${description}`
+					: `- ${list(names)}`,
+			)
+			.join("\n"),
+	});
 }
 
 export function compactEpochRecord(
@@ -256,7 +300,8 @@ export interface ReconcileEpochInput {
 	refreshTools?: () => Promise<PrefixToolInput>;
 	signal?: AbortSignal;
 	preparation?: ModelHistoryPreparation;
-	noticeText: (kind: "tool_loaded" | "tool_unloaded", toolName: string) => string;
+	/** The text of one notice; `toolNames` is every tool that changed in this reconciliation. */
+	noticeText: (kind: ToolChangeKind, toolNames: readonly string[]) => string;
 	/** Compatibility for callers/tests; cache age never opens an epoch. */
 	now?: number;
 	resolveTarget?: (
@@ -489,46 +534,40 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 		["tool_loaded", additionsPolicy.allowed],
 		["tool_unloaded", drift.unloads],
 	] as const) {
-		for (const name of names) {
-			const tool = byName.get(name);
-			const frozen = frozenDefinitions.get(name);
-			const definitions =
-				type === "tool_loaded"
-					? frozen
-						? [frozen]
-						: tool
-							? snapshotToolDefinitions([tool])
-							: []
-					: [];
-			const definitionSnapshotRef =
-				definitions.length && input.prompt
-					? await putPrefixToolDefinitions(definitions, signal)
-					: undefined;
-			await withPrefixSnapshotPublication(
-				definitionSnapshotRef ? [definitionSnapshotRef] : [],
-				() =>
-					publish(() =>
-						narratorStore.appendToolChange(
-							narratorId,
-							{
-								type,
-								toolName: name,
-								toolNames: [name],
-								text: input.noticeText(type, name),
-								...(definitionSnapshotRef
-									? { definitionSnapshotRef }
-									: definitions.length
-										? { definitionSnapshots: definitions }
-										: {}),
-							},
-							"system",
-						),
-					),
-				signal,
-			);
-			additions.push(...definitions);
-			changed = true;
-		}
+		if (names.length === 0) continue;
+		// One row for everything that changed together: a server going away takes all its tools
+		// with it, and a row per tool would fill the transcript and the model's latest input.
+		const definitions =
+			type === "tool_loaded"
+				? names.flatMap((name) => {
+						const frozen = frozenDefinitions.get(name);
+						if (frozen) return [frozen];
+						const tool = byName.get(name);
+						return tool ? snapshotToolDefinitions([tool]) : [];
+					})
+				: [];
+		const definitionSnapshotRef =
+			definitions.length && input.prompt
+				? await putPrefixToolDefinitions(definitions, signal)
+				: undefined;
+		const block = {
+			type,
+			toolName: names.join(", "),
+			toolNames: names,
+			text: input.noticeText(type, names),
+			...(definitionSnapshotRef
+				? { definitionSnapshotRef }
+				: definitions.length
+					? { definitionSnapshots: definitions }
+					: {}),
+		};
+		await withPrefixSnapshotPublication(
+			definitionSnapshotRef ? [definitionSnapshotRef] : [],
+			() => publish(() => narratorStore.appendToolChange(narratorId, block, "system")),
+			signal,
+		);
+		additions.push(...definitions);
+		changed = true;
 	}
 	if (additions.length)
 		epoch = { ...epoch, definitionSnapshots: [...(epoch.definitionSnapshots ?? []), ...additions] };

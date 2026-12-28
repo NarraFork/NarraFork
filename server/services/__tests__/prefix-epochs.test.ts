@@ -87,7 +87,8 @@ async function fixture() {
 		provider,
 		registryRevision: "initial-registry",
 		prompt: { contract: "Fixed safety contract", parts: [{ key: "workspace", text: "/repo/a" }] },
-		noticeText: (kind: "tool_loaded" | "tool_unloaded", name: string) => `${kind}: ${name}`,
+		noticeText: (kind: "tool_loaded" | "tool_unloaded", names: readonly string[]) =>
+			`${kind}: ${names.join(",")}`,
 		resolveTarget: (model: string, provider: string) => ({
 			fingerprint: `${provider}:${model}`,
 			cacheTtlMs: 1,
@@ -450,6 +451,95 @@ describe("unified prefix epochs with real SQLite history", () => {
 				?.filter((tool) => tool.name === optionalTool.name)
 				.map((tool) => tool.description),
 		).toEqual(["Optional original"]);
+	});
+
+	test("tools that change together share one notice, and every definition survives", async () => {
+		const { narratorId, input: single } = await fixture();
+		const names = ["mcp__srv__a", "mcp__srv__b", "mcp__srv__c"];
+		const server = names.map((name) => ({ ...baseTool, name, description: `${name} original` }));
+		const input = {
+			...single,
+			managed: new Set(names),
+			candidates: [baseTool, ...server],
+		};
+		await reconcileEpoch(input);
+		const rows = async () =>
+			(await history(narratorId)).filter((message) =>
+				(message.contentText ?? "").startsWith("tool_"),
+			);
+		const loaded = { ...input, current: names };
+		const load = await reconcileEpoch(loaded);
+		expect(load.opened).toBe(false);
+		expect((await rows()).map((row) => row.contentJson)).toEqual([
+			[
+				{
+					type: "tool_loaded",
+					toolName: names.join(", "),
+					toolNames: names,
+					text: `tool_loaded: ${names.join(",")}`,
+					definitionSnapshotRef: expect.any(String),
+				},
+			],
+		]);
+		// The one notice accounts for all three: nothing drifts, every schema is found again.
+		const settled = await reconcileEpoch(loaded);
+		expect(settled.changed).toBe(false);
+		const declared = (definitions: readonly { name: string; description: unknown }[] = []) =>
+			definitions
+				.filter((tool) => names.includes(tool.name))
+				.map((tool) => [tool.name, tool.description]);
+		const original = names.map((name) => [name, `${name} original`]);
+		expect(declared(settled.epoch?.definitionSnapshots)).toEqual(original);
+
+		// The server goes away: one notice, however many tools it had.
+		const gone = { ...input, candidates: [baseTool] };
+		await reconcileEpoch(gone);
+		expect((await reconcileEpoch(gone)).changed).toBe(false);
+		expect((await rows()).map((row) => row.contentText)).toEqual([
+			`tool_loaded: ${names.join(",")}`,
+			`tool_unloaded: ${names.join(",")}`,
+		]);
+		// Only what really changed is named afterwards, with its first definition.
+		const partly = {
+			...loaded,
+			current: names.slice(0, 2),
+			candidates: [baseTool, ...server.map((tool) => ({ ...tool, description: "revised" }))],
+		};
+		const back = await reconcileEpoch(partly);
+		expect((await rows()).at(-1)?.contentText).toBe(`tool_loaded: ${names.slice(0, 2).join(",")}`);
+		expect(declared(back.epoch?.definitionSnapshots).slice(0, 3)).toEqual(original);
+		expect(await epochMarkers(narratorId)).toHaveLength(1);
+	});
+
+	test("a cancelled reconciliation leaves no half-written batch", async () => {
+		const { narratorId, input: single } = await fixture();
+		const names = ["mcp__srv__a", "mcp__srv__b"];
+		const input = {
+			...single,
+			managed: new Set(names),
+			candidates: [baseTool, ...names.map((name) => ({ ...baseTool, name }))],
+		};
+		await reconcileEpoch(input);
+		const controller = new AbortController();
+		const loaded = { ...input, current: names };
+		await expect(
+			reconcileEpoch({
+				...loaded,
+				signal: controller.signal,
+				noticeText: (kind, changed) => {
+					controller.abort();
+					return `${kind}: ${changed.join(",")}`;
+				},
+			}),
+		).rejects.toThrow();
+		const notices = async () =>
+			(await history(narratorId))
+				.map((message) => message.contentText ?? "")
+				.filter((text) => text.startsWith("tool_"));
+		expect(await notices()).toEqual([]);
+		// The next request still sees the whole change.
+		await reconcileEpoch(loaded);
+		expect(await notices()).toEqual([`tool_loaded: ${names.join(",")}`]);
 	});
 
 	test("a tool whose server is reconnecting is not reported unloaded", async () => {
