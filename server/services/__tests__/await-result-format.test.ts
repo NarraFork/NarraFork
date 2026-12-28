@@ -285,6 +285,23 @@ describe("background task status resolution", () => {
 		).toBe("completed");
 	});
 
+	test("reading a resumed subagent does not bring its previous outcome back", () => {
+		for (const taskStatus of ["timeout", "failed", "cancelled"] as const) {
+			const resolve = (currentNarratorSubstatus: string[]) =>
+				resolveBackgroundTaskEffectiveStatus({
+					taskStatus,
+					currentNarratorStatus: "idle",
+					currentNarratorIsBackground: false,
+					currentNarratorBackgroundStatus: taskStatus === "timeout" ? "failed" : taskStatus,
+					currentNarratorSubstatus,
+				});
+			expect(resolve(["unread"])).toBe("completed");
+			expect(resolve(["completed"])).toBe("completed");
+			// No tag proves nothing: the row keeps its own outcome.
+			expect(resolve([])).not.toBe("completed");
+		}
+	});
+
 	test("a genuine background execution timeout remains a timeout", () => {
 		expect(
 			resolveBackgroundTaskEffectiveStatus({

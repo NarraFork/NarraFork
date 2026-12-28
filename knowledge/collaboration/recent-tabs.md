@@ -125,6 +125,7 @@ verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
 - 侧栏在会话完成/等待时触发浏览器声音与 PWA 通知；服务器标记了 `backgroundWorkActive` 的 done 转换保持静默，权限等待始终通知（`recent-tabs-logic.ts:isBackgroundWorkSilencedStatus`，`recent-tabs-silence.test.ts`）。
 - `RecentTabIcon.tsx` 共用侧栏和通讯拓扑卡片的会话图标：主会话使用状态气泡，子代理用机器人，项目用文件夹；保留颜色及推理、草稿、计划等已有标记。状态气泡（`NarratorStatusIcon.tsx`、`narrator-status-icon-logic.ts`、`RecentTabBackgroundBubble.tsx`）也被叙述者列表卡片和团队面板复用，视觉决策放在 logic 文件里避免各处漂移。
 - RecentTabs 缓存按已验证 userId、单调认证代际及访问代际分区；分页与兼容平铺数组共用作用域，异步请求/回滚/WS/拖动写回只接受起始作用域仍有效的结果。@ 补全只读当前作用域已加载的页，不为本地候选遍历全量分页；不再给每个 tab 盖 Symbol 或比较公开字段 JSON proof，本地改名/副标题/状态更新不会使候选失去归属。原始凭据不得进入 queryKey 或序列化快照。
+- 已读：`useNarratorPanelWS.ts` 在页面可见、会话 `idle+unread` 且无错误时先清本地标签，再调 `PATCH /narrators/:id/mark-read`；普通会话与子代理同一规则，子代理不例外（继续子代理只要求空闲，不看 `unread`）。子代理的 `unread` 读后换成 `completed` 标签（界面不显示，下一轮开始即清），后台任务状态 `background-task-service.ts:resolveBackgroundTaskEffectiveStatus` 靠它认出续跑成功，不退回任务行上旧的失败。`narrator-mark-read.browser.test.ts` 覆盖。
 - 迟到 done 只保留通知意图：管理器将同 epoch 的过期 live done 转成本地 `status_notification`；被列表水位拒绝的旧 done 也走同一资格判断。`useRecentTabsWS.ts:recentTabsStatusNotification` 只有在本地已接受状态仍为同 epoch、同 `turnStartedAt` 的 `idle+unread` 时才产出 `notificationOnly`；新 working、换回合、已读、缺少回合证明都拒绝。`RecentTabsWSProvider` 对该事件只按原 `backgroundWorkActive` 与原回合调用 `triggerNotification` 后返回，沿用回合去重，绝不改缓存、favicon 或运行时围栏。
 
 - 在会话目录新建：`recent-tab-new-session.ts:tabSessionDirectory` 优先取已提交的 `workspaceContext` 设备和目录，回退到 `defaultDeviceId` 和 `cwd`。`RecentTabs.tsx:resolveTabTarget` 只有新建时才按 `navigationSummary.projectId` 查项目写权限，失败视作只读；复制工作目录不查项目。
