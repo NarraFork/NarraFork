@@ -49,9 +49,10 @@ const state = (page: Page) =>
 		);
 		const card = document.querySelector("[data-round-hover-card]");
 		return {
-			round: card?.querySelector("[title*=' / 12']")?.getAttribute("title")?.split(" / ")[0],
+			round:
+				card?.querySelector("[title*=' / 12']")?.getAttribute("title")?.split(" / ")[0] ?? null,
 			cancelled: card?.hasAttribute("data-round-hover-cancel") ?? false,
-			tooltip: document.querySelector("[data-scrollbar-user-marker-tooltip]")?.textContent,
+			tooltip: document.querySelector("[data-scrollbar-user-marker-tooltip]")?.textContent ?? null,
 			selection: String(getSelection()),
 			jumped: document.body.dataset.jumped ?? "",
 		};
@@ -69,7 +70,7 @@ test("dragging a text selection over the rail and the scrollbar marks opens no p
 		await page.mouse.move(rail.x, rail.y, { steps: 5 });
 		await page.mouse.move(rail.x, rail.y + 20, { steps: 5 });
 		let now = await state(page);
-		expect(now.round).toBeUndefined();
+		expect(now.round).toBeNull();
 		expect(now.selection).toContain("message line");
 		expect(now.selection).not.toContain("preview-");
 		// Releasing on the rail is not a click on it; the next move hovers as usual.
@@ -87,7 +88,7 @@ test("dragging a text selection over the rail and the scrollbar marks opens no p
 		await page.mouse.move(700, 120, { steps: 5 });
 		await page.mouse.move(mark.x, mark.y, { steps: 5 });
 		now = await state(page);
-		expect(now.tooltip).toBeUndefined();
+		expect(now.tooltip).toBeNull();
 		expect(now.selection).toContain("message line");
 		await page.mouse.up();
 		await page.mouse.move(mark.x + 1, mark.y);
@@ -108,7 +109,7 @@ test("a mouse drag that starts on the rail keeps tracking outside it until the r
 		await page.mouse.move(WINDOW_WIDTH * 0.66, ninth.y, { steps: 4 });
 		expect(await state(page)).toMatchObject({ round: "9", cancelled: false, selection: "" });
 		await page.mouse.up();
-		expect(await state(page)).toMatchObject({ round: undefined, jumped: "m9;" });
+		expect(await state(page)).toMatchObject({ round: null, jumped: "m9;" });
 
 		// Released in the right third: no jump. Coming back first resumes the drag.
 		await page.mouse.move(second.x, second.y);
@@ -116,7 +117,7 @@ test("a mouse drag that starts on the rail keeps tracking outside it until the r
 		await page.mouse.move(WINDOW_WIDTH * 0.7, sixth.y, { steps: 8 });
 		expect(await state(page)).toMatchObject({ cancelled: true, selection: "" });
 		await page.mouse.up();
-		expect(await state(page)).toMatchObject({ round: undefined, jumped: "m9;" });
+		expect(await state(page)).toMatchObject({ round: null, jumped: "m9;" });
 		await page.mouse.move(second.x, second.y);
 		await page.mouse.down();
 		await page.mouse.move(WINDOW_WIDTH * 0.7, sixth.y, { steps: 4 });
