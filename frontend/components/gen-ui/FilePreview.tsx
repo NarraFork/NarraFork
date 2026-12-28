@@ -242,6 +242,7 @@ function PreviewFrame({
 		runCommand,
 		recipient,
 		mayReadMessages,
+		mayReadToolInputs,
 		actDirectly,
 		busy,
 		decision,
@@ -273,13 +274,14 @@ function PreviewFrame({
 	);
 	// One per frame: a rebuilt app starts with no open queries.
 	const liveData = useRef<CanvasDataHost | null>(null);
-	const readMessages = useRef(mayReadMessages);
-	readMessages.current = mayReadMessages;
+	const access = useRef({ mayReadMessages, mayReadToolInputs });
+	access.current = { mayReadMessages, mayReadToolInputs };
 	useLayoutEffect(() => {
 		if (previewOnly || navigated) return;
 		const sources = createCanvasDataSources({
 			...dataAccess,
-			mayReadMessages: (row) => readMessages.current(row),
+			mayReadMessages: (row) => access.current.mayReadMessages(row),
+			mayReadToolInputs: (row) => access.current.mayReadToolInputs(row),
 		});
 		const host = new CanvasDataHost(sources, (message) => {
 			if (getAuthSnapshot() === owner) frame.current?.contentWindow?.postMessage(message, "*");

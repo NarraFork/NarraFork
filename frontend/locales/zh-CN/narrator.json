@@ -2557,6 +2557,8 @@
 		"older": "更早的消息任务",
 		"error": "无法读取消息任务"
 	},
+	"canvasAgentStop": "停止这一轮",
+	"canvasAgentUnreadable": "读不到这个会话",
 	"backgroundTasks": {
 		"title": "后台任务与服务",
 		"kindService": "服务",

@@ -558,13 +558,21 @@ export function useCanvasActions(
 			});
 		return ownCanvas.current;
 	}, [narratorId]);
+	const inTree = useCallback(
+		({ id, aclRootNarratorId }: Record<string, unknown>) =>
+			id === narratorId || id === conversationId || aclRootNarratorId === narratorId,
+		[narratorId, conversationId],
+	);
 	const mayReadMessages = useCallback(
-		async ({ id, aclRootNarratorId }: Record<string, unknown>) =>
-			id === narratorId ||
-			id === conversationId ||
-			aclRootNarratorId === narratorId ||
-			(readLocalPref("narrafork_canvas_actions") && (await isOwn())),
-		[narratorId, conversationId, isOwn],
+		async (row: Record<string, unknown>) =>
+			inTree(row) || (readLocalPref("narrafork_canvas_actions") && (await isOwn())),
+		[inTree, isOwn],
+	);
+	/** A path or a command line per call, as in the viewer's own panels. No switch for that, but
+	 * a canvas that someone else's agent wrote does not get to see what this viewer's sessions do. */
+	const mayReadToolInputs = useCallback(
+		async (row: Record<string, unknown>) => inTree(row) || (await isOwn()),
+		[inTree, isOwn],
 	);
 
 	/** Look a clicked command up. Null when it cannot be done; the reason is on screen then. */
@@ -630,6 +638,7 @@ export function useCanvasActions(
 		runCommand,
 		recipient,
 		mayReadMessages,
+		mayReadToolInputs,
 		actDirectly: setActsDirectly,
 		status,
 		detail,

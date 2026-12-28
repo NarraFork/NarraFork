@@ -1,7 +1,7 @@
 ---
 id: agent.tools.canvas-data
 title: 画布的实时数据和操作
-summary: 画布怎么读取、跟随会话数据（canvas.useData、read），怎么操作会话（canvas.run），以谁的权限，直接执行的开关管什么。
+summary: 画布怎么读取、跟随会话数据（canvas.useData、read），怎么操作会话（canvas.run），现成的会话条目 canvas.Agent，以谁的权限，直接执行的开关管什么。
 anchors:
   - shared/canvas-data.ts
   - shared/canvas-commands.ts
@@ -9,11 +9,15 @@ anchors:
   - frontend/components/gen-ui/canvas-data-sources.ts
   - frontend/components/gen-ui/canvas-commands.ts
   - frontend/components/gen-ui/useOnScreen.ts
+  - frontend/plugin-runtime/CanvasAgent.tsx
+  - frontend/components/narrator/background/TaskRowParts.tsx
   - server/websocket/narrator-activity-projection.ts
 keywords:
   - canvas.useData
   - canvas.read
   - canvas.run
+  - canvas.Agent
+  - recentTools
   - data_reference
   - narrafork_canvas_actions
   - 会话连通图
@@ -33,6 +37,10 @@ status: draft
 - 会话列表和单个会话用 `activity` 订阅跟随，不会收到别的会话的正文流。`narrator-activity-projection.ts` 因此也放行设置、目录和任务变化的小通知。未载入内存的会话改模型或思考强度时，服务端也会发 `model_settings_changed`，但不带模型名，收到的一方重新读取。
 - 连通图直接用已有的会话连线订阅，与连线面板共用上限。新会话没有广播，`narrators.list` 在重连、重新显示或用户的最近标签变化时才会出现新会话。
 - 会话行只挑固定字段交给画布，路径只留最后一段。`narrators.messages` 来自 `GET /narrators/:id/recent-messages`，每条最多 2000 字符。
+- `<canvas.Agent id title>` 是后台任务面板里代理那一行：标题、状态、运行时最近几次工具调用、打开和停止。它和面板用同一组零件（`TaskRowParts.tsx`、`ActivityToolRowView.tsx`），打进 `frontend/plugin-runtime/vendor.ts`；画布里没有 i18next，所以这些零件只收现成的文字，不能引入应用的 store 或翻译钩子。改面板这一行时画布跟着变。
+- 页面上所有 `canvas.Agent` 合用一个 `narrators.get {recentTools:true}` 查询（每 50 个会话一个），不会占满 8 个查询的名额。项目组件库没有 Mantine，那里只画同样内容的朴素版本。
+- 最近的工具调用来自同一个 `activity` 订阅和首页卡片用的 `applyActivityEvent`，只有工具名、状态和一小段输入，没有输出。这段输入（路径、命令）在别人的会话生成的画布里不给，除非说的就是那棵会话树。
+- 画布里只有按钮能触发操作，所以这一行在画布里标成 `role="button"`；漏了它点击会被静默忽略。
 - 操作只认真实点击，沿用私有消息端口，一次点击最多一个命令，脚本、定时器和数据变化都触发不了。`parseCanvasCommand` 逐项校验；宿主先用 `prepareCanvasCommand` 查出真实名字，用自己的话写明要做什么，做完再显示结果，不使用画布按钮上的文字。
 - 默认每次操作都在画布下方确认。偏好 `narrafork_canvas_actions`（设置 → 会话与输入，随账号同步）打开后点击即执行，也允许画布读取本会话树之外的消息。它只对用户自己的会话生成的画布有效：别人的画布仍逐次确认。永久删除会话始终确认。
 - 有意不提供的操作：改权限模式、自动通过计划、写 Dynamic Spec 文件和行为规则、启停插件。这些决定代理能做什么，不该由代理写的按钮来改。

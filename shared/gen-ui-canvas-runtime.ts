@@ -196,6 +196,54 @@ export const CANVAS_APP_RUNTIME = String.raw`
           else reject(new Error(frame.code));
         });
       });
+      // Every canvas.Agent on the page shares one query, so a graph of sessions costs one slot.
+      const agents = {mounted:new Map(), views:new Map(), listeners:new Set(), close:[], key:""};
+      const followAgents = () => {
+        const ids = [...agents.mounted.keys()].sort();
+        const key = ids.join("\n");
+        if (key === agents.key) return;
+        agents.key = key;
+        for (const close of agents.close) close();
+        agents.close = [];
+        for (let start = 0; start < ids.length; start += ${CANVAS_DATA_LIMITS.ids}) {
+          const part = ids.slice(start, start + ${CANVAS_DATA_LIMITS.ids});
+          agents.close.push(openData("narrators.get", {ids:part, recentTools:true}, true, frame => {
+            // A lost connection or a failed read is retried; until then the last known row stands.
+            if (frame.status === "reconnecting") return;
+            const rows = new Map((frame.data?.items ?? []).map(row => [row.id, row]));
+            for (const id of part) if (frame.status === "live" || !agents.views.has(id)) agents.views.set(id, {session:rows.get(id) ?? null, error:!rows.has(id)});
+            for (const notify of agents.listeners) notify();
+          }));
+        }
+      };
+      function CanvasAgent({id, title}) {
+        const [, redraw] = React.useReducer(count => count + 1, 0);
+        const live = config.interactive && typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id);
+        React.useEffect(() => {
+          if (!live) return;
+          agents.mounted.set(id, (agents.mounted.get(id) ?? 0) + 1);
+          agents.listeners.add(redraw);
+          queueMicrotask(followAgents);
+          return () => {
+            const left = agents.mounted.get(id) - 1;
+            if (left) agents.mounted.set(id, left); else { agents.mounted.delete(id); agents.views.delete(id); }
+            agents.listeners.delete(redraw);
+            queueMicrotask(followAgents);
+          };
+        }, [id, live]);
+        const {session = null, error = false} = live ? agents.views.get(id) ?? {} : {};
+        const props = {session, error, title:String(title ?? id ?? ""), chinese:zh,
+          onOpen:live ? () => { api.openNarrator(id); } : undefined,
+          onStop:live ? () => { api.run("narrators.interrupt", {id}); } : undefined};
+        if (M) return h(builtin.CanvasAgent, props);
+        // A project kit has no Mantine and so no look of the panel to share: the same facts, plainly.
+        const tools = session?.status === "working" ? session.recentTools ?? [] : [];
+        return h("div", {className:"nf-canvas-native"},
+          h("button", {type:"button", disabled:!live || error, onClick:props.onOpen}, session?.title || props.title),
+          session && h("span", null, session.status),
+          ...tools.map(tool => h("code", {key:tool.toolUseId}, tool.toolName + " " + (Object.values(tool.inputSummary ?? {})[0] ?? ""))),
+          session?.status === "working" && h("button", {type:"button", onClick:props.onStop}, zh ? "停止" : "Stop"));
+      }
       // The host checks the command, says what it does and runs it as the viewer.
       const run = (name, input) => {
         if (!config.interactive || typeof name !== "string") return false;
@@ -216,6 +264,7 @@ export const CANVAS_APP_RUNTIME = String.raw`
         openLink: href => action("openLink", href),
         persist: bridge.persist,
         restored: bridge.restored,
+        Agent: CanvasAgent,
         Form: props => h(CanvasForm, {...props, floating:false}),
         FloatingForm: props => h(CanvasForm, {...props, floating:true}),
       });

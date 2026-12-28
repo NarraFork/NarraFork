@@ -16,6 +16,11 @@ import {
 } from "@shared/canvas-data";
 import type { CommunicationTopology } from "@shared/narrator-communication";
 import type { OutlineTaskBoardResponse } from "@shared/outline-task-board";
+import {
+	ACTIVITY_EVENT_TYPES,
+	type ActivityState,
+	applyActivityEvent,
+} from "../dashboard/dashboard-activity";
 import type { CanvasDataSource, CanvasDataSources } from "./canvas-data";
 
 type Emit = (update: CanvasDataUpdate) => void;
@@ -60,11 +65,15 @@ export interface CanvasDataDependencies {
 	communication: Pick<CommunicationTopologySubscriptions, "watch" | "getSnapshot">;
 	/** Whether this canvas may show the messages of this session to its viewer. */
 	mayReadMessages(row: Row): Promise<boolean>;
+	/** The same for the short input of a tool call (a path, a command). */
+	mayReadToolInputs(row: Row): Promise<boolean>;
 }
 
 /** Several changes to one session (a model switch sends three frames) cost one read. */
 const REFRESH_MS = 400;
 const CONCURRENCY = 4;
+/** Status and title come with the row, so only the tool part of the dashboard's activity is new. */
+const TOOL_EVENT_TYPES = ACTIVITY_EVENT_TYPES.filter((type) => /^(activity|tool)_/.test(type));
 const STATUSES = ["idle", "working", "waiting", "archived"];
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
@@ -114,10 +123,14 @@ async function eachLimited<T>(items: readonly T[], run: (item: T) => Promise<voi
 
 /** Rows read once, then followed over the socket the page already has. Never polls. */
 function watchNarrators(
-	{ api, ws }: CanvasDataDependencies,
+	{ api, ws, mayReadToolInputs }: CanvasDataDependencies,
 	options: {
-		load: (signal: AbortSignal) => Promise<{ items: CanvasNarrator[]; nextCursor?: string | null }>;
+		load: (
+			signal: AbortSignal,
+			admit: (row: Row) => Promise<void>,
+		) => Promise<{ items: CanvasNarrator[]; nextCursor?: string | null }>;
 		branch?: boolean;
+		recentTools?: boolean;
 		/** The set of rows can change (a list), not only their contents. */
 		openEnded?: boolean;
 	},
@@ -130,11 +143,21 @@ function watchNarrators(
 	/** Changes seen while a read is in flight, which may have read the older value. */
 	let during = new Map<string, Partial<CanvasNarrator>>();
 	const branches = new Map<string, string | null>();
+	let activity: ActivityState = new Map();
+	/** Sessions whose tool inputs may be shown, decided anew with every read of the row. */
+	const readable = new Map<string, boolean>();
 	const stale = new Set<string>();
 	let reloadDue = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const subscription = ws.subscribe([], { kind: "activity" });
 
+	const admit = async (row: Row) => {
+		if (options.recentTools) readable.set(String(row.id), await mayReadToolInputs(row));
+	};
+	const recentTools = (id: string) =>
+		(activity.get(id)?.tools ?? []).map(({ inputSummary, ...tool }) =>
+			inputSummary && readable.get(id) ? { ...tool, inputSummary } : tool,
+		);
 	const publish = () => {
 		if (signal.aborted || !page) return;
 		const { nextCursor } = page;
@@ -143,7 +166,11 @@ function watchNarrators(
 			data: {
 				items: page.items.map((row) => {
 					const branch = branches.get(row.id);
-					return branch === undefined ? row : { ...row, branch };
+					return {
+						...row,
+						...(branch === undefined ? {} : { branch }),
+						...(options.recentTools ? { recentTools: recentTools(row.id) } : {}),
+					};
 				}),
 				...(nextCursor === undefined ? {} : { nextCursor }),
 			},
@@ -173,7 +200,7 @@ function watchNarrators(
 		during = new Map();
 		stale.clear();
 		try {
-			const next = await options.load(AbortSignal.any([signal, current.signal]));
+			const next = await options.load(AbortSignal.any([signal, current.signal]), admit);
 			if (signal.aborted || loading !== current) return;
 			loading = undefined;
 			page = { ...next, items: next.items.map((row) => ({ ...row, ...during.get(row.id) })) };
@@ -202,8 +229,9 @@ function watchNarrators(
 			stale.clear();
 			void eachLimited(ids, async (id) => {
 				try {
-					const row = toCanvasNarrator((await api.getNarrator(id, signal)) as Row);
-					if (!signal.aborted) patch(id, row);
+					const row = (await api.getNarrator(id, signal)) as Row;
+					await admit(row);
+					if (!signal.aborted) patch(id, toCanvasNarrator(row));
 				} catch (error) {
 					// Access can end at any time. A session that cannot be read any more leaves.
 					if (signal.aborted || !page || !isDenied(error)) return;
@@ -271,6 +299,19 @@ function watchNarrators(
 			}
 		},
 	);
+	const tools = options.recentTools
+		? ws.addListener(
+				{ narratorIds: "*", types: TOOL_EVENT_TYPES, subscriptionId: subscription._id },
+				(frame) => {
+					const id = text(frame.narratorId);
+					if (!id || !page?.items.some((row) => row.id === id)) return;
+					const next = applyActivityEvent(activity, frame);
+					if (next === activity) return;
+					activity = next;
+					publish();
+				},
+			)
+		: undefined;
 	// No broadcast says that a session was created. The viewer's own tabs do change then.
 	const tabs = options.openEnded
 		? ws.addListener({ typePrefixes: ["user:recent_tabs"] }, () => refresh())
@@ -286,6 +327,7 @@ function watchNarrators(
 		clearTimeout(timer);
 		offConnection();
 		ws.removeListener(listener);
+		if (tools) ws.removeListener(tools);
 		if (tabs) ws.removeListener(tabs);
 		ws.unsubscribe(subscription);
 	};
@@ -450,28 +492,31 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 		),
 		"narrators.get": source(
 			(input) => {
-				const { ids, branch = false } = input;
+				const { ids, branch = false, recentTools = false } = input;
 				if (
-					!only(input, "ids", "branch") ||
+					!only(input, "ids", "branch", "recentTools") ||
 					!Array.isArray(ids) ||
 					!ids.length ||
 					ids.length > CANVAS_DATA_LIMITS.ids ||
 					!ids.every(isCanvasNarratorId) ||
-					typeof branch !== "boolean"
+					typeof branch !== "boolean" ||
+					typeof recentTools !== "boolean"
 				)
 					return null;
-				return { ids: [...new Set(ids as string[])], branch };
+				return { ids: [...new Set(ids as string[])], branch, recentTools };
 			},
-			({ ids, branch }, emit) =>
+			({ ids, branch, recentTools }, emit) =>
 				watchNarrators(
 					deps,
 					{
-						load: async (signal) => {
+						load: async (signal, admit) => {
 							const rows = new Map<string, CanvasNarrator>();
 							await eachLimited(ids, async (id) => {
 								signal.throwIfAborted();
 								try {
-									rows.set(id, toCanvasNarrator((await api.getNarrator(id, signal)) as Row));
+									const row = (await api.getNarrator(id, signal)) as Row;
+									await admit(row);
+									rows.set(id, toCanvasNarrator(row));
 								} catch (error) {
 									if (!isDenied(error)) throw error;
 								}
@@ -479,6 +524,7 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 							return { items: ids.flatMap((id) => rows.get(id) ?? []) };
 						},
 						branch,
+						recentTools,
 					},
 					emit,
 				),

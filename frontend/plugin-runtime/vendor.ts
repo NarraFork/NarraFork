@@ -41,7 +41,8 @@ import * as MantineHooks from "@mantine/hooks";
 import * as React from "react";
 import * as ReactDOMClient from "react-dom/client";
 import * as JsxRuntime from "react/jsx-runtime";
-import { mantineTheme } from "../lib/mantine-theme";
+import { mantineTheme, mantineVariables } from "../lib/mantine-theme";
+import { CanvasAgent } from "./CanvasAgent";
 import { PLUGIN_UI_RUNTIME_VERSION } from "./contract";
 
 /**
@@ -60,6 +61,10 @@ export interface PluginUiRuntime {
 	readonly MantineHooks: typeof MantineHooks;
 	/** The host's theme object, so a panel's `MantineProvider` matches the host. */
 	readonly theme: typeof mantineTheme;
+	/** The host's soft tints (badges, tool icons), which Mantine keeps outside the theme object. */
+	readonly cssVariablesResolver: typeof mantineVariables;
+	/** Internal to canvases, whose runtime exposes it as `canvas.Agent`; not plugin API. */
+	readonly CanvasAgent: typeof CanvasAgent;
 }
 
 const runtime: PluginUiRuntime = Object.freeze({
@@ -70,6 +75,8 @@ const runtime: PluginUiRuntime = Object.freeze({
 	MantineCore,
 	MantineHooks,
 	theme: mantineTheme,
+	cssVariablesResolver: mantineVariables,
+	CanvasAgent,
 });
 
 (globalThis as unknown as { __nfPluginRuntime?: PluginUiRuntime }).__nfPluginRuntime = runtime;

@@ -416,6 +416,7 @@ export function createPreviewShell(
       updateTheme = setScheme;
       return h(builtin.MantineCore.MantineProvider, {
         theme: builtin.theme,
+        cssVariablesResolver: builtin.cssVariablesResolver,
         forceColorScheme: scheme,
         colorSchemeManager: { get: () => scheme, set: () => {}, subscribe: () => {}, unsubscribe: () => {}, clear: () => {} }
       }, props.children);

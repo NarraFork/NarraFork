@@ -2561,6 +2561,8 @@
 		"older": "Older message tasks",
 		"error": "Couldn't load message tasks"
 	},
+	"canvasAgentStop": "Stop this turn",
+	"canvasAgentUnreadable": "Cannot read this session",
 	"backgroundTasks": {
 		"title": "Background Tasks & Services",
 		"kindService": "Service",

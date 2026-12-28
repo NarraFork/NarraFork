@@ -355,6 +355,7 @@ test("the switch confirms commands of the viewer's own canvases only, and never 
 		expect(await actions.mayReadMessages({ ...other, id: "mine" })).toBe(true);
 		expect(await actions.mayReadMessages({ ...other, aclRootNarratorId: "mine" })).toBe(true);
 		expect(await actions.mayReadMessages(other)).toBe(false);
+		expect(await actions.mayReadToolInputs(other)).toBe(true);
 
 		await act(async () => actions.actDirectly(true));
 		expect(await click(...archive)).toEqual({ confirmed: true, remember: true });
@@ -371,6 +372,8 @@ test("the switch confirms commands of the viewer's own canvases only, and never 
 		expect(await click(...archive)).toEqual({ confirmed: false, remember: false });
 		expect(await actions.recipient("b")).toMatchObject({ remember: false, confirmed: false });
 		expect(await actions.mayReadMessages(other)).toBe(false);
+		expect(await actions.mayReadToolInputs(other)).toBe(false);
+		expect(await actions.mayReadToolInputs({ ...other, id: "theirs" })).toBe(true);
 
 		await show("mine");
 		const run = async (value: string, input: unknown) =>
