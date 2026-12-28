@@ -56,6 +56,12 @@ const NOW = "2026-08-01T00:00:00.000Z";
 let idCounter = 0;
 let workspaceId = "";
 
+/** Generation chains several debounces and Worker reads; a loaded CI runner outlasts a fixed sleep. */
+async function autoTitled() {
+	const deadline = Date.now() + 4000;
+	while (readWorkspace().titleSource !== "auto" && Date.now() < deadline) await Bun.sleep(5);
+}
+
 function workspace(source: "manual" | "default" = "manual") {
 	workspaceId = `workspace-${++idCounter}`;
 	db.insert(workspaces)
@@ -433,7 +439,7 @@ describe("title input invalidation broadcasts and outline commits", () => {
 			actorKind: "human",
 			actorId: "owner",
 		});
-		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 250);
+		await autoTitled();
 		expect(readWorkspace().titleSource).toBe("auto");
 		expect(readWorkspace().title).toBe("Shared purpose");
 		expect(model.mock.calls[0][1]).toContain("Authentication roadmap");
@@ -759,7 +765,7 @@ describe("concurrency and automatic generation", () => {
 			kind: "webview",
 			config: { title: "Authentication docs" },
 		});
-		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 200);
+		await autoTitled();
 		expect(readWorkspace().title).toBe("Shared purpose");
 		expect(readWorkspace().titleSource).toBe("auto");
 		expect(model).toHaveBeenCalledTimes(1);
@@ -776,7 +782,7 @@ describe("concurrency and automatic generation", () => {
 		await addWorkspacePanel("owner", workspaceId, { kind: "narrator", narratorId: "n" });
 		db.update(narrators).set({ title: "Actual work" }).where(eq(narrators.id, "n")).run();
 		eventBus.emit({ type: "narrator:title_updated", narratorId: "n", title: "Actual work" });
-		await Bun.sleep(titleService.workspaceTitleTiming.debounceMs + 200);
+		await autoTitled();
 		expect(readWorkspace().titleSource).toBe("auto");
 		expect(readWorkspace().title).toBe("Actual work");
 		await titleService.updateWorkspaceTitle("owner", workspaceId, "Chosen by me");
