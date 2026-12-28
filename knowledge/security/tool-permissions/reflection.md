@@ -59,7 +59,7 @@ keywords:
   - startAutomaticPlanReflectionForNarrator
   - planReflectionAutoApproveOverride
 status: draft
-verified_at: 073ede5ce611953b153c4e4acc524f2f6526c108
+verified_at: 5f03ab5b58878b4bb8fc3fcfc6f1d1e643326f13
 ---
 # 反思门
 
@@ -96,6 +96,7 @@ verified_at: 073ede5ce611953b153c4e4acc524f2f6526c108
 - 原生危险决策须等响应结束，截断、断流、工具调用编号缺失、同号上报不同工具或互相矛盾的参数都不能放行。后来的正常停止信号不能覆盖先前的截断。`isCurrentDangerPause` 是仅在服务端传递的身份检查，接管或替换挂起对象即失效。旧页面接管已结束的检查时也要按持久化结果保留 `failed` 和原原因。
 - 开始/结束帧由 `services/reflection-broadcast.ts` 广播到所有观看者：子代理的门同时发给父叙述者页和子代理自己的页，避免一边一直显示运行中。进度（`reflection_progress`）只广播不落库。
 - 列表可见性：`pending-permission-visibility.ts:shouldHidePendingPermission` 决定谁算“等人决定”：反思仍在运行或已自行结束的不显示，只有 `awaiting_user` 或无反思的才显示。
+- 任务反思审两种改动：Spec 会话写 `tasks.json` 时动到受保护任务，和大纲会话用 `Steps` 改写或撤掉目标（`loop.ts:protectedChangesOf`）。门、卡片、接管与恢复是同一套，审查提示词按对象换说法。
 - 任务反思请求号不是工具行 ID。`takeOverTaskReflection` 在交还用户、确认请求仍有效后登记 `toolCallId → requestId`，`cleanupTaskReflection` 只撤掉指向本请求的映射。[会话待办栏](flow.md)用 `taskReflectionRequestForCall` 反查，再校验活跃请求，不靠解析落库的任务内容或扫描别的会话。
 - 评审边界：`services/narrator-review-boundary.ts` 用 `jwtSecret` 做 HMAC 签名规则 id（前缀 `review-boundary:v1:`），只有签名通过且标记为服务端可信的目录黑名单行才算评审边界；外部输入里带这个前缀的 id 会被剥掉（`sanitizeUntrustedReviewBoundaryIds`）。评审边界在判定里先于白名单。可信标记是不会进入 JSON 的 Symbol，所以 `finalPermissionSnapshot` 另把验签通过的规则 id 纳入执行前复核，见 [审批流程](flow.md)。
 

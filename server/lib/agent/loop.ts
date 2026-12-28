@@ -171,6 +171,7 @@ import {
 } from "./tools/exit-plan-reflection";
 import { isOutlineTool } from "./tools/outline-names";
 import { isPlanReviewLoop } from "./tools/reflection-description";
+import { STEPS_TOOL } from "./tools/steps-name";
 import {
 	broadcastTaskReflectionProgress,
 	cleanupTaskReflection,
@@ -1124,6 +1125,9 @@ export function buildExitPlanReflectionPrompt(
 	return `${basePrompt}\n\n${getPrompt("exitPlanReflectionAutoCompact", locale)}`;
 }
 
+/** What a task reflection reviews: a protected task of Dynamic Spec, or a session's goal (`Steps`). */
+type TaskReflectionSubject = "task" | "goal";
+
 /**
  * The reviewer prompt for a protected-task change.
  *
@@ -1143,19 +1147,21 @@ export function buildTaskReflectionPrompt(
 	input: Record<string, unknown>,
 	mutations: ProtectedTaskMutation[],
 	locale: Locale,
+	subject: TaskReflectionSubject = "task",
 ): string {
+	const goal = subject === "goal";
 	const decisionGuidance =
 		locale === "zh-CN"
 			? "\n\n你最多有两轮决策机会，每轮只调用一个允许的工具：TaskReflectConfirm 或 TaskReflectRevise。首次工具或参数错误可依据 tool result 在第二轮纠正；成功后立即结束，两轮仍未形成有效决策则不执行原修改。不要直接编辑任务文件。反馈及 nextSteps 应说明主助手能执行的工作，不要要求它调用反思专用工具。"
 			: "\n\nYou have at most two decision responses; call exactly one allowed tool per response: TaskReflectConfirm or TaskReflectRevise. Correct a mistaken tool or invalid arguments using the tool result in the second response. Stop on success; without a valid decision after two responses, the original change will not execute. Do not edit the task file directly. Feedback and nextSteps must describe work the main assistant can perform, not ask it to call reflection-only tools.";
 	if (locale === "zh-CN") {
 		return (
-			`你正在进行 taskReflection。主叙述者准备修改 spec://tasks.json 中的 protected task。\n\n请求 ID：${requestId}\n\n工具输入：\n${JSON.stringify(input, null, 2)}\n\n受影响的 protected task：\n${JSON.stringify(mutations, null, 2)}\n\n只需回答一个问题：这次修改是否违背了用户真正要求的东西？\n\n- 没有违背 → TaskReflectConfirm。\n- 违背（用户明确要求保证完成的事会被放弃、缩水，或未做完却标记为完成）→ TaskReflectRevise。\n\n证据用来帮你判断意图，不是审核标准本身。任何工作都能被要求更多证据，把"还能想出一件未被证明的事"当作驳回理由会产生无法通过的死循环。已有证据足以说明用户的实际诉求已满足时就确认，即使还能设想更完备的验收。\n\n如果该条目没有可判定的完成条件（"全量验收"、"确保质量"、"不得影响某处"这类无终点表述），它作为调度任务本身有缺陷，继续要证据只是浪费时间。此时把它改写成有明确完成条件的有限任务、或移除 protected 标记，都是合法纠正：只要用户的原始诉求仍以某种形式保留（改写后的任务、behavior_fence 或系统/项目指令）就确认。用户从未要求保证完成时同理。只有当改动实质上是在放弃用户要求的工作时才驳回。\n\ncreatedBy 字段影响保守程度，不替代上面的判断：createdBy=user、system 或 unknown 时要更保守，不能因为任务麻烦就完成、删除或改写；createdBy=assistant 仍不允许绕过真实的有限任务，但纠正它自己误建的条目门槛更低。\n\n驳回时 nextSteps 必须给出具体可完成的下一步。如果写不出"做完这一步就能通过"的指示，说明问题在任务的形式而非证据，应要求把它改写成有限任务。` +
+			`你正在进行 taskReflection。主叙述者准备${goal ? "改写或撤掉会话的目标（用户用 /goal 要它达成的事）" : "修改 spec://tasks.json 中的 protected task"}。\n\n请求 ID：${requestId}\n\n工具输入：\n${JSON.stringify(input, null, 2)}\n\n受影响的${goal ? "目标" : " protected task"}：\n${JSON.stringify(mutations, null, 2)}\n\n只需回答一个问题：这次修改是否违背了用户真正要求的东西？\n\n- 没有违背 → TaskReflectConfirm。\n- 违背（用户明确要求保证完成的事会被放弃、缩水，或未做完却标记为完成）→ TaskReflectRevise。\n\n证据用来帮你判断意图，不是审核标准本身。任何工作都能被要求更多证据，把"还能想出一件未被证明的事"当作驳回理由会产生无法通过的死循环。已有证据足以说明用户的实际诉求已满足时就确认，即使还能设想更完备的验收。\n\n如果该条目没有可判定的完成条件（"全量验收"、"确保质量"、"不得影响某处"这类无终点表述），它作为调度任务本身有缺陷，继续要证据只是浪费时间。此时把它改写成有明确完成条件的有限任务、或${goal ? "撤掉它" : "移除 protected 标记"}，都是合法纠正：只要用户的原始诉求仍以某种形式保留（改写后的${goal ? "目标" : "任务"}、behavior_fence 或系统/项目指令）就确认。${goal ? "用户自己改了主意、不再要它时，也确认。" : ""}用户从未要求保证完成时同理。只有当改动实质上是在放弃用户要求的工作时才驳回。\n\ncreatedBy 字段影响保守程度，不替代上面的判断：createdBy=user、system 或 unknown 时要更保守，不能因为任务麻烦就完成、删除或改写；createdBy=assistant 仍不允许绕过真实的有限任务，但纠正它自己误建的条目门槛更低。\n\n驳回时 nextSteps 必须给出具体可完成的下一步。如果写不出"做完这一步就能通过"的指示，说明问题在任务的形式而非证据，应要求把它改写成有限任务。` +
 			decisionGuidance
 		);
 	}
 	return (
-		`You are running taskReflection. The main narrator is about to change protected task(s) in spec://tasks.json.\n\nRequest ID: ${requestId}\n\nTool input:\n${JSON.stringify(input, null, 2)}\n\nAffected protected task mutations:\n${JSON.stringify(mutations, null, 2)}\n\nAnswer one question: does this change betray what the user actually asked for?\n\n- It does not → TaskReflectConfirm.\n- It does (work the user demanded be guaranteed would be dropped, watered down, or marked finished while incomplete) → TaskReflectRevise.\n\nEvidence helps you judge intent; it is not the standard itself. Any body of work admits a further demand for proof, so treating "one more thing could be proven" as grounds for denial produces a loop no change can pass. When the evidence already shows the user's real requirement is met, confirm — even if a more exhaustive acceptance is imaginable.\n\nIf the entry has no decidable completion condition ("full acceptance", "ensure quality", "must not affect X" — phrasings with no terminal state), it is malformed as a scheduler entry and demanding more evidence only burns time. Rewriting it into a finite task with an explicit completion condition, or removing the protected flag, is then a legitimate repair: confirm as long as the user's original requirement survives somewhere (the rewritten task, behavior_fence, or system/project instructions). The same holds when the user never demanded that guarantee. Deny only when the change amounts to abandoning work the user asked for.\n\nThe \`createdBy\` field weights how conservative to be; it does not replace the judgement above. For createdBy=user, system, or unknown, be more conservative — inconvenience never justifies completion, deletion, or rewriting. For createdBy=assistant, there is still no licence to bypass a real finite task, but repairing an entry it malformed itself carries a lower bar.\n\nWhen denying, nextSteps must name a concrete, completable action. If you cannot write an instruction of the form "do this and it passes", the problem is the task's shape rather than the evidence — require a rewrite into a finite task.` +
+		`You are running taskReflection. The main narrator is about to ${goal ? "reword or drop goal(s) of the session (what the user told it to reach with /goal)" : "change protected task(s) in spec://tasks.json"}.\n\nRequest ID: ${requestId}\n\nTool input:\n${JSON.stringify(input, null, 2)}\n\nAffected ${goal ? "goals" : "protected task mutations"}:\n${JSON.stringify(mutations, null, 2)}\n\nAnswer one question: does this change betray what the user actually asked for?\n\n- It does not → TaskReflectConfirm.\n- It does (work the user demanded be guaranteed would be dropped, watered down, or marked finished while incomplete) → TaskReflectRevise.\n\nEvidence helps you judge intent; it is not the standard itself. Any body of work admits a further demand for proof, so treating "one more thing could be proven" as grounds for denial produces a loop no change can pass. When the evidence already shows the user's real requirement is met, confirm — even if a more exhaustive acceptance is imaginable.\n\nIf the entry has no decidable completion condition ("full acceptance", "ensure quality", "must not affect X" — phrasings with no terminal state), it is malformed as a scheduler entry and demanding more evidence only burns time. Rewriting it into a finite task with an explicit completion condition, or ${goal ? "dropping it" : "removing the protected flag"}, is then a legitimate repair: confirm as long as the user's original requirement survives somewhere (the rewritten ${goal ? "goal" : "task"}, behavior_fence, or system/project instructions).${goal ? " Confirm too when the user changed their mind and no longer wants it." : ""} The same holds when the user never demanded that guarantee. Deny only when the change amounts to abandoning work the user asked for.\n\nThe \`createdBy\` field weights how conservative to be; it does not replace the judgement above. For createdBy=user, system, or unknown, be more conservative — inconvenience never justifies completion, deletion, or rewriting. For createdBy=assistant, there is still no licence to bypass a real finite task, but repairing an entry it malformed itself carries a lower bar.\n\nWhen denying, nextSteps must name a concrete, completable action. If you cannot write an instruction of the form "do this and it passes", the problem is the task's shape rather than the evidence — require a rewrite into a finite task.` +
 		decisionGuidance
 	);
 }
@@ -1812,7 +1818,13 @@ async function runTaskReflectionLoop(
 	return runReflectionLoop({
 		parentConfig,
 		rows,
-		prompt: buildTaskReflectionPrompt(requestId, input, mutations, locale),
+		prompt: buildTaskReflectionPrompt(
+			requestId,
+			input,
+			mutations,
+			locale,
+			toolUse.name === STEPS_TOOL ? "goal" : "task",
+		),
 		onProgress: (snapshot) => void broadcastTaskReflectionProgress(requestId, snapshot),
 		reflectionLoop: {
 			allowedTools: [...TASK_REFLECTION_TOOLS],
@@ -2464,7 +2476,8 @@ export async function shouldRunExitPlanModeReflectionLive(
 /**
  * taskReflection guards protected tasks in `spec://tasks.json`. It never runs in a reflection
  * loop, nor in a session that does not use Dynamic Spec (plan §8 trade-off 3: outline sessions
- * get no task reflection; their `spec://` is closed anyway).
+ * get no task reflection; their `spec://` is closed anyway). A session's goals have their own way
+ * in (`protectedChangesOf`).
  */
 export function shouldRunTaskReflection(
 	config: Pick<AgentConfig, "reflectionLoop" | "taskBackend">,
@@ -2516,6 +2529,32 @@ async function buildSpecTasksCandidateContent(
 	}
 }
 
+/**
+ * For a call that may touch a commitment to the person, what it would change of them: protected
+ * tasks (a `Write` or `Edit` of tasks.json) or goals (`Steps`). Null for any other call.
+ */
+async function protectedChangesOf(
+	config: AgentConfig,
+	toolUse: AgentToolUse,
+): Promise<(() => Promise<ProtectedTaskMutation[]>) | null> {
+	if (toolUse.name === STEPS_TOOL) {
+		if (config.reflectionLoop) return null;
+		const { goalEditsOf } = await import("./tools/steps");
+		const edits = goalEditsOf(toolUse.input);
+		if (edits.length === 0) return null;
+		const { readGoalMutations } = await import("@server/services/agent-steps");
+		return () => readGoalMutations(config.narratorId, edits);
+	}
+	if (toolUse.name !== "Write" && toolUse.name !== "Edit") return null;
+	if (!shouldRunTaskReflection(config)) return null;
+	const candidate = await buildSpecTasksCandidateContent(config.narratorId, toolUse);
+	if (candidate == null) return null;
+	const { file_path: path } = toolUse.input as { file_path: string };
+	return async () =>
+		(await specVfsService.analyzeSpecWriteCandidate(config.narratorId, path, candidate))
+			.protectedMutations;
+}
+
 export function buildExitPlanReflectionDeniedToolResult(
 	decision: ExitPlanReflectionDecision,
 	locale: Locale,
@@ -2564,6 +2603,7 @@ function buildTaskReflectionDeniedToolResult(
 	locale: Locale,
 	mutations: ProtectedTaskMutation[],
 	checkFailed = false,
+	subject: TaskReflectionSubject = "task",
 ): ToolExecResult {
 	if (checkFailed) {
 		return {
@@ -2586,8 +2626,8 @@ function buildTaskReflectionDeniedToolResult(
 			: "Continue working and only modify protected tasks after concrete evidence supports the change.";
 	const output =
 		locale === "zh-CN"
-			? `任务反思认为 protected task 不能这样修改。\n\n反馈：${feedback}\n\n下一步：${nextSteps}`
-			: `Task reflection decided the protected task change should not proceed.\n\nFeedback: ${feedback}\n\nNext steps: ${nextSteps}`;
+			? `任务反思认为${subject === "goal" ? "目标" : " protected task "}不能这样修改。\n\n反馈：${feedback}\n\n下一步：${nextSteps}`
+			: `Task reflection decided the ${subject === "goal" ? "goal" : "protected task"} change should not proceed.\n\nFeedback: ${feedback}\n\nNext steps: ${nextSteps}`;
 	return {
 		output,
 		isError: true,
@@ -2616,8 +2656,8 @@ function appendTaskReflectionConfirmation(
 	const reflection = decision.reflection?.trim();
 	const lines =
 		locale === "zh-CN"
-			? [`[taskReflection] 已确认此 protected task 变更。`, `证据：${evidence}`]
-			: [`[taskReflection] Confirmed this protected task change.`, `Evidence: ${evidence}`];
+			? [`[taskReflection] 已确认此变更。`, `证据：${evidence}`]
+			: [`[taskReflection] Confirmed this change.`, `Evidence: ${evidence}`];
 	if (reflection) {
 		lines.push(locale === "zh-CN" ? `说明：${reflection}` : `Reflection: ${reflection}`);
 	}
@@ -2628,7 +2668,7 @@ async function resolveTaskReflection(
 	config: AgentConfig,
 	rows: readonly DbMessage[],
 	toolUse: AgentToolUse,
-	candidateContent: string,
+	readMutations: () => Promise<ProtectedTaskMutation[]>,
 	recoveryGate?: PersistedRecoveryGate,
 	onRestoredHumanWait?: () => void,
 ): Promise<{
@@ -2638,12 +2678,7 @@ async function resolveTaskReflection(
 	mutations: ProtectedTaskMutation[];
 } | null> {
 	const input = toolUse.input as Record<string, unknown>;
-	const filePath = typeof input.file_path === "string" ? input.file_path : "spec://tasks.json";
-	const analysis = await specVfsService.analyzeSpecWriteCandidate(
-		config.narratorId,
-		filePath,
-		candidateContent,
-	);
+	let mutations = await readMutations();
 	const restoredReflection = recoveryReflection(recoveryGate);
 	if (
 		restoredReflection?.type === "task_reflection" &&
@@ -2653,10 +2688,9 @@ async function resolveTaskReflection(
 		// while the server was down. The actual spec write still revalidates on execution.
 		if (!Array.isArray(restoredReflection.mutations))
 			throw new Error("Invalid persisted task reflection");
-		analysis.protectedMutations = restoredReflection.mutations as ProtectedTaskMutation[];
+		mutations = restoredReflection.mutations as ProtectedTaskMutation[];
 	}
-	if (analysis.protectedMutations.length === 0 && restoredReflection?.status !== "awaiting_user")
-		return null;
+	if (mutations.length === 0 && restoredReflection?.status !== "awaiting_user") return null;
 	const requestId =
 		restoredReflection?.requestId ??
 		`task_reflect_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -2668,7 +2702,7 @@ async function resolveTaskReflection(
 		toolUseId: toolUse.toolUseId,
 		toolName: toolUse.name,
 		inputJson: input,
-		mutations: analysis.protectedMutations,
+		mutations,
 		toolCallId: recoveryGate?.id ?? config.toolExecutionBindings?.get(toolUse)?.toolCallId,
 		restoredStartedAt: restoredReflection?.startedAt,
 		abortController: reflectionAbort,
@@ -2685,7 +2719,7 @@ async function resolveTaskReflection(
 		onRestoredHumanWait?.();
 		try {
 			const decision = await decisionPromise;
-			return { decision, input, mutations: analysis.protectedMutations };
+			return { decision, input, mutations };
 		} finally {
 			config.signal.removeEventListener("abort", onPreparationAbort);
 			cleanupTaskReflection(requestId);
@@ -2700,7 +2734,7 @@ async function resolveTaskReflection(
 		requestId,
 		toolUse,
 		input,
-		analysis.protectedMutations,
+		mutations,
 		reflectionAbort,
 	)
 		.catch((err) => {
@@ -2764,7 +2798,7 @@ async function resolveTaskReflection(
 	return {
 		decision,
 		input,
-		mutations: analysis.protectedMutations,
+		mutations,
 		checkFailed: decision.action === "revise" && decision.feedback === failedCheckFeedback,
 	};
 }
@@ -3046,65 +3080,60 @@ async function executeToolAfterReflections(
 			const { forgetHandedCall } = await import("@server/services/outline-plan-mode");
 			forgetHandedCall(config.narratorId, tu.toolUseId);
 		}
-		if ((tu.name === "Write" || tu.name === "Edit") && shouldRunTaskReflection(config)) {
-			const candidateContent = await buildSpecTasksCandidateContent(config.narratorId, tu);
-			if (candidateContent != null) {
-				try {
-					// taskReflection persists permission-like status on the original row. Admission
-					// already passed; now freeze the deterministic spec target before reflection.
-					await freezeExecution();
-					const reflected = await resolveTaskReflection(
-						config,
-						rows,
-						tu,
-						candidateContent,
-						options.recoveryGate,
-						() => releaseToolAdmissionState(admissionState),
-					);
-					if (reflected) {
-						tu.input = reflected.input;
-						if (reflected.decision.action !== "confirm") {
-							return buildTaskReflectionDeniedToolResult(
-								reflected.decision,
-								locale,
-								reflected.mutations,
-								reflected.checkFailed,
-							);
-						}
-						grantTaskReflection(config.narratorId, tu.toolUseId);
-						try {
-							const result = await executeAfterPreAdmission();
-							// Surface the reflection's conclusion back to the main model so it knows
-							// on what basis the protected task change was allowed to proceed.
-							if (!result.isError) {
-								return {
-									...result,
-									output: appendTaskReflectionConfirmation(
-										result.output,
-										reflected.decision,
-										locale,
-									),
-								};
-							}
-							return result;
-						} finally {
-							consumeTaskReflectionGrant(config.narratorId, tu.toolUseId);
-						}
+		const readMutations = await protectedChangesOf(config, tu);
+		if (readMutations) {
+			try {
+				// taskReflection persists permission-like status on the original row. Admission
+				// already passed; now freeze the deterministic target before reflection.
+				await freezeExecution();
+				const reflected = await resolveTaskReflection(
+					config,
+					rows,
+					tu,
+					readMutations,
+					options.recoveryGate,
+					() => releaseToolAdmissionState(admissionState),
+				);
+				if (reflected) {
+					tu.input = reflected.input;
+					if (reflected.decision.action !== "confirm") {
+						return buildTaskReflectionDeniedToolResult(
+							reflected.decision,
+							locale,
+							reflected.mutations,
+							reflected.checkFailed,
+							tu.name === STEPS_TOOL ? "goal" : "task",
+						);
 					}
-				} catch (err) {
-					if (isCheckpointStop(err)) throw err;
-					if (recoveryReflection(options.recoveryGate)?.type === "task_reflection") {
-						return {
-							output: `Task reflection recovery failed: ${extractErrorMessage(err)}`,
-							isError: true,
-							durationMs: 0,
-						};
+					grantTaskReflection(config.narratorId, tu.toolUseId);
+					try {
+						const result = await executeAfterPreAdmission();
+						// Surface the reflection's conclusion back to the main model so it knows
+						// on what basis the protected task change was allowed to proceed.
+						if (!result.isError) {
+							return {
+								...result,
+								output: appendTaskReflectionConfirmation(result.output, reflected.decision, locale),
+							};
+						}
+						return result;
+					} finally {
+						consumeTaskReflectionGrant(config.narratorId, tu.toolUseId);
 					}
-					logger.debug("Skipping taskReflection preflight", {
-						toolUseId: tu.toolUseId,
-						error: err instanceof Error ? err.message : String(err),
-					});
 				}
+			} catch (err) {
+				if (isCheckpointStop(err)) throw err;
+				if (recoveryReflection(options.recoveryGate)?.type === "task_reflection") {
+					return {
+						output: `Task reflection recovery failed: ${extractErrorMessage(err)}`,
+						isError: true,
+						durationMs: 0,
+					};
+				}
+				logger.debug("Skipping taskReflection preflight", {
+					toolUseId: tu.toolUseId,
+					error: err instanceof Error ? err.message : String(err),
+				});
 			}
 		}
 		// A plan that reaches here blocks on its approval card, and the gate above already

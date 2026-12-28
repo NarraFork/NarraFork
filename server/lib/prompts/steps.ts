@@ -19,8 +19,10 @@ const stepRules = {
 };
 
 const goalRules = {
-	en: `- A goal is what a person told you to reach (\`/goal\`). It has an id, and you cannot change or drop it. Once it is really reached, finish it: ${goalFinish.en}. While one is open the system may continue you; if only the person can move it, ask them.`,
-	"zh-CN": `- 目标是人用 \`/goal\` 要你达成的事，带编号，你不能改也不能删。确实达成后用 ${goalFinish["zh-CN"]} 办结。目标没办结时系统可能让你接着做；只有人能推进时，就问他。`,
+	en: `- A goal is what a person told you to reach (\`/goal\`). It has an id. Once it is really reached, finish it: ${goalFinish.en}. While one is open the system may continue you; if only the person can move it, ask them.
+- You may edit goals with the \`goals\` of \`Steps\`: \`{ goal, text, reason }\` rewords one, \`{ text, reason }\` adds one, \`{ goal, reason }\` drops one; to split a goal, reword it and add the rest. Reword one when the person's request changed, or when its words do not say what would make it reached. Drop one only when the person no longer wants it, never because it is hard. Both are reviewed before they happen. Add one only when the person explicitly demanded that something be guaranteed; anything else is a step.`,
+	"zh-CN": `- 目标是人用 \`/goal\` 要你达成的事，带编号。确实达成后用 ${goalFinish["zh-CN"]} 办结。目标没办结时系统可能让你接着做；只有人能推进时，就问他。
+- 你可以用 \`Steps\` 的 \`goals\` 改目标：\`{ goal, text, reason }\` 改写，\`{ text, reason }\` 新加，\`{ goal, reason }\` 撤掉；要拆开就改写一个、再加上其余的。人的要求变了，或原话说不清做到什么算达成，才改写。人不再要了才撤掉，不能因为难做。改写和撤掉都要先经过检查才生效。只有人明确要求保证做到的事才新加成目标，其他的写成步骤。`,
 };
 
 const sections = {
@@ -84,7 +86,7 @@ export function getStepsCompactContext(
 	const parts: string[] = [];
 	if (goals.length > 0)
 		parts.push(
-			`${isZh ? "还没办结的目标（人给的，用 Steps 办结）：" : "Open goals (a person's; finished with Steps):"}\n${goals.map((goal) => `- ${goal}`).join("\n")}`,
+			`${isZh ? "还没办结的目标（用 Steps 办结或修改）：" : "Open goals (finished or edited with Steps):"}\n${goals.map((goal) => `- ${goal}`).join("\n")}`,
 		);
 	if (steps.length > 0)
 		parts.push(
@@ -130,6 +132,6 @@ export function getStepsContinuationPrompt(input: ContinuationPromptInput): stri
 			? "- 你推进不了：把卡在哪、需要谁做什么写进最终回复，然后结束。"
 			: "- You cannot move it: say in your final reply what blocks it and who has to do what, then end.";
 	return isZh
-		? `${head}\n\n这个目标还没有办结：${input.task.text}\n\n这只说明它没有被标为办结，不代表系统判断你没做完。先看它的真实状态，再选其一：\n- 已经达成：用 ${goalFinish["zh-CN"]} 办结。这就是本回合的有效结果，不要因为这条提醒去返工已经正确的改动。\n- 还没达成而你能推进：接着做。\n${ask}${budget}`
-		: `${head}\n\nThis goal is still open: ${input.task.text}\n\nIt only means the goal is not marked finished, not that the system judged your work incomplete. Look at its real state, then take one of these paths:\n- Reached: finish it with ${goalFinish.en}. That is a valid result for this turn; do not rework a change that was already correct.\n- Not reached and you can move it: keep working.\n${ask}${budget}`;
+		? `${head}\n\n这个目标还没有办结：${input.task.text}\n\n这只说明它没有被标为办结，不代表系统判断你没做完。先看它的真实状态，再选其一：\n- 已经达成：用 ${goalFinish["zh-CN"]} 办结。这就是本回合的有效结果，不要因为这条提醒去返工已经正确的改动。\n- 还没达成而你能推进：接着做。\n- 人的要求已经变了，或它说不清做到什么算达成：用 \`Steps\` 的 \`goals\` 改写或撤掉。\n${ask}${budget}`
+		: `${head}\n\nThis goal is still open: ${input.task.text}\n\nIt only means the goal is not marked finished, not that the system judged your work incomplete. Look at its real state, then take one of these paths:\n- Reached: finish it with ${goalFinish.en}. That is a valid result for this turn; do not rework a change that was already correct.\n- Not reached and you can move it: keep working.\n- The person's request changed, or its words do not say what would make it reached: reword or drop it with the \`goals\` of \`Steps\`.\n${ask}${budget}`;
 }

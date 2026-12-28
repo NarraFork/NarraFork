@@ -54,8 +54,19 @@ export function StepsPanel({
 			{goals.map((goal) => (
 				<Group key={goal.id} gap={6} wrap="nowrap" align="flex-start" data-goal={goal.id}>
 					<IconTarget size={14} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden />
-					<Text size="xs" style={{ flex: 1, overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
+					<Text
+						size="xs"
+						component="div"
+						style={{ flex: 1, overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}
+					>
 						{goal.text}
+						{(goal.original || goal.byAgent) && (
+							<Text size="xs" c="dimmed" data-goal-origin>
+								{goal.original
+									? t("agentSteps.goalOriginal", { text: goal.original })
+									: t("agentSteps.goalByAgent")}
+							</Text>
+						)}
 					</Text>
 					{canWrite && (
 						<ActionIcon
