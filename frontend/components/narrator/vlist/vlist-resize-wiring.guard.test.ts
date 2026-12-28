@@ -259,11 +259,9 @@ describe("ExactRow memo identity", () => {
 	// Everything the row paints from `spec` must be compared, or a change would not
 	// reach the DOM. Today that is `key` and `unitId` (`data-nf-unit`).
 	//
-	// `data` is exempt: it is measured INTO `measured` (the comparator's first
-	// clause), so a different `data` already yields a different `measured` object
-	// and never needs its own comparison — see ExactRow's comparator comment and
-	// measure-cache.extractDataRevision. Reads of `spec.data.*` in the row body are
-	// for interaction callbacks (e.g. the reply-quote jump target), not paint.
+	// Object fields are new after every build, so they must be compared by VALUE
+	// (`sameSpecInput`). By identity they never match, and every appended message
+	// renders every mounted row.
 	it("compares every spec field the row renders", () => {
 		const source = row();
 		const rowBody = source.slice(
@@ -273,11 +271,26 @@ describe("ExactRow memo identity", () => {
 		const readFields = new Set(
 			[...rowBody.matchAll(/item\.spec\.([a-zA-Z]+)/g)].map((match) => match[1]),
 		);
-		readFields.delete("data");
+		const byValue = new Set([
+			"data",
+			"opts",
+			"reasoningTranslationSources",
+			"reasoningTranslationEvidence",
+		]);
 		expect(readFields.size).toBeGreaterThan(0);
-		const cmp = comparator(source);
+		const cmp = comparator(source).replace(/\s+/g, "");
 		for (const field of readFields) {
-			expect(cmp).toContain(`prev.item.spec.${field} === next.item.spec.${field}`);
+			const identity = `prev.item.spec.${field}===next.item.spec.${field}`;
+			if (!byValue.has(field)) {
+				expect(cmp).toContain(identity);
+				continue;
+			}
+			expect(cmp).not.toContain(identity);
+			expect(cmp).toMatch(
+				new RegExp(
+					`sameSpecInput\\(prev\\.item\\.spec\\.${field},next\\.item\\.spec\\.${field},?\\)`,
+				),
+			);
 		}
 	});
 });

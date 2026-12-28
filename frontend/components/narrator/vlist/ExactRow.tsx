@@ -74,6 +74,7 @@ import { traceRowFoldChannel } from "./vlist-interaction-state";
 import type { VListItem } from "./vlist-pipeline";
 import type { VListRowToolActions } from "./vlist-row-actions";
 import { createMermaidViewRowScope } from "./vlist-row-mermaid-view";
+import { sameSpecInput } from "./vlist-spec-equal";
 import { resolveStreamAnimExtra } from "./vlist-stream-anim-extra";
 import {
 	injectUserBubbleAttachmentOpen,
@@ -1139,16 +1140,14 @@ export const ExactRow = memo(
 		//
 		// `measured` carries the geometry AND the prepared blocks the render layer walks,
 		// and `spec.key`/`spec.kind` select the renderer, so this pair is the row's true
-		// render identity. `spec.data` needs no comparison: it is measured INTO
-		// `measured`, and the measure cache keys on a content revision, so different data
-		// yields a different `measured` object (see measure-cache.extractDataRevision).
+		// render identity. `spec.data` is measured INTO `measured`, but `spec.data` and
+		// `spec.opts` can also carry facts that are painted without changing the height, so
+		// both are compared by VALUE at the end of this list. By identity they would differ
+		// after every build and the memo would never hold.
 		prev.item.measured === next.item.measured &&
 		prev.item.spec.key === next.item.spec.key &&
 		prev.item.spec.kind === next.item.spec.kind &&
 		prev.item.spec.cardRun === next.item.spec.cardRun &&
-		prev.item.spec.opts === next.item.spec.opts &&
-		prev.item.spec.reasoningTranslationSources === next.item.spec.reasoningTranslationSources &&
-		prev.item.spec.reasoningTranslationEvidence === next.item.spec.reasoningTranslationEvidence &&
 		prev.item.spec.lifecycleId === next.item.spec.lifecycleId &&
 		// Painted as `data-nf-unit` (the LOD-independent row identity), so a change
 		// must reach the DOM even though it affects nothing else.
@@ -1208,7 +1207,20 @@ export const ExactRow = memo(
 		// after the turn ends.
 		prev.specTaskLive === next.specTaskLive &&
 		// A newer status row takes the marked approvals away from this one (height-neutral).
-		prev.teamStatusLatest === next.teamStatusLatest,
+		prev.teamStatusLatest === next.teamStatusLatest &&
+		prev.onQuoteJump === next.onQuoteJump &&
+		// Last, because these walk values. They are new objects after every build.
+		sameSpecInput(prev.sourceIds, next.sourceIds) &&
+		sameSpecInput(
+			prev.item.spec.reasoningTranslationSources,
+			next.item.spec.reasoningTranslationSources,
+		) &&
+		sameSpecInput(
+			prev.item.spec.reasoningTranslationEvidence,
+			next.item.spec.reasoningTranslationEvidence,
+		) &&
+		sameSpecInput(prev.item.spec.opts, next.item.spec.opts) &&
+		sameSpecInput(prev.item.spec.data, next.item.spec.data),
 );
 
 /**
