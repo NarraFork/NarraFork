@@ -16,8 +16,9 @@ import enCommon from "../../../locales/en/common.json";
 import enNarrator from "../../../locales/en/narrator.json";
 import { readPanelQuoteSelection } from "../composer/quote-selection";
 import { measureElement } from "./registry";
-import { renderElement } from "./render-registry";
+import { renderElement, type RenderExtra } from "./render-registry";
 import { installVListCopyHandler } from "./vlist-copy-text";
+import { injectUserBubbleHeader } from "./vlist-user-bubble-header";
 
 ensureTypographyCssVars();
 const i18n = createInstance();
@@ -32,13 +33,17 @@ await i18n.init({
 export interface FixtureRow {
 	kind: "user" | "assistant" | "system";
 	text: string;
+	/** A user bubble with the app's real name and time row. */
+	header?: boolean;
+	/** A chat bubble, whose body is Markdown. */
+	markdown?: boolean;
 }
 
 const queryClient = new QueryClient();
 let root: Root | undefined;
 let uninstall: (() => void) | undefined;
 
-function paint({ kind, text }: FixtureRow, width: number) {
+function paint({ kind, text, header = false, markdown }: FixtureRow, width: number) {
 	if (kind === "assistant")
 		return renderElement("markdown", measureElement("markdown", text as never, width, 5));
 	if (kind === "system") {
@@ -47,11 +52,20 @@ function paint({ kind, text }: FixtureRow, width: number) {
 			kind: "info",
 		});
 	}
-	const data = { role: "user", text, hasHeader: false };
-	return renderElement("message-bubble", measureElement("message-bubble", data, width, 5), {
+	const bodyFormat = markdown ? "markdown" : "plain";
+	const data = { role: "user", text, hasHeader: header, bodyFormat };
+	const extra: RenderExtra = {
 		role: "user",
-		hasHeader: false,
-	});
+		hasHeader: header,
+		creator: { username: "Avery" },
+		createdAt: "2026-01-02T03:04:05.000Z",
+	};
+	injectUserBubbleHeader("message-bubble", extra);
+	return renderElement(
+		"message-bubble",
+		measureElement("message-bubble", data as never, width, 5),
+		extra,
+	);
 }
 
 export function render(rows: FixtureRow[], width: number) {
@@ -113,6 +127,16 @@ export function dragPoints(row: number, from: string, to: string) {
 		throw new Error(`not on one painted line: ${needle}`);
 	};
 	return { from: edge(from, false), to: edge(to, true) };
+}
+
+/** The bubble's box, and the box of `needle`, one painted run of its text. */
+export function bubbleBoxes(row: number, needle: string) {
+	const { from, to } = dragPoints(row, needle, needle);
+	const bubble = document.querySelector(
+		`[data-nf-row-key="${row}"] [data-quote-role="user"] > div`,
+	) as HTMLElement;
+	const { left, top, right, bottom } = bubble.getBoundingClientRect();
+	return { bubble: { left, top, right, bottom }, text: { left: from.x, right: to.x, y: from.y } };
 }
 
 export function selectAll() {

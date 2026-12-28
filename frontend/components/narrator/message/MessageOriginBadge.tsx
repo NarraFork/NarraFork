@@ -145,7 +145,7 @@ export function MessageOriginBadge({
 					size="xs"
 					c="dimmed"
 					aria-label={tooltip}
-					style={{ flexShrink: 0, whiteSpace: "nowrap" }}
+					style={{ flexShrink: 0, whiteSpace: "nowrap", pointerEvents: "auto" }}
 				>
 					{t("origin.source.canvas")}
 				</Text>
@@ -167,7 +167,8 @@ export function MessageOriginBadge({
 				size={size}
 				stroke={1.6}
 				aria-label={tooltip}
-				style={{ color: "var(--mantine-color-dimmed)", flexShrink: 0 }}
+				// The user bubble's header lets the pointer through; the tooltip still needs it.
+				style={{ color: "var(--mantine-color-dimmed)", flexShrink: 0, pointerEvents: "auto" }}
 			/>
 		</Tooltip>
 	);

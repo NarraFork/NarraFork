@@ -41,7 +41,14 @@ export function ComposerNarratorReferences({
 	return (
 		<span
 			data-composer-narrator-references=""
-			style={{ display: "inline-flex", minWidth: 0, overflow: "hidden", height: 20 }}
+			// The user bubble's header lets the pointer through; these links still take it.
+			style={{
+				display: "inline-flex",
+				minWidth: 0,
+				overflow: "hidden",
+				height: 20,
+				pointerEvents: "auto",
+			}}
 		>
 			{data.map((reference) => (
 				<AgentReferenceLink
