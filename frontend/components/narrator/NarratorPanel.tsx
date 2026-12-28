@@ -1155,7 +1155,6 @@ function NarratorPanelBody({
 		narratorErrorMessage: narrator?.errorMessage ?? null,
 		initialMessageStatus: chunkTailMeta,
 		isAtBottomRef,
-		isSubagent,
 		narratorSubstatus,
 		quotaReadScope:
 			currentRuntimeProvider?.quotaKind === "nug"

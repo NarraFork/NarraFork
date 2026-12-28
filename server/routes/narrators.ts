@@ -179,6 +179,7 @@ import {
 	askInPassingPromptCacheKey,
 	codexLineageFromTraits,
 	hasTrait,
+	isSubagentVariant,
 	parseSubstatus,
 	parseTraits,
 	redactInternalTraits,
@@ -6597,7 +6598,16 @@ narratorRoutes.patch("/:id/mark-read", async (c) => {
 	if (narrator.status === "idle" && currentSubstatus.includes("unread") && !narrator.errorMessage) {
 		// Only remove the unread tag. Other tags (e.g. compacting/suspended)
 		// can coexist with unread and must not be clobbered by a read acknowledgement.
-		await narratorService.removeSubstatus(id, "unread");
+		const finishedSubagent =
+			(narrator.type === "subagent" || isSubagentVariant(narrator.variant ?? "")) &&
+			!currentSubstatus.includes("interrupted") &&
+			!currentSubstatus.includes("error");
+		// A subagent's parent still needs to know that its last turn finished well: the task row
+		// may hold an earlier failure (see `resolveBackgroundTaskEffectiveStatus`). The next turn
+		// clears the tag like any other.
+		await narratorService.removeSubstatus(id, "unread", {
+			replaceWith: finishedSubagent ? "completed" : undefined,
+		});
 	}
 	return c.json({ ok: true });
 });

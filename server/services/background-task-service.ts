@@ -256,7 +256,12 @@ export function resolveBackgroundTaskEffectiveStatus(input: {
 	if (input.currentNarratorStatus === "idle") {
 		const substatus = parseSubstatus(input.currentNarratorSubstatus);
 		if (substatus.includes("timeout")) return "timeout";
-		if (substatus.includes("unread") || input.currentNarratorBackgroundStatus === "completed") {
+		// `completed` is what mark-read leaves in place of a subagent's `unread`.
+		if (
+			substatus.includes("unread") ||
+			substatus.includes("completed") ||
+			input.currentNarratorBackgroundStatus === "completed"
+		) {
 			return "completed";
 		}
 		if (

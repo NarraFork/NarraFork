@@ -191,8 +191,6 @@ export interface UseNarratorPanelWSOptions {
 	initialMessageStatus?: InitialMessageStatus;
 	/** Ref to isAtBottom state for unread tracking */
 	isAtBottomRef: React.RefObject<boolean>;
-	/** Whether this narrator is a subagent — skip mark-read to preserve done/error status for follow-up Send */
-	isSubagent?: boolean;
 	/** Generic provider key for resetting runtime quota/payment state when provider changes. */
 	quotaProviderKey?: string | null;
 	/** The same unified read identity as the active quota surface. */
@@ -350,7 +348,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		narratorStatus,
 		narratorErrorMessage,
 		initialMessageStatus,
-		isSubagent,
 		quotaProviderKey,
 		quotaReadScope,
 		narratorSubstatus,
@@ -1799,10 +1796,10 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	}, [connected, pageVisible, narratorStatus, pendingPermissions.length, reconcilePanelState]);
 
 	// --- Mark "done" narrator as read ---
+	// Subagents too: continuing one needs only an idle narrator, not its unread tag.
 	const hasUnreadSubstatus = substatus.includes("unread");
 	useEffect(() => {
 		if (!pageVisible) return;
-		if (isSubagent) return;
 		if (narratorStatus === "idle" && hasUnreadSubstatus && !narratorErrorMessage) {
 			const nextSubstatus = withoutSubstatusTag(statusState.substatus, "unread");
 			dispatchStatus({ type: "patch", payload: { substatus: nextSubstatus } });
@@ -1818,7 +1815,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		narratorStatus,
 		hasUnreadSubstatus,
 		narratorErrorMessage,
-		isSubagent,
 		pageVisible,
 		qc,
 		statusState.substatus,
