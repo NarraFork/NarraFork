@@ -228,7 +228,8 @@ export function ModelPickerMenu({
 					opened={panel === "quick"}
 					onChange={(opened) => toggle("quick", opened)}
 				>
-					<div {...gestures}>
+					{/* Flex keeps the button centred; in a block it would sit on the text baseline. */}
+					<div {...gestures} style={{ display: "flex" }}>
 						<Popover.Target>
 							<ActionIcon
 								{...inputMenu.targetProps}

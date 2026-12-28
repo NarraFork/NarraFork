@@ -22,6 +22,16 @@
 	--nf-panel-header-height: calc(1.375rem * var(--mantine-scale) + 17px);
 }
 
+/*
+ * Always-rendered panels stay mounted behind the shown tab; dockview only writes an inline
+ * `visibility: hidden` on their overlay. Hidden that way they still take part in layout, so
+ * every frame of a sash drag resized them all and ran their ResizeObservers. Skipping their
+ * contents stops both. The observers catch up in the frame the tab is shown again.
+ */
+.dockview-theme-narrafork .dv-render-overlay[style*="visibility: hidden"] {
+	content-visibility: hidden;
+}
+
 .dockview-theme-narrafork {
 	/* Core surfaces */
 	--dv-group-view-background-color: var(--mantine-color-body);

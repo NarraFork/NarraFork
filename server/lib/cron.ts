@@ -81,3 +81,45 @@ export function cronParseError(cronExpr: string, timezone?: string | null): stri
 		return error instanceof Error ? error.message : String(error);
 	}
 }
+
+/** What decides when a task comes due next. */
+export interface ScheduledTaskTiming {
+	cronExpr: string;
+	timezone: string | null;
+	runsLeft: number | null;
+	/** `YYYY-MM-DD` in `timezone`, the day included. */
+	endsOn: string | null;
+}
+
+/** The calendar day of an instant in a time zone; without one, in this server's. */
+function localDay(iso: string, timezone: string | null): string {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: timezone ?? undefined,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).format(new Date(iso));
+}
+
+/** `nextCronRun` within the task's limits: null as well when it has no run left before its end. */
+export function nextScheduledRun(
+	task: ScheduledTaskTiming,
+	from: Date = new Date(),
+): string | null {
+	if (task.runsLeft !== null && task.runsLeft <= 0) return null;
+	const next = nextCronRun(task.cronExpr, task.timezone, from);
+	if (next === null || task.endsOn === null) return next;
+	return localDay(next, task.timezone) <= task.endsOn ? next : null;
+}
+
+/** A due time has come: it uses up one run, and without a next one the task has ended. */
+export function afterDueTime(
+	task: ScheduledTaskTiming,
+	from: Date = new Date(),
+): { nextRunAt: string | null; runsLeft: number | null; enabled: boolean } {
+	const runsLeft = task.runsLeft === null ? null : Math.max(0, task.runsLeft - 1);
+	const nextRunAt = nextScheduledRun({ ...task, runsLeft }, from);
+	return nextRunAt === null
+		? { nextRunAt, runsLeft: 0, enabled: false }
+		: { nextRunAt, runsLeft, enabled: true };
+}

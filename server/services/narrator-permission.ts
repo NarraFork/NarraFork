@@ -44,7 +44,11 @@ import {
 	classifyFind,
 	isReviewReadOnlyBashAnalysis,
 } from "../lib/agent/bash-analyze";
-import type { ExecutionBackend, TargetPathSemantics } from "../lib/agent/execution/backend";
+import type {
+	ExecutionBackend,
+	PathIdentity,
+	TargetPathSemantics,
+} from "../lib/agent/execution/backend";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import {
 	bindSessionWorkspaceCwd,
@@ -5322,6 +5326,7 @@ async function freezePermissionExecutionContext(input: {
 	target: ToolExecutionTarget;
 	deviceClass?: DeviceAccessGroup | null;
 	refinePrimaryPath?: boolean;
+	identity?: PathIdentity;
 }): Promise<ExecutionTargetContext> {
 	assertToolSpecPaths(input.toolName, input.toolInput);
 	const paths =
@@ -5346,10 +5351,21 @@ async function freezePermissionExecutionContext(input: {
 				runtimeGeneration: input.backend.runtimeGeneration ?? 0,
 			}
 		: input.target;
+	// A remote lookup is a round trip, so reuse an identity already read for the exact
+	// path this freeze validates. Local lookups stay live.
+	const identityPath = target.lexicalPath ?? target.resolvedFilePath ?? target.canonicalPath;
+	const identity =
+		input.backend.kind === "remote" &&
+		input.identity &&
+		identityPath &&
+		paths.equals(input.identity.lexicalPath, identityPath)
+			? input.identity
+			: undefined;
 	return createExecutionTargetContext({
 		backend: input.backend,
 		target,
 		deviceClass: input.deviceClass ?? null,
+		identity,
 	});
 }
 
@@ -5486,6 +5502,8 @@ export interface FinalToolPermissionCheck {
 	binding: ToolCallBinding;
 	executionBackend?: ExecutionBackend;
 	executionTarget?: Readonly<ToolExecutionTarget>;
+	/** Live identity of that target. Never pass one read before the approval wait. */
+	executionIdentity?: PathIdentity;
 	executionPlan?: ToolExecutionPlan;
 	/** Trusted multi-endpoint operation, never accepted from tool input. */
 	endpointOperation?: ToolExecutionOperation;
@@ -5996,6 +6014,8 @@ export async function recheckFinalToolExecutionPermission(
 					endpointOperation: endpoint.operation,
 					executionTarget: endpoint.target,
 					executionBackend: resolveBackend({ requested: endpoint.target.deviceId }),
+					// The primary endpoint's identity never covers another endpoint's path.
+					executionIdentity: undefined,
 				}),
 			);
 		}
@@ -6032,6 +6052,7 @@ export async function recheckFinalToolExecutionPermission(
 			toolInput: check.input,
 			backend: check.executionBackend,
 			target: { ...check.executionTarget },
+			identity: check.executionIdentity,
 		});
 		const row = before.call;
 		const registered = reconstructToolExecutionTargets({
@@ -6587,6 +6608,7 @@ export async function handlePermission(
 				toolInput: input,
 				backend: options.executionBackend,
 				target: options.executionTarget,
+				identity: options.executionIdentity,
 			});
 		} catch (error) {
 			return {
@@ -6931,6 +6953,7 @@ export async function handlePermission(
 				target: executionContext.target as ToolExecutionTarget,
 				deviceClass: executionContext.deviceClass,
 				refinePrimaryPath: true,
+				identity: options?.executionIdentity,
 			});
 			initialExecutionTarget = executionContext.target;
 		} catch (error) {

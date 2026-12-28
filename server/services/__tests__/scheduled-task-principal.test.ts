@@ -52,6 +52,10 @@ mock.module("../narrator-session", () => ({
 		sentTo = narratorId;
 		throw new Error("sentinel: sendMessage reached");
 	},
+	acceptUserMessage: async (narratorId: string) => {
+		sentTo = narratorId;
+		throw new Error("sentinel: sendMessage reached");
+	},
 }));
 
 const { scheduledTaskService } = await import("../scheduled-task-service");

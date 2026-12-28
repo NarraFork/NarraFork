@@ -449,12 +449,73 @@ describe("AbortSignal.any shim", () => {
 	});
 });
 
+describe("Intl.Segmenter shim", () => {
+	it("segments grapheme clusters when the constructor is missing", () => {
+		withoutNative([[Intl, "Segmenter"]], () => {
+			const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+			expect(
+				Array.from(segmenter.segment("A😀e\u0301中\r\nB"), ({ segment, index }) => ({
+					segment,
+					index,
+				})),
+			).toEqual([
+				{ segment: "A", index: 0 },
+				{ segment: "😀", index: 1 },
+				{ segment: "e\u0301", index: 3 },
+				{ segment: "中", index: 5 },
+				{ segment: "\r\n", index: 6 },
+				{ segment: "B", index: 8 },
+			]);
+		});
+	});
+
+	it("segments words with CJK boundaries and word-like flags", () => {
+		withoutNative([[Intl, "Segmenter"]], () => {
+			const segmenter = new Intl.Segmenter("en", { granularity: "word" });
+			expect(
+				Array.from(segmenter.segment("Hello 你好，world!"), ({ segment, index, isWordLike }) => ({
+					segment,
+					index,
+					isWordLike,
+				})),
+			).toEqual([
+				{ segment: "Hello", index: 0, isWordLike: true },
+				{ segment: " ", index: 5, isWordLike: false },
+				{ segment: "你", index: 6, isWordLike: true },
+				{ segment: "好", index: 7, isWordLike: true },
+				{ segment: "，", index: 8, isWordLike: false },
+				{ segment: "world", index: 9, isWordLike: true },
+				{ segment: "!", index: 14, isWordLike: false },
+			]);
+		});
+	});
+
+	it("replaces a present but non-constructor Intl.Segmenter", () => {
+		const descriptor = Object.getOwnPropertyDescriptor(Intl, "Segmenter");
+		try {
+			Object.defineProperty(Intl, "Segmenter", {
+				value: { unusable: true },
+				writable: true,
+				configurable: true,
+				enumerable: false,
+			});
+			installLegacyBrowserPolyfills();
+			const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+			expect(Array.from(segmenter.segment("ab"), (part) => part.segment)).toEqual(["a", "b"]);
+		} finally {
+			if (descriptor) Object.defineProperty(Intl, "Segmenter", descriptor);
+			else delete (Intl as unknown as { Segmenter?: unknown }).Segmenter;
+		}
+	});
+});
+
 describe("installLegacyBrowserPolyfills", () => {
 	it("is idempotent and never replaces a native implementation", () => {
 		const nativeAt = Array.prototype.at;
 		const nativeHasOwn = Object.hasOwn;
 		const nativeTimeout = AbortSignal.timeout;
 		const nativeAny = AbortSignal.any;
+		const nativeSegmenter = Intl.Segmenter;
 
 		installLegacyBrowserPolyfills();
 		installLegacyBrowserPolyfills();
@@ -464,5 +525,6 @@ describe("installLegacyBrowserPolyfills", () => {
 		expect(Object.hasOwn).toBe(nativeHasOwn);
 		expect(AbortSignal.timeout).toBe(nativeTimeout);
 		expect(AbortSignal.any).toBe(nativeAny);
+		expect(Intl.Segmenter).toBe(nativeSegmenter);
 	});
 });

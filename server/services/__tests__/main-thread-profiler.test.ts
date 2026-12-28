@@ -86,6 +86,35 @@ describe("main-thread profiler", () => {
 		expect(profiler.snapshot().stalls.length).toBe(before);
 	});
 
+	test.each([-1_500, 1_500])(
+		"finds a stall's samples after the system clock moved by %d ms",
+		async (shiftMs) => {
+			// Date.now() and the sampler follow the system clock; timeOrigin keeps the offset of start.
+			const origin = Object.getOwnPropertyDescriptor(performance, "timeOrigin");
+			Object.defineProperty(performance, "timeOrigin", {
+				value: performance.timeOrigin - shiftMs,
+				configurable: true,
+			});
+			const profiler = new MainThreadProfiler();
+			try {
+				await profiler.configure({ enabled: true, stallThresholdMs: 100 });
+				await tick(30);
+				const startedAt = Date.now();
+				serializeHugeSnapshotForTest(300);
+				const stall = await eventually(() => profiler.snapshot().stalls[0]);
+				expect(stall.sampled?.samples).toBeGreaterThanOrEqual(10);
+				expect(stall.sampled?.topStacks.flatMap((stack) => stack.frames).join("\n")).toContain(
+					"serializeHugeSnapshotForTest",
+				);
+				expect(Math.abs(stall.at - startedAt)).toBeLessThan(200);
+			} finally {
+				await profiler.configure({ enabled: false });
+				if (origin) Object.defineProperty(performance, "timeOrigin", origin);
+				else Reflect.deleteProperty(performance, "timeOrigin");
+			}
+		},
+	);
+
 	test("without the sampler, stalls still name measured callbacks and their SQLite", async () => {
 		const sampler = {
 			running: false,

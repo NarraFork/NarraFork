@@ -2,7 +2,7 @@ import { useChatDirectory } from "@frontend/hooks/useChat";
 import { useCurrentUser } from "@frontend/hooks/useCurrentUser";
 import { useNarratorsPaginated } from "@frontend/hooks/useNarrator";
 import { useProjects } from "@frontend/hooks/useProjects";
-import { Anchor, Select, SimpleGrid, Stack } from "@mantine/core";
+import { Anchor, Select, type SelectProps, SimpleGrid, Stack } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
 	type Artifact,
@@ -27,7 +27,11 @@ interface SelectorProps {
 export function SessionSelect({
 	sources = [],
 	...props
-}: SelectorProps & { sources?: Artifact[]; description?: string }) {
+}: SelectorProps & {
+	sources?: Pick<Artifact, "narratorId" | "narratorTitle">[];
+	description?: string;
+	comboboxProps?: SelectProps["comboboxProps"];
+}) {
 	const { t } = useTranslation("artifacts");
 	const sessions = useNarratorsPaginated({ limit: 50 });
 	const choices = new Map<string, string>();

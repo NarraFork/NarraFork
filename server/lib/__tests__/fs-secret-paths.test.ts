@@ -17,7 +17,7 @@
  * UI would explain why one dump opens and another does not.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -180,6 +180,58 @@ describe("private editor protocol state", () => {
 			}
 		},
 	);
+});
+
+describe("reused private directory locations", () => {
+	test("a directory replaced by a link is noticed once the answer is too old, at once by default", () => {
+		const temporary = mkdtempSync(join(tmpdir(), "nf-private-roots-age-"));
+		const home = join(temporary, "platform");
+		const root = join(home, "editor-transfers");
+		const elsewhere = join(temporary, "elsewhere");
+		mkdirSync(root, { recursive: true });
+		mkdirSync(elsewhere);
+		const outside = join(elsewhere, "manifest.json");
+		let now = 1_000_000;
+		const clock = spyOn(performance, "now").mockImplementation(() => now);
+		try {
+			expect(isSecretPlatformPath(outside, home, 5_000)).toBe(false);
+			rmSync(root, { recursive: true });
+			symlinkSync(elsewhere, root, "dir");
+			now += 4_999;
+			expect(isSecretPlatformPath(outside, home, 5_000)).toBe(false);
+			// The directory itself never depends on the remembered location.
+			expect(isSecretPlatformPath(join(root, "manifest.json"), home, 5_000)).toBe(true);
+			now += 1;
+			expect(isSecretPlatformPath(outside, home, 5_000)).toBe(true);
+
+			// Linked somewhere else: callers that ask for no reuse see it immediately.
+			const other = join(temporary, "other");
+			mkdirSync(other);
+			rmSync(root);
+			symlinkSync(other, root, "dir");
+			expect(isSecretPlatformPath(join(other, "manifest.json"), home, 5_000)).toBe(false);
+			expect(isSecretPlatformPath(join(other, "manifest.json"), home)).toBe(true);
+		} finally {
+			clock.mockRestore();
+			rmSync(temporary, { recursive: true, force: true });
+		}
+	});
+
+	test("another home is never answered from the remembered one", () => {
+		const temporary = mkdtempSync(join(tmpdir(), "nf-private-roots-home-"));
+		const [first, second] = [join(temporary, "first"), join(temporary, "second")];
+		const target = join(temporary, "target");
+		mkdirSync(first);
+		mkdirSync(second);
+		mkdirSync(target);
+		symlinkSync(target, join(second, "editor-transfers"), "dir");
+		try {
+			expect(isSecretPlatformPath(join(target, "a.json"), first, 5_000)).toBe(false);
+			expect(isSecretPlatformPath(join(target, "a.json"), second, 5_000)).toBe(true);
+		} finally {
+			rmSync(temporary, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("platform files the viewer must keep opening", () => {

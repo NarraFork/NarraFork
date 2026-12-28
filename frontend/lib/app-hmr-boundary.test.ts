@@ -38,6 +38,7 @@ const FRONTEND_ROOT = join(import.meta.dir, "..");
 const REPO_ROOT = join(FRONTEND_ROOT, "..");
 const APP_TSX = readFileSync(join(FRONTEND_ROOT, "App.tsx"), "utf8");
 const MAIN_TSX = readFileSync(join(FRONTEND_ROOT, "main.tsx"), "utf8");
+const INITIAL_APPEARANCE = resolve(FRONTEND_ROOT, "lib/initial-appearance.ts");
 
 /**
  * Names exported as runtime values, ignoring `export type` / `export interface`.
@@ -153,12 +154,12 @@ function resolveLocalSpecifier(specifier: string, importer: string): string | nu
 }
 
 /**
- * Every local module statically reachable from `main.tsx`, EXCLUDING the `App.tsx`
- * subtree (which is a valid boundary and stops propagation) and CSS (handled by Vite's
- * own CSS HMR, which never reloads the page).
+ * Every local module statically reachable from `main.tsx`, EXCLUDING the subtrees of
+ * `App.tsx` and `lib/initial-appearance.ts` (both accept updates and stop propagation)
+ * and CSS (handled by Vite's own CSS HMR, which never reloads the page).
  *
- * Static imports only — a dynamic `import()` creates its own boundary, so it does not
- * put the target on the entry's propagation path.
+ * Static imports only. A dynamic `import()` is NOT a boundary: Vite propagates through
+ * dynamic importers as well, so using one does not take a module off the reload path.
  */
 function runtimeStaticSpecifiers(source: string): string[] {
 	const ast = parse(source, { sourceType: "module", plugins: ["typescript", "jsx"] });
@@ -220,7 +221,7 @@ describe("runtime static import graph parser", () => {
 });
 
 function modulesReachableFromEntry(): string[] {
-	const appTsx = resolve(FRONTEND_ROOT, "App.tsx");
+	const boundaries = new Set([resolve(FRONTEND_ROOT, "App.tsx"), INITIAL_APPEARANCE]);
 	const seen = new Set<string>();
 
 	const walk = (file: string) => {
@@ -237,7 +238,7 @@ function modulesReachableFromEntry(): string[] {
 
 		for (const specifier of runtimeStaticSpecifiers(source)) {
 			const resolved = resolveLocalSpecifier(specifier, file);
-			if (resolved && resolved !== appTsx) walk(resolved);
+			if (resolved && !boundaries.has(resolved)) walk(resolved);
 		}
 	};
 
@@ -349,8 +350,11 @@ describe("the entry's import graph stays small", () => {
 	 *
 	 * The headroom is deliberately small. A convenience import of a barrel or a hook
 	 * module adds dozens at once, and nothing about that is visible at runtime.
+	 *
+	 * 26 includes `shared/pretext-layout/intl-segmenter-fallback`: `legacy-browser-polyfills`
+	 * has to install it before any other module runs.
 	 */
-	const BUDGET = 25;
+	const BUDGET = 26;
 
 	it(`keeps at most ${BUDGET} local modules on the reload path`, () => {
 		const reachable = modulesReachableFromEntry();
@@ -362,6 +366,12 @@ describe("the entry's import graph stays small", () => {
 				"React Query hook module. Import the specific module instead, and if the " +
 				`dependency is genuinely required, raise BUDGET deliberately.\n\n${reachable.join("\n")}`,
 		).toBeLessThanOrEqual(BUDGET);
+	});
+
+	it("applies the palette and wallpaper through a module that accepts its own updates", () => {
+		expect(entrySpecifiers()).toContain("./lib/initial-appearance");
+		expect(readFileSync(INITIAL_APPEARANCE, "utf8")).toContain("import.meta.hot.accept()");
+		expect(MAIN_TSX).not.toMatch(/\bimport\s*\(/);
 	});
 
 	it("does not reach React Query, whose hook modules pull in the whole api barrel", () => {

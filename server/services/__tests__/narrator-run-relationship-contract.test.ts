@@ -324,7 +324,8 @@ for (const shape of shapes) {
 				recovered: true,
 			});
 			expect(recovered.ok).toBe(true);
-			await settle(() => !!getRunControl(RUN));
+			// The run is mounted before its durable registration returns the id.
+			await settle(() => !!getRunControl(RUN)?.logicalRunId);
 			// A second recovery attempt cannot mount a second owner.
 			const second = await session.continueNarrator(RUN, "en", false, undefined, {
 				resumeRunId: logicalRunId,

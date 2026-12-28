@@ -5,6 +5,7 @@ import {
 	setLocale,
 	walkLineRanges,
 } from "@chenglou/pretext";
+import { getGraphemeSegmenter } from "./intl-segmenter-fallback";
 
 export interface TextDocumentTypography {
 	font: string;
@@ -58,7 +59,7 @@ export function layoutTextDocumentLine(
 	};
 	const segmentOffsets = [0];
 	const graphemes: number[][] = [];
-	const segmenter = new Intl.Segmenter(options.locale, { granularity: "grapheme" });
+	const segmenter = getGraphemeSegmenter(options.locale);
 	for (const segment of prepared.segments) {
 		segmentOffsets.push(segmentOffsets[segmentOffsets.length - 1] + segment.length);
 		const offsets = Array.from(segmenter.segment(segment), (part) => part.index);

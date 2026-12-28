@@ -186,6 +186,15 @@ const GUARDED_BUILTINS: readonly GuardedBuiltin[] = [
 		disposition: "shimmed",
 	},
 	{
+		name: "Intl.Segmenter",
+		availableFrom: "Safari 14.1",
+		// @chenglou/pretext constructs this while measuring the narrator history list.
+		// Older mobile WebViews expose Intl without a usable Segmenter, and the throw
+		// leaves the session history unrenderable.
+		pattern: /\bIntl\s*\.\s*Segmenter\b/g,
+		disposition: "shimmed",
+	},
+	{
 		name: "Error cause option",
 		availableFrom: "Safari 15",
 		// `new Error("…", { cause })`. Verified harmless on older engines: `Error`

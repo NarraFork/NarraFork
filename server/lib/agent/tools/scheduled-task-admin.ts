@@ -255,6 +255,8 @@ function sanitizeTask(task: Record<string, unknown>): Record<string, unknown> {
 		"name",
 		"enabled",
 		"cronExpr",
+		"runsLeft",
+		"endsOn",
 		"timezone",
 		"model",
 		"permissionMode",

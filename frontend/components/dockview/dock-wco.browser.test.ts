@@ -376,3 +376,52 @@ test("会话组被挤到右沿、标签放不下时也退到窗口按钮下，�
 		expect([...new Set(Object.values(gaps))]).toEqual([0]);
 	});
 });
+
+test("拖分隔条时后台标签页不跟着布局，切回来一次补上新宽度", async () => {
+	await withFixture(async (page) => {
+		// 记录每个面板的尺寸监听回调；内容宽度只在回调里读，不另外触发布局。
+		await page.evaluate(() => {
+			const widths: Record<string, number[]> = {};
+			Object.assign(window, { widths });
+			const observer = new ResizeObserver((entries) => {
+				for (const { target, contentRect } of entries) {
+					const id = (target as HTMLElement).dataset.fixturePanel as string;
+					widths[id] = [...(widths[id] ?? []), Math.round(contentRect.width)];
+				}
+			});
+			for (const panel of document.querySelectorAll("[data-fixture-panel]")) {
+				observer.observe(panel);
+			}
+			(window as unknown as FixtureWindow).fixture.activate("tool-1");
+		});
+		await settle(page);
+		const takeWidths = () =>
+			page.evaluate(() => {
+				const { widths } = window as unknown as { widths: Record<string, number[]> };
+				const taken = structuredClone(widths);
+				for (const id of Object.keys(widths)) delete widths[id];
+				return taken;
+			});
+		await takeWidths();
+
+		const sash = await page.$eval(".dv-sash.dv-enabled", (element) => {
+			const { x, y, width, height } = element.getBoundingClientRect();
+			return { x: x + width / 2, y: y + height / 2 };
+		});
+		await page.mouse.move(sash.x, sash.y);
+		await page.mouse.down();
+		for (let step = 1; step <= 4; step++) {
+			await page.mouse.move(sash.x - step * 40, sash.y);
+			await settle(page);
+		}
+		await page.mouse.up();
+		await settle(page);
+		const dragged = await takeWidths();
+		expect(Object.keys(dragged).sort()).toEqual(["primary", "tool-1"]);
+		expect(dragged["tool-1"].length).toBeGreaterThan(1);
+
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.activate("tool-2"));
+		await settle(page);
+		expect((await takeWidths())["tool-2"]).toEqual([dragged["tool-1"].at(-1) as number]);
+	});
+}, 15_000);

@@ -1,3 +1,4 @@
+import "@frontend/lib/legacy-browser-polyfills";
 import { createWorkerShiki } from "./shiki-loader";
 import { TextDocumentWorkerRuntime } from "./text-document-worker-core";
 import type {

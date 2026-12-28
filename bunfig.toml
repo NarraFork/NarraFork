@@ -4,7 +4,8 @@ preload = ["./tests/preload.ts"]
 # Keep Bun's recommended JS, TS, React and bun:test rules. Generated outputs
 # already covered by .gitignore (including the route tree) need no overrides.
 [lint]
-ignorePatterns = ["dist/", "vscode-extension/out/", "drizzle/"]
+# Skills vendored from upstream stay byte for byte (see .agents/skills/pstack/UPSTREAM.md).
+ignorePatterns = ["dist/", "vscode-extension/out/", "drizzle/", ".agents/skills/pstack/skills/"]
 
 [fmt]
 useTabs = true
@@ -21,6 +22,7 @@ ignorePatterns = [
 	"drizzle/",
 	"drizzle-postgres/**/*.sql",
 	"drizzle-postgres/meta/*.json",
+	".agents/skills/pstack/skills/",
 ]
 
 [fmt.sortImports]

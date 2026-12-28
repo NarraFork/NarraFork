@@ -18,7 +18,7 @@ import { toolSpecPathError } from "../../spec-uri";
 import { rethrowConfirmedToolDiskError } from "../disk-safety";
 import { readCompleteFileBytes } from "../execution/backend";
 import { withDeviceParam } from "../execution/device-schema";
-import { backendDirname, resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
+import { resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
 import { getToolBackend } from "../execution/tool-backend";
 import type { ToolDefinition, ToolResult } from "../types";
 import { consumeBehaviorFenceEditGrant, isBehaviorFencePath } from "./behavior-fence-grant";
@@ -244,7 +244,6 @@ export const writeTool: ToolDefinition = {
 								).catch(() => "failed" as const);
 
 					flow.writing();
-					await backend.mkdirp(backendDirname(backend, ioPath));
 					// A rewrite keeps the file's own line endings, the same way it keeps its
 					// encoding: a model writes LF, so overwriting a CRLF file with the raw
 					// string converted the whole file and made `git diff` show every line as

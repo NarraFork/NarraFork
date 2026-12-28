@@ -4,6 +4,7 @@
  * (`measure.ts`). The page sends bodies with the text their mentions show; this answers sizes
  * keyed the way the main thread's cache is.
  */
+import "@frontend/lib/legacy-browser-polyfills";
 import { setTypography, type TypographySettings } from "@shared/pretext-layout/typography";
 import { parseToPM } from "../editor/convert";
 import { measureBody, NODE } from "./measure";

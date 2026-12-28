@@ -11,7 +11,7 @@ import { request } from "./client";
  * anything other than `"standalone"` as a project task, as the server does.
  */
 export type ScheduledTaskRunContext = "standalone" | "project";
-export type ScheduledTaskNarratorMode = "new" | "reuse";
+export type ScheduledTaskNarratorMode = "new" | "reuse" | "existing";
 export type ScheduledTaskLocale = Locale;
 export type ScheduledTaskLastStatus = ScheduledRunStatus;
 
@@ -37,6 +37,10 @@ export interface ScheduledTask {
 	createdBy: string | null;
 	lastRunAt: string | null;
 	nextRunAt: string | null;
+	/** How many more times it comes due; null: no limit, 0: ended. */
+	runsLeft: number | null;
+	/** Last day it may come due, `YYYY-MM-DD` in its time zone. */
+	endsOn: string | null;
 	lastNarratorId: string | null;
 	lastStatus: ScheduledTaskLastStatus | null;
 	lastError: string | null;
@@ -80,6 +84,10 @@ export interface ScheduledTaskInput {
 	cwd?: string | null;
 	projectId?: string | null;
 	narratorMode?: ScheduledTaskNarratorMode;
+	/** The chosen session, for `existing`. */
+	narratorId?: string;
+	runsLeft?: number | null;
+	endsOn?: string | null;
 	cleanupPolicy?: ScheduledTaskCleanupPolicy;
 	enabled?: boolean;
 }

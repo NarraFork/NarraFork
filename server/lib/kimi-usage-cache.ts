@@ -16,18 +16,13 @@ import { quotaStore } from "./sourcing/quota-store";
  * One quota snapshot per key in the shared quota store (sourcing/quota-store.ts), under
  * the key's (baseUrl, apiKey) identity. Refresh is demand-driven — on startup, when
  * provider settings change, and stale-while-revalidate when the frontend reads it — so
- * nothing polls while no Kimi provider is in use. The status bar shows the 5-hour
- * window; the popover lists the weekly/monthly limits.
- *
- * The upstream endpoint `GET {origin}/coding/v1/usages` answers in two shapes
- * (both are parsed here):
- *   - `{ usage: {...}, limits: [{ window: { duration, timeUnit }, detail: {...} }] }`
- *     — `usage` is the weekly aggregate; `limits[]` carries per-window limits.
- *   - `{ data: [{ model_name: "all", used, limit, resetTime }, ...] }`
- *     — `model_name: "all"` is the weekly aggregate; other entries are windows.
+ * nothing polls while no Kimi provider is in use. Only the 5-hour and monthly
+ * limits participate in display, key selection and quota waits.
  */
 
 export interface KimiUsageWindow {
+	/** Current API reports a fraction directly, without absolute counters. */
+	usedRatio?: number;
 	used: number | null;
 	limit: number | null;
 	remaining: number | null;
@@ -37,10 +32,7 @@ export interface KimiUsageWindow {
 
 export interface KimiUsagePayload {
 	fiveHour: KimiUsageWindow | null;
-	weekly: KimiUsageWindow | null;
 	monthly: KimiUsageWindow | null;
-	/** Windows that map to none of the known buckets, kept for the details popover. */
-	extraWindows: Array<{ label: string } & KimiUsageWindow>;
 }
 
 export interface KimiUsageCache extends KimiUsagePayload {
@@ -124,146 +116,64 @@ function normalizeWindow(record: unknown): KimiUsageWindow | null {
 	const limit = normalizeNumber(r.limit);
 	const remaining = normalizeNumber(r.remaining ?? r.left);
 	const resetTime = normalizeResetTime(r.resetTime ?? r.reset_time ?? r.reset_in);
-	if (used == null && limit == null && remaining == null && resetTime == null) return null;
-	return { used, limit, remaining, resetTime };
+	const ratio = normalizeNumber(r.used_ratio ?? r.usedRatio);
+	const usedRatio = ratio != null && ratio >= 0 ? ratio : undefined;
+	if (usedRatio == null && used == null && limit == null && remaining == null && resetTime == null)
+		return null;
+	return { usedRatio, used, limit, remaining, resetTime };
 }
 
-const MINUTES_PER_HOUR = 60;
-const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR;
-const MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY;
-const MINUTES_PER_MONTH = 30 * MINUTES_PER_DAY;
-
-/** Convert `{ duration, timeUnit }` to minutes; null when unrecognized. */
-function windowDurationMinutes(window: unknown): number | null {
+/** Legacy responses may still have explicit windows alongside the retired weekly aggregate. */
+function legacyBucket(window: unknown): keyof KimiUsagePayload | null {
 	if (!window || typeof window !== "object") return null;
 	const w = window as Record<string, unknown>;
 	const duration = normalizeNumber(w.duration);
 	if (duration == null || duration <= 0) return null;
+	let minutes: number;
 	switch (String(w.timeUnit ?? "").toUpperCase()) {
 		case "TIME_UNIT_MINUTE":
-			return duration;
+			minutes = duration;
+			break;
 		case "TIME_UNIT_HOUR":
-			return duration * MINUTES_PER_HOUR;
+			minutes = duration * 60;
+			break;
 		case "TIME_UNIT_DAY":
-			return duration * MINUTES_PER_DAY;
-		case "TIME_UNIT_WEEK":
-			return duration * MINUTES_PER_WEEK;
+			minutes = duration * 1440;
+			break;
 		case "TIME_UNIT_MONTH":
-			return duration * MINUTES_PER_MONTH;
+			return duration === 1 ? "monthly" : null;
 		default:
 			return null;
 	}
+	if (minutes === 300) return "fiveHour";
+	return minutes >= 28 * 1440 && minutes <= 31 * 1440 ? "monthly" : null;
 }
 
-function formatWindowLabel(minutes: number): string {
-	if (minutes % MINUTES_PER_MONTH === 0) return `${minutes / MINUTES_PER_MONTH}mo`;
-	if (minutes % MINUTES_PER_WEEK === 0) return `${minutes / MINUTES_PER_WEEK}w`;
-	if (minutes % MINUTES_PER_DAY === 0) return `${minutes / MINUTES_PER_DAY}d`;
-	if (minutes % MINUTES_PER_HOUR === 0) return `${minutes / MINUTES_PER_HOUR}h`;
-	return `${minutes}min`;
-}
-
-/**
- * Map a window length to one of the three displayed buckets.
- *
- * The month bucket accepts any 28–31 day span, not exactly `MINUTES_PER_MONTH`.
- * That constant is a 30-day approximation, so an upstream reporting a calendar
- * month (`TIME_UNIT_DAY` × 31, or `TIME_UNIT_MONTH` normalized differently) missed
- * the equality test and landed in `extraWindows` — the "Monthly limit" row silently
- * disappeared and a `4w`-labelled extra row took its place. Weeks and the 5-hour
- * window are exact by nature and stay exact.
- */
-function classifyWindowMinutes(minutes: number): "fiveHour" | "weekly" | "monthly" | null {
-	if (minutes === 5 * MINUTES_PER_HOUR) return "fiveHour";
-	if (minutes === MINUTES_PER_WEEK) return "weekly";
-	if (minutes >= 28 * MINUTES_PER_DAY && minutes <= 31 * MINUTES_PER_DAY) return "monthly";
-	return null;
-}
-
-function emptyPayload(): KimiUsagePayload {
-	return { fiveHour: null, weekly: null, monthly: null, extraWindows: [] };
-}
-
-/**
- * Shape B: `{ usage: {...}, limits: [{ window, detail }] }`.
- *
- * `limits[]` is processed FIRST, and `usage` only fills a bucket still empty
- * afterwards. `usage` being the weekly aggregate is an OBSERVATION of the current
- * upstream payload, not a documented contract, whereas a `limits[]` entry states
- * its window explicitly (`{ duration, timeUnit }`). Trusting `usage` first meant a
- * real weekly limit from `limits[]` found `payload.weekly` taken and was demoted
- * into `extraWindows` — so the card showed the inferred number under the "Weekly"
- * label and the authoritative one as a nameless extra row.
- */
-function parseWindowedShape(body: Record<string, unknown>, payload: KimiUsagePayload): boolean {
-	let matched = false;
-	if (Array.isArray(body.limits)) {
-		for (const entry of body.limits) {
-			if (!entry || typeof entry !== "object") continue;
-			const e = entry as Record<string, unknown>;
-			const window = normalizeWindow(e.detail ?? e.usage ?? e);
-			if (!window) continue;
-			matched = true;
-			const minutes = windowDurationMinutes(e.window);
-			const bucket = minutes == null ? null : classifyWindowMinutes(minutes);
-			if (bucket === "fiveHour" && !payload.fiveHour) payload.fiveHour = window;
-			else if (bucket === "weekly" && !payload.weekly) payload.weekly = window;
-			else if (bucket === "monthly" && !payload.monthly) payload.monthly = window;
-			else
-				payload.extraWindows.push({
-					label: minutes == null ? "?" : formatWindowLabel(minutes),
-					...window,
-				});
-		}
-	}
-	const usage = normalizeWindow(body.usage);
-	if (usage) {
-		matched = true;
-		// Only where `limits[]` said nothing. When it did, `usage` is a duplicate of a
-		// window already bucketed, so it is dropped rather than added as an extra row.
-		if (!payload.weekly) payload.weekly = usage;
-	}
-	return matched;
-}
-
-/** Shape A: `{ data: [{ model_name: "all" | window-name, used, limit, resetTime }] }`. */
-function parseDataListShape(body: Record<string, unknown>, payload: KimiUsagePayload): boolean {
-	if (!Array.isArray(body.data)) return false;
-	let matched = false;
-	for (const entry of body.data) {
-		if (!entry || typeof entry !== "object") continue;
-		const e = entry as Record<string, unknown>;
-		const window = normalizeWindow(e);
-		if (!window) continue;
-		matched = true;
-		const name = String(e.model_name ?? e.modelName ?? "")
-			.trim()
-			.toLowerCase();
-		if (name === "all") {
-			if (!payload.weekly) payload.weekly = window;
-		} else if (/5\s*h|five/.test(name)) {
-			if (!payload.fiveHour) payload.fiveHour = window;
-			else payload.extraWindows.push({ label: name, ...window });
-		} else if (/week|周/.test(name)) {
-			if (!payload.weekly) payload.weekly = window;
-			else payload.extraWindows.push({ label: name, ...window });
-		} else if (/month|月/.test(name)) {
-			if (!payload.monthly) payload.monthly = window;
-			else payload.extraWindows.push({ label: name, ...window });
-		} else {
-			payload.extraWindows.push({ label: name || "?", ...window });
-		}
-	}
-	return matched;
-}
-
-/** Parse both documented response shapes into the normalized payload. */
+/** Prefer named ratios. Neither `usage` nor `model_name: all` identifies a monthly limit. */
 export function parseKimiUsagesResponse(body: unknown): KimiUsagePayload {
-	const payload = emptyPayload();
-	if (!body || typeof body !== "object") return payload;
-	const record = body as Record<string, unknown>;
-	const matchedWindowed = parseWindowedShape(record, payload);
-	if (!matchedWindowed) parseDataListShape(record, payload);
+	const record = (body ?? {}) as Record<string, unknown>;
+	const usages = record.usages as Record<string, unknown> | undefined;
+	const payload: KimiUsagePayload = {
+		fiveHour: normalizeWindow(usages?.limit_5h),
+		// Show a single monthly window; prefer the overall limit to the Code breakdown.
+		monthly:
+			normalizeWindow(usages?.limit_month_total) ?? normalizeWindow(usages?.limit_month_code),
+	};
+	if (Array.isArray(record.limits)) {
+		for (const entry of record.limits) {
+			const bucket = legacyBucket(entry?.window);
+			if (bucket) payload[bucket] ??= normalizeWindow(entry.detail ?? entry.usage ?? entry);
+		}
+	}
+	if (Array.isArray(record.data)) {
+		for (const entry of record.data) {
+			const name = String(entry?.model_name ?? entry?.modelName ?? "")
+				.trim()
+				.toLowerCase();
+			if (/^(?:5\s*h|five[-_ ]?hour)/.test(name)) payload.fiveHour ??= normalizeWindow(entry);
+			else if (/month|月/.test(name)) payload.monthly ??= normalizeWindow(entry);
+		}
+	}
 	return payload;
 }
 
@@ -306,7 +216,8 @@ export async function fetchKimiUsage(
 // ---------------------------------------------------------------------------
 
 /** Share used; a window reporting nothing left counts as used up whatever its other fields. */
-function usedRatio(window: KimiUsageWindow): number | null {
+export function kimiUsedRatio(window: KimiUsageWindow): number | null {
+	if (window.usedRatio != null) return window.usedRatio;
 	if (window.remaining === 0) return 1;
 	if (window.limit == null || window.limit <= 0) return null;
 	if (window.used != null) return window.used / window.limit;
@@ -318,53 +229,26 @@ function kimiSnapshot(
 	fetchedAt: number,
 	error: string | null,
 ): QuotaSnapshot {
-	const window = (
-		kind: QuotaWindow["kind"],
-		w: KimiUsageWindow | null,
-		label?: string,
-	): QuotaWindow[] =>
-		w
-			? [
-					{
-						kind,
-						...(label !== undefined ? { label } : {}),
-						usedRatio: usedRatio(w),
-						resetsAt: epochOf(w.resetTime),
-					},
-				]
-			: [];
-	const { fiveHour, weekly, monthly, extraWindows } = payload;
+	const window = (kind: "5h" | "monthly", w: KimiUsageWindow | null): QuotaWindow[] =>
+		w ? [{ kind, usedRatio: kimiUsedRatio(w), resetsAt: epochOf(w.resetTime) }] : [];
+	const { fiveHour, monthly } = payload;
 	return {
 		fetchedAt,
 		...(error !== null ? { error } : {}),
 		scope: "subscription",
-		windows: [
-			...window("5h", fiveHour),
-			...window("weekly", weekly),
-			...window("monthly", monthly),
-			...extraWindows.flatMap((w) => window("other", w, w.label)),
-		],
+		windows: [...window("5h", fiveHour), ...window("monthly", monthly)],
 		balances: [],
-		detail: { fiveHour, weekly, monthly, extraWindows } satisfies KimiUsagePayload,
+		detail: { fiveHour, monthly } satisfies KimiUsagePayload,
 	};
 }
 
 /** A snapshot read from disk, rebuilt from its validated detail. */
 function restoreSnapshot(snapshot: QuotaSnapshot): QuotaSnapshot {
 	const detail = (snapshot.detail ?? {}) as Record<string, unknown>;
-	const extraWindows = Array.isArray(detail.extraWindows)
-		? detail.extraWindows.flatMap((entry) => {
-				const window = normalizeWindow(entry);
-				const label = (entry as { label?: unknown }).label;
-				return window && typeof label === "string" ? [{ label, ...window }] : [];
-			})
-		: [];
 	return kimiSnapshot(
 		{
 			fiveHour: normalizeWindow(detail.fiveHour),
-			weekly: normalizeWindow(detail.weekly),
 			monthly: normalizeWindow(detail.monthly),
-			extraWindows,
 		},
 		snapshot.fetchedAt,
 		snapshot.error ?? null,
@@ -387,12 +271,10 @@ function usageOf(subject: UsageSubject): KimiUsageCache | undefined {
 	const snapshot = quotaStore.get(subject.id, kimiQuotaIdentity(subject.config), restoreSnapshot);
 	if (!snapshot) return undefined;
 	knownIds.add(subject.id);
-	const { fiveHour, weekly, monthly, extraWindows } = snapshot.detail as KimiUsagePayload;
+	const { fiveHour, monthly } = snapshot.detail as KimiUsagePayload;
 	return {
 		fiveHour,
-		weekly,
 		monthly,
-		extraWindows,
 		fetchedAt: snapshot.fetchedAt,
 		error: snapshot.error ?? null,
 	};
@@ -442,9 +324,7 @@ function refreshSubject(subject: UsageSubject): Promise<KimiUsageCache | null> {
 				kimiSnapshot(
 					{
 						fiveHour: existing?.fiveHour ?? null,
-						weekly: existing?.weekly ?? null,
 						monthly: existing?.monthly ?? null,
-						extraWindows: existing?.extraWindows ?? [],
 					},
 					existing?.fetchedAt ?? Date.now(),
 					message,
