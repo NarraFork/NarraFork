@@ -103,14 +103,12 @@ type ProbeQuota = NonNullable<ServiceTemplate["probeQuota"]>;
 
 /**
  * Sources own credential-specific probes and retain their legacy first-key views.
- * Relay balances still follow their selected credential. Relays are probed on every
- * endpoint that is not a dedicated service, official APIs included, as before.
+ * Relays are probed on every endpoint that is not a dedicated service, official APIs
+ * included, as before.
  */
 const relay: ProbeQuota = async (group, credentialId) => {
-	if (credentialId !== providerBalanceCache.quotaSnapshot(group.id)?.credentialId) return;
-	await providerBalanceCache.request(group.id, "refresh");
-	const quota = providerBalanceCache.quotaSnapshot(group.id);
-	return quota?.credentialId === credentialId ? quota.snapshot : undefined;
+	await providerBalanceCache.request(group.id, "refresh", credentialId);
+	return providerBalanceCache.quotaSnapshot(group.id, credentialId)?.snapshot;
 };
 const QUOTA_PROBES: Partial<Record<ServiceTemplateId, ProbeQuota>> = {
 	"kimi-code": async (_group, credentialId) => {

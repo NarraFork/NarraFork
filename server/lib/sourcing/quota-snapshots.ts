@@ -142,10 +142,8 @@ function directSnapshot(group: SourceGroupView, id: string): QuotaSnapshot | und
 			return getTokenDanceQuotaSnapshot(id)?.snapshot;
 		case "command-code":
 			return getCommandCodeQuotaSnapshot(id)?.snapshot;
-		default: {
-			const quota = providerBalanceCache.quotaSnapshot(group.id);
-			return quota?.credentialId === id ? quota.snapshot : undefined;
-		}
+		default:
+			return providerBalanceCache.quotaSnapshot(group.id, id)?.snapshot;
 	}
 }
 
@@ -278,15 +276,18 @@ export function readQuotaSnapshots(
 			});
 			continue;
 		}
+		const site =
+			!template.subscription &&
+			!["deepseek", "nug", "tokendance", "command-code", "codex", "plugin"].includes(
+				group.templateId,
+			)
+				? providerBalanceCache.peek(group.id)
+				: null;
 		for (const id of shown.length ? shown : [null]) {
 			const stored = id && !group.disabled ? directSnapshot(group, id) : undefined;
-			const relay =
-				!template.subscription &&
-				!["deepseek", "nug", "tokendance", "command-code", "codex", "plugin"].includes(
-					group.templateId,
-				)
-					? providerBalanceCache.peek(group.id)
-					: null;
+			// The selected key's discovery speaks for the relay, unless this key has its own answer.
+			const own = site && id ? providerBalanceCache.peek(group.id, id) : null;
+			const relay = own?.status === "supported" ? own : site;
 			entries.push({
 				...base,
 				credentialId: isAdmin ? id : null,
@@ -405,9 +406,7 @@ export function quotaRefreshRetryAfterMs(filter: QuotaRefreshFilter): number {
 	let delay = 0;
 	for (const group of listSourceGroups()) {
 		if (group.disabled || (filter.groupId && filter.groupId !== group.id)) continue;
-		const quota = providerBalanceCache.quotaSnapshot(group.id);
-		if (!quota || (filter.credentialId && filter.credentialId !== quota.credentialId)) continue;
-		delay = Math.max(delay, providerBalanceCache.manualRetryAfterMs(group.id));
+		delay = Math.max(delay, providerBalanceCache.manualRetryAfterMs(group.id, filter.credentialId));
 	}
 	return delay;
 }

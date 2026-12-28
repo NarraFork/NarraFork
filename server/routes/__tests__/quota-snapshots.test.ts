@@ -386,6 +386,60 @@ describe("unified quota API", () => {
 			quotaStore.remove(key.id, STREAM_QUOTA_SOURCE);
 		}
 	});
+	for (const endpoint of ["balance", "none"] as const) {
+		test(`administrators see every relay key's own allowance (allowance endpoint: ${endpoint})`, async () => {
+			const fetch = spyOn(outbound, "outboundFetch").mockImplementation(async (_url, init) => {
+				if (endpoint === "none") return new Response("not found", { status: 404 });
+				const second = new Headers(init?.headers).get("authorization") === "Bearer second-secret";
+				return Response.json({
+					mode: "unrestricted",
+					isValid: true,
+					unit: "USD",
+					balance: second ? 0 : 5,
+				});
+			});
+			const id = `quota-relay-keys-${endpoint}`;
+			saveSettings({
+				...settings,
+				customApiProviders: [{ ...config(id), baseUrl: "https://gateway.example/v1" }],
+			});
+			const store = getProviderKeyStore();
+			const second = store.add(id, { apiKey: "second-secret" });
+			const keyIds = store.list(id).map((key) => key.id);
+			try {
+				readQuotaSnapshots(true);
+				for (let i = 0; i < 200; i++) {
+					if (!byGroup(readQuotaSnapshots(true, false), id).some((entry) => entry.refreshing))
+						break;
+					await Bun.sleep(1);
+				}
+				const admin = byGroup(readQuotaSnapshots(true, false), id);
+				expect(admin.map((entry) => entry.credentialId)).toEqual(keyIds);
+				expect(admin.map((entry) => entry.primary)).toEqual([true, false]);
+				expect(admin.map((entry) => entry.refreshing)).toEqual([false, false]);
+				const user = byGroup(readQuotaSnapshots(false, false), id);
+				expect(user).toHaveLength(1);
+				if (endpoint === "none") {
+					expect(admin.map((entry) => [entry.supported, entry.snapshot])).toEqual([
+						[false, null],
+						[false, null],
+					]);
+					return;
+				}
+				expect(admin.map((entry) => entry.snapshot?.balances)).toEqual([
+					[{ unit: "USD", remaining: 5 }],
+					[{ unit: "USD", remaining: 0 }],
+				]);
+				expect(user[0]?.snapshot?.balances).toEqual([{ unit: "USD", remaining: 5 }]);
+				// An explicit refresh reaches the named key, which keeps its own cooldown.
+				expect(fetch).toHaveBeenCalledTimes(2);
+				expect((await refresh("admin", { groupId: id, credentialId: second.id })).status).toBe(429);
+			} finally {
+				for (const keyId of keyIds) quotaStore.remove(keyId);
+				store.remove(second.id);
+			}
+		});
+	}
 	test("plugin unsupported and unprobed allowance stay null, never synthetic zero", () => {
 		pluginProviderRegistry.register({
 			kind: "executable-plugin",

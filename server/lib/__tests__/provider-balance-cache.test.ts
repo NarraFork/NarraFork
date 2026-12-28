@@ -876,3 +876,141 @@ describe("provider balance probes the credential a request would use", () => {
 		}
 	});
 });
+
+/** Like the dedicated services: every usable key has its own allowance, not only the selected one. */
+describe("relay balances of every key", () => {
+	const cleanups: Array<() => void> = [];
+	afterEach(() => {
+		for (const cleanup of cleanups.splice(0)) cleanup();
+	});
+
+	function keysFixture(keys: string[], extra: Partial<CustomApiProviderConfig> = {}) {
+		const config = { ...provider(`relay-keys-${crypto.randomUUID()}`), apiKey: keys[0], ...extra };
+		const store = getProviderKeyStore();
+		const added = keys.map((apiKey) => store.add(config.id, { apiKey }));
+		let providers = [config];
+		let now = 100_000;
+		const calls: Array<{ url: string; key: string }> = [];
+		let respond = async (_url: string, key: string) => Response.json(wallet(keys.indexOf(key) + 1));
+		const cache = new ProviderBalanceCache({
+			providers: () => providers,
+			globalProxy: () => undefined,
+			now: () => now,
+			fetch: mock(async (...args: Parameters<typeof outboundFetch>) => {
+				const url = String(args[0]);
+				const key = (new Headers(args[1]?.headers).get("authorization") ?? "").slice(7);
+				calls.push({ url, key });
+				return respond(url, key);
+			}),
+		});
+		cleanups.push(() => {
+			providers = [];
+			cache.sync();
+			for (const key of store.list(config.id)) clearKeyCooldown(key.id);
+			store.removeProvider(config.id);
+		});
+		const settle = async () => {
+			for (let i = 0; i < 200; i++) {
+				if (!added.some((key) => cache.isRefreshing(config.id, key.id))) return;
+				await Bun.sleep(1);
+			}
+			throw new Error("balance queries did not settle");
+		};
+		return {
+			config,
+			store,
+			cache,
+			calls,
+			settle,
+			ids: added.map((key) => key.id),
+			remaining: () =>
+				added.map(
+					(key) => cache.quotaSnapshot(config.id, key.id)?.snapshot?.balances[0]?.remaining ?? null,
+				),
+			advance: (delta: number) => {
+				now += delta;
+			},
+			respond: (value: typeof respond) => {
+				respond = value;
+			},
+		};
+	}
+
+	test("each key is asked once, the others reusing the discovered endpoint", async () => {
+		const f = keysFixture(["key-a", "key-b", "key-c"]);
+		// Only the unstripped root answers, so a repeated discovery would show extra requests.
+		f.respond(async (url, key) =>
+			url.endsWith("/v1/v1/usage")
+				? Response.json(wallet(["", "key-a", "key-b", "key-c"].indexOf(key)))
+				: new Response(null, { status: 404 }),
+		);
+		f.cache.read();
+		await f.settle();
+		expect(f.remaining()).toEqual([1, 2, 3]);
+		expect(f.calls.filter(({ key }) => key !== "key-a")).toEqual([
+			{ url: "https://relay.example/v1/v1/usage", key: "key-b" },
+			{ url: "https://relay.example/v1/v1/usage", key: "key-c" },
+		]);
+		// The provider-level view still describes the key a new request uses.
+		expect(f.cache.quotaSnapshot(f.config.id)?.credentialId).toBe(f.ids[0]);
+		expect(Object.keys(f.cache.read())).toEqual([f.config.id]);
+	});
+
+	test("unselected keys are refreshed on a slower interval than the selected one", async () => {
+		const f = keysFixture(["key-a", "key-b"]);
+		f.cache.read();
+		await f.settle();
+		f.calls.length = 0;
+		for (let minute = 1; minute <= 5; minute++) {
+			f.advance(60_000);
+			f.cache.read();
+			f.cache.read();
+			await f.settle();
+		}
+		expect(f.calls.filter(({ key }) => key === "key-a")).toHaveLength(5);
+		expect(f.calls.filter(({ key }) => key === "key-b")).toHaveLength(1);
+	});
+
+	test("a relay without an allowance endpoint is not asked again for every key", async () => {
+		const f = keysFixture(["key-a", "key-b", "key-c"]);
+		f.respond(async () => new Response(null, { status: 404 }));
+		f.cache.read();
+		await f.settle();
+		await Promise.all(f.ids.map((id) => f.cache.request(f.config.id, "refresh", id)));
+		expect(new Set(f.calls.map(({ key }) => key))).toEqual(new Set(["key-a"]));
+	});
+
+	test("a site account is one allowance, queried once however many keys there are", async () => {
+		const f = keysFixture(["key-a", "key-b"], {
+			quotaSiteUrl: "https://relay.example",
+			quotaAccessToken: "site-token",
+			quotaUserId: "42",
+		});
+		f.respond(async () =>
+			Response.json({ success: true, data: { quota: 500_000, used_quota: 0 } }),
+		);
+		f.cache.read();
+		await f.settle();
+		await f.cache.request(f.config.id, "refresh", f.ids[1]);
+		expect(f.calls).toHaveLength(1);
+		expect(f.cache.quotaSnapshot(f.config.id, f.ids[1])).toBeUndefined();
+	});
+
+	test("one key's failure, manual cooldown and disabling leave the other key's balance alone", async () => {
+		const f = keysFixture(["key-a", "key-b"]);
+		f.cache.read();
+		await f.settle();
+		f.advance(10_000);
+		f.respond(async (_url, key) =>
+			key === "key-b" ? new Response(null, { status: 500 }) : Response.json(wallet(7)),
+		);
+		await f.cache.request(f.config.id, "refresh", f.ids[1]);
+		expect(f.cache.quotaSnapshot(f.config.id, f.ids[1])?.snapshot?.error).toBe("request_failed");
+		expect(f.cache.manualRetryAfterMs(f.config.id, f.ids[1])).toBe(10_000);
+		expect(f.cache.manualRetryAfterMs(f.config.id)).toBe(0);
+		expect(f.cache.quotaSnapshot(f.config.id)?.snapshot).not.toHaveProperty("error");
+		f.store.update(f.ids[1], { disabled: true });
+		expect(f.cache.quotaSnapshot(f.config.id, f.ids[1])).toBeUndefined();
+		expect(f.remaining()).toEqual([1, null]);
+	});
+});
