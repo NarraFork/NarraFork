@@ -4593,7 +4593,7 @@ const sqliteNarratorPersistence = {
 	},
 
 	/**
-	 * Remove a single substatus tag. No-op if not present.
+	 * Remove a single substatus tag, or swap it for `replaceWith`. No-op if not present.
 	 * Returns the new substatus array.
 	 *
 	 * Serialized with all other substatus writers to avoid stale read-modify-write
@@ -4602,7 +4602,7 @@ const sqliteNarratorPersistence = {
 	async removeSubstatus(
 		narratorId: string,
 		tag: string,
-		options?: PersistenceReadOptions,
+		options?: PersistenceReadOptions & { replaceWith?: string },
 	): Promise<string[]> {
 		return narratorSubstatusLock.acquire(narratorId, async () => {
 			const row = await readQueryFirst(
@@ -4615,7 +4615,8 @@ const sqliteNarratorPersistence = {
 			);
 			const current = parseSubstatus(row?.substatus);
 			if (!current.includes(tag)) return current;
-			const updated = current.filter((t) => t !== tag);
+			const updated = current.filter((t) => t !== tag && t !== options?.replaceWith);
+			if (options?.replaceWith) updated.push(options.replaceWith);
 			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {

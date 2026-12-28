@@ -209,11 +209,12 @@ import { type RenderLod, RenderLodCtx } from "./lod/RenderLodCtx";
 import { AgentReferenceOpenerContext } from "./markdown/AgentReferenceLink";
 import { inputBlockIdOf } from "./message/block-target";
 import { EditingMessageCtx, type EditingMessageState } from "./message/EditingMessageCtx";
+import { messageJumpTarget, type MessageListHandle } from "./message/message-list-handle";
 import {
-	messageJumpTarget,
-	type MessageListHandle,
-	type MessageListTailMeta,
-} from "./message/message-list-handle";
+	confirmedTailMessage,
+	useMessageListTail,
+	useMessageListTailStore,
+} from "./message/message-list-tail-store";
 import { BLOCK_ID_ATTR, MessageSelectionCtx } from "./message/MessageSelectionCtx";
 import { MobileToolPanelHost, type MobileToolPanelKind } from "./MobileToolPanelHost";
 // TEMPORARY: streaming harness activity flag (see ./mock/README-REMOVAL.md).
@@ -391,33 +392,16 @@ function NarratorPanelBody({
 	const gitWorkspaceQuery = useGitWorkspace(isWorkspacePreview ? null : narratorId);
 	// Chunk mode is the only live message-list implementation. Workspace
 	// previews use a separate lightweight tail-chunk query below.
-	const [chunkTailMeta, setMessageListTailMeta] = useState<MessageListTailMeta>({
-		lastRealMessage: null,
-	});
-	// intentional reset on narratorId change
-	useEffect(() => {
-		setMessageListTailMeta({ lastRealMessage: null });
-	}, [narratorId]);
-	const firstScreenActivity = useFirstScreenActivity(
-		narratorId,
-		chunkTailMeta.statusReady === true,
+	// Kept out of this panel's state: its last id and context usage change with every message,
+	// and only the facts selected below decide what the panel shows.
+	const messageTail = useMessageListTailStore(narratorId);
+	const messageTailReady = useMessageListTail(messageTail, (tail) => tail.statusReady === true);
+	const firstScreenActivity = useFirstScreenActivity(narratorId, messageTailReady);
+	// Read once, when the first tail arrives, to seed the context usage.
+	const initialMessageStatus = useMemo(
+		() => (messageTailReady ? messageTail.get() : undefined),
+		[messageTail, messageTailReady],
 	);
-	const handleMessageListTailMetaChange = useCallback((meta: MessageListTailMeta) => {
-		setMessageListTailMeta((prev) => {
-			if (
-				prev.statusReady === meta.statusReady &&
-				prev.lastRealMessage?.id === meta.lastRealMessage?.id &&
-				prev.lastRealMessage?.role === meta.lastRealMessage?.role &&
-				prev.lastUserMessageId === meta.lastUserMessageId &&
-				prev.contextPercent === meta.contextPercent &&
-				prev.turnUsageJson === meta.turnUsageJson &&
-				prev.latestSpecTasksToolUseId === meta.latestSpecTasksToolUseId
-			) {
-				return prev;
-			}
-			return meta;
-		});
-	}, []);
 	const [_messageRenderPhase, setMessageRenderPhase] = useState<"tail" | "full">(() =>
 		highlightMessageId ? "full" : "tail",
 	);
@@ -1149,9 +1133,8 @@ function NarratorPanelBody({
 		narratorId,
 		narratorStatus: narrator?.status,
 		narratorErrorMessage: narrator?.errorMessage ?? null,
-		initialMessageStatus: chunkTailMeta,
+		initialMessageStatus,
 		isAtBottomRef,
-		isSubagent,
 		narratorSubstatus,
 		quotaReadScope:
 			currentRuntimeProvider?.quotaKind === "nug"
@@ -1644,12 +1627,16 @@ function NarratorPanelBody({
 	const turnStartedAt = narrator?.turnStartedAt as string | null | undefined;
 	const narratorUpdatedAt = narrator?.updatedAt as string | null | undefined;
 
+	const latestSpecTasksToolUseId = useMessageListTail(
+		messageTail,
+		(tail) => tail.latestSpecTasksToolUseId ?? null,
+	);
 	const todosCtxValue = useMemo(
 		() => ({
 			isThinking: !!isWorking,
-			latestSpecTasksToolUseId: chunkTailMeta.latestSpecTasksToolUseId ?? null,
+			latestSpecTasksToolUseId,
 		}),
-		[isWorking, chunkTailMeta.latestSpecTasksToolUseId],
+		[isWorking, latestSpecTasksToolUseId],
 	);
 
 	// What the composer currently holds, split by ownership: the text flag comes
@@ -1689,14 +1676,13 @@ function NarratorPanelBody({
 
 	// --- Message state from chunk tail ---
 	const narratorIsIdle = narrator?.status === "idle";
-	const effectiveLastMessage = chunkTailMeta.lastRealMessage;
+	const lastMessageRole = useMessageListTail(
+		messageTail,
+		(tail) => confirmedTailMessage(tail)?.role ?? null,
+	);
 
 	const canRetryLastUserMessage =
-		!!effectiveLastMessage &&
-		effectiveLastMessage.role === "user" &&
-		!String(effectiveLastMessage.id).startsWith("optimistic-") &&
-		narratorIsIdle &&
-		retryRecoveryAllowsRetry;
+		lastMessageRole === "user" && narratorIsIdle && retryRecoveryAllowsRetry;
 
 	// A trailing injection (`role: "sys"`) is continuable for the same reason a stalled
 	// assistant turn is: it is content the narrator has been handed and has not answered.
@@ -1705,11 +1691,7 @@ function NarratorPanelBody({
 	// and no way to say "go on". `tailRoleAllowsContinue` is the shared rule the server's
 	// continue path reads too.
 	const canContinueNarrator =
-		!!effectiveLastMessage &&
-		tailRoleAllowsContinue(effectiveLastMessage.role) &&
-		!String(effectiveLastMessage.id).startsWith("optimistic-") &&
-		narratorIsIdle &&
-		retryRecoveryAllowsContinue;
+		tailRoleAllowsContinue(lastMessageRole) && narratorIsIdle && retryRecoveryAllowsContinue;
 
 	// --- Fork + ask-in-passing handlers ---
 	// Kept lifted here: the resolved handlers feed the trace-row action context
@@ -1727,8 +1709,8 @@ function NarratorPanelBody({
 	// a compaction (the context-ring "compact now" action, with the same
 	// capability gating handleCompactBefore applies).
 	const handleForkCommand = useCallback(() => {
-		const lastMessage = effectiveLastMessage;
-		if (!lastMessage || String(lastMessage.id).startsWith("optimistic-") || !forkHandler) {
+		const lastMessage = confirmedTailMessage(messageTail.get());
+		if (!lastMessage || !forkHandler) {
 			notifications.show({
 				title: t("slashForkNoMessage"),
 				message: "",
@@ -1738,7 +1720,7 @@ function NarratorPanelBody({
 			return;
 		}
 		forkHandler(lastMessage.id);
-	}, [effectiveLastMessage, forkHandler, t]);
+	}, [messageTail, forkHandler, t]);
 
 	const handleCompactCommand = useCallback(() => {
 		if (!compactSupported) {
@@ -2531,12 +2513,11 @@ function NarratorPanelBody({
 
 	// Allow-retry context: a denied tool call in the latest assistant turn may be
 	// re-executed only while the narrator is idle (no live loop running).
-	const allowRetryLatestAssistantMessageId =
-		narratorIsIdle &&
-		effectiveLastMessage?.role === "assistant" &&
-		!String(effectiveLastMessage.id).startsWith("optimistic-")
-			? effectiveLastMessage.id
-			: null;
+	// Null while it runs, so its new messages do not render the panel.
+	const allowRetryLatestAssistantMessageId = useMessageListTail(messageTail, (tail) => {
+		const last = narratorIsIdle ? confirmedTailMessage(tail) : null;
+		return last?.role === "assistant" ? last.id : null;
+	});
 	const allowRetryCtxValue = useMemo(
 		() => ({
 			enabled: narratorIsIdle && !!allowRetryLatestAssistantMessageId,
@@ -3294,7 +3275,7 @@ function NarratorPanelBody({
 															contentRef={contentRef}
 															onAtBottomChange={setIsAtBottom}
 															onUnreadCountChange={setUnreadCount}
-															onTailMetaChange={handleMessageListTailMetaChange}
+															onTailMetaChange={messageTail.set}
 															onLodStep={handleLodStep}
 															onSelectionResolverChange={setChunkSelectionResolver}
 															rowHandlers={vlistRowHandlers}

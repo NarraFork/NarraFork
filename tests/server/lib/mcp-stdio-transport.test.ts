@@ -1,6 +1,13 @@
 import { describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { createTransport } from "../../../server/lib/mcp/transports";
+import {
+	createTransport,
+	mergeStdioEnv,
+	resolveStdioCommand,
+} from "../../../server/lib/mcp/transports";
 
 // A real stdio peer: each flood writes exactly 8 MiB, one chunk at a time,
 // respecting backpressure. Replies cannot be sent until stderr has drained.
@@ -41,6 +48,70 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `;
 
 const requestOptions = { timeout: 2_000 };
+
+// Windows rules are passed in explicitly so these run on Linux CI too. File names use the
+// exact PATHEXT casing because the Linux file system is case-sensitive.
+describe("stdio MCP Windows command resolution", () => {
+	const PATHEXT = ".EXE;.CMD";
+	const withDirs = (files: string[][], check: (dirs: string[]) => void) => {
+		const root = mkdtempSync(join(tmpdir(), "narrafork-mcp-cmd-"));
+		try {
+			check(
+				files.map((names, index) => {
+					const dir = join(root, String(index));
+					mkdirSync(dir);
+					for (const name of names) writeFileSync(join(dir, name), "");
+					return dir;
+				}),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	};
+	const resolve = (command: string, env: Record<string, string>) =>
+		resolveStdioCommand(command, { PATHEXT, ...env }, true);
+
+	it("resolves a bare command against the child PATH", () => {
+		withDirs([["probe.CMD"]], ([dir = ""]) => {
+			const expected = join(dir, "probe.CMD");
+			expect(resolve("probe", { PATH: dir })).toBe(expected);
+			expect(resolve("probe", { Path: dir })).toBe(expected);
+			expect(resolve("probe", { PATH: `"${dir}"` })).toBe(expected);
+			expect(resolve("probe.CMD", { PATH: dir })).toBe(expected);
+			expect(resolve("missing", { PATH: dir })).toBe("missing");
+		});
+	});
+
+	it("does not let an extensionless file hide a program in a later directory", () => {
+		withDirs([["npx"], ["npx", "npx.CMD"]], ([first = "", second = ""]) => {
+			expect(resolve("npx", { PATH: `${first};${second}` })).toBe(join(second, "npx.CMD"));
+			expect(resolve("npx", { PATH: first })).toBe("npx");
+		});
+	});
+
+	it("uses the configured PATH even though Windows calls its own one Path", () => {
+		withDirs([["python.EXE"], ["python.EXE"]], ([system = "", configured = ""]) => {
+			for (const name of ["PATH", "Path"]) {
+				const env = mergeStdioEnv({ Path: system, PATHEXT }, { [name]: configured }, true);
+				expect(env).toEqual({ PATH: configured, PATHEXT });
+				expect(resolve("python", env)).toBe(join(configured, "python.EXE"));
+			}
+		});
+	});
+
+	it("ignores relative PATH entries and leaves commands containing a path unchanged", () => {
+		expect(resolve("package", { PATH: ".", PATHEXT: ".json" })).toBe("package");
+		expect(resolve("C:\\nodejs\\npx.cmd", {})).toBe("C:\\nodejs\\npx.cmd");
+		expect(resolve("./npx", {})).toBe("./npx");
+	});
+
+	it("changes nothing outside Windows", () => {
+		withDirs([["npx.CMD"]], ([dir = ""]) => {
+			expect(resolveStdioCommand("npx", { PATH: dir, PATHEXT }, false)).toBe("npx");
+			expect(mergeStdioEnv({ Path: "a", PATH: "b" }, {}, false)).toEqual({ Path: "a", PATH: "b" });
+		});
+	});
+});
 
 describe("stdio MCP stderr backpressure", () => {
 	for (const floodMethod of ["initialize", "tools/call"]) {
