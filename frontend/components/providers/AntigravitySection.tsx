@@ -311,8 +311,13 @@ function AntigravityDetails({
 
 			{!data.installed && (
 				<Text size="xs" c="dimmed">
-					{t("installHint")}
+					{t(data.config.executablePath ? "configuredPathHint" : "installHint")}
 				</Text>
+			)}
+			{data.installed && data.probe.error && (
+				<Alert color="yellow" title={t("probeError")}>
+					{data.probe.error}
+				</Alert>
 			)}
 
 			<Select
