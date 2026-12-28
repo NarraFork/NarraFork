@@ -14,7 +14,7 @@ import type {
 	UsageStackedTimeSeriesResponse,
 	UserUsageTotalsResponse,
 } from "@frontend/types/usage-history";
-import { addBuckets, bucketStartAt, DEFAULT_USAGE_TIME_ZONE } from "@shared/usage-time-zone";
+import { addBuckets, bucketStartAt, normalizeUsageTimeZone } from "@shared/usage-time-zone";
 import { ApiError, authorizedFetch, readFetchError } from "./api/client";
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -26,13 +26,12 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 	return response.json();
 }
 
-/** 读者的日历：统计按它切日，服务端不会用自己进程的时区去猜。 */
+/**
+ * 读者的日历：统计按它切日，服务端不会用自己进程的时区去猜。
+ * 系统时区认不出时，Chrome 会报告自己也不接受的 `Etc/Unknown`，这里和服务端一样按 UTC 算。
+ */
 function readerTimeZone(): string {
-	try {
-		return Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_USAGE_TIME_ZONE;
-	} catch {
-		return DEFAULT_USAGE_TIME_ZONE;
-	}
+	return normalizeUsageTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
 }
 
 export function usageHistoryDateFilters(
