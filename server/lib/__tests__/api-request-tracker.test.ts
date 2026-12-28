@@ -9,11 +9,13 @@ const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("@server/db")) };
 mock.module("@server/db", () => ({ ...realDbModule, db, sqlite }));
 
+import { ProviderInvalidStateError } from "../agent/error-handling";
 import {
 	DIAGNOSTICS_MAX_BYTES,
 	finishApiRequest,
 	serializeDiagnostics,
 	startApiRequest,
+	trackApiRequest,
 } from "../api-request-tracker";
 import { resolveCredentialDisplayName } from "../credential-display-name";
 import { getProviderKeyStore } from "../provider-keys";
@@ -23,6 +25,17 @@ import { registerTokenDanceRuntime } from "../tokendance-runtime";
 
 afterEach(() => {
 	cleanDb(sqlite);
+});
+
+test("a rejected result still records what the response cost", async () => {
+	const error = new ProviderInvalidStateError("refusal", "declined", {
+		usage: buildUsageDataFromSnapshot({ inputTokens: 11, completionTokens: 7 }),
+	});
+	await expect(
+		trackApiRequest({ userId: "u", provider: "p", model: "p:m" }, () => Promise.reject(error)),
+	).rejects.toBe(error);
+	const [row] = db.select().from(apiRequests).all();
+	expect(row).toMatchObject({ inputTokens: 11, outputTokens: 7, errorMessage: "declined" });
 });
 
 describe("serializeDiagnostics", () => {

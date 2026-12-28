@@ -27,7 +27,7 @@ keywords:
   - 浏览器授权
   - codex-websocket
 status: draft
-verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
+verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 ---
 # Codex
 
@@ -36,6 +36,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 ## 关键规则
 - 配置：`useWebSocket` 缺省 true，`useWebSearch`、`useImageGeneration` 缺省 true，取自 `settings.codex`（`provider.ts` 的 codex 来源）。
 - 传输：WebSocket 传输在 `codex-websocket.ts`；`useWebSocket` 关闭时走 HTTP。
+- 错误归类（`classifyCodexError`）：上游策略违规（`cyber_policy` 等）和辅助请求被模型拒绝（`refusal`）都是对内容的判定，不计凭证失败，也不换号；只有额度耗尽才换号，其余走到归类这一步的错误计一次失败。
 - WebSocket 工具结果与 OpenAI Responses 共用 `expandResponsesToolResults`：先连续回答本批全部 `function_call`，再发送图片及来源标记，不维护另一套图片交错顺序（`codex-provider.ts`）。
 - WebSocket 续接判定（`previous_response_id`）比较逐项签名：每项签名是 `{"item":<项 JSON>}` 的 sha256，直接取请求体编码器的元素片段（`encode.items`），同一请求的帧编码复用这些片段；签名按项对象和片段文本做弱引用记忆，文本不同就重算（`codex-websocket.ts`）。
 - 原生 Codex、兼容 Codex 的 WebSocket 及 HTTP 请求共用 `buildResponsesInput`。危险反思的运行时通知附在 `input` 末尾，不更改父请求的前缀、工具声明或缓存身份，见 [适配器与历史构造](adapters.md)。

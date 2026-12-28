@@ -640,6 +640,8 @@ type ResponsesReasoningBlock = {
 interface OAIDelta {
 	role?: string;
 	content?: string | null;
+	/** The model's own words when it declines; `content` stays empty. */
+	refusal?: string | null;
 	tool_calls?: Array<{
 		index: number;
 		id?: string;
@@ -1668,11 +1670,14 @@ export class OpenAIProvider implements ProviderAdapter {
 					diagnostics: invalid.diagnostics,
 				});
 			}
+			const usage = json.usage ? extractOpenAIUsage(json.usage) : null;
+			if (json.output?.some((item) => item.content?.some((part) => part.refusal)))
+				throw refusalError("OpenAI Responses", usage);
 			if (text) await options?.onTextDelta?.(text);
 			return {
 				text,
 				...(outputTruncated && { outputTruncated }),
-				usage: json.usage ? extractOpenAIUsage(json.usage) : null,
+				usage,
 				...structuredResult(options, text, "OpenAI Responses"),
 			};
 		}
@@ -1684,7 +1689,13 @@ export class OpenAIProvider implements ProviderAdapter {
 		let text = "";
 		let usage: GenerateMetaResult["usage"] = null;
 		let outputTruncated = false;
+		let refused = false;
 		for await (const evt of _parseResponsesAPIStream(response.body)) {
+			if (evt.stopReason === "refusal") {
+				// Keep reading: the usage arrives after the refusal.
+				refused = true;
+				continue;
+			}
 			if (evt.text) {
 				text += evt.text;
 				await options?.onTextDelta?.(evt.text);
@@ -1703,6 +1714,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				);
 			}
 		}
+		if (refused) throw refusalError("OpenAI Responses", usage);
 		return {
 			text,
 			usage,
@@ -1737,7 +1749,10 @@ export class OpenAIProvider implements ProviderAdapter {
 		if (contentType.includes("application/json")) {
 			const raw = await response.text();
 			const json = parseJsonWithPreview<{
-				choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+				choices?: Array<{
+					message?: { content?: string; refusal?: string | null };
+					finish_reason?: string;
+				}>;
 				error?: unknown;
 				usage?: {
 					prompt_tokens?: number;
@@ -1763,12 +1778,14 @@ export class OpenAIProvider implements ProviderAdapter {
 					`OpenAI Chat Completions stopped: ${finishReason}`,
 				);
 			}
+			const usage = json.usage ? extractOpenAIUsage(json.usage) : null;
+			if (json.choices?.[0]?.message?.refusal) throw refusalError("OpenAI Chat Completions", usage);
 			if (text) await options?.onTextDelta?.(text);
 			return {
 				text,
 				...(outputTruncated && { outputTruncated }),
 				contextPercent: undefined,
-				usage: json.usage ? extractOpenAIUsage(json.usage) : null,
+				usage,
 				...structuredResult(options, text, "OpenAI Chat Completions"),
 			};
 		}
@@ -1780,7 +1797,13 @@ export class OpenAIProvider implements ProviderAdapter {
 		let text = "";
 		let usage: GenerateMetaResult["usage"] = null;
 		let outputTruncated = false;
+		let refused = false;
 		for await (const evt of parseSSEStream(response.body)) {
+			if (evt.stopReason === "refusal") {
+				// Keep reading: the usage arrives after the refusal.
+				refused = true;
+				continue;
+			}
 			if (evt.text) {
 				text += evt.text;
 				await options?.onTextDelta?.(evt.text);
@@ -1799,6 +1822,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				);
 			}
 		}
+		if (refused) throw refusalError("OpenAI Chat Completions", usage);
 		return {
 			text,
 			contextPercent: undefined,
@@ -2122,21 +2146,24 @@ function createOpenAIApiError(response: Response, rawBody: string): ApiError {
 	);
 }
 
+interface ResponsesJsonItem {
+	type?: string;
+	content?: Array<{ type?: string; text?: string; refusal?: string }>;
+}
+
 /** Parse a /responses JSON payload with a clearer error message. */
 function parseResponsesJson(raw: string): {
-	output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+	output?: ResponsesJsonItem[];
 	usage?: Parameters<typeof extractOpenAIUsage>[0];
 } {
 	return parseJsonWithPreview<{
-		output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+		output?: ResponsesJsonItem[];
 		usage?: Parameters<typeof extractOpenAIUsage>[0];
 	}>(raw, "OpenAI API returned non-JSON responses payload");
 }
 
 /** Extract text from a Responses API output array. */
-function extractResponsesText(
-	output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>,
-): string {
+function extractResponsesText(output?: ResponsesJsonItem[]): string {
 	return (
 		output
 			?.filter((o) => o.type === "message")
@@ -2256,6 +2283,7 @@ export function stampReasoningSource(
  * Event types we handle:
  *   response.output_text.delta      → text streaming
  *   response.output_text.done       → (ignored, text already accumulated)
+ *   response.refusal.delta / .done  → text streaming, marked with stopReason "refusal"
  *   response.output_item.added      → detect function_call items (tool call start)
  *   response.function_call_arguments.delta → tool call argument streaming
  *   response.function_call_arguments.done  → tool call complete
@@ -2439,6 +2467,8 @@ export interface ResponsesAPIChunk {
 	arguments?: string;
 	/** Present on *.done events that carry the full accumulated text. */
 	text?: string;
+	/** Full refusal text on response.refusal.done. */
+	refusal?: string;
 	output_index?: number;
 	content_index?: number;
 	/** Internal alias resolved from item_id/output_index for this stream. */
@@ -2550,6 +2580,28 @@ export interface ResponsesReasoningAccum {
 	completed?: boolean;
 }
 
+/** A refusal is short prose; anything past this is dropped rather than stored. */
+const MAX_REFUSAL_CHARS = 64 * 1024;
+
+/** The part of `text` that still fits, given the refusal text this response already `sent`. */
+function boundRefusal(sent: { chars: number }, text: string): string {
+	const room = MAX_REFUSAL_CHARS - sent.chars;
+	sent.chars += text.length;
+	if (text.length <= room) return text;
+	return room > 0 ? `${text.slice(0, room)}\n[refusal truncated]` : "";
+}
+
+/**
+ * An auxiliary request has no use for a refusal: it is neither the title or summary asked
+ * for nor evidence about structured output. The model's words stay out of the message,
+ * because retry, credential and parameter recovery all match on error text.
+ */
+function refusalError(adapter: string, usage: GenerateMetaResult["usage"]) {
+	return new ProviderInvalidStateError("refusal", `${adapter}: the model declined this request.`, {
+		usage,
+	});
+}
+
 interface ResponsesTextLane {
 	outputIndex?: number;
 	length: number;
@@ -2562,6 +2614,7 @@ const responsesContentState = new WeakMap<
 	Map<number, ResponsesToolAccum>,
 	{
 		textLanes: Map<string, ResponsesTextLane>;
+		refusalSent: { chars: number };
 		items: Map<string, { key: string | number; outputIndex?: number }>;
 	}
 >();
@@ -2836,10 +2889,10 @@ export function parseResponsesAPIEvent(
 
 	let contentState = responsesContentState.get(toolAccum);
 	if (!contentState) {
-		contentState = { textLanes: new Map(), items: new Map() };
+		contentState = { textLanes: new Map(), items: new Map(), refusalSent: { chars: 0 } };
 		responsesContentState.set(toolAccum, contentState);
 	}
-	const { textLanes, items } = contentState;
+	const { textLanes, items, refusalSent } = contentState;
 	const itemId = chunk.item_id ?? chunk.item?.id;
 	const indexAlias = chunk.output_index == null ? undefined : `index:${chunk.output_index}`;
 	const idAlias = typeof itemId === "string" ? `id:${itemId}` : undefined;
@@ -2856,14 +2909,28 @@ export function parseResponsesAPIEvent(
 		_contentItemKey: identity.key,
 		output_index: chunk.output_index ?? identity.outputIndex,
 	};
-	const emitText = (partChunk: ResponsesAPIChunk, text: string, delta: boolean) => {
+	// A refusal is the assistant's answer in the model's own words, so it takes the text lane.
+	// Its stop reason tells callers that need a real result (summaries, replays) to reject it.
+	const emitText = (
+		partChunk: ResponsesAPIChunk,
+		text: string,
+		delta: boolean,
+		refusal = false,
+	) => {
 		const blockId = responsesBlockId(partChunk, "text");
 		const lane = textLanes.get(blockId) ?? { outputIndex: partChunk.output_index, length: 0 };
 		textLanes.set(blockId, lane);
 		const suffix = delta ? text : text.slice(lane.length);
 		if (suffix && !lane.completed) {
 			lane.length += suffix.length;
-			results.push({ text: suffix, textOutputIndex: partChunk.output_index, textBlockId: blockId });
+			const shown = refusal ? boundRefusal(refusalSent, suffix) : suffix;
+			if (!shown) return;
+			results.push({
+				text: shown,
+				textOutputIndex: partChunk.output_index,
+				textBlockId: blockId,
+				...(refusal && { stopReason: "refusal" }),
+			});
 		}
 	};
 	const textBoundary = (partChunk: ResponsesAPIChunk, phase: "checkpoint" | "complete") => {
@@ -2878,14 +2945,25 @@ export function parseResponsesAPIEvent(
 	};
 
 	// ── Text streaming ──
-	if (type === "response.output_text.delta" && typeof chunk.delta === "string") {
-		emitText(chunk, chunk.delta, true);
+	if (
+		(type === "response.output_text.delta" || type === "response.refusal.delta") &&
+		typeof chunk.delta === "string"
+	) {
+		emitText(chunk, chunk.delta, true, type === "response.refusal.delta");
 		return results;
 	}
-	if (type === "response.output_text.done" || type === "response.content_part.done") {
-		if (type === "response.content_part.done" && chunk.part?.type !== "output_text") return results;
-		const text = chunk.text ?? chunk.part?.text;
-		if (typeof text === "string") emitText(chunk, text, false);
+	if (
+		type === "response.output_text.done" ||
+		type === "response.refusal.done" ||
+		type === "response.content_part.done"
+	) {
+		const refusal = type === "response.refusal.done" || chunk.part?.type === "refusal";
+		if (type === "response.content_part.done" && !refusal && chunk.part?.type !== "output_text")
+			return results;
+		const text = refusal
+			? (chunk.refusal ?? chunk.part?.refusal)
+			: (chunk.text ?? chunk.part?.text);
+		if (typeof text === "string") emitText(chunk, text, false, refusal);
 		const citations = collectAssistantItemCitations({ content: [chunk.part] }, chunk.output_index);
 		if (citations.length)
 			results.push({
@@ -2927,10 +3005,12 @@ export function parseResponsesAPIEvent(
 		if (type === "response.output_item.done") {
 			const parts = chunk.item.type === "message" ? (chunk.item.content ?? []) : [chunk.item];
 			for (const [contentIndex, part] of parts.entries()) {
-				if (part?.type !== "output_text" && part?.type !== "text") continue;
+				const refusal = part?.type === "refusal";
+				if (!refusal && part?.type !== "output_text" && part?.type !== "text") continue;
 				const partChunk = { ...chunk, content_index: contentIndex };
 				if (textLanes.get(responsesBlockId(partChunk, "text"))?.completed) continue;
-				if (typeof part.text === "string") emitText(partChunk, part.text, false);
+				const text = refusal ? part.refusal : part.text;
+				if (typeof text === "string") emitText(partChunk, text, false, refusal);
 				const citations = collectAssistantItemCitations({ content: [part] }, chunk.output_index);
 				if (citations.length)
 					results.push({
@@ -3506,6 +3586,7 @@ async function* parseSSEStream(
 	let buffer = "";
 	// Accumulate tool call chunks by index
 	const toolAccum = new Map<number, ToolAccumEntry>();
+	const refusalSent = { chars: 0 };
 	let lineCount = 0;
 	// Track SSE event: type for gateway-injected events
 	let currentEventType = "";
@@ -3534,7 +3615,7 @@ async function* parseSSEStream(
 					});
 				}
 				lineCount++;
-				const events = parseSSELine(line, toolAccum, currentEventType, emitStopReason);
+				const events = parseSSELine(line, toolAccum, refusalSent, currentEventType, emitStopReason);
 				currentEventType = "";
 				for (const evt of events) {
 					yield evt;
@@ -3543,7 +3624,7 @@ async function* parseSSEStream(
 		}
 		// Process any remaining data in the buffer after stream ends
 		if (buffer.trim()) {
-			const events = parseSSELine(buffer, toolAccum, currentEventType, emitStopReason);
+			const events = parseSSELine(buffer, toolAccum, refusalSent, currentEventType, emitStopReason);
 			for (const evt of events) {
 				yield evt;
 			}
@@ -3589,6 +3670,7 @@ function flushToolAccum(toolAccum: Map<number, ToolAccumEntry>): ParsedStreamEve
 function parseSSELine(
 	line: string,
 	toolAccum: Map<number, ToolAccumEntry>,
+	refusalSent: { chars: number },
 	eventType?: string,
 	emitStopReason = false,
 ): ParsedStreamEvent[] {
@@ -3796,6 +3878,12 @@ function parseSSELine(
 		messageAny?.reasoning;
 	if (typeof reasoning === "string" && reasoning) results.push({ reasoning });
 	if (delta?.content) results.push({ text: delta.content });
+	// The final `message` snapshot only fills in what the deltas did not carry.
+	const refused = delta?.refusal || messageAny?.refusal?.slice?.(refusalSent.chars);
+	if (typeof refused === "string" && refused) {
+		const text = boundRefusal(refusalSent, refused);
+		if (text) results.push({ text, stopReason: "refusal" });
+	}
 
 	// Tool call deltas — emit as toolUseChunk for early execution support
 	if (delta?.tool_calls) {

@@ -167,6 +167,29 @@ describe("CodexProvider policy-violation capture", () => {
 		}
 	});
 
+	test("a model refusal of an auxiliary request says nothing about the credential", async () => {
+		const provider = new CodexProvider({ useWebSocket: false });
+		const { calls, restore } = stubManager(provider, fakeContext());
+		const frames = [
+			{ type: "response.refusal.delta", output_index: 0, delta: "No: usage limit reached" },
+			{ type: "response.completed", response: { id: "resp-1", status: "completed" } },
+		];
+		globalThis.fetch = (async () =>
+			new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""), {
+				headers: { "content-type": "text/event-stream" },
+				// fetch stub
+			})) as any;
+
+		try {
+			const error = await provider.generateWithMeta("title", "codex:gpt-5.5").catch((err) => err);
+			expect(error).toMatchObject({ classification: "refusal", retryable: false });
+			expect(calls.failure).toHaveLength(0);
+			expect(calls.quota).toHaveLength(0);
+		} finally {
+			restore();
+		}
+	});
+
 	test("ordinary upstream 500 still reports a failure (guard does not overreach)", async () => {
 		const provider = new CodexProvider({ useWebSocket: false });
 		const ctx = fakeContext();
