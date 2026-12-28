@@ -12,7 +12,7 @@ import { OpenAIProvider } from "../openai-provider";
 /**
  * Command Code 的会话头。
  *
- * Provider API 的推理端点自 2026-12-23 00:00 UTC 起要求带 `CommandCode-Session-Id`，
+ * Provider API 的推理端点自 2026-12-23 23:59 UTC 起要求带 `CommandCode-Session-Id`，
  * 缺了返回 400 session_id_required。所有断言都走真实出站请求（stub fetch），
  * 避免“算出来了但没上线路”的情形。
  */
@@ -25,6 +25,7 @@ async function chatHeaders(
 	provider: { chat: (params: never) => AsyncIterable<unknown> },
 	model: string,
 	body: string,
+	overrides: Record<string, unknown> = {},
 ): Promise<Headers> {
 	const original = globalThis.fetch;
 	let captured = new Headers();
@@ -45,6 +46,7 @@ async function chatHeaders(
 			tools: [],
 			toolResults: [],
 			signal: new AbortController().signal,
+			...overrides,
 		} as never)) {
 			// drain
 		}
@@ -188,6 +190,71 @@ describe("outgoing requests", () => {
 			"data: [DONE]\n\n",
 		);
 		expect(headers.get(COMMAND_CODE_SESSION_HEADER)).toBeNull();
+	});
+
+	test("a full-prefix side request shares its host's session", async () => {
+		const side = { conversationId: "side", promptCacheKey: CONVERSATION };
+		for (const headers of [
+			await chatHeaders(
+				new OpenAIProvider(openaiConfig()),
+				"CommandCode:gpt-test",
+				"data: [DONE]\n\n",
+				side,
+			),
+			await chatHeaders(
+				new AnthropicProvider(anthropicConfig()),
+				"CommandCode:claude-haiku",
+				'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+				side,
+			),
+		]) {
+			expect(headers.get(COMMAND_CODE_SESSION_HEADER)).toBe(
+				deriveCommandCodeSessionId(CONVERSATION),
+			);
+		}
+	});
+
+	test("a blank operator header does not leave the request without a session", async () => {
+		const extraHeaders = { "CommandCode-Session-Id": "" };
+		const openai = await chatHeaders(
+			new OpenAIProvider(openaiConfig({ extraHeaders })),
+			"CommandCode:gpt-test",
+			"data: [DONE]\n\n",
+		);
+		expect(openai.get(COMMAND_CODE_SESSION_HEADER)).toBe(deriveCommandCodeSessionId(CONVERSATION));
+		const anthropic = await chatHeaders(
+			new AnthropicProvider(anthropicConfig({ extraHeaders })),
+			"CommandCode:claude-haiku",
+			'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+		);
+		expect(anthropic.get(COMMAND_CODE_SESSION_HEADER)).toBe(
+			deriveCommandCodeSessionId(CONVERSATION),
+		);
+	});
+
+	test("requests outside a conversation still carry a session header", async () => {
+		const original = globalThis.fetch;
+		const seen: Array<string | null> = [];
+		globalThis.fetch = (async (_input: unknown, init: { headers?: unknown }) => {
+			seen.push(new Headers((init?.headers ?? {}) as HeadersInit).get(COMMAND_CODE_SESSION_HEADER));
+			return new Response("data: [DONE]\n\n", {
+				headers: { "content-type": "text/event-stream" },
+			});
+		}) as unknown as typeof fetch;
+		try {
+			for (const provider of [
+				new OpenAIProvider(openaiConfig()),
+				new OpenAIProvider(openaiConfig({ apiMode: "responses" })),
+				new AnthropicProvider(anthropicConfig()),
+			]) {
+				// The stub returns no text; only the outgoing headers matter here.
+				await provider.generateWithMeta("title", "CommandCode:claude-haiku").catch(() => {});
+			}
+		} finally {
+			globalThis.fetch = original;
+		}
+		expect(seen.length).toBeGreaterThanOrEqual(3);
+		expect(seen.every((id) => !!id && UUID_SHAPE.test(id))).toBe(true);
 	});
 
 	test("an operator override reaches the wire instead of the derived id", async () => {

@@ -280,6 +280,13 @@ describe("status bar layout contract (NarratorInteractionStatusBar)", () => {
 		expect(elapsed).toContain('style={{ maxWidth: "100%" }}');
 	});
 
+	test("the running clock ticks in the status bar, not in the panel around it", async () => {
+		// A ticking value in the panel re-renders every control and the message list once a second.
+		const panel = await Bun.file(new URL("../NarratorPanel.tsx", import.meta.url)).text();
+		expect(panel).not.toContain("calculateEffectiveTurnElapsedMs");
+		expect(await statusBar()).toContain("turnStartedAt={workIndicator.turnStartedAt}");
+	});
+
 	test("every clipped status-bar label has a reveal affordance", async () => {
 		const source = await statusBar();
 		// The labels the status row can clip route through TruncatedText, which only
