@@ -223,16 +223,6 @@ describe("enroll-mode key delivery", () => {
 		expect(script).toContain('trap \'rm -f "$TMP_BINARY" "$TMP_ENROLL"\' EXIT INT TERM');
 	});
 
-	test("a failed exchange explains that the ticket is one-shot", () => {
-		// The most likely failure is an expired or already-redeemed ticket, and the only
-		// fix is a fresh install command. Saying so on the target machine saves a
-		// round trip to the docs.
-		for (const platform of ["linux-amd64", "windows-amd64"] as const) {
-			const { script } = buildExecutorInstallScript(input({ platform, tokenDelivery: "enroll" }));
-			expect(script.toLowerCase()).toContain("works once");
-		}
-	});
-
 	test("windows scripts use Invoke-RestMethod and verify a key came back", () => {
 		const { script } = buildExecutorInstallScript(
 			input({ platform: "windows-amd64", tokenDelivery: "enroll" }),

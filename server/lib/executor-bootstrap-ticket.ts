@@ -31,12 +31,24 @@
  *    `rotateDeviceTokenInTransaction`), and invalidates the whole ticket. So a
  *    stolen ticket redeemed first makes the legitimate run *fail loudly* instead
  *    of quietly sharing a credential.
- * 3. **Only over https or a private network** (enforced by the route layer, which
- *    is where the request origin is known).
+ * 3. **Only over https or a private network.** The ticket records the origin its
+ *    command was generated for (`enrollmentOrigin`), and that origin is judged by
+ *    `evaluateEnrollmentTransport` both when the command is generated and again,
+ *    under the settings of that moment, when the key is collected.
  *
- * `allowTokenDelivery: false` exists so the old prompt-based script can keep
- * using tickets for `script`/`binary` while being structurally unable to hand out
- * a token — the guarantee is in the ticket, not in the script text.
+ * A ticket without an `enrollmentOrigin` cannot hand out a token at all. That is what
+ * the prompt-based script uses for `script`/`binary` — the guarantee is in the ticket,
+ * not in the script text.
+ *
+ * ## Why the recorded origin, not the request's
+ *
+ * Behind a TLS-terminating proxy the request arrives as plain http, and what the
+ * proxy says about the outer hop counts only if it sends the header AND is listed as
+ * trusted. Judging by that refused working https deployments, and only after the
+ * executor was already installed on the target machine. It protected nothing in
+ * return: a generated command only ever posts to its own origin, so reaching us over
+ * public http takes someone rewriting it — and by then the ticket has crossed the
+ * wire in plaintext, where whoever saw it can redeem it over https anyway.
  *
  * Tickets live in memory only: they expire in minutes, and a server restart just
  * means the operator regenerates the script, so persisting them would add a table
@@ -52,6 +64,10 @@ import {
 import { helperSourceIdentity, normalizeHelperSource } from "../../shared/helper-distribution";
 import { ValidationError } from "./errors";
 import type { ExecutorArtifactBinding } from "./executor-binaries";
+import {
+	type EnrollmentTransportVerdict,
+	evaluateEnrollmentTransport,
+} from "./executor-enrollment-policy";
 import { captureHelperSource } from "./helper-distribution-runtime";
 import { logger } from "./logger";
 
@@ -108,8 +124,8 @@ interface TicketRecord {
 	value: string;
 	deviceId: string | null;
 	deviceSlug: string | null;
-	/** False for prompt-mode scripts: such a ticket can never yield a token. */
-	allowTokenDelivery: boolean;
+	/** Null for prompt-mode scripts: such a ticket can never yield a token. */
+	enrollmentOrigin: string | null;
 	expiresAt: number;
 	usesByPurpose: Record<ExecutorTicketPurpose, number>;
 	/** Set once the token has been handed out: the ticket is spent entirely. */
@@ -127,8 +143,11 @@ export interface IssueExecutorTicketOptions {
 	signal?: AbortSignal;
 	deviceId?: string | null;
 	deviceSlug?: string | null;
-	/** Defaults to false: a ticket only yields a token when asked to. */
-	allowTokenDelivery?: boolean;
+	/**
+	 * Origin the generated command collects the device key from. Omitted by default: a
+	 * ticket only yields a token when its caller says how the token will travel.
+	 */
+	enrollmentOrigin?: URL | null;
 	/** Script body served by the public `script` endpoint. */
 	script?: { body: string; filename: string; shell: "sh" | "powershell" } | null;
 	now?: number;
@@ -147,7 +166,10 @@ export type ExecutorTicketRejection =
 	| "already_used"
 	| "platform_mismatch"
 	| "purpose_not_allowed"
-	| "purpose_exhausted";
+	| "purpose_exhausted"
+	| "unsafe_transport";
+
+type EnrollmentTransportRefusal = Extract<EnrollmentTransportVerdict, { allowed: false }>["reason"];
 
 export interface ExecutorTicketRedemption {
 	artifact?: ExecutorArtifactBinding | null;
@@ -167,6 +189,10 @@ export interface ExecutorTicketRedemption {
 	 * is nothing to attribute.
 	 */
 	firstUse?: ExecutorTicketUse | null;
+	/** Present for an `unsafe_transport` rejection, which does not spend the ticket. */
+	transport?: { reason: EnrollmentTransportRefusal; hostname: string };
+	/** Origin the command was generated for; set on a successful `token` redemption. */
+	enrollmentOrigin?: string | null;
 	/** Present for a successful `script` redemption. */
 	script?: { body: string; filename: string; shell: "sh" | "powershell" } | null;
 }
@@ -277,7 +303,7 @@ function issueTicket(
 	const now = options.now ?? Date.now();
 	const deviceId = options.deviceId ?? null;
 	const deviceSlug = options.deviceSlug ?? null;
-	const allowTokenDelivery = options.allowTokenDelivery ?? false;
+	const enrollmentOrigin = options.enrollmentOrigin?.origin ?? null;
 	// Validate the entire snapshot again immediately before registering it. A later
 	// variant (or caller-owned getter) must not obsolete an earlier variant.
 	for (const variant of variants.values()) {
@@ -305,7 +331,7 @@ function issueTicket(
 		value,
 		deviceId,
 		deviceSlug,
-		allowTokenDelivery,
+		enrollmentOrigin,
 		expiresAt: now + EXECUTOR_TICKET_TTL_MS,
 		usesByPurpose: emptyUses(),
 		invalidated: false,
@@ -316,7 +342,7 @@ function issueTicket(
 	return {
 		ticket: value,
 		expiresAt: record.expiresAt,
-		allowTokenDelivery: record.allowTokenDelivery,
+		allowTokenDelivery: record.enrollmentOrigin !== null,
 	};
 }
 
@@ -346,6 +372,8 @@ function recordUse(record: TicketRecord, context: RedeemContext, now: number): v
 export interface RedeemContext {
 	ip?: string | null;
 	userAgent?: string | null;
+	/** Current `settings.devices.allowPlaintextEnrollmentOnPrivateNetwork`; `token` only. */
+	allowPrivateNetworkPlaintext?: boolean;
 	now?: number;
 }
 
@@ -408,7 +436,7 @@ export function redeemExecutorTicket(
 		// Cross-target and unpublished platforms never consume the shared budget.
 		return { ok: false, reason: "platform_mismatch", ...attribution };
 	}
-	if (purpose === "token" && !record.allowTokenDelivery) {
+	if (purpose === "token" && !record.enrollmentOrigin) {
 		return { ok: false, reason: "purpose_not_allowed", ...attribution };
 	}
 	if (purpose === "script" && !variant.script?.body) {
@@ -416,6 +444,23 @@ export function redeemExecutorTicket(
 	}
 	if (record.usesByPurpose[purpose] >= PURPOSE_LIMITS[purpose]) {
 		return { ok: false, reason: "purpose_exhausted", ...attribution };
+	}
+	if (purpose === "token" && record.enrollmentOrigin) {
+		// Last, so only the holder of a redeemable ticket learns why; and before the use
+		// is recorded, so a settings problem does not burn the only-once exchange.
+		const origin = new URL(record.enrollmentOrigin);
+		const transport = evaluateEnrollmentTransport({
+			origin,
+			allowPrivateNetworkPlaintext: context.allowPrivateNetworkPlaintext ?? false,
+		});
+		if (!transport.allowed) {
+			return {
+				ok: false,
+				reason: "unsafe_transport",
+				transport: { reason: transport.reason, hostname: origin.hostname },
+				...attribution,
+			};
+		}
 	}
 
 	record.usesByPurpose[purpose] += 1;
@@ -435,6 +480,7 @@ export function redeemExecutorTicket(
 		deviceId: record.deviceId,
 		deviceSlug: record.deviceSlug,
 		script: purpose === "script" && variant.script ? { ...variant.script } : null,
+		enrollmentOrigin: purpose === "token" ? record.enrollmentOrigin : null,
 	};
 }
 

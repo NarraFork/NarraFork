@@ -30,7 +30,10 @@ export type EnrollmentTransportVerdict =
 	| { allowed: false; reason: "insecure_public" | "private_network_not_enabled" };
 
 export interface EnrollmentTransportInput {
-	/** The origin the *target machine* will use, as resolved for the install script. */
+	/**
+	 * The origin the *target machine* uses, as written into the install command. Never
+	 * the origin a request appears to arrive on: behind a proxy that is a different hop.
+	 */
 	origin: URL;
 	/** `settings.devices.allowPlaintextEnrollmentOnPrivateNetwork`. */
 	allowPrivateNetworkPlaintext: boolean;

@@ -6,7 +6,8 @@
  * up in exchange for a one-line install, so the properties that make the trade
  * acceptable are pinned here rather than trusted to review:
  *
- * 1. An unsuitable transport is refused BEFORE the ticket is spent.
+ * 1. A command generated for an unsuitable transport is refused, without spending the
+ *    ticket. The command's own address is judged, not the hop a proxy hands us.
  * 2. The exchange rotates the key, so the ticket is single-assignment and a
  *    duplicate redemption fails visibly instead of silently sharing a credential.
  * 3. Who collected the key is recorded.
@@ -85,17 +86,21 @@ async function makeDevice(): Promise<{ id: string; tokenHash: string }> {
 }
 
 /**
- * Issue an enroll-capable ticket and POST to the endpoint through a real request,
- * so the origin the policy sees comes from the URL rather than a stub.
+ * Issue a ticket for a command generated at `commandUrl` and POST to the endpoint.
+ * `url` is where the request arrives, which a reverse proxy makes a different address.
  */
 async function enroll(
 	deviceId: string,
-	options: { url?: string; userAgent?: string; ticket?: string } = {},
+	options: { commandUrl?: string; url?: string; userAgent?: string; ticket?: string } = {},
 ) {
+	const commandUrl = options.commandUrl ?? "https://nf.example.com";
 	const ticket =
 		options.ticket ??
-		issueExecutorTicket("linux-amd64", { deviceId, allowTokenDelivery: true }).ticket;
-	const url = options.url ?? "https://nf.example.com";
+		issueExecutorTicket("linux-amd64", {
+			deviceId,
+			enrollmentOrigin: new URL(commandUrl),
+		}).ticket;
+	const url = options.url ?? commandUrl;
 	const response = await app().request(
 		`${url}/api/executor/enroll/linux-amd64?ticket=${ticket}`,
 		{ method: "POST", headers: options.userAgent ? { "User-Agent": options.userAgent } : {} },
@@ -105,66 +110,81 @@ async function enroll(
 }
 
 describe("transport requirements", () => {
-	test("https enrollment succeeds", async () => {
-		const device = await makeDevice();
-		const { response } = await enroll(device.id);
-		expect(response.status).toBe(200);
-		expect((await response.json()).token).toMatch(/^rdev_[0-9a-f]{40}$/);
+	test("an https command succeeds, also when a proxy hands the request over as http", async () => {
+		for (const url of ["https://nf.example.com", "http://nf.example.com", "http://upstream:7779"]) {
+			const device = await makeDevice();
+			const { response } = await enroll(device.id, { url });
+			expect(response.status).toBe(200);
+			expect((await response.json()).token).toMatch(/^rdev_[0-9a-f]{40}$/);
+		}
 	});
 
-	test("plaintext http on a public host is refused", async () => {
-		const device = await makeDevice();
-		setAllowPlaintext(false);
-		const { response } = await enroll(device.id, { url: "http://nf.example.com" });
-		expect(response.status).toBe(403);
-		expect((await response.json()).error).toContain("https");
-	});
-
-	test("plaintext http on a public host stays refused even with the opt-in on", async () => {
+	test("a plaintext command for a public host is refused, whatever the opt-in says", async () => {
 		// The opt-in covers private networks only. If it also unlocked routable
 		// plaintext, a LAN-motivated toggle would start leaking keys over the internet.
-		const device = await makeDevice();
-		setAllowPlaintext(true);
-		const { response } = await enroll(device.id, { url: "http://nf.example.com" });
-		expect(response.status).toBe(403);
+		for (const optIn of [false, true]) {
+			const device = await makeDevice();
+			setAllowPlaintext(optIn);
+			// Arriving over https or loopback does not rescue it either.
+			for (const url of [undefined, "https://nf.example.com", "http://127.0.0.1:7779"]) {
+				const { response } = await enroll(device.id, {
+					commandUrl: "http://nf.example.com",
+					url,
+				});
+				expect(response.status).toBe(403);
+				expect((await response.json()).error).toContain("https");
+			}
+		}
 	});
 
-	test("plaintext loopback succeeds, since nothing leaves the machine", async () => {
+	test("a loopback command succeeds, since nothing leaves the machine", async () => {
 		const device = await makeDevice();
 		setAllowPlaintext(false);
-		const { response } = await enroll(device.id, { url: "http://127.0.0.1:7779" });
+		const { response } = await enroll(device.id, { commandUrl: "http://127.0.0.1:7779" });
 		expect(response.status).toBe(200);
 	});
 
-	test("plaintext on a private network follows the opt-in", async () => {
-		const denied = await makeDevice();
+	test("a private-network command follows the opt-in, and a refusal spends nothing", async () => {
+		const device = await makeDevice();
+		const commandUrl = "http://192.168.1.20:7779";
 		setAllowPlaintext(false);
-		expect((await enroll(denied.id, { url: "http://192.168.1.20:7779" })).response.status).toBe(
-			403,
+		const refused = await enroll(device.id, { commandUrl });
+		expect(refused.response.status).toBe(403);
+		expect((await refused.response.json()).error).toContain(
+			"allowPlaintextEnrollmentOnPrivateNetwork",
 		);
+		const row = await db.query.remoteDevices.findFirst({
+			where: eq(remoteDevices.id, device.id),
+		});
+		expect(row?.tokenHash).toBe(device.tokenHash);
 
-		const allowed = await makeDevice();
+		// Otherwise a settings problem would burn the operator's only-once exchange and
+		// force them to generate the command again.
 		setAllowPlaintext(true);
-		expect((await enroll(allowed.id, { url: "http://192.168.1.20:7779" })).response.status).toBe(
-			200,
-		);
+		const { response } = await enroll(device.id, { commandUrl, ticket: refused.ticket });
+		expect(response.status).toBe(200);
 	});
 
-	test("a refused transport does NOT spend the ticket", async () => {
-		// Otherwise a misconfiguration would burn the operator's only-once exchange and
-		// force them to regenerate the install command for a settings problem.
+	test("without a redeemable ticket the answer never depends on transport or ticket state", async () => {
 		const device = await makeDevice();
 		setAllowPlaintext(false);
-		const ticket = issueExecutorTicket("linux-amd64", {
+		const spent = (await enroll(device.id)).ticket;
+		const promptOnly = issueExecutorTicket("linux-amd64", { deviceId: device.id }).ticket;
+		const expired = issueExecutorTicket("linux-amd64", {
 			deviceId: device.id,
-			allowTokenDelivery: true,
+			enrollmentOrigin: new URL("http://nf.example.com"),
+			now: 0,
 		}).ticket;
-
-		expect(
-			(await enroll(device.id, { url: "http://nf.example.com", ticket })).response.status,
-		).toBe(403);
-		// Same ticket, now over https: still good.
-		expect((await enroll(device.id, { ticket })).response.status).toBe(200);
+		const answers = new Set<string>();
+		for (const ticket of ["f".repeat(64), "not-hex", spent, promptOnly, expired]) {
+			for (const url of ["https://nf.example.com", "http://nf.example.com"]) {
+				const { response } = await enroll(device.id, { ticket, url });
+				answers.add(`${response.status} ${await response.text()}`);
+			}
+		}
+		expect(answers.size).toBe(1);
+		expect([...answers][0]).toStartWith("403 ");
+		expect([...answers][0]).toContain("Generate a fresh one");
 	});
 });
 
@@ -186,7 +206,7 @@ describe("key rotation and single assignment", () => {
 		const device = await makeDevice();
 		const ticket = issueExecutorTicket("linux-amd64", {
 			deviceId: device.id,
-			allowTokenDelivery: true,
+			enrollmentOrigin: new URL("https://nf.example.com"),
 		}).ticket;
 		expect((await enroll(device.id, { ticket })).response.status).toBe(200);
 		// This is the property that makes a leaked install command survivable: whoever
@@ -207,7 +227,7 @@ describe("key rotation and single assignment", () => {
 		const ticket = issueExecutorTicket("linux-amd64", {
 			deviceId: device.id,
 			deviceSlug: "build-box",
-			allowTokenDelivery: true,
+			enrollmentOrigin: new URL("https://nf.example.com"),
 		}).ticket;
 
 		const warnings: Array<Record<string, unknown>> = [];
@@ -237,7 +257,7 @@ describe("key rotation and single assignment", () => {
 		const device = await makeDevice();
 		const ticket = issueExecutorTicket("linux-amd64", {
 			deviceId: device.id,
-			allowTokenDelivery: false,
+			enrollmentOrigin: null,
 		}).ticket;
 		const response = await app().request(
 			`https://nf.example.com/api/executor/enroll/linux-amd64?ticket=${ticket}`,
@@ -283,7 +303,7 @@ describe("device availability", () => {
 		const device = await makeDevice();
 		const ticket = issueExecutorTicket("linux-amd64", {
 			deviceId: device.id,
-			allowTokenDelivery: true,
+			enrollmentOrigin: new URL("https://nf.example.com"),
 		}).ticket;
 		await db
 			.update(remoteDevices)

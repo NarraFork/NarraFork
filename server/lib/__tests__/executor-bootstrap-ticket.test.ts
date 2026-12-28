@@ -29,7 +29,8 @@ describe("issueExecutorTicket", () => {
 		// this flag must not be able to hand out a device key.
 		expect(issueExecutorTicket("linux-amd64").allowTokenDelivery).toBe(false);
 		expect(
-			issueExecutorTicket("linux-amd64", { allowTokenDelivery: true }).allowTokenDelivery,
+			issueExecutorTicket("linux-amd64", { enrollmentOrigin: new URL("https://nf.example.com") })
+				.allowTokenDelivery,
 		).toBe(true);
 	});
 
@@ -97,7 +98,7 @@ describe("token delivery", () => {
 	test("the key can be exchanged exactly once", () => {
 		const issued = issueExecutorTicket("linux-amd64", {
 			deviceId: "dev-42",
-			allowTokenDelivery: true,
+			enrollmentOrigin: new URL("https://nf.example.com"),
 		});
 		const first = redeemExecutorTicket(issued.ticket, "linux-amd64", "token");
 		expect(first.ok).toBe(true);
@@ -113,7 +114,10 @@ describe("token delivery", () => {
 		// still authorize afterwards would refer to a secret that no longer exists.
 		// More importantly: a stolen ticket redeemed first must make the legitimate
 		// run fail visibly rather than quietly share a credential.
-		const issued = issueExecutorTicket("linux-amd64", { allowTokenDelivery: true, script: SCRIPT });
+		const issued = issueExecutorTicket("linux-amd64", {
+			enrollmentOrigin: new URL("https://nf.example.com"),
+			script: SCRIPT,
+		});
 		expect(redeemExecutorTicket(issued.ticket, "linux-amd64", "token").ok).toBe(true);
 		expect(redeemExecutorTicket(issued.ticket, "linux-amd64", "binary").reason).toBe(
 			"already_used",
@@ -127,7 +131,7 @@ describe("token delivery", () => {
 		// The guarantee lives in the ticket, not in the script text: even if a script
 		// were somehow rewritten to call the enroll endpoint, its ticket refuses.
 		const issued = issueExecutorTicket("linux-amd64", {
-			allowTokenDelivery: false,
+			enrollmentOrigin: null,
 			script: SCRIPT,
 		});
 		const refused = redeemExecutorTicket(issued.ticket, "linux-amd64", "token");
@@ -136,6 +140,32 @@ describe("token delivery", () => {
 		// And refusing does not burn the ticket's legitimate uses.
 		expect(redeemExecutorTicket(issued.ticket, "linux-amd64", "script").ok).toBe(true);
 		expect(redeemExecutorTicket(issued.ticket, "linux-amd64", "binary").ok).toBe(true);
+	});
+});
+
+describe("the address a command was generated for", () => {
+	test("is judged when the key is collected, and a refusal leaves the ticket whole", () => {
+		const issued = issueExecutorTicket("linux-amd64", {
+			enrollmentOrigin: new URL("http://192.168.1.20:7779/ignored/path"),
+			script: SCRIPT,
+		});
+		const refused = redeemExecutorTicket(issued.ticket, "linux-amd64", "token");
+		expect(refused.ok).toBe(false);
+		expect(refused.reason).toBe("unsafe_transport");
+		expect(refused.transport).toEqual({
+			reason: "private_network_not_enabled",
+			hostname: "192.168.1.20",
+		});
+		// Not even recorded as a use: nothing was handed out.
+		expect(peekExecutorTicketUse(issued.ticket)?.firstUse).toBeNull();
+		// The program and script carry no key, so they are not gated.
+		expect(redeemExecutorTicket(issued.ticket, "linux-amd64", "binary").ok).toBe(true);
+
+		const allowed = redeemExecutorTicket(issued.ticket, "linux-amd64", "token", {
+			allowPrivateNetworkPlaintext: true,
+		});
+		expect(allowed.ok).toBe(true);
+		expect(allowed.enrollmentOrigin).toBe("http://192.168.1.20:7779");
 	});
 });
 
@@ -213,7 +243,9 @@ describe("redemption provenance", () => {
 	test("records the first and latest redemption", () => {
 		// This is the only evidence available if a ticket leaks, so it must survive
 		// past the redemption that spends the ticket.
-		const issued = issueExecutorTicket("linux-amd64", { allowTokenDelivery: true });
+		const issued = issueExecutorTicket("linux-amd64", {
+			enrollmentOrigin: new URL("https://nf.example.com"),
+		});
 		redeemExecutorTicket(issued.ticket, "linux-amd64", "binary", {
 			ip: "10.0.0.5",
 			userAgent: "curl/8",
@@ -249,7 +281,7 @@ describe("redemption provenance", () => {
 		const issued = issueExecutorTicket("linux-amd64", {
 			deviceId: "dev1",
 			deviceSlug: "build-box",
-			allowTokenDelivery: true,
+			enrollmentOrigin: new URL("https://nf.example.com"),
 		});
 		expect(
 			redeemExecutorTicket(issued.ticket, "linux-amd64", "token", { ip: "203.0.113.9", now: 50 })

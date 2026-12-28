@@ -164,6 +164,9 @@ function normalizeInstallCa(pem: string | undefined): string | undefined {
 const CA_CURL_FLAGS =
 	'--disable --fail --silent --show-error --location --max-redirs 5 --proto "=https" --proto-redir "=https" --connect-timeout 15 --max-time 300';
 
+// The enrollment request keeps an error reply's body: NarraFork puts the reason there.
+const CA_CURL_ENROLL_FLAGS = CA_CURL_FLAGS.replace(" --fail", "");
+
 // Built-in/private CAs may have no CRL, or its distribution point may be offline.
 // Schannel best-effort (curl >= 7.70.0) tolerates only unavailable revocation data;
 // certificate chain/hostname checks and known-revoked rejection remain enabled.
@@ -182,6 +185,7 @@ const WINDOWS_CA_CURL_SETUP = [
 		"$nfCurlCaFlags = @('--ssl-revoke-best-effort') }",
 ];
 const WINDOWS_CA_CURL_FLAGS = `${CA_CURL_FLAGS} @nfCurlCaFlags`;
+const WINDOWS_CA_CURL_ENROLL_FLAGS = `${CA_CURL_ENROLL_FLAGS} @nfCurlCaFlags`;
 
 export function buildExecutorInstallOneLiner(input: {
 	scriptUrl: string;
@@ -976,30 +980,69 @@ function ptyNotice(platform: ExecutorPlatform): string[] {
 const UNIX_CURL_COMPRESSED =
 	"NF_CURL_COMPRESSED=; curl -V 2>/dev/null | grep -q 'libz' && NF_CURL_COMPRESSED=--compressed";
 
-function unixDownload(input: ResolvedInput, enroll: boolean): string[] {
-	const url = shellSingleQuote(enroll ? input.enrollUrl : input.downloadUrl);
-	const target = enroll ? '"$TMP_ENROLL"' : '"$TMP_BINARY"';
-	const failure = enroll ? " || ENROLL_FAILED=1" : "";
+const REQUIRE_CURL_FOR_CA =
+	'command -v curl >/dev/null 2>&1 || { echo "NarraFork custom CA installation requires curl." >&2; exit 1; }';
+
+function unixDownload(input: ResolvedInput): string[] {
+	const url = shellSingleQuote(input.downloadUrl);
 	// The binary comes gzip-compressed when curl can unpack it (built with zlib):
 	// about 3.6 MB instead of 9. A curl without zlib rejects --compressed, so ask first.
-	const compressed = enroll ? [] : [UNIX_CURL_COMPRESSED];
-	const compressedFlag = enroll ? "" : "$NF_CURL_COMPRESSED ";
 	if (input.caCertPem) {
 		return [
-			'command -v curl >/dev/null 2>&1 || { echo "NarraFork custom CA installation requires curl." >&2; exit 1; }',
-			...compressed,
-			`curl ${CA_CURL_FLAGS} ${compressedFlag}--max-filesize ${enroll ? 65536 : 134217728} --cacert "$TMP_CA" ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
+			REQUIRE_CURL_FOR_CA,
+			UNIX_CURL_COMPRESSED,
+			`curl ${CA_CURL_FLAGS} $NF_CURL_COMPRESSED --max-filesize 134217728 --cacert "$TMP_CA" ${url} -o "$TMP_BINARY"`,
 		];
 	}
 	return [
 		"if command -v curl >/dev/null 2>&1; then",
-		...compressed.map((line) => `  ${line}`),
-		`  curl -fsSL ${compressedFlag}${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
+		`  ${UNIX_CURL_COMPRESSED}`,
+		`  curl -fsSL $NF_CURL_COMPRESSED ${url} -o "$TMP_BINARY"`,
 		"elif command -v wget >/dev/null 2>&1; then",
+		`  wget -qO "$TMP_BINARY" ${url}`,
+		"else",
+		'  echo "Neither curl nor wget is available." >&2',
+		"  exit 1",
+		"fi",
+	];
+}
+
+/**
+ * POST the ticket and leave the reply in `$TMP_ENROLL`: the key, or on failure
+ * (`ENROLL_FAILED=1`) whatever error body came back. `$ENROLL_STATUS` is non-empty
+ * when a complete HTTP reply arrived, as opposed to a broken connection.
+ *
+ * curl runs without `-f`, which would throw that body away.
+ */
+function unixEnrollRequest(input: ResolvedInput): string[] {
+	const url = shellSingleQuote(input.enrollUrl);
+	const curl = (flags: string) => [
+		`ENROLL_STATUS=$(curl ${flags} -X POST ${url} -o "$TMP_ENROLL" -w '%{http_code}') || { ENROLL_STATUS=; ENROLL_FAILED=1; }`,
+		'case "$ENROLL_STATUS" in',
+		"  ''|2??) ;;",
+		"  *) ENROLL_FAILED=1 ;;",
+		"esac",
+	];
+	if (input.caCertPem) {
+		return [
+			"ENROLL_FAILED=0",
+			...curl(`${CA_CURL_ENROLL_FLAGS} --max-filesize 65536 --cacert "$TMP_CA"`),
+		];
+	}
+	// NarraFork releases the key on the strength of this address being https, so a
+	// redirect must not take the exchange off it.
+	const httpsOnly = input.enrollUrl.startsWith("https:") ? ' --proto-redir "=https"' : "";
+	return [
+		"ENROLL_FAILED=0",
+		"ENROLL_STATUS=",
+		"if command -v curl >/dev/null 2>&1; then",
+		...curl(`-sSL${httpsOnly}`).map((line) => `  ${line}`),
+		"elif command -v wget >/dev/null 2>&1; then",
+		// GNU wget can keep an error body, and exits 8 for an HTTP error; BusyBox wget has
+		// neither and prints the status line itself.
+		"  NF_WGET_BODY=; wget --help 2>&1 | grep -q -e '--content-on-error' && NF_WGET_BODY=--content-on-error",
 		// Empty --post-data is shared by GNU and BusyBox wget; --method is not.
-		enroll
-			? `  wget -q --post-data='' -O ${target} ${url}${failure}`
-			: `  wget -qO ${target} ${url}`,
+		`  wget -q $NF_WGET_BODY --post-data='' -O "$TMP_ENROLL" ${url} || { [ $? -ne 8 ] || ENROLL_STATUS=error; ENROLL_FAILED=1; }`,
 		"else",
 		'  echo "Neither curl nor wget is available." >&2',
 		"  exit 1",
@@ -1010,6 +1053,15 @@ function unixDownload(input: ResolvedInput, enroll: boolean): string[] {
 function unixCleanupTrap(input: ResolvedInput, enroll = false): string {
 	return `trap 'rm -f "$TMP_BINARY"${input.caCertPem ? ' "$TMP_CA"' : ""}${enroll ? ' "$TMP_ENROLL"' : ""}' EXIT INT TERM`;
 }
+
+/** Bound on server text shown by the scripts; the longest refusal is under 400. */
+const MAX_ENROLL_ERROR_CHARS = 500;
+
+/** NarraFork always states a reason, so an error reply without one came from elsewhere. */
+const ENROLL_FOREIGN_REPLY = [
+	"The reply does not look like NarraFork's: a reverse proxy or firewall in front of it",
+	"probably answered. Let POST requests to /api/executor/ through, then run the command again.",
+];
 
 function unixTokenAcquisition(input: ResolvedInput): string[] {
 	if (input.tokenDelivery === "prompt") {
@@ -1043,12 +1095,23 @@ function unixTokenAcquisition(input: ResolvedInput): string[] {
 		// Chained onto the binary's trap so a failure here cannot leave the key
 		// response behind on disk.
 		unixCleanupTrap(input, true),
-		...unixDownload(input, true),
+		...unixEnrollRequest(input),
+		'if [ "$ENROLL_FAILED" = "1" ]; then',
+		// Only the reply's "error" text is ever shown, never the reply itself, which could
+		// be a cut-off success carrying the key. It is remote text on a terminal: bounded,
+		// stripped to printable ASCII, and printed with printf because `echo` in some
+		// shells turns the JSON escapes left in it back into control characters.
+		`  ENROLL_ERROR=$(head -c 65536 "$TMP_ENROLL" | LC_ALL=C tr -cd '[:print:]' | sed -n 's/.*"error"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | cut -c1-${MAX_ENROLL_ERROR_CHARS})`,
 		// shell parameter expansion, not a JS template
-		'if [ "${ENROLL_FAILED:-0}" = "1" ]; then',
-		'  echo "Could not obtain the device key." >&2',
-		'  echo "The enrollment ticket is short-lived and works once. Generate a fresh" >&2',
-		'  echo "install command in NarraFork (Settings -> Remote devices) and retry." >&2',
+		'  echo "Could not obtain the device key${ENROLL_STATUS:+ (HTTP $ENROLL_STATUS)}." >&2',
+		'  if [ -n "$ENROLL_ERROR" ]; then',
+		"    printf 'NarraFork says: %s\\n' \"$ENROLL_ERROR\" >&2",
+		'  elif [ -n "$ENROLL_STATUS" ]; then',
+		...ENROLL_FOREIGN_REPLY.map((line) => `    echo "${line}" >&2`),
+		"  else",
+		'    echo "No reason was received. Check that this machine can reach NarraFork, and look" >&2',
+		'    echo "in the NarraFork server log, then run the same command again." >&2',
+		"  fi",
 		"  exit 1",
 		"fi",
 		// sed, not jq: a minimal host reliably has the former and often lacks the
@@ -1369,7 +1432,7 @@ function buildUnixScript(input: ResolvedInput): string {
 					`printf '%s' ${q(input.caCertPem)} > "$TMP_CA"`,
 				]
 			: []),
-		...unixDownload(input, false),
+		...unixDownload(input),
 		"",
 		"# Verify the digest even though the download used TLS: this script may have",
 		"# been forwarded, and the binary gains full access to the account it runs as.",
@@ -1465,21 +1528,32 @@ function windowsTokenAcquisition(input: ResolvedInput): string[] {
 	}
 	return [
 		"Write-Host 'Requesting the device key from NarraFork…'",
+		"$enrollBody = ''",
 		"try {",
 		...(input.caCertPem
 			? [
-					`  $enrollJson = & $nfCurl ${WINDOWS_CA_CURL_FLAGS} --max-filesize 65536 --cacert $caFile -X POST ${q(input.enrollUrl)}`,
-					"  if ($LASTEXITCODE -ne 0) { throw 'NarraFork enrollment request failed.' }",
-					"  $enrollResponse = ($enrollJson -join [Environment]::NewLine) | ConvertFrom-Json",
+					// The status goes on a line of its own after the body.
+					`  $enrollLines = @(& $nfCurl ${WINDOWS_CA_CURL_ENROLL_FLAGS} --max-filesize 65536 --cacert $caFile -w '\\n%{http_code}' -X POST ${q(input.enrollUrl)})`,
+					"  if ($LASTEXITCODE -ne 0) { throw ('curl could not complete the request (exit code ' + $LASTEXITCODE + ').') }",
+					"  $enrollBody = $enrollLines[0..($enrollLines.Count - 2)] -join [Environment]::NewLine",
+					"  if ($enrollLines[-1] -notmatch '^2') { throw ('HTTP ' + $enrollLines[-1] + '.') }",
+					"  $enrollResponse = $enrollBody | ConvertFrom-Json",
 				]
 			: [
 					`  $enrollResponse = Invoke-RestMethod -Method Post -Uri ${q(input.enrollUrl)} -UseBasicParsing`,
 				]),
 		"} catch {",
-		"  Write-Error (",
-		"    'Could not obtain the device key: ' + $_.Exception.Message + " +
-			"' The enrollment ticket is short-lived and works once; generate a fresh " +
-			"install command in NarraFork (Settings -> Remote devices) and retry.')",
+		"  $enrollFailure = 'Could not obtain the device key: ' + $_.Exception.Message",
+		// Where Invoke-RestMethod keeps an error reply's body.
+		"  if ($_.ErrorDetails) { $enrollBody = $_.ErrorDetails.Message }",
+		// Same rules as the Unix script: only the reply's "error" text, printable and bounded.
+		"  $enrollReason = ''",
+		"  try { $enrollReason = [string]($enrollBody | ConvertFrom-Json).error } catch { }",
+		"  $enrollReason = $enrollReason -replace '[^\\x20-\\x7E]', ''",
+		`  if ($enrollReason.Length -gt ${MAX_ENROLL_ERROR_CHARS}) { $enrollReason = $enrollReason.Substring(0, ${MAX_ENROLL_ERROR_CHARS}) }`,
+		"  if ($enrollReason) { Write-Error ($enrollFailure + ' NarraFork says: ' + $enrollReason) }",
+		`  if ($enrollBody) { Write-Error ($enrollFailure + ' ' + ${q(ENROLL_FOREIGN_REPLY.join(" "))}) }`,
+		"  Write-Error ($enrollFailure + ' Check that this machine can reach NarraFork, and look in the NarraFork server log, then run the same command again.')",
 		"}",
 		"$plainToken = $enrollResponse.token",
 		"if ([string]::IsNullOrWhiteSpace($plainToken)) {",
