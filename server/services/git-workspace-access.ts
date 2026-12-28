@@ -76,6 +76,9 @@ function redactDeniedTarget(target: GitWorkspaceTarget, denial?: GitWorkspaceDen
 	else delete workspace.denial;
 }
 
+/** Every Git request and push of every open session passes here; file reads and shares do not reuse. */
+const PRIVATE_ROOTS_MAX_AGE_MS = 5_000;
+
 async function requireSafeLocalGitPath(target: GitWorkspaceTarget, path: string): Promise<void> {
 	const backend = target.backend;
 	if (!backend || backend.kind !== "local") return;
@@ -84,7 +87,7 @@ async function requireSafeLocalGitPath(target: GitWorkspaceTarget, path: string)
 		realpath(narraforkDir).catch(() => narraforkDir),
 	]);
 	if (
-		isSecretPlatformPath(path, nf) ||
+		isSecretPlatformPath(path, nf, PRIVATE_ROOTS_MAX_AGE_MS) ||
 		isSecretUserPath(path, home) ||
 		backend.paths.contains(path, nf) ||
 		[".ssh", ".aws", ".gnupg", ".kube"].some((part) =>

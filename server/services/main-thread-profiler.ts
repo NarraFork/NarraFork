@@ -65,12 +65,18 @@ const MAX_SQL_TEXT = 300;
 interface Window {
 	readonly profile: Profiler.Profile;
 	readonly index: ProfileIndex;
-	/** Epoch ms. */
+	/** `performance.now()` clock, like the stalls. */
 	readonly start: number;
 	readonly end: number;
+	/** Add to a `performance.now()` time to get the wall clock the samples are on. */
+	readonly toWallClock: number;
 }
 
-const toEpoch = (perfMs: number) => performance.timeOrigin + perfMs;
+/**
+ * Wall clock minus `performance.now()`, now. Not `performance.timeOrigin`, which keeps the offset
+ * of process start: after the system clock is adjusted, no sample would fall into its stall.
+ */
+const wallClockOffset = () => Date.now() - performance.now();
 const round = (ms: number) => Math.round(ms * 10) / 10;
 
 function clampThreshold(value: number | undefined): number {
@@ -219,11 +225,13 @@ export class MainThreadProfiler {
 			this.inclusiveCounts,
 			MAX_FUNCTION_KEYS,
 		);
+		const toWallClock = wallClockOffset();
 		const window: Window = {
 			profile,
 			index,
-			start: profile.startTime / 1000,
+			start: profile.startTime / 1000 - toWallClock,
 			end: closedAt,
+			toWallClock,
 		};
 		this.windows = [...this.windows.slice(-1), window];
 		this.flushPending();
@@ -234,7 +242,7 @@ export class MainThreadProfiler {
 		const keep: { start: number; end: number }[] = [];
 		for (const stall of this.pending) {
 			// Still inside the window being recorded: wait for it unless nothing samples.
-			if (this.sampler.running && toEpoch(stall.end) > lastEnd) keep.push(stall);
+			if (this.sampler.running && stall.end > lastEnd) keep.push(stall);
 			else this.record(stall.start, stall.end);
 		}
 		this.pending = keep;
@@ -242,12 +250,13 @@ export class MainThreadProfiler {
 
 	private record(start: number, end: number): void {
 		const durationMs = end - start;
-		const sliceStart = toEpoch(start - STALL_LEAD_MS);
-		const sliceEnd = toEpoch(end);
-		const window = this.windows.find((w) => w.start <= sliceEnd && w.end >= sliceStart);
+		// The newest: right after a cut, the lead time still reaches into the window before.
+		const window = this.windows.findLast((w) => w.start <= end && w.end >= start - STALL_LEAD_MS);
 		const id = `s${(this.nextStallId++).toString(36)}`;
 		let sampled: MainThreadStall["sampled"] = null;
 		if (window) {
+			const sliceStart = start - STALL_LEAD_MS + window.toWallClock;
+			const sliceEnd = end + window.toWallClock;
 			sampled = summarizeSamples(
 				window.profile,
 				window.index,
@@ -268,7 +277,7 @@ export class MainThreadProfiler {
 			.reduce((sum, segment) => sum + overlap(segment.start, segment.end), 0);
 		const stall: MainThreadStall = {
 			id,
-			at: Math.round(toEpoch(start)),
+			at: Math.round(start + wallClockOffset()),
 			durationMs: round(durationMs),
 			sampled,
 			segments: segments

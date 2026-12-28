@@ -28,7 +28,8 @@ export class MainThreadSampler {
 	private queue: Promise<unknown> = Promise.resolve();
 
 	constructor(
-		/** `closedAt`: epoch ms the window was cut. The profile's own `endTime` is its last sample. */
+		/** `closedAt`: when the window was cut, on the `performance.now()` clock. The profile's own
+		 *  `endTime` is its last sample. */
 		private readonly onWindow: (profile: Profile, closedAt: number) => void,
 		private readonly windowMs = DEFAULT_WINDOW_MS,
 	) {}
@@ -116,7 +117,7 @@ export class MainThreadSampler {
 	private async cut(restart: boolean): Promise<Profile | null> {
 		const session = this.session;
 		if (!session) return null;
-		const closedAt = performance.timeOrigin + performance.now();
+		const closedAt = performance.now();
 		const { profile } = await postToInspector<Profiler.StopReturnType>(session, "Profiler.stop");
 		if (restart) {
 			try {

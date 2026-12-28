@@ -12,6 +12,7 @@ import { localBackend, resolveBackend } from "../lib/agent/execution/registry";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { getHome } from "../lib/platform";
 import { normalizePathForComparison } from "../lib/platform-path";
+import { SharedFreshRuns } from "../lib/shared-fresh-runs";
 import { safeSpawn } from "../lib/spawn";
 import { gitDiscoveryCache } from "./git-discovery-cache";
 import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
@@ -41,8 +42,21 @@ export interface GitProbe {
 	branch?: string | null;
 }
 
-/** Real Git probing handles unborn repositories, linked worktrees, submodules and bare repos. */
+/**
+ * Real Git probing handles unborn repositories, linked worktrees, submodules and bare repos.
+ *
+ * Always fresh, but shared by callers that ask at the same moment: every session open on one
+ * directory authorizes itself when the Git watch publishes, and starting one Git process each
+ * blocks the main thread for the sum of them (about 10 ms apiece on Windows). Only these
+ * filesystem facts are shared; each caller still decides access for its own session.
+ */
 export async function probeLocalGitWorkspace(cwd: string, signal?: AbortSignal): Promise<GitProbe> {
+	return { ...(await localProbes.get(cwd, signal)) };
+}
+
+const localProbes = new SharedFreshRuns<GitProbe>(readLocalGitWorkspace);
+
+async function readLocalGitWorkspace(cwd: string, signal: AbortSignal): Promise<GitProbe> {
 	try {
 		if (!(await stat(cwd)).isDirectory()) return { state: "missing_directory" };
 	} catch (error) {
@@ -71,7 +85,7 @@ export async function probeLocalGitWorkspace(cwd: string, signal?: AbortSignal):
 			maxOutputBytes: GIT_PROBE_MAX_BYTES,
 			signal,
 		});
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		if (result.stdoutTruncated || result.stderrTruncated)
 			return { state: "unsupported", reason: "Git workspace probe exceeded its output budget" };
 		const [inside, bare, root, repository] = result.stdout.trim().split("\n");
@@ -90,7 +104,7 @@ export async function probeLocalGitWorkspace(cwd: string, signal?: AbortSignal):
 			repositoryPath: await realpath(repository),
 		};
 	} catch (error) {
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		return {
 			state: /ENOENT|not found/i.test(String(error)) ? "git_unavailable" : "unsupported",
 			reason: "Git workspace probe failed",

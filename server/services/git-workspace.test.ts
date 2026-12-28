@@ -951,6 +951,44 @@ describe("Git workspace discovery", () => {
 		await git(root, "init", "--bare", bare);
 		expect((await probeLocalGitWorkspace(bare)).state).toBe("unsupported");
 	});
+	test("sessions authorized together share one Git probe, not each other's access", async () => {
+		const allowed = await Promise.all(Array.from({ length: 8 }, () => newNarrator(repo)));
+		const refused = await newNarrator(repo);
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: refused,
+			path: repo,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(refused);
+		const authorize = (id: string, userId = owner) =>
+			authorizeGitTargetForPrincipal(
+				{ userId, isAdmin: false },
+				{ narratorId: id },
+				"read",
+				new AbortController().signal,
+			);
+		const spawn = spyOn(Bun, "spawn");
+		try {
+			const results = await Promise.allSettled([
+				...allowed.map((id) => authorize(id)),
+				authorize(refused),
+				authorize(allowed[0] as string, generateId()),
+			]);
+			expect(
+				results.map((result) =>
+					result.status === "fulfilled" ? result.value.workspace.state : result.reason.statusCode,
+				),
+			).toEqual([...allowed.map(() => "ready"), 403, 404]);
+			const probes = spawn.mock.calls.filter(([cmd]) =>
+				(cmd as unknown as string[]).includes("--show-toplevel"),
+			);
+			expect(probes.length).toBeLessThan(allowed.length);
+		} finally {
+			spawn.mockRestore();
+		}
+	});
 	test("a denyAll directory rule inside the worktree names itself in the refusal", async () => {
 		const rulePath = join(repo, "app", "web", "src", "main", "resources");
 		await mkdir(rulePath, { recursive: true });
