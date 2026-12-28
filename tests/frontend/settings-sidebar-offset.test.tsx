@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import {
 	APP_SHELL_CLASSNAME,
 	APP_SHELL_HEADER_HEIGHT,
+	APP_SHELL_HEADER_OFFSET,
 	APP_SHELL_MAIN_CLASSNAME,
 	APP_SHELL_MAIN_ID,
 	APP_SHELL_MAIN_PADDING_BOTTOM,
@@ -47,7 +48,7 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
  * would be emitted as a real `/settings/sidebar-offset/test` route.
  */
 
-const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - 92px - var(--nf-wco-strip-height, 0px))`;
+const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - ${APP_SHELL_HEADER_OFFSET} - var(--mantine-spacing-md) - ${APP_SHELL_MAIN_PADDING_BOTTOM} - var(--nf-wco-strip-height, 0px))`;
 
 /**
  * Resolve a sticky inset to pixels the way the browser would for a given WCO strip
