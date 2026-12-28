@@ -18,6 +18,7 @@ import {
 	FEATURE_FS_CONDITIONAL_WRITE_V1,
 	FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FEATURE_FS_READ_BOUNDED_V1,
+	FEATURE_FS_READ_LINES_V1,
 	FEATURE_FS_READ_OFFSET_V1,
 	FEATURE_FS_STAT_RESOLVED_PATH_V1,
 	FEATURE_GIT_WORKSPACE_V1,
@@ -57,13 +58,14 @@ export interface ExecutorRoute {
 }
 
 export const EXECUTOR_ROUTES = {
-	/** statFile, readFileBytes, listDir, fileExists, resolvePathIdentity. */
+	/** statFile, readFileBytes, readLines, listDir, fileExists, resolvePathIdentity. */
 	"fs.read": {
 		stage: "S0",
 		features: [
 			FEATURE_FS_STAT_RESOLVED_PATH_V1,
 			FEATURE_FS_READ_BOUNDED_V1,
 			FEATURE_FS_READ_OFFSET_V1,
+			FEATURE_FS_READ_LINES_V1,
 		],
 		fallback: "retry",
 	},

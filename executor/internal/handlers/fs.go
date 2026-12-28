@@ -151,7 +151,67 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	}
 	var p protocol.FsReadParams
 	decodeParams(params, &p)
-	timeoutMs := intOr(p.TimeoutMs, 120000)
+	maxBytes := h.boundedReadBytes(p.MaxBytes)
+	// The raw check stays strict: a fractional, negative or non-number offset is an
+	// error here, where the lenient decode would quietly read from another place.
+	offset := intOr(p.Offset, 0)
+	var buf []byte
+	var probeTruncated bool
+	opened, err := h.guardedRead(parent, guardedReadRequest{p.Path, p.ExpectedResolvedPath, p.TimeoutMs},
+		func(ctx context.Context, f *os.File, check func() error) (err error) {
+			if raw, exists := params["offset"]; exists {
+				n, ok := raw.(float64)
+				if !ok || n < 0 || n > 9007199254740991 || float64(offset) != n {
+					return fmt.Errorf("invalid read offset")
+				}
+			}
+			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+				return err
+			}
+			buf, probeTruncated, err = readFileChunks(ctx, f, maxBytes, check)
+			return err
+		})
+	if err != nil {
+		return nil, err
+	}
+	totalSize := max(opened.totalSize, int64(len(buf)))
+	return map[string]any{
+		"dataB64":      base64.StdEncoding.EncodeToString(buf),
+		"truncated":    probeTruncated || totalSize > offset+int64(len(buf)),
+		"totalSize":    totalSize,
+		"resolvedPath": opened.resolvedPath,
+	}, nil
+}
+
+// boundedReadBytes is the byte limit of one read result: never above the RPC limit.
+func (h *Handlers) boundedReadBytes(requested *int64) int64 {
+	maxBytes := intOr(requested, h.maxRpcBytes)
+	if maxBytes <= 0 || maxBytes > h.maxRpcBytes {
+		return h.maxRpcBytes
+	}
+	return maxBytes
+}
+
+type guardedReadRequest struct {
+	path                 string
+	expectedResolvedPath string
+	timeoutMs            *int64
+}
+
+type guardedReadFile struct {
+	totalSize    int64
+	resolvedPath string
+}
+
+// guardedRead is the shared path of every bounded file read: timeout, path guard,
+// file mutation queue, verified open, cancellation watcher, regular-file check, the
+// caller's read, and the identity check after it.
+func (h *Handlers) guardedRead(
+	parent context.Context,
+	req guardedReadRequest,
+	read func(ctx context.Context, f *os.File, check func() error) error,
+) (*guardedReadFile, error) {
+	timeoutMs := intOr(req.timeoutMs, 120000)
 	if timeoutMs <= 0 || timeoutMs > 120000 {
 		return nil, fmt.Errorf("invalid read timeout")
 	}
@@ -159,7 +219,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	defer cancel()
 	// A pending writer may still be creating the file. Resolve its queue identity
 	// without opening a data handle that could become stale while we wait.
-	path, err := h.createPath("path", p.Path)
+	path, err := h.createPath("path", req.path)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +228,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		return nil, err
 	}
 	defer release()
-	f, resolvedPath, err := h.openReadFile(p.Path, p.ExpectedResolvedPath)
+	f, resolvedPath, err := h.openReadFile(req.path, req.expectedResolvedPath)
 	if err != nil {
 		return nil, err
 	}
@@ -186,10 +246,6 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		case <-done:
 		}
 	}()
-	maxBytes := intOr(p.MaxBytes, h.maxRpcBytes)
-	if maxBytes <= 0 || maxBytes > h.maxRpcBytes {
-		maxBytes = h.maxRpcBytes
-	}
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -203,28 +259,15 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		}
 		return ctx.Err()
 	}
-	// The raw check stays strict: a fractional, negative or non-number offset is an
-	// error here, where the lenient decode would quietly read from another place.
-	offset := intOr(p.Offset, 0)
-	if raw, exists := params["offset"]; exists {
-		n, ok := raw.(float64)
-		if !ok || n < 0 || n > 9007199254740991 || float64(offset) != n {
-			return nil, fmt.Errorf("invalid read offset")
-		}
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	buf, probeTruncated, err := readFileChunks(ctx, f, maxBytes, check)
-	if err != nil {
+	if err := read(ctx, f, check); err != nil {
 		return nil, err
 	}
 	finalInfo, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if p.ExpectedResolvedPath != "" {
-		currentPath, err := h.guard.CheckExisting(p.Path)
+	if req.expectedResolvedPath != "" {
+		currentPath, err := h.guard.CheckExisting(req.path)
 		if err != nil {
 			return nil, err
 		}
@@ -242,18 +285,9 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	if err := check(); err != nil {
 		return nil, err
 	}
-	totalSize := info.Size()
-	if finalInfo.Size() > totalSize {
-		totalSize = finalInfo.Size()
-	}
-	if int64(len(buf)) > totalSize {
-		totalSize = int64(len(buf))
-	}
-	return map[string]any{
-		"dataB64":      base64.StdEncoding.EncodeToString(buf),
-		"truncated":    probeTruncated || totalSize > offset+int64(len(buf)),
-		"totalSize":    totalSize,
-		"resolvedPath": resolvedPath,
+	return &guardedReadFile{
+		totalSize:    max(info.Size(), finalInfo.Size()),
+		resolvedPath: resolvedPath,
 	}, nil
 }
 

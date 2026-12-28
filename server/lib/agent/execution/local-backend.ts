@@ -39,6 +39,8 @@ import type {
 	PathIdentity,
 	ReadBytesOptions,
 	ReadBytesResult,
+	ReadLinesOptions,
+	ReadLinesResult,
 	WriteBytesOptions,
 } from "./backend";
 import { LOCAL_DEVICE_ID } from "./backend";
@@ -48,6 +50,7 @@ import {
 	exclusiveLocalIo,
 	validateExclusiveCreateInput,
 } from "./exclusive-create";
+import { scanLineRange } from "./line-range";
 import { resolveCanonicalPath, resolveLocalPathIdentity } from "./local-path-identity";
 import { localPathSemantics } from "./path-semantics";
 
@@ -533,8 +536,47 @@ export class LocalBackend implements ExecutionBackend {
 			(opts?.offset !== undefined && maxBytes === undefined)
 		)
 			throw new RangeError("Positional reads require a nonnegative safe offset and maxBytes");
+		const { result, totalSize, resolvedPath } = await this.withVerifiedFile(
+			path,
+			opts?.expectedResolvedPath,
+			(file) => readOpenedFileWithLimit(file, maxBytes, opts?.signal, offset),
+		);
+		const fullSize = Math.max(totalSize, result.bytes.byteLength);
+		return {
+			bytes: result.bytes,
+			truncated: result.probeTruncated || (maxBytes !== undefined && fullSize > offset + maxBytes),
+			totalSize: fullSize,
+			resolvedPath,
+		};
+	}
+
+	async readLines(path: string, opts: ReadLinesOptions): Promise<ReadLinesResult> {
+		throwIfReadAborted(opts.signal);
+		const { result, totalSize, resolvedPath } = await this.withVerifiedFile(
+			path,
+			opts.expectedResolvedPath,
+			(file) => {
+				const buffer = new Uint8Array(FILE_READ_CHUNK_BYTES);
+				let position = 0;
+				return scanLineRange(async () => {
+					throwIfReadAborted(opts.signal);
+					const { bytesRead } = await file.read(buffer, 0, buffer.byteLength, position);
+					position += bytesRead;
+					return buffer.subarray(0, bytesRead);
+				}, opts);
+			},
+		);
+		return { ...result, totalSize, resolvedPath };
+	}
+
+	/** Open a regular file, check it is the expected one before and after `read`, and close it. */
+	private async withVerifiedFile<T>(
+		path: string,
+		expected: string | undefined,
+		read: (file: FileHandle) => Promise<T>,
+	): Promise<{ result: T; totalSize: number; resolvedPath: string }> {
 		const resolvedPath = await resolveCanonicalPath(path);
-		const expectedResolvedPath = opts?.expectedResolvedPath ?? resolvedPath;
+		const expectedResolvedPath = expected ?? resolvedPath;
 		if (!pathsEqualForOS(resolvedPath, expectedResolvedPath, process.platform)) {
 			throw new Error(
 				`Resolved path identity mismatch: expected ${expectedResolvedPath}, got ${resolvedPath}`,
@@ -547,15 +589,13 @@ export class LocalBackend implements ExecutionBackend {
 		const file = await open(resolvedPath, flags);
 		try {
 			const openedStat = await verifyOpenedFileIdentity(file, path, expectedResolvedPath);
-			const read = await readOpenedFileWithLimit(file, maxBytes, opts?.signal, offset);
+			const result = await read(file);
 			// Revalidate after the read so a final-entry or parent-directory swap that
 			// happened while bytes were in flight cannot be returned to the caller.
 			const finalStat = await verifyOpenedFileIdentity(file, path, expectedResolvedPath);
-			const totalSize = Math.max(openedStat.size, finalStat.size, read.bytes.byteLength);
 			return {
-				bytes: read.bytes,
-				truncated: read.probeTruncated || (maxBytes !== undefined && totalSize > offset + maxBytes),
-				totalSize,
+				result,
+				totalSize: Math.max(openedStat.size, finalStat.size),
 				resolvedPath: expectedResolvedPath,
 			};
 		} finally {

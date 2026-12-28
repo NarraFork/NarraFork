@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { isUtf8 } from "node:buffer";
 import { extname } from "node:path";
 import {
 	MAX_MEDIA_FILE_SIZE,
@@ -9,9 +9,10 @@ import { z } from "zod/v4";
 import { specVfsService } from "../../../services/spec-vfs-service";
 import { isSecretPlatformPath, SECRET_PATH_TOOL_REFUSAL } from "../../fs-secret-paths";
 import { deleteUploadedMedia, saveUploadedMedia, validateMediaBytes } from "../../media-uploads";
+import { settings } from "../../settings";
 import { toolSpecPathError } from "../../spec-uri";
 import { imageBytesToBase64, imageToBase64, sanitizeParsedDimensions } from "../../uploads";
-import type { ExecutionBackend, FileStat } from "../execution/backend";
+import type { ExecutionBackend, FileStat, ReadLinesOptions } from "../execution/backend";
 import { withDeviceParam } from "../execution/device-schema";
 import { resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
 import { getToolBackend } from "../execution/tool-backend";
@@ -25,8 +26,11 @@ import { looseNumber, normalizeNumber } from "./number-param";
  */
 const READ_ALL_MAX_CHARS = 100_000;
 
-/** For large text files, never fall back to whole-file `.text()` + `.split()`. */
-const FULL_READ_STREAM_THRESHOLD_BYTES = 5 * 1024 * 1024;
+/** Files up to this size are read as asked; larger ones only through a capped window. */
+const WHOLE_READ_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Bytes fetched for a capped window: READ_ALL_MAX_CHARS of text in any script, with room for long lines. */
+const WINDOW_READ_MAX_BYTES = 1024 * 1024;
 
 /** Default number of lines shown when a large file is read without offset/limit. */
 const DEFAULT_LARGE_FILE_LINES = 2000;
@@ -34,8 +38,14 @@ const DEFAULT_LARGE_FILE_LINES = 2000;
 /** Long physical lines can otherwise dominate memory and UI rendering. */
 const MAX_LINE_CHARS = 2000;
 
+/** Bytes that hold more than MAX_LINE_CHARS characters: what is worth fetching of one line. */
+const MAX_LINE_BYTES = 4 * MAX_LINE_CHARS;
+
 /** What one read hands to a script: whole lines, and an error rather than a cut file. */
 const SCRIPT_READ_MAX_CHARS = 2_000_000;
+
+/** Bytes that can hold SCRIPT_READ_MAX_CHARS: UTF-8 needs at most 3 per UTF-16 unit. */
+const SCRIPT_READ_MAX_BYTES = 3 * SCRIPT_READ_MAX_CHARS;
 
 /** Image extensions → format string for the API (Anthropic media_type = `image/${format}`). */
 const IMAGE_EXTENSIONS: Record<string, string> = {
@@ -126,10 +136,14 @@ export const readTool: ToolDefinition = {
 		// Coerce offset/limit to integers and clamp to sane values so that
 		// slightly-off model outputs (floats, string-encoded numbers, 0, negative)
 		// don't cause hard errors.
-		const offset = normalizeNumber((args as { offset?: unknown }).offset, { min: 1 });
+		const offset = normalizeNumber((args as { offset?: unknown }).offset, {
+			min: 1,
+			max: Number.MAX_SAFE_INTEGER,
+		});
 		// -1 is the "read all" sentinel; any other value <= 0 means "no limit".
 		const normalizedLimit = normalizeNumber((args as { limit?: unknown }).limit, {
 			sentinel: -1,
+			max: Number.MAX_SAFE_INTEGER,
 		});
 		const limit =
 			normalizedLimit != null && normalizedLimit <= 0 && normalizedLimit !== -1
@@ -145,7 +159,7 @@ export const readTool: ToolDefinition = {
 				const start = Math.max(0, (offset ?? 1) - 1);
 				const end = limit && limit !== -1 ? start + limit : lines.length;
 				const slice = lines.slice(start, end);
-				const numbered = formatNumberedLines(slice, start + 1);
+				const shown = displayLines({ lines: slice, truncated: false }, start + 1);
 				let tasks: unknown;
 				if (file_path === "spec://tasks.json") {
 					try {
@@ -158,7 +172,7 @@ export const readTool: ToolDefinition = {
 					}
 				}
 				return {
-					output: numbered || "(empty file)",
+					output: numberedOutput(shown, start + 1) ?? "(empty file)",
 					...(ctx.fromScript && { scriptValue: slice.join("\n") }),
 					title: file.uri,
 					metadata: {
@@ -350,88 +364,67 @@ export const readTool: ToolDefinition = {
 		try {
 			// The directory check already stat'd this path; retry only if that call failed.
 			const stat = initialStat !== undefined ? initialStat : await backend.statFile(ioPath);
-			const fileSize = stat?.size ?? Bun.file(ioPath).size;
-			// Large-file streaming reads from a local fs stream; only reachable for
-			// the local backend. Remote backends use the bounded byte-read path.
-			const canStream = backend.kind === "local";
-			const shouldStream =
-				canStream && ((readAll && !ctx.fromScript) || fileSize > FULL_READ_STREAM_THRESHOLD_BYTES);
+			// A missing file has no size; the read below reports it.
+			const fileSize = stat?.size ?? 0;
+			const startLine = offset ?? 1;
+			const maxLines = readAll ? undefined : limit;
+			const largeFile = fileSize > WHOLE_READ_MAX_BYTES;
+			const range = {
+				startLine,
+				maxLines,
+				...(!ctx.fromScript && { maxLineBytes: MAX_LINE_BYTES }),
+				expectedResolvedPath: canonicalPath,
+				signal: ctx.signal,
+			};
 
-			if (shouldStream) {
-				const startLine = offset ?? 1;
-				const largeFileAutoLimited =
-					fileSize > FULL_READ_STREAM_THRESHOLD_BYTES && limit == null && !readAll;
-				const effectiveLimit = readAll
-					? undefined
-					: (limit ?? (largeFileAutoLimited ? DEFAULT_LARGE_FILE_LINES : undefined));
-				const streamResult = await readTextLinesStream(
-					ioPath,
-					startLine,
-					ctx.fromScript ? (readAll ? undefined : limit) : effectiveLimit,
-					ctx.fromScript ? SCRIPT_READ_MAX_CHARS : READ_ALL_MAX_CHARS,
-					ctx.signal,
-					ctx.fromScript ? Number.POSITIVE_INFINITY : MAX_LINE_CHARS,
-				);
-				if (ctx.fromScript) return scriptRead(file_path, streamResult);
-				const numbered = formatNumberedLines(streamResult.lines, startLine, {
-					truncateLines: false,
-				});
-				const suffix = buildStreamSuffix({
-					readAll,
-					largeFileAutoLimited,
-					startLine,
-					effectiveLimit,
-					streamResult,
-				});
-
+			if (ctx.fromScript) {
+				const read = largeFile
+					? await readDecodedLines(backend, ioPath, { ...range, maxBytes: SCRIPT_READ_MAX_BYTES })
+					: await readSmallFile(backend, ioPath, range);
+				if (largeFile || read.truncated) return scriptRead(file_path, read);
 				return {
-					output: (numbered || "(no lines in requested range)") + suffix,
+					output:
+						numberedOutput(displayLines(read, startLine), startLine) ??
+						pastEndMessage(read.totalLines),
+					scriptValue: read.lines.join("\n"),
 					title: file_path,
-					truncated:
-						readAll ||
-						streamResult.cappedByChars ||
-						streamResult.cappedByLines ||
-						(fileSize > FULL_READ_STREAM_THRESHOLD_BYTES && limit == null),
-					metadata: {
-						readLines: streamResult.lines.length,
-						readAll,
-						startLine,
-						fileSize,
-						totalLines: streamResult.totalLinesKnown ? streamResult.scannedLines : undefined,
-						totalLinesKnown: streamResult.totalLinesKnown,
-					},
+					metadata: { totalLines: read.totalLines, readLines: read.lines.length, readAll },
 				};
 			}
 
-			// The non-streaming path is only taken for files within the streaming
-			// threshold (local backend) or for remote reads; cap at the same
-			// threshold so local behaviour matches the previous whole-file read.
-			const { bytes, truncated } = await backend.readFileBytes(ioPath, {
-				maxBytes: FULL_READ_STREAM_THRESHOLD_BYTES,
-				expectedResolvedPath: canonicalPath,
-				signal: ctx.signal,
-			});
-			// Trust the read, not the earlier size: the file may have grown in between.
-			if (ctx.fromScript && truncated)
+			const autoLimited = largeFile && limit == null;
+			const read = largeFile
+				? await readDecodedLines(backend, ioPath, {
+						...range,
+						maxLines: maxLines ?? (autoLimited ? DEFAULT_LARGE_FILE_LINES : undefined),
+						maxBytes: WINDOW_READ_MAX_BYTES,
+					})
+				: await readSmallFile(backend, ioPath, range);
+			// A small file is shown as asked, unless all of it was asked for or the read came
+			// back short (a device with a lower RPC limit, or a file that grew since its stat).
+			if (!largeFile && !readAll && !read.truncated)
 				return {
-					output: `${file_path} is larger than 5 MB, the most a script can read from a device at once.`,
-					isError: true,
+					output:
+						numberedOutput(displayLines(read, startLine), startLine) ??
+						pastEndMessage(read.totalLines),
+					title: file_path,
+					metadata: { totalLines: read.totalLines, readLines: read.lines.length, readAll },
 				};
-			const { text } = decodeFileBytes(bytes);
-			const lines = text.split("\n");
-			const start = Math.max(0, (offset ?? 1) - 1);
-			const end = limit && !readAll ? start + limit : lines.length;
-			const slice = lines.slice(start, end);
-			const numbered = formatNumberedLines(slice, start + 1);
 
+			const window = capWindow(read, startLine);
 			return {
-				output: numbered || "(empty file)",
-				...(ctx.fromScript && { scriptValue: slice.join("\n") }),
+				output:
+					(numberedOutput(window.lines, startLine) ?? pastEndMessage(window.totalLines)) +
+					windowSuffix({ window, startLine, readAll, autoLimited }),
 				title: file_path,
+				truncated: readAll || autoLimited || window.endedBy !== undefined,
 				metadata: {
-					totalLines: lines.length,
-					readLines: slice.length,
+					readLines: window.lines.length,
 					readAll,
+					startLine,
+					fileSize,
+					totalLines: window.totalLines,
+					totalLinesKnown: window.totalLines !== undefined,
 				},
 			};
 		} catch (err) {
@@ -443,162 +436,116 @@ export const readTool: ToolDefinition = {
 	},
 };
 
-type StreamReadResult = {
+interface DecodedLines {
 	lines: string[];
-	scannedLines: number;
-	totalLinesKnown: boolean;
-	cappedByChars: boolean;
-	cappedByLines: boolean;
-};
-
-function truncateDisplayLine(line: string): string {
-	if (line.length <= MAX_LINE_CHARS) return line;
-	return `${line.slice(0, MAX_LINE_CHARS)}… [line truncated, ${line.length} chars total]`;
+	/** Lines in the file, when the scan reached its end. */
+	totalLines?: number;
+	/** The byte limit ended the range; the last line may be incomplete. */
+	truncated: boolean;
+	/** Lines the backend shortened, by line number, with their whole length in bytes. */
+	cutLines?: { line: number; bytes: number }[];
 }
 
-function formatNumberedLines(
-	lines: string[],
-	startLine: number,
-	options: { truncateLines?: boolean } = {},
-): string {
-	const truncateLines = options.truncateLines ?? true;
-	return lines
-		.map(
-			(line, i) =>
-				`${String(startLine + i).padStart(6)}│${truncateLines ? truncateDisplayLine(line) : line}`,
-		)
-		.join("\n");
+type LineReadOptions = Omit<ReadLinesOptions, "maxBytes">;
+
+async function readDecodedLines(
+	backend: ExecutionBackend,
+	path: string,
+	opts: ReadLinesOptions,
+): Promise<DecodedLines> {
+	const { bytes, lineCount, totalLines, truncated, cutLines } = await backend.readLines(path, opts);
+	const text =
+		settings.agent.legacyEncoding && !isUtf8(bytes)
+			? decodeFileBytes(bytes).text
+			: // Only a byte order mark that starts the file is not text.
+				new TextDecoder("utf-8", { ignoreBOM: opts.startLine !== 1 }).decode(bytes);
+	return { lines: lineCount === 0 ? [] : text.split("\n"), totalLines, truncated, cutLines };
 }
 
-async function readTextLinesStream(
-	filePath: string,
-	startLine: number,
-	limit: number | undefined,
-	maxChars: number,
-	signal: AbortSignal,
-	maxLineChars = MAX_LINE_CHARS,
-): Promise<StreamReadResult> {
-	const stream = createReadStream(filePath, { encoding: "utf-8" });
+/** Lines of a file small enough to hold whole. */
+async function readSmallFile(
+	backend: ExecutionBackend,
+	path: string,
+	opts: LineReadOptions,
+): Promise<DecodedLines> {
+	if (!settings.agent.legacyEncoding)
+		return readDecodedLines(backend, path, { ...opts, maxBytes: WHOLE_READ_MAX_BYTES });
+	// Charset detection needs the whole file, and UTF-16 newlines are not single bytes.
+	const { bytes, truncated } = await backend.readFileBytes(path, {
+		maxBytes: WHOLE_READ_MAX_BYTES,
+		expectedResolvedPath: opts.expectedResolvedPath,
+		signal: opts.signal,
+	});
+	const all = decodeFileBytes(bytes).text.split("\n");
+	const start = opts.startLine - 1;
+	const end = opts.maxLines === undefined ? undefined : start + opts.maxLines;
+	const lines = all.slice(start, end);
+	const reachesEnd = start + lines.length >= all.length;
+	return { lines, totalLines: all.length, truncated: truncated && reachesEnd };
+}
+
+interface LineWindow {
+	lines: string[];
+	totalLines?: number;
+	/** What ended the window before the end of the file. */
+	endedBy?: "size" | "lines";
+}
+
+/** Stop at READ_ALL_MAX_CHARS, for a file too large to show whole. */
+function capWindow(read: DecodedLines, startLine: number): LineWindow {
+	// Re-read an incomplete line whole with the next window, unless it is the only one.
+	const source = displayLines(read, startLine, "\r");
+	if (read.truncated && source.length > 1) source.pop();
+	// The empty line after a final newline is not worth a line of output.
+	const atEnd = !read.truncated && startLine + source.length - 1 === read.totalLines;
+	const finalNewline = atEnd && source.at(-1) === "";
+	if (finalNewline) source.pop();
+	const totalLines =
+		read.totalLines !== undefined && finalNewline ? read.totalLines - 1 : read.totalLines;
+
 	const lines: string[] = [];
-	let scannedLines = 0;
 	let chars = 0;
-	let cappedByChars = false;
-	let cappedByLines = false;
-	let totalLinesKnown = true;
-	let stopped = false;
-
-	let currentLine = "";
-	let currentLineChars = 0;
-	let currentLineTruncated = false;
-
-	const resetCurrentLine = () => {
-		currentLine = "";
-		currentLineChars = 0;
-		currentLineTruncated = false;
-	};
-
-	const shouldCaptureCurrentLine = () => scannedLines + 1 >= startLine;
-	const lineLimitReached = () =>
-		limit != null && shouldCaptureCurrentLine() && lines.length >= limit;
-
-	const appendLineSegment = (segment: string) => {
-		if (lineLimitReached()) {
-			cappedByLines = true;
-			totalLinesKnown = false;
-			stopped = true;
-			return;
-		}
-
-		currentLineChars += segment.length;
-		if (!shouldCaptureCurrentLine()) return;
-		if (currentLine.length >= maxLineChars) {
-			if (segment.length > 0) currentLineTruncated = true;
-			return;
-		}
-
-		const remaining = maxLineChars - currentLine.length;
-		const captured = segment.slice(0, remaining);
-		currentLine += captured;
-		if (captured.length < segment.length) currentLineTruncated = true;
-	};
-
-	const finalizeCurrentLine = () => {
-		if (stopped) return;
-		if (lineLimitReached()) {
-			cappedByLines = true;
-			totalLinesKnown = false;
-			stopped = true;
-			resetCurrentLine();
-			return;
-		}
-
-		scannedLines++;
-		if (scannedLines < startLine) {
-			resetCurrentLine();
-			return;
-		}
-
-		let displayLine = currentLine;
-		let physicalChars = currentLineChars;
-		if (displayLine.endsWith("\r")) {
-			displayLine = displayLine.slice(0, -1);
-			physicalChars = Math.max(0, physicalChars - 1);
-		}
-		if (currentLineTruncated || physicalChars > displayLine.length) {
-			displayLine = `${displayLine}… [line truncated, ${physicalChars} chars total]`;
-		}
-
-		const projectedChars = chars + displayLine.length + 16;
-		if (projectedChars > maxChars) {
-			cappedByChars = true;
-			totalLinesKnown = false;
-			stopped = true;
-			resetCurrentLine();
-			return;
-		}
-
-		lines.push(displayLine);
-		chars = projectedChars;
-		resetCurrentLine();
-	};
-
-	const onAbort = () => {
-		stream.destroy(new Error("Read aborted"));
-	};
-	signal.addEventListener("abort", onAbort, { once: true });
-
-	try {
-		for await (const chunk of stream) {
-			if (signal.aborted) throw new Error("Read aborted");
-			const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
-			let start = 0;
-			while (start < text.length) {
-				const newlineIndex = text.indexOf("\n", start);
-				const end = newlineIndex === -1 ? text.length : newlineIndex;
-				appendLineSegment(text.slice(start, end));
-				if (stopped) break;
-				if (newlineIndex === -1) break;
-				finalizeCurrentLine();
-				if (stopped) break;
-				start = newlineIndex + 1;
-			}
-			if (stopped) break;
-		}
-
-		if (!stopped && currentLineChars > 0) {
-			finalizeCurrentLine();
-		}
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-		stream.destroy();
+	for (const line of source) {
+		chars += line.length + 16;
+		if (chars > READ_ALL_MAX_CHARS) return { lines, totalLines, endedBy: "size" };
+		lines.push(line);
 	}
-
-	return { lines, scannedLines, totalLinesKnown, cappedByChars, cappedByLines };
+	if (read.truncated) return { lines, totalLines, endedBy: "size" };
+	return { lines, totalLines, endedBy: atEnd || source.length === 0 ? undefined : "lines" };
 }
 
-/** A part of a file too large to read whole, for a script. */
-function scriptRead(path: string, read: StreamReadResult): ToolResult {
-	if (read.cappedByChars)
+function pastEndMessage(totalLines: number | undefined): string {
+	if (totalLines === 0) return "(empty file)";
+	return `(no lines in requested range${totalLines === undefined ? "" : `: the file ends at line ${totalLines}`})`;
+}
+
+/** Long lines shortened for display, optionally without a trailing `strip` character. */
+function displayLines(read: DecodedLines, startLine: number, strip?: string): string[] {
+	const wholeBytes = new Map(read.cutLines?.map(({ line, bytes }) => [line, bytes]));
+	const incomplete = read.truncated ? read.lines.length - 1 : undefined;
+	return read.lines.map((raw, i) => {
+		if (i === incomplete) return truncateLine(raw, `more than ${raw.length} chars`);
+		const bytes = wholeBytes.get(startLine + i);
+		if (bytes !== undefined) return truncateLine(raw, `${bytes} bytes total`);
+		const line = strip && raw.endsWith(strip) ? raw.slice(0, -strip.length) : raw;
+		return line.length > MAX_LINE_CHARS ? truncateLine(line, `${line.length} chars total`) : line;
+	});
+}
+
+function truncateLine(line: string, total: string): string {
+	return `${line.slice(0, MAX_LINE_CHARS)}… [line truncated, ${total}]`;
+}
+
+/** The lines with their numbers; undefined when there are none. */
+function numberedOutput(lines: string[], startLine: number): string | undefined {
+	if (lines.length === 0) return undefined;
+	return lines.map((line, i) => `${String(startLine + i).padStart(6)}│${line}`).join("\n");
+}
+
+/** Part of a file too large to read whole, for a script: complete, or an error. */
+function scriptRead(path: string, read: DecodedLines): ToolResult {
+	const scriptValue = read.lines.join("\n");
+	if (read.truncated || scriptValue.length > SCRIPT_READ_MAX_CHARS)
 		return {
 			output: `${path} is too large to read at once (over ${SCRIPT_READ_MAX_CHARS} characters). Read it in parts with offset and limit.`,
 			isError: true,
@@ -606,40 +553,33 @@ function scriptRead(path: string, read: StreamReadResult): ToolResult {
 	return {
 		output: `(${read.lines.length} lines for the script)`,
 		title: path,
-		scriptValue: read.lines.join("\n"),
+		scriptValue,
 		metadata: { readLines: read.lines.length },
 	};
 }
 
-function buildStreamSuffix(options: {
-	readAll: boolean;
-	largeFileAutoLimited: boolean;
+function windowSuffix(options: {
+	window: LineWindow;
 	startLine: number;
-	effectiveLimit: number | undefined;
-	streamResult: StreamReadResult;
+	readAll: boolean;
+	autoLimited: boolean;
 }): string {
-	const suffix: string[] = [];
-	const { readAll, largeFileAutoLimited, startLine, effectiveLimit, streamResult } = options;
-
-	if (streamResult.cappedByChars) {
-		suffix.push(
-			`output capped at ${READ_ALL_MAX_CHARS} chars. Use offset/limit to read a smaller range.`,
-		);
-	}
-	if (streamResult.cappedByLines && effectiveLimit != null) {
-		const nextOffset = startLine + streamResult.lines.length;
-		suffix.push(`output limited to ${effectiveLimit} lines. Continue with offset=${nextOffset}.`);
-	}
-	if (largeFileAutoLimited && !readAll && effectiveLimit != null) {
-		suffix.push(
-			`large file detected; streamed only the first ${effectiveLimit} lines. Use offset/limit for more.`,
-		);
-	}
-	if (readAll && !streamResult.totalLinesKnown) {
+	const { window, startLine, readAll, autoLimited } = options;
+	if (!window.endedBy) return "";
+	const shown = window.lines.length;
+	const next = `Continue with offset=${startLine + shown}.`;
+	const suffix =
+		window.endedBy === "size"
+			? [
+					`output capped at ${READ_ALL_MAX_CHARS} chars. Use offset/limit to read a smaller range.`,
+					next,
+				]
+			: [`output limited to ${shown} lines. ${next}`];
+	if (autoLimited && window.endedBy === "lines")
+		suffix.push(`large file detected; showing only ${shown} lines. Use offset/limit for more.`);
+	if (readAll)
 		suffix.push("read-all mode stops after the safe output cap instead of loading the whole file.");
-	}
-
-	return suffix.length > 0 ? `\n\n...${suffix.join(" ")}` : "";
+	return `\n\n...${suffix.join(" ")}`;
 }
 
 // ── Directory listing helper ──

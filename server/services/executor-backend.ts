@@ -32,6 +32,8 @@ import type {
 	PathIdentity,
 	ReadBytesOptions,
 	ReadBytesResult,
+	ReadLinesOptions,
+	ReadLinesResult,
 	WriteBytesOptions,
 } from "../lib/agent/execution/backend";
 import {
@@ -52,11 +54,13 @@ import {
 	type GitWorkspaceRequest,
 	type GitWorkspaceResult,
 } from "../lib/agent/execution/git-workspace-rpc";
+import { scanLineRange } from "../lib/agent/execution/line-range";
 import { platformPathFlavor, targetPathSemantics } from "../lib/agent/execution/path-semantics";
 import type {
 	ExecStartResult,
 	FsExistsResult,
 	FsListResult,
+	FsReadLinesResult,
 	FsReadResult,
 	FsStatResult,
 	GitDiffResult,
@@ -72,6 +76,7 @@ import {
 	FEATURE_FS_CREATE_BOUND_PARENT_V1,
 	FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FEATURE_FS_READ_BOUNDED_V1,
+	FEATURE_FS_READ_LINES_V1,
 	FEATURE_FS_READ_OFFSET_V1,
 	FEATURE_GLOB_BOUNDED_V1,
 	FS_READ_ATOMIC_RESOLVED_PATH_FEATURE,
@@ -105,6 +110,9 @@ function remotePathsEqual(left: string, right: string, platform?: DevicePlatform
 export const REMOTE_EXEC_DEADLINE_GRACE_MS = 5_000;
 /** The RPC deadline adds this to the executor's, so the executor reports its own timeout first. */
 const REMOTE_EXEC_RPC_SLACK_MS = 10_000;
+
+/** What an executor without fs.readLines is asked for: the start of the file, in one fs.read. */
+const OLD_EXECUTOR_LINE_PREFIX_BYTES = 5 * 1024 * 1024;
 /** Longest deadline a timer (and so an RPC) can hold, minus the RPC slack. */
 const MAX_REMOTE_EXEC_DEADLINE_MS = 2_147_483_647 - REMOTE_EXEC_RPC_SLACK_MS;
 
@@ -521,15 +529,7 @@ export class ExecutorBackend implements ExecutionBackend {
 			},
 		)) as FsReadResult;
 		if (expectedResolvedPath) {
-			if (!res.resolvedPath) {
-				throw new Error(`Remote device ${this.deviceId} fs.read omitted the verified resolvedPath`);
-			}
-			if (!remotePathsEqual(res.resolvedPath, expectedResolvedPath, this.platform)) {
-				throw new Error(
-					`Remote fs.read resolved path mismatch: expected ${expectedResolvedPath}, ` +
-						`got ${res.resolvedPath}`,
-				);
-			}
+			this.assertResolvedPath("fs.read", res.resolvedPath, expectedResolvedPath);
 		}
 		return {
 			bytes: fromBase64(res.dataB64),
@@ -537,6 +537,90 @@ export class ExecutorBackend implements ExecutionBackend {
 			totalSize: res.totalSize,
 			resolvedPath: res.resolvedPath,
 		};
+	}
+
+	async readLines(path: string, opts: ReadLinesOptions): Promise<ReadLinesResult> {
+		// A larger result would exceed the device frame limit and close the connection.
+		const maxBytes = Math.min(opts.maxBytes, this.maxBytes);
+		if (!hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_LINES_V1))
+			return this.readLinesFromPrefix(path, { ...opts, maxBytes });
+		const expectedResolvedPath = opts.expectedResolvedPath;
+		const res = (await this.rpc(
+			"fs.readLines",
+			{
+				path,
+				startLine: opts.startLine,
+				...(opts.maxLines !== undefined ? { maxLines: opts.maxLines } : {}),
+				...(opts.maxLineBytes !== undefined ? { maxLineBytes: opts.maxLineBytes } : {}),
+				maxBytes,
+				...(expectedResolvedPath ? { expectedResolvedPath } : {}),
+			},
+			{
+				signal: opts.signal,
+				requiredFeatures: [
+					FEATURE_FS_READ_LINES_V1,
+					...(expectedResolvedPath ? [FS_READ_ATOMIC_RESOLVED_PATH_FEATURE] : []),
+				],
+			},
+		)) as FsReadLinesResult;
+		if (expectedResolvedPath)
+			this.assertResolvedPath("fs.readLines", res.resolvedPath, expectedResolvedPath);
+		return {
+			bytes: fromBase64(res.dataB64),
+			lineCount: res.lineCount,
+			...(res.totalLines !== undefined && { totalLines: res.totalLines }),
+			truncated: res.truncated,
+			...(res.cutLines && { cutLines: res.cutLines }),
+			totalSize: res.totalSize,
+			resolvedPath: res.resolvedPath,
+		};
+	}
+
+	/**
+	 * readLines on an executor without fs.readLines: one fs.read from the start of the
+	 * file, as before that method existed. Lines past it are an error, not an empty range.
+	 */
+	private async readLinesFromPrefix(
+		path: string,
+		opts: ReadLinesOptions,
+	): Promise<ReadLinesResult> {
+		const prefix = await this.readFileBytes(path, {
+			maxBytes: Math.min(OLD_EXECUTOR_LINE_PREFIX_BYTES, this.maxBytes),
+			expectedResolvedPath: opts.expectedResolvedPath,
+			signal: opts.signal,
+		});
+		let next = prefix.bytes;
+		const range = await scanLineRange(async () => {
+			const chunk = next;
+			next = new Uint8Array();
+			return chunk;
+		}, opts);
+		const { totalSize, resolvedPath } = prefix;
+		if (!prefix.truncated) return { ...range, totalSize, resolvedPath };
+		const { totalLines: prefixLines, ...lines } = range;
+		if (range.lineCount === 0)
+			throw new Error(
+				`Line ${opts.startLine} is past the first ${prefix.bytes.byteLength} bytes, all that the ` +
+					`executor on device ${this.deviceId} can read by line. Upgrade the executor to read further.`,
+			);
+		const reachedPrefixEnd = opts.startLine + range.lineCount - 1 === prefixLines;
+		return {
+			...lines,
+			// The prefix may end inside its last line.
+			truncated: range.truncated || reachedPrefixEnd,
+			totalSize,
+			resolvedPath,
+		};
+	}
+
+	/** An executor that promised to verify the path must say which path it opened. */
+	private assertResolvedPath(method: string, actual: string | undefined, expected: string): void {
+		if (!actual)
+			throw new Error(`Remote device ${this.deviceId} ${method} omitted the verified resolvedPath`);
+		if (!remotePathsEqual(actual, expected, this.platform))
+			throw new Error(
+				`Remote ${method} resolved path mismatch: expected ${expected}, got ${actual}`,
+			);
 	}
 
 	async writeFileBytes(path: string, bytes: Uint8Array, opts?: WriteBytesOptions): Promise<void> {

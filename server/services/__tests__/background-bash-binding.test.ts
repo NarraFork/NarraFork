@@ -155,6 +155,7 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 		resolvePathIdentity: unexpectedBackendOperation,
 		statFile: unexpectedBackendOperation,
 		readFileBytes: unexpectedBackendOperation,
+		readLines: unexpectedBackendOperation,
 		writeFileBytes: unexpectedBackendOperation,
 		removeFile: unexpectedBackendOperation,
 		mkdirp: unexpectedBackendOperation,

@@ -19,6 +19,7 @@ function remoteBackend(seen: ExecParams[]): ExecutionBackend {
 		resolvePathIdentity: unexpected,
 		statFile: unexpected,
 		readFileBytes: unexpected,
+		readLines: unexpected,
 		writeFileBytes: unexpected,
 		removeFile: unexpected,
 		mkdirp: unexpected,
