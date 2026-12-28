@@ -40,7 +40,7 @@ keywords:
   - thought_level
   - AntigravitySection
 status: draft
-verified_at: 83e242466
+verified_at: 6df0c53750140e155e3aff1766df70b351fc14d3
 ---
 # Antigravity
 
