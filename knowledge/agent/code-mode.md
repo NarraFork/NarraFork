@@ -8,6 +8,7 @@ anchors:
   - server/lib/agent/code-mode/nested-calls.ts
   - server/lib/agent/code-mode/call-queue.ts
   - server/lib/agent/code-mode/stored-values.ts
+  - server/lib/agent/code-mode/time-limit.ts
   - server/services/nested-tool-calls.ts
   - shared/nested-tool-call.ts
   - shared/pretext-layout/script-calls.ts
@@ -69,10 +70,12 @@ verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 - 账本行标 `is_internal`、`toolUseId` 以 `nested_call_` 开头、挂在脚本那条消息下，父子关系只在执行段（`parentSegmentId`）。它不是块，也不进对话：按消息读工具行的地方要排除它，关系查询用 `messageToolCallsQueryOptions`，原始 SQL 加 `NOT is_internal`。漏了会把脚本里的调用当成模型的调用发出去。唯一带上它们的是会话页面的读取（见「界面」）。
 - 最终复核（`captureFinalNestedCallAuthority`）只认正在运行、已经放行的那次 `Script` 执行。
 - 并行规则和一次回复里的多个调用相同（`call-queue.ts`）：能并行的一起跑，最多 8 个，其他的按先后单独跑。
-- 脚本拿到的是 `ToolResult.scriptValue`，没有就是没裁剪的 `output`。工具看 `ctx.fromScript` 给适合程序的值：`Read` 是不带行号的全文，`Glob`/`Grep` 是数组，`Bash` 是 `{ exitCode, output }`（退出码非零不算失败），MCP 是 `structuredContent`。装不下时报错，不给半份。
+- 脚本拿到的是 `ToolResult.scriptValue`，没有就是没裁剪的 `output`。工具看 `ctx.fromScript` 给适合程序的值：`Read` 是不带行号的全文，`Glob`/`Grep` 是数组，`Bash` 是 `{ exitCode, output }`（退出码非零不算失败；还在后台跑时 `exitCode` 是 null，`backgroundTask` 是任务名），MCP 是 `structuredContent`。装不下时报错，不给半份。
 - 失败和拒绝在脚本里是异常；会结束回合的结果（`fatal`）同时结束脚本。脚本没等的调用会被中止，`Script` 等它们收尾后才返回。
 - 脚本失败时，结果列出已经做完、不会撤销的调用。没有自动重跑：重启后脚本和它的调用都标成中断。
 - 更新准备重启时不再开始新的嵌套调用，也不等更新：脚本占着执行租约，等它会互相卡住。
+- 总时长（`time-limit.ts:startTimeLimit`）：参数 `timeout`，默认 10 分钟，最多 24 小时，等人审批时停表。到点就停脚本和没做完的调用，结果列出已经做完的；已经在后台的命令不受影响。这和脚本进程只算计算时间的 10 秒是两回事。
+- 长命令不在脚本里等：说明里要求用 `run_in_background`，前台命令超时也会自己转到后台（见[命令与终端](tools/shell.md)）。脚本没提到的后台命令由 `Script` 的结果补一行（`script.ts:backgroundReport`），结束时照常通知模型。不做能在后台跑的脚本：几个脚本同时改东西，先后说不清。
 - `store` 的值按会话存在内存里（`stored-values.ts`），重启后没有。图片要脚本调 `image(结果)` 才给模型看。
 
 ## 界面

@@ -44,6 +44,8 @@ export type CallNestedTool = (
 	toolName: string,
 	input: Record<string, unknown>,
 	signal: AbortSignal,
+	/** Wraps the wait for a permission decision (the script's clock stops for it). */
+	whileAsking?: <T>(ask: () => Promise<T>) => Promise<T>,
 ) => Promise<NestedToolCallOutcome>;
 
 /**
@@ -64,7 +66,7 @@ export function nestedToolCaller(
 	if (!binding || !create || !complete || !claim) return undefined;
 	const parent = { toolUseId: script.toolUseId, binding };
 
-	return async (toolName, input, callSignal) => {
+	return async (toolName, input, callSignal, whileAsking = (ask) => ask()) => {
 		const signal = AbortSignal.any([config.signal, callSignal]);
 		signal.throwIfAborted();
 		// Again for each call: a tool can be unloaded or disabled while a script runs.
@@ -99,7 +101,9 @@ export function nestedToolCaller(
 					setDefaultDevice: undefined,
 					permissionHandler: async (name, args, id, options) => {
 						signal.throwIfAborted();
-						const decision = await config.permissionHandler(name, args, id, { ...options, signal });
+						const decision = await whileAsking(() =>
+							config.permissionHandler(name, args, id, { ...options, signal }),
+						);
 						signal.throwIfAborted();
 						return decision;
 					},

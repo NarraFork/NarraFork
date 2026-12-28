@@ -34,6 +34,15 @@ const MAX_SCRIPT_OUTPUT_CHARS = 1_000_000;
 const LIVE_OUTPUT_MAX_CHARS = 100_000;
 const WATCHDOG_INTERVAL_MS = 15_000;
 const LONG_RUNNING_THRESHOLD_MS = 60_000;
+/** The end of the output so far, given when a command moves to the background. */
+const MOVED_OUTPUT_CHARS = 4_000;
+
+/** What a script gets for a command that is still running. */
+const scriptBackgroundValue = (backgroundTask: string, output = "") => ({
+	exitCode: null,
+	output,
+	backgroundTask,
+});
 
 async function isExistingDirectory(
 	backend: ExecutionBackend,
@@ -82,6 +91,8 @@ interface RunningBashEntry {
 	timeoutMs: number;
 	kill: () => void;
 	setTimedOut: () => void;
+	/** What the timer does: see "Timeout" in the foreground run. */
+	expire: () => void;
 	narratorId: string;
 	detach?: () => Promise<DetachedBashProcess>;
 }
@@ -157,10 +168,7 @@ export function updateBashTimeout(toolUseId: string, newTimeoutMs: number): numb
 	const remaining = Math.max(clamped - elapsed, 0);
 
 	entry.timeoutMs = clamped;
-	entry.timer = setTimeout(() => {
-		entry.setTimedOut();
-		entry.kill();
-	}, remaining);
+	entry.timer = setTimeout(entry.expire, remaining);
 
 	return clamped;
 }
@@ -266,7 +274,7 @@ export const bashTool: ToolDefinition = {
 Use the dedicated tools instead of their shell equivalents: Glob to find files, Grep to search, Read to read, Edit to change, Write to create. Use the shell for those only when the tool cannot do the job.
 
 - Quote paths that contain spaces. Prefer absolute paths to \`cd\`.
-- Foreground commands stop after 2 minutes unless you set timeout.
+- A foreground command still running after 2 minutes, or your timeout, goes on in the background.
 - Bash calls in one turn run one after another. Chain dependent commands with &&. Set parallel: true only on calls that depend on no other call in the turn.
 - For long work set run_in_background: true, with background_kind "service" for dev servers and watchers (an exit you did not ask for is a failure) or "task" for builds and tests. You are notified when it ends, so do not sleep or poll. Cancel with Stop({ type: "bash", id }).
 
@@ -293,7 +301,7 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 			},
 			timeout: {
 				description:
-					"Milliseconds. Foreground default 120000. Background default 5 hours; 0 means no limit.",
+					"Milliseconds. Foreground default 120000, then it goes on in the background. With run_in_background, stops the command: default 5 hours, 0 for never.",
 				type: "number",
 			},
 			workdir: {
@@ -613,19 +621,29 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 				};
 				ctx.signal.addEventListener("abort", abortHandler, { once: true });
 
-				// Timeout
-				const timer = setTimeout(() => {
+				// Timeout: a command still in the foreground moves to the background and goes on.
+				// One already there, or that cannot move, is stopped.
+				const toolUseId = ctx.currentToolUseId;
+				const stopOnTimeout = () => {
+					if (exited || aborted) return;
 					timedOut = true;
 					void stopAndBound();
-				}, timeoutMs);
+				};
+				const expire = () => {
+					// Review sessions run nothing in the background.
+					const stays = !toolUseId || ctx.runtimePolicy?.readOnlyGitShell;
+					if (detached || stays) stopOnTimeout();
+					else detach(true).catch(stopOnTimeout);
+				};
+				const timer = setTimeout(expire, timeoutMs);
 
 				// Serialize concurrent detach requests. Output stays in this collector
 				// during durable task creation, including a process exit in that window.
-				const detach = (): Promise<DetachedBashProcess> => {
+				const detach = (ranOutOfTime = false): Promise<DetachedBashProcess> => {
 					if (detachPending) return detachPending;
 					if (exited || handle.isExited() || timedOut || aborted || ctx.signal.aborted)
 						return Promise.reject(new AppError("Bash is no longer running in foreground", 409));
-					detachPending = backgroundTaskService.runBashStartup(async () => {
+					const move = async () => {
 						const { registerTaskAlias, unregisterTaskAlias } =
 							await import("@server/services/subagent-alias");
 						if (exited || handle.isExited() || timedOut || aborted || ctx.signal.aborted)
@@ -683,10 +701,20 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 						backgroundTaskService.registerKillHandler(taskId, () => void kill());
 						if (output) backgroundTaskService.appendOutput(taskId, output);
 						backgroundTaskService.trackBashCollector(taskId, processAbort, lifecycle);
+						// From here the limit of background commands applies, counted from the start.
+						const foregroundMs = (toolUseId && runningBashProcesses.get(toolUseId)?.timeoutMs) || 0;
+						if (toolUseId)
+							updateBashTimeout(toolUseId, Math.max(foregroundMs, DEFAULT_BACKGROUND_TIMEOUT_MS));
+						const soFar = output.trim() ? output.slice(-MOVED_OUTPUT_CHARS) : "";
 						resolveDetached({
 							output:
 								`<background_task_id>${alias}</background_task_id>\n\n` +
-								`Bash moved to background: ${title}\nWatch({ type: "bash", id: "${alias}" })`,
+								(ranOutOfTime
+									? `Still running after ${foregroundMs}ms, so it goes on in the background: ${title}\n` +
+										`You are notified when it ends. If it is stuck, Stop({ type: "bash", id: "${alias}" }).` +
+										(soFar && `\n\nOutput so far:\n${soFar}`)
+									: `Bash moved to background: ${title}\nWatch({ type: "bash", id: "${alias}" })`),
+							...(ctx.fromScript && { scriptValue: scriptBackgroundValue(alias, soFar) }),
 							title,
 							metadata: {
 								background_task_id: taskId,
@@ -695,7 +723,9 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 							},
 						});
 						return detached;
-					});
+					};
+					// Inside the promise: a server that is stopping refuses with a throw.
+					detachPending = (async () => backgroundTaskService.runBashStartup(move))();
 					void detachPending.catch(() => {
 						detachPending = undefined;
 					});
@@ -703,18 +733,18 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 				};
 
 				// Register in the running map so the UI can update timeout mid-execution
-				const toolUseId = ctx.currentToolUseId;
 				if (toolUseId) {
 					runningBashProcesses.set(toolUseId, {
 						timer,
 						startedAt: Date.now(),
 						timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
 						narratorId: ctx.narratorId,
-						detach,
+						detach: () => detach(),
 						kill: () => void stopAndBound(),
 						setTimedOut: () => {
 							timedOut = true;
 						},
+						expire,
 					});
 				}
 
@@ -1011,7 +1041,7 @@ async function _runInBackground(
 	if (conflicted) {
 		output += `\n\nNote: A similar alias was already taken. This task was assigned "${alias}" instead.`;
 	}
-	return { output, title };
+	return { output, title, ...(ctx.fromScript && { scriptValue: scriptBackgroundValue(alias) }) };
 }
 
 async function launchBackgroundBash(

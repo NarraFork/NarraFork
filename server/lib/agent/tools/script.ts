@@ -5,12 +5,15 @@ import { DIRECT_ONLY_TOOLS } from "../code-mode/callable-tools";
 import { runScript, type RunScriptOptions, type ScriptOutcome } from "../code-mode/host";
 import type { NestedToolCallOutcome } from "../code-mode/nested-calls";
 import { rememberStoredValues, storedValues } from "../code-mode/stored-values";
+import { startTimeLimit } from "../code-mode/time-limit";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 
 const MAX_SOURCE_CHARS = 256 * 1024;
 /** Script processes at once, over all sessions. */
 const MAX_RUNNING = 8;
 const LABEL_CHARS = 100;
+const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+const MAX_TIMEOUT_MS = 24 * 60 * 60_000;
 
 /** Calls that change nothing outside; the others are named when a script stops half way. */
 const ONLY_READS = new Set(["Read", "Glob", "Grep", "StructView", "WebSearch", "WebFetch"]);
@@ -39,6 +42,8 @@ interface CallRecord {
 	tool: string;
 	label: string;
 	status: "running" | "ok" | "failed";
+	/** The alias of the background task this call started or became. */
+	backgroundTask?: string;
 }
 
 /** The argument that tells calls of one tool apart, for the failure report. */
@@ -99,10 +104,13 @@ function scriptValue(
 	return images.length ? { output, images } : output;
 }
 
-function failureReport(outcome: ScriptOutcome, calls: readonly CallRecord[]): string {
-	const { error } = outcome;
+function describeError({ error }: ScriptOutcome): string {
 	const at = error?.line ? ` (line ${error.line}${error.column ? `:${error.column}` : ""})` : "";
-	const lines = [`Script failed${at}: ${error?.message ?? "unknown error"}`];
+	return `Script failed${at}: ${error?.message ?? "unknown error"}`;
+}
+
+function failureReport(reason: string, calls: readonly CallRecord[]): string {
+	const lines = [reason];
 	const done = calls.filter((call) => call.status === "ok" && !ONLY_READS.has(call.tool));
 	if (done.length) {
 		lines.push(
@@ -114,10 +122,23 @@ function failureReport(outcome: ScriptOutcome, calls: readonly CallRecord[]): st
 	return lines.join("\n");
 }
 
+/** A command that goes on after the script, unless the script already told the model. */
+function backgroundReport(calls: readonly CallRecord[], output: string): string {
+	const untold = calls.filter(
+		(call) => call.backgroundTask && !output.includes(call.backgroundTask),
+	);
+	if (!untold.length) return "";
+	return [
+		"Running in the background; you are notified when each ends:",
+		...untold.map((call) => `- ${call.backgroundTask}: ${call.label}`),
+	].join("\n");
+}
+
 async function run(
 	source: string,
 	ctx: ToolContext,
 	command?: RunScriptOptions["command"],
+	timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<ToolResult> {
 	const { callTool, nestedTools } = ctx;
 	if (!callTool || !nestedTools)
@@ -130,6 +151,11 @@ async function run(
 	const stop = new AbortController();
 	const printed: string[] = [];
 	let fatal = false;
+	let timedOut = false;
+	const limit = startTimeLimit(timeoutMs, () => {
+		timedOut = true;
+		stop.abort(new Error("The script ran out of time"));
+	});
 
 	const outcome = await runScript({
 		source,
@@ -151,8 +177,10 @@ async function run(
 				signal.throwIfAborted();
 				calls.push(call);
 				try {
-					const result = await callTool(tool, args, signal);
+					const result = await callTool(tool, args, signal, limit.whileAsking);
 					call.status = result.result.isError ? "failed" : "ok";
+					call.backgroundTask = (result.raw?.scriptValue as { backgroundTask?: string } | undefined)
+						?.backgroundTask;
 					if (result.result.fatal) {
 						fatal = true;
 						stop.abort(new Error(result.result.output));
@@ -168,7 +196,7 @@ async function run(
 			settled.then(forget, forget);
 			return settled;
 		},
-	});
+	}).finally(limit.stop);
 	// Calls the script did not wait for were told to stop; the script is over when they are.
 	await Promise.allSettled(unsettled);
 	rememberStoredValues(ctx.narratorId, outcome.stored);
@@ -178,11 +206,18 @@ async function run(
 	const report =
 		outcome.status === "finished"
 			? ""
-			: outcome.status === "cancelled"
-				? "Script stopped: one of its calls ended the turn."
-				: failureReport(outcome, calls);
+			: timedOut && outcome.status === "cancelled"
+				? failureReport(
+						`Script stopped: it ran longer than its timeout of ${timeoutMs}ms. Start long commands with run_in_background: true.`,
+						calls,
+					)
+				: outcome.status === "cancelled"
+					? "Script stopped: one of its calls ended the turn."
+					: failureReport(describeError(outcome), calls);
+	const background = backgroundReport(calls, output);
 	return {
-		output: [output, report].filter(Boolean).join("\n\n") || "(the script printed nothing)",
+		output:
+			[output, report, background].filter(Boolean).join("\n\n") || "(the script printed nothing)",
 		isError: outcome.status !== "finished",
 		fatal: fatal || undefined,
 		...attachments.shown(),
@@ -195,9 +230,10 @@ export const scriptTool: ToolDefinition = {
 
 - The code is the body of an async function: use await and Promise.all, and return or text(value) to print. It is plain JavaScript, without imports, files, network or timers. It has 10 seconds of computing time; waiting for tools does not count.
 - tools.Name(input) calls the tool of that name with the input it always takes, for example await tools.Grep({ pattern: "TODO", output_mode: "files_with_matches" }). Every tool you can call is available, MCP tools too (tools["mcp__server__name"]), except the ones only you can call: ${DIRECT_ONLY_TOOLS.join(", ")}.
-- Results are values for a program: Read gives the plain text without line numbers (and an array of names for a directory), Glob and Grep an array of lines, Bash { exitCode, output }, an MCP tool its structured content when it has any. Other tools give their usual text.
+- Results are values for a program: Read gives the plain text without line numbers (and an array of names for a directory), Glob and Grep an array of lines, Bash { exitCode, output } (while it goes on in the background, exitCode is null and backgroundTask its id), an MCP tool its structured content when it has any. Other tools give their usual text.
 - A call that fails or is not allowed throws. Permissions are asked for as usual, one call at a time.
 - Calls run as they would in one response: reading and searching together, anything else in order. Bash calls run together only with parallel: true.
+- Do not wait for builds, tests and other long commands in a script: start them with run_in_background: true and let the script end. You are notified when they do.
 - Images: a result with images is { output, images }; image(result) shows them to you.
 - store(key, value) keeps a JSON value for your later scripts, load(key) reads it.
 - If the program fails, the calls it already made are not undone; the result names them.`,
@@ -208,10 +244,21 @@ export const scriptTool: ToolDefinition = {
 			.optional()
 			.describe("What the program does, in a few words, for the person watching"),
 		code: z.string().min(1).max(MAX_SOURCE_CHARS).describe("The JavaScript program"),
+		timeout: z
+			.number()
+			.int()
+			.min(1000)
+			.max(MAX_TIMEOUT_MS)
+			.optional()
+			.describe(
+				"Milliseconds the whole program may take, default 600000. Waiting for permission does not count.",
+			),
 	}),
 	validateBeforePermission: true,
 	execute(args, ctx) {
-		return withProcessSlot(ctx.signal, () => run(args.code as string, ctx));
+		return withProcessSlot(ctx.signal, () =>
+			run(args.code as string, ctx, undefined, args.timeout as number | undefined),
+		);
 	},
 };
 

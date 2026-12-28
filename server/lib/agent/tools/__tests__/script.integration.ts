@@ -21,6 +21,7 @@ type Answer = ToolResult & { fatal?: boolean };
 let called: { tool: string; input: Record<string, unknown> }[] = [];
 let live: string[] = [];
 let answer: (tool: string, input: Record<string, unknown>) => Answer | Promise<Answer>;
+let approvalMs = 0;
 let sessions = 0;
 let narratorId = "";
 const stop = new AbortController();
@@ -28,11 +29,12 @@ const stop = new AbortController();
 beforeEach(() => {
 	called = [];
 	live = [];
+	approvalMs = 0;
 	narratorId = `script-${++sessions}`;
 	answer = () => ({ output: "ok" });
 });
 
-const run = (source: string, signal: AbortSignal = stop.signal) =>
+const run = (source: string, signal: AbortSignal = stop.signal, timeoutMs?: number) =>
 	runScriptTool(
 		source,
 		{
@@ -43,13 +45,17 @@ const run = (source: string, signal: AbortSignal = stop.signal) =>
 			callTool: async (
 				tool: string,
 				input: Record<string, unknown>,
+				_signal: AbortSignal,
+				whileAsking: <T>(ask: () => Promise<T>) => Promise<T>,
 			): Promise<NestedToolCallOutcome> => {
 				called.push({ tool, input });
+				await whileAsking(async () => Bun.sleep(approvalMs));
 				const raw = await answer(tool, input);
 				return { raw, result: { durationMs: 1, ...raw }, toolUseId: "x" };
 			},
 		} as unknown as ToolContext,
 		command,
+		timeoutMs,
 	);
 
 test("only what the script prints comes back", async () => {
@@ -126,4 +132,49 @@ test("stopping the turn stops the script", async () => {
 	await expect(run(`await tools.Read({}); await tools.Read({});`, turn.signal)).rejects.toThrow(
 		"stopped",
 	);
+});
+
+test("a script that runs too long is stopped, and names what it already changed", async () => {
+	answer = async (tool) => {
+		if (tool === "Bash") await Bun.sleep(1500);
+		return { output: "ok" };
+	};
+	const result = await run(
+		`await tools.Write({ file_path: "changed", content: "" });
+		text("so far");
+		await tools.Bash({ command: "make" });
+		await tools.Write({ file_path: "later", content: "" });`,
+		stop.signal,
+		1000,
+	);
+	expect(result.isError).toBe(true);
+	expect(result.fatal).toBeFalsy();
+	expect(result.output).toStartWith(
+		"so far\n\nScript stopped: it ran longer than its timeout of 1000ms",
+	);
+	expect(result.output).toContain("- Write changed");
+	expect(called.map((call) => call.input.file_path ?? call.tool)).toEqual(["changed", "Bash"]);
+});
+
+test("the wait for permission does not count toward the timeout", async () => {
+	approvalMs = 1500;
+	const result = await run(
+		`await tools.Write({ file_path: "a" }); return "done";`,
+		stop.signal,
+		1000,
+	);
+	expect(result).toMatchObject({ output: "done", isError: false });
+});
+
+test("a command that goes on in the background is named, unless the script already did", async () => {
+	answer = () => ({
+		output: "moved",
+		scriptValue: { exitCode: null, output: "", backgroundTask: "make-1" },
+	});
+	const silent = await run(`await tools.Bash({ command: "make" });`);
+	expect(silent.output).toBe(
+		"Running in the background; you are notified when each ends:\n- make-1: make",
+	);
+	const told = await run(`return (await tools.Bash({ command: "make" })).backgroundTask;`);
+	expect(told.output).toBe("make-1");
 });
