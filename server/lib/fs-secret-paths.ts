@@ -99,6 +99,23 @@ function physicalOrLexicalPath(path: string): string {
 	return resolve(path);
 }
 
+let knownPrivateRoots: { home: string; readAt: number; roots: readonly string[] } | undefined;
+
+/**
+ * Where each of {@link SECRET_HOME_DIRS} really is. Resolving them takes most of a path check
+ * (Windows looks up every parent of every directory, on this thread), so a caller that repeats the
+ * check many times a minute may reuse an answer up to `maxAgeMs` old. The home itself is resolved
+ * by the caller each time, and a different home is never answered from memory.
+ */
+function physicalPrivateRoots(physicalHome: string, maxAgeMs: number): readonly string[] {
+	const now = performance.now();
+	const known = knownPrivateRoots;
+	if (known?.home === physicalHome && now - known.readAt < maxAgeMs) return known.roots;
+	const roots = SECRET_HOME_DIRS.map((name) => physicalOrLexicalPath(resolve(physicalHome, name)));
+	knownPrivateRoots = { home: physicalHome, readAt: now, roots };
+	return roots;
+}
+
 /** Also checks physical targets, so a symlink outside the home cannot bypass the recording ACL.
  * Sharing an ancestor directory must be refused too, because its archive includes private data. */
 // Historical name retained for share API callers; this covers all private
@@ -107,13 +124,15 @@ export function isPrivateRequestRecordingPath(
 	absPath: string,
 	dir: string = narraforkDir,
 	includeAncestors = false,
+	privateRootsMaxAgeMs = 0,
 ): boolean {
 	const target = resolve(absPath);
 	const physicalTarget = physicalOrLexicalPath(target);
 	const physicalHome = physicalOrLexicalPath(dir);
-	return SECRET_HOME_DIRS.some((name) => {
+	const physicalRoots = physicalPrivateRoots(physicalHome, privateRootsMaxAgeMs);
+	return SECRET_HOME_DIRS.some((name, index) => {
 		const root = resolve(dir, name);
-		const physicalRoot = physicalOrLexicalPath(resolve(physicalHome, name));
+		const physicalRoot = physicalRoots[index] as string;
 		return (
 			isInsidePath(root, target) ||
 			isInsidePath(physicalRoot, physicalTarget) ||
@@ -207,9 +226,17 @@ function matchesSecretHomeLeaf(home: string, target: string): boolean {
  * physical path: a link or an 8.3 short name (`SETTIN~1.JSO`) whose real target is a
  * secret file must be refused by the name the filesystem would actually open, not only
  * by the spelling the caller passed.
+ *
+ * `privateRootsMaxAgeMs` lets a frequent caller reuse where the private directories really are
+ * for that long. All it can delay is noticing that one of them was just replaced by a link to
+ * somewhere outside the home; everything else is still read on every call.
  */
-export function isSecretPlatformPath(absPath: string, dir: string = narraforkDir): boolean {
-	if (isPrivateRequestRecordingPath(absPath, dir)) return true;
+export function isSecretPlatformPath(
+	absPath: string,
+	dir: string = narraforkDir,
+	privateRootsMaxAgeMs = 0,
+): boolean {
+	if (isPrivateRequestRecordingPath(absPath, dir, false, privateRootsMaxAgeMs)) return true;
 	// Outside the NarraFork home there is nothing this module claims to know about.
 	const lexicalHome = resolve(dir);
 	const lexicalTarget = resolve(absPath);

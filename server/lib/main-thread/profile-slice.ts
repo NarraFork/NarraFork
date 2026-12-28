@@ -7,7 +7,8 @@ import type { MainThreadFunctionTime, MainThreadStack } from "@shared/main-threa
  * Bun's sampler only records a sample while JavaScript (or native code it called, such as a
  * `bun:sqlite` statement or `JSON.parse`) is running, never while the thread is idle, so a
  * sample count times the interval is busy main-thread time. Sample times are wall-clock
- * microseconds on the same clock as `performance.timeOrigin + performance.now()`.
+ * microseconds, as `Date.now()`; `performance.timeOrigin + performance.now()` drifts from that
+ * whenever the system clock is adjusted.
  */
 
 type Profile = Profiler.Profile;
