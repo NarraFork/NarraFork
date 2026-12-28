@@ -12,6 +12,8 @@ anchors:
   - server/app.ts
   - server/websocket/ws-handler.ts
   - server/services/narrator-persistence.ts#updateStatus
+  - server/services/narrator-persistence.ts#clearProviderUnavailableError
+  - server/services/__tests__/narrator-model-switch-provider-error.test.ts
   - server/services/narrator-status-version.ts
   - server/services/narrator-message-count.ts#readNarratorMessageRefCountSnapshot
   - server/services/__tests__/narrator-persistence-background-attention.test.ts
@@ -80,6 +82,7 @@ verified_at: 567af687c
 - 重叠补拉按连接与叙述者共享实时缓冲，最后一个结束时依序排空。单个定向补拉失败仍须交付实时帧；只有无定向的补拉可以按已缓冲的消息 ID 消除回声，不能拿某个订阅的回复抵掉其他订阅的广播。缓冲超过 1000 帧或 2,000,000 字节则向该会话所有订阅发无定向 `full_reload`（`catch-up-buffer.ts`、`endCatchUp`）。
 - `sendPayload` 发送前把帧字节计入连接积压，预算 4 MiB。`send` 返回 -1 表示已经排队，复查积压，不重发；返回 0、抛错或超预算时移除连接并关闭，普通连接用 1013 促使重新订阅，公开读者由 `removeConnection` 关闭并释放租约。
 - 状态投影：`narrator-status-version.ts` 定义固定小列（状态/子状态、回合开始/更新时间、错误与可重试标记、联动归档 id），不广播完整叙述者。SQLite `updateStatus/compareAndSetStatus/writeSubstatus` 在同步 `UPDATE RETURNING` 成功点分配版本（`writeSubstatus` 是一条以 worker 读到的子状态为条件的 `UPDATE`，行已变则 `RuntimeReadConflictError` 重读，不在事务里先复读再写），保留其已提交投影再广播；`substatus_change` 同样带完整主状态，避免新子状态压掉旧主状态后丢失最终主状态。归档、错误通知 dismiss、循环终态清理也复用该小列投影，不在异步副作用结束后回读最新状态冒充原事务。
+- 换模型清旧报错（`narrator-persistence.ts:clearProviderUnavailableError`）：`updateModel` 存下不同的模型后，会话为 `idle` 且 `errorMessage` 是供应商不可用（`provider-availability-error.ts:isStoredProviderUnavailableError`，只认 NarraFork 自己写的那几句）时，同一事务里清掉 `errorMessage/errorRetryable`、`error` 子状态和这条报错卡片（在最新 20 行里按原文找），再广播 `messages_deleted` 与 `substatus_change`。上游报错、运行中的会话、重存同一个模型都不动；失败只记 warn，不影响已保存的模型。批量迁移及其撤销只对带这类报错的会话调用它。
 - `updateStatus` 的 `keepIdleError`（需同时给 `substatus`，调用方在 `narrator-session.ts`）：读到会话已是 `idle` 且子状态含 `error` 时，只在事务里复核观测行（`assertNarratorRead`）后返回 `false`，不写库、不分配版本、不广播；并发变化让复核冲突而不是被覆盖（`narrator-persistence.ts:updateStatus`）。
 - 状态版本：一个进程级、热重载保留的 `statusEpoch` + 单调 `statusRevision`，无按会话增长的后端版本缓存；事务回滚留下 revision 空隙允许。panel 与 list 快照在同步读状态之前分配版本，不能等占用索引等异步读取完成后才编号，否则旧快照会冒充新状态；panel 取详情小列，list 仍只取轻量列。
 - 完整状态帧与 panel 快照经 `committedNarratorStatusPatch` 异步附可选精确 `messageCount`：用提交时内部 `messageVersion` 与 worker 单 SQL 计数快照版本对齐，同会话/同版本在途共享，错配或失败省略计数，不回退主线程或上界列。list 快照不加此计数；错误提示另行落库导致消息版本变化时，为该后续提交重新分配状态版本，不能提升原旧状态补丁。

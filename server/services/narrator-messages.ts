@@ -154,6 +154,7 @@ import {
 } from "./narrator-display-page-reader";
 import {
 	cowEnvelopeTx,
+	deleteErrorCardSync,
 	deleteRecipientMessageRefs,
 	updateRecipientMessageRef,
 } from "./narrator-persistence";
@@ -5797,24 +5798,7 @@ const narratorMessageQueriesUnlocked = {
 		// ref is NOT an error here: a non-atomic-write orphan still needs cleanup,
 		// and the user-facing dismiss must always succeed for a real error notice.
 		const committed = db.transaction((tx) => {
-			deleteRecipientMessageRefs(tx)
-				.where(
-					and(
-						eq(narratorMessageRefs.narratorId, narratorId),
-						eq(narratorMessageRefs.messageId, messageId),
-					),
-				)
-				.run();
-			const otherRef = tx.query.narratorMessageRefs
-				.findFirst({
-					where: eq(narratorMessageRefs.messageId, messageId),
-				})
-				.sync();
-			if (!otherRef) {
-				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
-			}
-			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
-			bumpMessageVersionSync(tx, narratorId);
+			deleteErrorCardSync(tx, narratorId, messageId);
 			return versionNarratorStatusCommit(
 				tx
 					.update(narrators)

@@ -46,3 +46,33 @@ export function isProviderUnavailableError(err: unknown): boolean {
 		normalized.includes("is disabled")
 	);
 }
+
+/** `String(error)` prefixes the class name; some paths store that, others the bare message. */
+const STORED_PROVIDER_UNAVAILABLE = [
+	/^(?:\w*Error: )?Provider "[^"]*" is not configured\. /,
+	/^(?:\w*Error: )?Provider \S+ is unavailable: /,
+	/^(?:\w*Error: )?\w+ API key not configured for provider "/,
+	/^(?:\w*Error: )?TokenDance connection is not configured/,
+	/^DefaultModelNotConfiguredError: /,
+];
+
+/**
+ * The same question for a message read back from `narrators.errorMessage`, where only text is
+ * left. Deliberately narrower than {@link isProviderUnavailableError}: that one may match
+ * loosely because a wrong hit only skips a retry, while this one decides whether a recorded
+ * failure is removed. It accepts just the sentences NarraFork itself writes, so an upstream
+ * "model is not available in your region" stays.
+ */
+export function isStoredProviderUnavailableError(message: string | null | undefined): boolean {
+	if (!message) return false;
+	if (STORED_PROVIDER_UNAVAILABLE.some((pattern) => pattern.test(message))) return true;
+	if (!message.startsWith("{")) return false;
+	try {
+		const payload = JSON.parse(message) as { type?: unknown; messageCode?: unknown };
+		return (
+			payload.type === "catalog_error" && payload.messageCode === "DEFAULT_MODEL_NOT_CONFIGURED"
+		);
+	} catch {
+		return false;
+	}
+}

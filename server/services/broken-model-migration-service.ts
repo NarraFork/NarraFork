@@ -7,6 +7,7 @@ import { resolveProviderAndModel } from "../lib/agent/provider";
 import { ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { isNugCachedModelAvailable } from "../lib/nug-model-cache";
+import { isStoredProviderUnavailableError } from "../lib/provider-availability-error";
 import {
 	getNugProviderConfig,
 	getVisibleModels,
@@ -348,8 +349,9 @@ export function hasBrokenModelMigrationUndo(): boolean {
 export function applyModelMigration(
 	candidates: readonly BrokenModelNarrator[],
 	targetModel: string,
-): { entries: UndoEntry[]; skipped: number } {
+): { entries: UndoEntry[]; skipped: number; staleErrorIds: string[] } {
 	const entries: UndoEntry[] = [];
+	const staleErrorIds: string[] = [];
 	let skipped = 0;
 
 	db.transaction((tx) => {
@@ -358,6 +360,7 @@ export function applyModelMigration(
 				.select({
 					model: narrators.model,
 					pendingModelRestore: narrators.pendingModelRestore,
+					errorMessage: narrators.errorMessage,
 				})
 				.from(narrators)
 				.where(eq(narrators.id, candidate.id))
@@ -385,10 +388,23 @@ export function applyModelMigration(
 				afterModel: targetModel,
 				clearedPendingModelRestore: clearPending,
 			});
+			if (isStoredProviderUnavailableError(current.errorMessage)) staleErrorIds.push(candidate.id);
 		}
 	});
 
-	return { entries, skipped };
+	return { entries, skipped, staleErrorIds };
+}
+
+/** Sync live sessions with a committed bulk change and drop the errors about the model left. */
+async function publishModelChanges(
+	changes: ReadonlyArray<{ id: string; model: string }>,
+	staleErrorIds: readonly string[],
+): Promise<void> {
+	const { updateNarratorModel } = await import("./narrator-session");
+	for (const change of changes) updateNarratorModel(change.id, change.model);
+	if (staleErrorIds.length === 0) return;
+	const { narratorService } = await import("./narrator-service");
+	for (const id of staleErrorIds) await narratorService.clearProviderUnavailableError(id);
 }
 
 export async function migrateBrokenModelNarrators(input: {
@@ -449,8 +465,10 @@ export async function migrateBrokenModelNarrators(input: {
 
 	// Sync in-memory sessions and notify subscribers after the durable write.
 	if (entries.length > 0) {
-		const { updateNarratorModel } = await import("./narrator-session");
-		for (const entry of entries) updateNarratorModel(entry.id, targetModel);
+		await publishModelChanges(
+			entries.map((entry) => ({ id: entry.id, model: targetModel })),
+			applied.staleErrorIds,
+		);
 	}
 
 	logger.info("Migrated narrators off an unusable model", {
@@ -479,12 +497,13 @@ export async function undoLastBrokenModelMigration(): Promise<BrokenModelUndoRes
 	if (!record) throw new ValidationError("There is no migration to undo");
 
 	const restoredIds: UndoEntry[] = [];
+	const staleErrorIds: string[] = [];
 	let skipped = 0;
 
 	db.transaction((tx) => {
 		for (const entry of record.entries) {
 			const current = tx
-				.select({ model: narrators.model })
+				.select({ model: narrators.model, errorMessage: narrators.errorMessage })
 				.from(narrators)
 				.where(eq(narrators.id, entry.id))
 				.get();
@@ -503,14 +522,17 @@ export async function undoLastBrokenModelMigration(): Promise<BrokenModelUndoRes
 				.where(eq(narrators.id, entry.id))
 				.run();
 			restoredIds.push(entry);
+			if (isStoredProviderUnavailableError(current.errorMessage)) staleErrorIds.push(entry.id);
 		}
 	});
 
 	rmSync(UNDO_PATH, { force: true });
 
 	if (restoredIds.length > 0) {
-		const { updateNarratorModel } = await import("./narrator-session");
-		for (const entry of restoredIds) updateNarratorModel(entry.id, entry.beforeModel);
+		await publishModelChanges(
+			restoredIds.map((entry) => ({ id: entry.id, model: entry.beforeModel })),
+			staleErrorIds,
+		);
 	}
 
 	logger.info("Undid a broken-model migration", {
