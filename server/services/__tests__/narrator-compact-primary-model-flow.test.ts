@@ -136,11 +136,14 @@ afterAll(async () => {
 	mock.restore();
 });
 
+/** Not by prefix alone: a generated id can start with "m-" too. */
+const isSeeded = (messageId: string) => /^m-\d+$/.test(messageId);
+
 async function compactedMarker() {
 	const rows = await db.query.narratorMessages.findMany({
 		where: eq(narratorMessages.narratorId, narratorId),
 	});
-	const marker = rows.find((message) => !message.id.startsWith("m-"));
+	const marker = rows.find((message) => !isSeeded(message.id));
 	return narratorService.getCompactSummary(narratorId, marker?.id ?? "");
 }
 
@@ -465,7 +468,7 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 			where: eq(narratorMessages.narratorId, narratorId),
 		});
 		const compactMsg = rows.find(
-			(message) => !message.id.startsWith("m-") && message.id !== marker.message.id,
+			(message) => !isSeeded(message.id) && message.id !== marker.message.id,
 		);
 		expect(
 			(await narratorService.getCompactSummary(narratorId, compactMsg?.id ?? "")).summary,
