@@ -27,6 +27,7 @@ import type {
 	ParsedStreamEvent,
 	ProviderAdapter,
 } from "../provider";
+import { requireTextCompletion } from "../stream-completion";
 import type { ToolLoadingTarget } from "../tool-loading";
 import { resolveToolJsonSchema } from "../tool-registry";
 import type { ResolvedToolDefinition } from "../types";
@@ -35,11 +36,13 @@ import { buildAgyHistory, extractAgyHistory, injectAgySystemPrompt } from "./agy
 import { AGY_MCP_WIRE_PREFIX, type AgyToolInput } from "./agy-mcp-bridge";
 import { cachedAgyModels } from "./agy-models";
 import { refreshAgyQuota } from "./agy-quota";
-import { type AgySessionPool, getAgySessionPool } from "./agy-session-pool";
-import { AGY_PROVIDER_PREFIX } from "./agy-settings";
+import { type AgySessionPool, type ChatStepInput, getAgySessionPool } from "./agy-session-pool";
+import { AGY_PROVIDER_PREFIX, isAgyEnabled } from "./agy-settings";
 import { mapReasoningEffortToAgyThoughtLevel } from "./agy-thought-level";
 
 const MAX_AUTO_FAILOVER_ATTEMPTS = 8;
+/** Reading the exhausted account's final quota is nice to have; others wait behind it. */
+const OUTGOING_QUOTA_TIMEOUT_MS = 5_000;
 
 function resolveBareAgyModel(rawModel: string): string {
 	const parsed = parseModelId(rawModel);
@@ -47,11 +50,19 @@ function resolveBareAgyModel(rawModel: string): string {
 	if (candidate && candidate !== "default") return candidate;
 	const configured = settings.antigravity?.defaultModel?.trim();
 	if (configured) return configured;
-	const firstCached = cachedAgyModels(undefined, {
-		disabled: settings.antigravity?.disabled,
-		configuredPath: settings.antigravity?.executablePath,
-	})[0]?.id;
+	const firstCached = cachedAgyModels(settings.antigravity)[0]?.id;
 	return firstCached ?? "gemini-4-neon";
+}
+
+/** A replay must reach the account that served the request it repeats. */
+function assertReplayRoute(replay: ChatParams["replay"], accountId: string | undefined): void {
+	if (!replay) return;
+	if (
+		replay.validateCredential?.() === false ||
+		(replay.credentialId !== undefined && replay.credentialId !== accountId)
+	) {
+		throw new Error("Antigravity replay account changed before dispatch");
+	}
 }
 
 export interface AntigravityProviderDeps {
@@ -74,13 +85,11 @@ export class AntigravityProvider implements ProviderAdapter {
 	 * to `<= 42KB` while embedding full verbatim `<tool_documentation>` in `nf-bridge.md`.
 	 */
 	formatTools(tools: ResolvedToolDefinition[]): unknown[] {
-		return tools.map(
-			(tool): AgyToolInput => ({
-				name: tool.name,
-				description: tool.description,
-				inputSchema: resolveToolJsonSchema(tool),
-			}),
-		);
+		return tools.map((tool): AgyToolInput => ({
+			name: tool.name,
+			description: tool.description,
+			inputSchema: resolveToolJsonSchema(tool),
+		}));
 	}
 
 	/**
@@ -107,14 +116,9 @@ export class AntigravityProvider implements ProviderAdapter {
 		injectAgySystemPrompt(history, systemPrompt);
 	}
 
-	private requireExecutable(): string {
-		if (
-			settings.antigravity?.disabled ||
-			settings.agent.disabledProviders?.includes(AGY_PROVIDER_PREFIX)
-		) {
-			throw new Error("Antigravity 供应商已停用");
-		}
-		const executable = this.pool.resolveExecutable();
+	private async requireExecutable(): Promise<string> {
+		if (!isAgyEnabled(settings.antigravity)) throw new Error("Antigravity 供应商未启用");
+		const executable = await this.pool.ensureExecutable();
 		if (!executable) {
 			throw new Error("未找到可用的 agy 可执行文件，请在供应商设置中安装或配置路径");
 		}
@@ -129,40 +133,53 @@ export class AntigravityProvider implements ProviderAdapter {
 		}
 	}
 
+	/**
+	 * Move to another saved account after `failedAccountId` ran out of quota. Returns whether
+	 * the request should be tried again. The caller must have released its step: running
+	 * requests of other conversations are awaited before the account changes.
+	 */
 	private async tryAutoFailover(
 		executable: string,
 		failedAccountId: string | undefined,
 		tried: Set<string>,
 		signal?: AbortSignal,
-	): Promise<string | null> {
-		if (!settings.antigravity?.autoSwitchAccount) return null;
-		if (signal?.aborted) return null;
+	): Promise<boolean> {
+		if (!settings.antigravity?.autoSwitchAccount || signal?.aborted) return false;
 		if (failedAccountId) tried.add(failedAccountId);
-
-		const next = await this.accounts.nextFailoverAccount(tried).catch(() => null);
-		if (!next) return null;
-
-		logger.info("Antigravity quota exhausted; auto-switching account", {
-			from: failedAccountId,
-			to: next.id,
-		});
-
-		await this.pool.changeAccount(async () => {
-			if (failedAccountId) {
-				// Best-effort refresh of outgoing account's quota snapshot before switching away.
-				await refreshAgyQuota(executable, failedAccountId, { force: true, signal }).catch(
-					() => undefined,
-				);
+		try {
+			return await this.pool.withAccountLock(async () => {
+				// Several conversations usually hit the limit together. The first one switches;
+				// the others only need to try again on the account that is active now.
+				const activeId = await this.currentAccountId();
+				if (activeId && activeId !== failedAccountId && !tried.has(activeId)) return true;
+				const next = await this.accounts.nextFailoverAccount(tried);
+				if (!next) return false;
+				logger.info("Antigravity quota exhausted; auto-switching account", {
+					from: failedAccountId,
+					to: next.id,
+				});
+				await this.pool.drainAndDispose(signal);
+				if (failedAccountId) {
+					await refreshAgyQuota(executable, failedAccountId, {
+						force: true,
+						signal: AbortSignal.timeout(OUTGOING_QUOTA_TIMEOUT_MS),
+					}).catch(() => undefined);
+				}
+				await this.accounts.switchTo(next.id);
+				void refreshAgyQuota(executable, next.id, { force: true }).catch(() => undefined);
+				return true;
+			}, signal);
+		} catch (error) {
+			// The caller reports the quota error, which says more than a failed switch.
+			if (!signal?.aborted) {
+				logger.warn("Antigravity automatic account switch failed", { error: String(error) });
 			}
-			await this.accounts.switchTo(next.id);
-		}, signal);
-
-		void refreshAgyQuota(executable, next.id, { force: true }).catch(() => undefined);
-		return next.id;
+			return false;
+		}
 	}
 
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
-		const executable = this.requireExecutable();
+		const executable = await this.requireExecutable();
 		const bareModel = resolveBareAgyModel(params.model);
 		const thoughtLevel = mapReasoningEffortToAgyThoughtLevel(
 			params.reasoningEffort,
@@ -199,20 +216,20 @@ export class AntigravityProvider implements ProviderAdapter {
 					{
 						envelopeId: "inline_0",
 						role: "user",
-						text: params.content || ".",
+						text: params.content || params.compactContinuation || ".",
 						images: [],
 					},
 				],
 			});
 		}
-		if (params.diagnosticFork?.suffix) {
+		for (const message of params.additionalMessages ?? []) {
 			turns.push({
 				kind: "input",
 				items: [
 					{
-						envelopeId: `diag_${turns.length}`,
+						envelopeId: `extra_${turns.length}`,
 						role: "user",
-						text: params.diagnosticFork.suffix,
+						text: message.content,
 						images: [],
 					},
 				],
@@ -220,14 +237,11 @@ export class AntigravityProvider implements ProviderAdapter {
 		}
 
 		let systemPrompt = injectedSystemPrompt ?? "";
-		const allTools = (params.tools ?? []) as AgyToolInput[];
-		let tools = allTools;
+		// A text-only request must not run tools, so it is not offered any.
+		let tools = params.textOnly ? [] : ((params.tools ?? []) as AgyToolInput[]);
 		if (params.reflectionAllowedTools?.length) {
 			const allowed = new Set(params.reflectionAllowedTools);
-			const scoped = allTools.filter((tool) => allowed.has(tool.name));
-			if (scoped.length > 0) {
-				tools = scoped;
-			}
+			tools = tools.filter((tool) => allowed.has(tool.name));
 			const wireNames = tools.map((tool) => `${AGY_MCP_WIRE_PREFIX}${tool.name}`).join(", ");
 			const gateNotice = [
 				"<reflection_gate>",
@@ -237,27 +251,51 @@ export class AntigravityProvider implements ProviderAdapter {
 			].join("\n");
 			systemPrompt = systemPrompt ? `${systemPrompt}\n\n${gateNotice}` : gateNotice;
 		}
-		const sessionKey = params.transportSessionKey || params.stickySessionKey;
+		// Reflections and text forks run beside the conversation: its own process may be waiting
+		// for the tool under review, and neither may advance the conversation.
+		const oneOff = Boolean(params.textOnly || params.reflectionAllowedTools?.length);
+		const events = this.runChat(params, {
+			executable,
+			bareModel,
+			thoughtLevel,
+			systemPrompt,
+			tools,
+			turns,
+			sessionKey: oneOff ? undefined : (params.transportSessionKey ?? params.stickySessionKey),
+			ephemeral: oneOff,
+		});
+		yield* params.textOnly ? requireTextCompletion(events, "Antigravity") : events;
+	}
+
+	/** Run one step, moving to another account when the current one is out of quota. */
+	private async *runChat(
+		params: ChatParams,
+		request: Pick<
+			ChatStepInput,
+			| "executable"
+			| "bareModel"
+			| "thoughtLevel"
+			| "systemPrompt"
+			| "tools"
+			| "turns"
+			| "sessionKey"
+			| "ephemeral"
+		>,
+	): AsyncGenerator<ParsedStreamEvent> {
 		const triedAccounts = new Set<string>();
-
 		for (let attempt = 0; attempt <= MAX_AUTO_FAILOVER_ATTEMPTS; attempt++) {
-			const accountId = await this.currentAccountId();
+			let accountId: string | undefined;
 			let emittedVisibleOutput = false;
+			let failure: unknown;
 
+			const endStep = await this.pool.beginStep(params.signal);
 			try {
+				accountId = await this.currentAccountId();
+				assertReplayRoute(params.replay, accountId);
 				for await (const event of this.pool.runChatStep({
-					executable,
-					bareModel,
-					thoughtLevel,
-					systemPrompt,
-					tools,
-					turns,
+					...request,
 					accountId,
-					sessionKey,
 					resetUpstreamSession: params.resetUpstreamSession || attempt > 0,
-					ephemeral: Boolean(
-						params.diagnostic || params.transportSessionKey?.startsWith("reflection:"),
-					),
 					signal: params.signal,
 					onRequestStart: params.onRequestStart,
 					onInputCharacters: params.onInputCharacters,
@@ -270,21 +308,23 @@ export class AntigravityProvider implements ProviderAdapter {
 				}
 				return;
 			} catch (err) {
-				if (
-					!emittedVisibleOutput &&
-					!params.signal.aborted &&
-					isQuotaExhaustedError(err) &&
-					attempt < MAX_AUTO_FAILOVER_ATTEMPTS
-				) {
-					const switched = await this.tryAutoFailover(
-						executable,
-						accountId,
-						triedAccounts,
-						params.signal,
-					);
-					if (switched) continue;
-				}
-				throw err;
+				failure = err;
+			} finally {
+				endStep();
+			}
+
+			const mayRetry =
+				!emittedVisibleOutput &&
+				!params.signal.aborted &&
+				// A replay belongs to the account its prefix was cached under.
+				!params.replay &&
+				isQuotaExhaustedError(failure) &&
+				attempt < MAX_AUTO_FAILOVER_ATTEMPTS;
+			if (
+				!mayRetry ||
+				!(await this.tryAutoFailover(request.executable, accountId, triedAccounts, params.signal))
+			) {
+				throw failure;
 			}
 		}
 	}
@@ -300,13 +340,16 @@ export class AntigravityProvider implements ProviderAdapter {
 		systemInstruction?: string,
 		options?: GenerateOptions,
 	): Promise<GenerateMetaResult> {
-		const executable = this.requireExecutable();
+		const executable = await this.requireExecutable();
 		const bareModel = resolveBareAgyModel(model);
 		const triedAccounts = new Set<string>();
 
 		for (let attempt = 0; attempt <= MAX_AUTO_FAILOVER_ATTEMPTS; attempt++) {
-			const accountId = await this.currentAccountId();
+			let accountId: string | undefined;
+			let failure: unknown;
+			const endStep = await this.pool.beginStep(options?.signal);
 			try {
+				accountId = await this.currentAccountId();
 				return await this.pool.runGenerate({
 					executable,
 					bareModel,
@@ -316,20 +359,17 @@ export class AntigravityProvider implements ProviderAdapter {
 					options,
 				});
 			} catch (err) {
-				if (
-					!options?.signal?.aborted &&
-					isQuotaExhaustedError(err) &&
-					attempt < MAX_AUTO_FAILOVER_ATTEMPTS
-				) {
-					const switched = await this.tryAutoFailover(
-						executable,
-						accountId,
-						triedAccounts,
-						options?.signal,
-					);
-					if (switched) continue;
-				}
-				throw err;
+				failure = err;
+			} finally {
+				endStep();
+			}
+			if (
+				options?.signal?.aborted ||
+				!isQuotaExhaustedError(failure) ||
+				attempt >= MAX_AUTO_FAILOVER_ATTEMPTS ||
+				!(await this.tryAutoFailover(executable, accountId, triedAccounts, options?.signal))
+			) {
+				throw failure;
 			}
 		}
 		throw new Error("Antigravity 账号额度均已耗尽");
@@ -357,12 +397,13 @@ export class AntigravityProvider implements ProviderAdapter {
 	}
 
 	async generateImage(params: ImageGenerationRequest): Promise<ImageGenerationResponse> {
-		const executable = this.requireExecutable();
-		const accountId = await this.currentAccountId();
-		return this.pool.runGenerateImage({
-			executable,
-			request: params,
-			accountId,
-		});
+		const executable = await this.requireExecutable();
+		const endStep = await this.pool.beginStep(params.signal);
+		try {
+			const accountId = await this.currentAccountId();
+			return await this.pool.runGenerateImage({ executable, request: params, accountId });
+		} finally {
+			endStep();
+		}
 	}
 }

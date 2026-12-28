@@ -15,17 +15,56 @@ import { readFileSync, unlinkSync } from "node:fs";
  */
 export const AGY_HOOK_CLI_FLAG = "--agy-hook";
 
+const ALLOW_PAYLOAD = JSON.stringify({ decision: "allow" });
+
 export const AGY_DENY_INTERNAL_PAYLOAD = JSON.stringify({
 	decision: "deny",
 	reason:
 		"Internal Antigravity CLI tool is disabled in NarraFork. Use only declared mcp_n_* tools.",
 });
 
-export function evaluateAgyHook(args: readonly string[]): string {
-	const action = args[0];
-	if (action === "deny") {
-		return AGY_DENY_INTERNAL_PAYLOAD;
+/** `agy`'s generic MCP dispatcher names its target server in the arguments. */
+function targetsServer(args: unknown, server: string): boolean {
+	return (
+		!!args &&
+		typeof args === "object" &&
+		Object.entries(args).some(([key, value]) => /server/i.test(key) && value === server)
+	);
+}
+
+/**
+ * Decide one `PreToolUse` call: only tools whose name starts with `allowed` may run, plus the
+ * generic dispatcher when it calls NarraFork's own MCP server. Anything unreadable is denied,
+ * because an internal tool would skip NarraFork's permissions.
+ */
+export function gateAgyTool(allowed: string | undefined, input: string): string {
+	try {
+		const payload = JSON.parse(input) as { toolCall?: { name?: unknown; args?: unknown } } | null;
+		const name = payload?.toolCall?.name;
+		if (allowed && typeof name === "string") {
+			if (name.startsWith(allowed)) return ALLOW_PAYLOAD;
+			const server = /^mcp_(.+)_$/.exec(allowed)?.[1];
+			if (server && name === "call_mcp_tool" && targetsServer(payload?.toolCall?.args, server)) {
+				return ALLOW_PAYLOAD;
+			}
+		}
+	} catch {
+		// Unreadable payload: deny below.
 	}
+	return AGY_DENY_INTERNAL_PAYLOAD;
+}
+
+function readStdin(): string {
+	try {
+		return readFileSync(0, "utf8");
+	} catch {
+		return "";
+	}
+}
+
+export function evaluateAgyHook(args: readonly string[], input: () => string = readStdin): string {
+	const action = args[0];
+	if (action === "tool-gate") return gateAgyTool(args[1], input());
 	if (action === "pre-invoke") {
 		const file = args[1];
 		if (file) {

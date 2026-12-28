@@ -3,18 +3,19 @@
  *
  * Responsibilities:
  * 1. Create isolated runtime directories under `~/.narrafork/antigravity/runtime/<id>`
- *    with custom agent `.agents/agents/nf-bridge.md` (`tools: []`), `PreToolUse` deny hook
- *    for the 3 residual internal tools (`manage_task|list_resources|read_resource`), and
- *    `PreInvocation` mid-turn injection hook. Never touches the user's workspace directory.
- * 2. Keep persistent `agy acp --process-per-session` sessions keyed by `stickySessionKey` /
- *    `transportSessionKey` so multi-step tool loops and multi-turn conversations reuse KV
- *    prefix cache (~95%+ cached reads).
+ *    with custom agent `.agents/agents/nf-bridge.md` (`tools: []`), a `PreToolUse` hook that
+ *    denies every tool except the ones bridged from NarraFork, and a `PreInvocation` mid-turn
+ *    injection hook. Never touches the user's workspace directory.
+ * 2. Keep persistent `agy acp --process-per-session` sessions keyed by `stickySessionKey` so
+ *    multi-step tool loops and multi-turn conversations reuse KV prefix cache (~95%+ cached
+ *    reads). A timer closes sessions nobody uses any more.
  * 3. Detect concurrent calls on a busy/suspended session (e.g. DangerReflection,
  *    ExitPlanReflection, TaskReflection, or concurrent ContextAsk sharing the same
  *    `narratorId`) and route them to isolated ephemeral workers so the suspended parent
  *    session is never deadlocked or corrupted.
- * 4. Coordinate serialized account switches (`changeAccount`), tearing down active `agy`
- *    processes so the next turn starts cleanly under the newly written OS keyring entry.
+ * 4. Coordinate serialized account switches (`changeAccount`): new steps wait, running steps
+ *    get time to finish, then every `agy` process is closed so the next turn starts cleanly
+ *    under the newly written OS keyring entry.
  * 5. Provide ephemeral runners for `generateText`, `generateStructured`, and `generateImage`.
  */
 
@@ -23,7 +24,6 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { AntigravityThoughtLevel } from "@shared/antigravity";
-import { registerUpstreamSessionResetHook } from "../../../services/narrator-session-state";
 import { logger } from "../../logger";
 import { getNarraforkHome } from "../../narrafork-home";
 import { isCompiledRuntime } from "../../runtime-target";
@@ -39,13 +39,14 @@ import type {
 	ImageGenerationResponse,
 	ParsedStreamEvent,
 } from "../provider";
+import { onUpstreamSessionReset } from "../upstream-session-reset";
 import type {
 	AcpPromptContentBlock,
 	AcpSessionPromptResult,
 	AcpSessionUpdate,
 } from "./acp-protocol";
 import { AgyTransportError } from "./acp-transport";
-import { agyAccounts } from "./agy-accounts";
+import { type AgyAccountIndex, agyAccounts } from "./agy-accounts";
 import { AgyAcpClient } from "./agy-client";
 import {
 	computeAgyInputCharacters,
@@ -55,8 +56,8 @@ import {
 	renderInputItemsToPromptBlocks,
 	renderMidTurnInjectionText,
 } from "./agy-history";
-import { AGY_DENY_INTERNAL_PAYLOAD, AGY_HOOK_CLI_FLAG } from "./agy-hook-cli";
-import { resolveAgyExecutable } from "./agy-locate";
+import { AGY_HOOK_CLI_FLAG } from "./agy-hook-cli";
+import { peekAgyExecutable } from "./agy-locate";
 import {
 	AGY_MCP_WIRE_PREFIX,
 	AgyMcpBridge,
@@ -68,15 +69,20 @@ import {
 	type IncomingBridgeToolCall,
 	STRUCTURED_OUTPUT_TOOL_NAME,
 } from "./agy-mcp-bridge";
-import { type AgyProbeResult, peekAgyProbe, probeAgyModels } from "./agy-models";
+import { type AgyProbeResult, detectAgy, peekAgyProbe, probeAgyModels } from "./agy-models";
 import { refreshAgyQuota } from "./agy-quota";
-import { AGY_PROVIDER_PREFIX } from "./agy-settings";
+import { isAgyEnabled } from "./agy-settings";
 import { mapReasoningEffortToAgyThoughtLevel } from "./agy-thought-level";
-import { AgyTranscriptReader, agyBrainDir } from "./agy-transcript";
+import { agyBrainDir, AgyTranscriptReader, removeAgySessionRecords } from "./agy-transcript";
 
 const AGENT_BRIDGE_NAME = "nf-bridge";
 const AGENT_IMAGEGEN_NAME = "nf-imagegen";
 const IDLE_SESSION_TTL_MS = 30 * 60_000;
+/** A session waiting for a tool result (a long command, an approval) is kept longer. */
+const SUSPENDED_SESSION_TTL_MS = 2 * 60 * 60_000;
+const IDLE_SWEEP_INTERVAL_MS = 60_000;
+/** How long an account change waits for running steps before it closes them. */
+const ACCOUNT_DRAIN_TIMEOUT_MS = 30_000;
 const STALE_RUNTIME_TTL_MS = 24 * 60 * 60_000;
 const CANCEL_SETTLE_TIMEOUT_MS = 1_500;
 const MAX_PERSISTENT_SESSIONS = 16;
@@ -124,10 +130,11 @@ function buildImageGenAgentMarkdown(): string {
 	].join("\n");
 }
 
-const DENY_INTERNAL_SCRIPT = [
-	`console.log(${JSON.stringify(AGY_DENY_INTERNAL_PAYLOAD)});`,
-	"",
-].join("\n");
+/** Development runtime only: compiled builds answer the hook through `--agy-hook`. */
+function toolGateScript(): string {
+	const hookModule = join(import.meta.dir, "agy-hook-cli.ts");
+	return `process.exit(require(${JSON.stringify(hookModule)}).runAgyHookCli(["tool-gate", process.argv[2]]));\n`;
+}
 
 const PRE_INVOKE_SCRIPT = [
 	'const fs = require("node:fs");',
@@ -161,73 +168,86 @@ function quoteCmdArg(value: string): string {
 export function buildAgyHookCommands(options: {
 	compiled: boolean;
 	execPath: string;
-	denyScript: string;
+	/** The only tools this agent may call: an exact name, or every name with this prefix. */
+	allowedTool: string;
+	gateScript: string;
 	preInvokeScript: string;
 	injectionFile: string;
-}): { denyCommand: string; preInvokeCommand: string } {
+}): { gateCommand: string; preInvokeCommand: string } {
 	const exe = quoteCmdArg(options.execPath);
 	if (options.compiled) {
 		return {
-			denyCommand: `${exe} ${AGY_HOOK_CLI_FLAG} deny`,
+			gateCommand: `${exe} ${AGY_HOOK_CLI_FLAG} tool-gate ${options.allowedTool}`,
 			preInvokeCommand: `${exe} ${AGY_HOOK_CLI_FLAG} pre-invoke ${quoteCmdArg(options.injectionFile)}`,
 		};
 	}
 	return {
-		denyCommand: `${exe} ${quoteCmdArg(options.denyScript)}`,
+		gateCommand: `${exe} ${quoteCmdArg(options.gateScript)} ${options.allowedTool}`,
 		preInvokeCommand: `${exe} ${quoteCmdArg(options.preInvokeScript)}`,
 	};
 }
 
-async function prepareBridgeRuntimeDir(
-	systemPrompt: string,
-	toolDocs: string,
-): Promise<{ runtimeDir: string; injectionFile: string }> {
-	const runtimeDir = join(runtimeRoot(), `s-${randomUUID()}`);
+/**
+ * Regular expression for every tool name that does not start with `prefix`.
+ *
+ * `agy` matches hooks with RE2, which has no negative lookahead, so the complement is spelled
+ * out. Allowed calls then never start a hook process, which would add its startup time to
+ * every tool call.
+ */
+export function toolNamesOutsidePrefix(prefix: string): string {
+	const chars = [...prefix];
+	const alternatives = chars.flatMap((char, index) => {
+		const head = prefix.slice(0, index);
+		return [head, `${head}[^${char}].*`];
+	});
+	return `^(${alternatives.join("|")})$`;
+}
+
+async function prepareRuntimeDir(options: {
+	idPrefix: string;
+	agentName: string;
+	agentMarkdown: string;
+	allowedTool: string;
+}): Promise<{ runtimeDir: string; injectionFile: string }> {
+	const runtimeDir = join(runtimeRoot(), `${options.idPrefix}-${randomUUID()}`);
 	const agentsDir = join(runtimeDir, ".agents", "agents");
 	const hooksDir = join(runtimeDir, ".agents");
 	await mkdir(agentsDir, { recursive: true });
 
-	const denyScript = join(hooksDir, "deny-internal.js");
+	const gateScript = join(hooksDir, "tool-gate.js");
 	const preInvokeScript = join(hooksDir, "pre-invoke.js");
 	const injectionFile = join(hooksDir, "pending-injection.json");
 	const compiled = isCompiledRuntime();
-	const { denyCommand, preInvokeCommand } = buildAgyHookCommands({
+	const { gateCommand, preInvokeCommand } = buildAgyHookCommands({
 		compiled,
 		execPath: process.execPath,
-		denyScript,
+		allowedTool: options.allowedTool,
+		gateScript,
 		preInvokeScript,
 		injectionFile,
 	});
 
+	// One named hook set. Tool events nest their handlers under a matcher; the others list
+	// handlers directly (https://antigravity.google/docs/hooks).
 	const hooksConfig = {
-		hooks: {
+		narrafork: {
 			PreToolUse: [
 				{
-					matcher: "manage_task|list_resources|read_resource",
-					command: denyCommand,
-					timeout: 10,
+					matcher: toolNamesOutsidePrefix(options.allowedTool),
+					hooks: [{ type: "command", command: gateCommand, timeout: 10 }],
 				},
 			],
-			PreInvocation: [
-				{
-					command: preInvokeCommand,
-					timeout: 10,
-				},
-			],
+			PreInvocation: [{ type: "command", command: preInvokeCommand, timeout: 10 }],
 		},
 	};
 
 	const writes: Array<Promise<void>> = [
-		writeFile(
-			join(agentsDir, `${AGENT_BRIDGE_NAME}.md`),
-			buildBridgeAgentMarkdown(systemPrompt, toolDocs),
-			"utf8",
-		),
+		writeFile(join(agentsDir, `${options.agentName}.md`), options.agentMarkdown, "utf8"),
 		writeFile(join(hooksDir, "hooks.json"), JSON.stringify(hooksConfig, null, 2), "utf8"),
 	];
 	if (!compiled) {
 		writes.push(
-			writeFile(denyScript, DENY_INTERNAL_SCRIPT, "utf8"),
+			writeFile(gateScript, toolGateScript(), "utf8"),
 			writeFile(preInvokeScript, PRE_INVOKE_SCRIPT, "utf8"),
 		);
 	}
@@ -236,16 +256,22 @@ async function prepareBridgeRuntimeDir(
 	return { runtimeDir, injectionFile };
 }
 
-async function prepareImageGenRuntimeDir(): Promise<string> {
-	const runtimeDir = join(runtimeRoot(), `img-${randomUUID()}`);
-	const agentsDir = join(runtimeDir, ".agents", "agents");
-	await mkdir(agentsDir, { recursive: true });
-	await writeFile(
-		join(agentsDir, `${AGENT_IMAGEGEN_NAME}.md`),
-		buildImageGenAgentMarkdown(),
-		"utf8",
-	);
-	return runtimeDir;
+function prepareBridgeRuntimeDir(systemPrompt: string, toolDocs: string) {
+	return prepareRuntimeDir({
+		idPrefix: "s",
+		agentName: AGENT_BRIDGE_NAME,
+		agentMarkdown: buildBridgeAgentMarkdown(systemPrompt, toolDocs),
+		allowedTool: AGY_MCP_WIRE_PREFIX,
+	});
+}
+
+function prepareImageGenRuntimeDir() {
+	return prepareRuntimeDir({
+		idPrefix: "img",
+		agentName: AGENT_IMAGEGEN_NAME,
+		agentMarkdown: buildImageGenAgentMarkdown(),
+		allowedTool: "generate_image",
+	});
 }
 
 class AsyncEventQueue<T> {
@@ -356,6 +382,12 @@ class AgyManagedSession {
 		await this.client.closeSession(this.sessionId).catch(() => undefined);
 		await this.client.close().catch(() => undefined);
 		await rm(this.runtimeDir, { recursive: true, force: true }).catch(() => undefined);
+		await removeAgySessionRecords(this.sessionId);
+	}
+
+	/** Waiting for NarraFork to run the tools it asked for. */
+	get suspended(): boolean {
+		return Boolean(this.activePrompt && !this.activePrompt.settled && this.suspendedBatch.size);
 	}
 }
 
@@ -428,24 +460,71 @@ function findImageFilesInDir(dir: string): string[] {
 	return results;
 }
 
+/**
+ * Pair the batch recorded in the transcript with the calls that already arrived over HTTP.
+ * Equal arguments decide first; only then may a call pair by name alone, because the same
+ * arguments can be written differently in the two places. Pairing by name in one pass would
+ * give `Read /a` the call that asked for `/b`.
+ */
+export function pairTranscriptCalls<
+	T extends { nfName: string; canonicalArgs: string },
+	L extends { nfName: string; canonicalArgs: string },
+>(recorded: readonly T[], arrived: readonly L[]): Array<[T, L | undefined]> {
+	const left = [...arrived];
+	const take = (matches: (live: L) => boolean) => {
+		const index = left.findIndex(matches);
+		return index >= 0 ? left.splice(index, 1)[0] : undefined;
+	};
+	const exact = recorded.map((call) =>
+		take((live) => live.nfName === call.nfName && live.canonicalArgs === call.canonicalArgs),
+	);
+	return recorded.map((call, index) => [
+		call,
+		exact[index] ?? take((live) => live.nfName === call.nfName),
+	]);
+}
+
+/** Stop waiting for `work` when `signal` aborts; `work` itself keeps running. */
+async function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return work;
+	signal.throwIfAborted();
+	const aborted = Promise.withResolvers<never>();
+	const onAbort = () => aborted.reject(signal.reason);
+	signal.addEventListener("abort", onAbort, { once: true });
+	try {
+		return await Promise.race([work, aborted.promise]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
+}
+
 export class AgySessionPool {
 	private readonly sessions = new Map<string, AgyManagedSession>();
 	private readonly ephemeralSessions = new Set<AgyManagedSession>();
 	private accountQueue: Promise<unknown> = Promise.resolve();
+	/** Requests that read the active account and may still use its `agy` process. */
+	private readonly activeSteps = new Set<object>();
+	private readonly drainWaiters = new Set<() => void>();
+	private idleSweep?: ReturnType<typeof setInterval>;
 	private sweptStale = false;
 
+	/** The located `agy`, or `null` while the provider is off or `agy` is missing. */
 	resolveExecutable(): string | null {
-		if (
-			settings.antigravity?.disabled ||
-			settings.agent.disabledProviders?.includes(AGY_PROVIDER_PREFIX)
-		) {
-			return null;
-		}
-		return resolveAgyExecutable(settings.antigravity?.executablePath);
+		if (!isAgyEnabled(settings.antigravity)) return null;
+		return peekAgyExecutable(settings.antigravity?.executablePath) ?? null;
+	}
+
+	/** Like `resolveExecutable`, but looks `agy` up when nothing is known or it was missing. */
+	async ensureExecutable(): Promise<string | null> {
+		if (!isAgyEnabled(settings.antigravity)) return null;
+		return this.resolveExecutable() ?? (await detectAgy(settings.antigravity?.executablePath));
 	}
 
 	async probe(signal?: AbortSignal, force = false): Promise<AgyProbeResult> {
-		const executable = resolveAgyExecutable(settings.antigravity?.executablePath);
+		// Look again: this is the explicit refresh, so it also picks up an upgraded `agy`.
+		const executable = isAgyEnabled(settings.antigravity)
+			? await detectAgy(settings.antigravity?.executablePath)
+			: null;
 		if (!executable) {
 			return {
 				state: "unavailable",
@@ -456,14 +535,9 @@ export class AgySessionPool {
 		return probeAgyModels(executable, { force, signal });
 	}
 
-	/**
-	 * Serialize account mutations (login, switch, capture, remove) and tear down cached
-	 * `agy` processes so subsequent requests spawn fresh processes reading the new keyring.
-	 */
-	async changeAccount<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+	/** Serialize work that reads or writes the shared `agy` keyring entry. */
+	withAccountLock<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 		const run = async (): Promise<T> => {
-			signal?.throwIfAborted();
-			await this.disposeAll();
 			signal?.throwIfAborted();
 			return work();
 		};
@@ -473,6 +547,57 @@ export class AgySessionPool {
 			() => undefined,
 		);
 		return next;
+	}
+
+	/**
+	 * Serialize an account mutation (login, switch, remove) and close cached `agy` processes
+	 * first, so later requests spawn fresh processes reading the new keyring entry.
+	 */
+	changeAccount<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+		return this.withAccountLock(async () => {
+			await this.drainAndDispose(signal);
+			return work();
+		}, signal);
+	}
+
+	/**
+	 * Wait until no account change is pending, then count this request as using the current
+	 * account. The caller must release it, and must not hold it while changing the account.
+	 */
+	async beginStep(signal?: AbortSignal): Promise<() => void> {
+		signal?.throwIfAborted();
+		for (;;) {
+			const pending = this.accountQueue;
+			await raceAbort(pending, signal);
+			if (pending === this.accountQueue) break;
+		}
+		const step = {};
+		this.activeSteps.add(step);
+		return () => {
+			if (!this.activeSteps.delete(step) || this.activeSteps.size > 0) return;
+			for (const wake of this.drainWaiters) wake();
+		};
+	}
+
+	/**
+	 * Let running requests finish on the account they started with, for a bounded time, then
+	 * close every session. Sessions waiting for a tool result are closed too: their next step
+	 * replays the history on the new account.
+	 */
+	async drainAndDispose(signal?: AbortSignal, timeoutMs = ACCOUNT_DRAIN_TIMEOUT_MS): Promise<void> {
+		if (this.activeSteps.size > 0) {
+			const drained = Promise.withResolvers<void>();
+			const timer = setTimeout(drained.resolve, timeoutMs);
+			this.drainWaiters.add(drained.resolve);
+			try {
+				await raceAbort(drained.promise, signal);
+			} finally {
+				clearTimeout(timer);
+				this.drainWaiters.delete(drained.resolve);
+			}
+		}
+		signal?.throwIfAborted();
+		await this.disposeAll();
 	}
 
 	/** Close and clean up a specific sticky session key. */
@@ -486,6 +611,7 @@ export class AgySessionPool {
 	/** Close all persistent and ephemeral sessions (e.g. on account switch or shutdown). */
 	async disposeAll(): Promise<void> {
 		const all = [...this.sessions.values(), ...this.ephemeralSessions];
+		this.stopIdleSweep();
 		this.sessions.clear();
 		this.ephemeralSessions.clear();
 		await Promise.all(all.map((s) => s.close().catch(() => undefined)));
@@ -514,14 +640,28 @@ export class AgySessionPool {
 		}
 	}
 
-	private evictIdleSessions(): void {
-		const now = Date.now();
+	/** Keep a session under its sticky key; the sweep closes it even if no request follows. */
+	private keepSession(key: string, session: AgyManagedSession): void {
+		this.sessions.set(key, session);
+		if (this.idleSweep) return;
+		this.idleSweep = setInterval(() => this.evictIdleSessions(), IDLE_SWEEP_INTERVAL_MS);
+		this.idleSweep.unref();
+	}
+
+	private stopIdleSweep(): void {
+		clearInterval(this.idleSweep);
+		this.idleSweep = undefined;
+	}
+
+	evictIdleSessions(now = Date.now()): void {
 		for (const [key, session] of this.sessions) {
-			if (!session.isAlive() || (!session.busy && now - session.lastUsedAt > IDLE_SESSION_TTL_MS)) {
+			const ttl = session.suspended ? SUSPENDED_SESSION_TTL_MS : IDLE_SESSION_TTL_MS;
+			if (!session.isAlive() || (!session.busy && now - session.lastUsedAt > ttl)) {
 				this.sessions.delete(key);
 				void session.close().catch(() => undefined);
 			}
 		}
+		if (this.sessions.size === 0) this.stopIdleSweep();
 		if (this.sessions.size > MAX_PERSISTENT_SESSIONS) {
 			const idle = [...this.sessions.entries()]
 				.filter(([, s]) => !s.busy && !s.activePrompt)
@@ -563,6 +703,7 @@ export class AgySessionPool {
 			cwd: runtimeDir,
 		});
 
+		let createdSessionId: string | undefined;
 		try {
 			await client.initialize(params.signal);
 			const created = await client.newSession(
@@ -572,6 +713,7 @@ export class AgySessionPool {
 				},
 				params.signal,
 			);
+			createdSessionId = created.sessionId;
 
 			const modelOpt = created.configOptions?.find((opt) => opt.id === "model");
 			const thoughtOpt = created.configOptions?.find((opt) => opt.id === "thought_level");
@@ -628,6 +770,7 @@ export class AgySessionPool {
 			bridge.close();
 			await client.close().catch(() => undefined);
 			await rm(runtimeDir, { recursive: true, force: true }).catch(() => undefined);
+			await removeAgySessionRecords(createdSessionId);
 			throw err;
 		}
 	}
@@ -689,11 +832,13 @@ export class AgySessionPool {
 		const toolSetHash = compiledMeta.toolSetHash;
 		const toolDocsForCount = compiledMeta.documentationMarkdown;
 
-		const existing = input.sessionKey ? this.sessions.get(input.sessionKey) : undefined;
+		// A one-off request never touches the persistent session of the narrator it belongs to.
+		const sessionKey = input.ephemeral ? undefined : input.sessionKey;
+		const existing = sessionKey ? this.sessions.get(sessionKey) : undefined;
 		const trailingTools = extractTrailingToolContinuation(input.turns);
 
 		let session: AgyManagedSession;
-		let isEphemeral = Boolean(input.ephemeral || !input.sessionKey);
+		let isEphemeral = !sessionKey;
 		let mode: "resume" | "incremental" | "replay" = "replay";
 		let promptBlocks: AcpPromptContentBlock[] | undefined;
 
@@ -768,7 +913,7 @@ export class AgySessionPool {
 				// Case 4: Rebuild persistent session cleanly (user guidance / urgent guidance after
 				// suspended tool, compact, clear-context, rewind, edit, toolset change, or failover).
 				// Cancel any suspended prompt first so no zombie agy subprocess lingers.
-				if (input.sessionKey) this.sessions.delete(input.sessionKey);
+				if (sessionKey) this.sessions.delete(sessionKey);
 				if (existing.activePrompt) {
 					await this.cancelActivePrompt(existing).catch(() => undefined);
 				}
@@ -782,7 +927,7 @@ export class AgySessionPool {
 					accountId: input.accountId,
 					signal: input.signal,
 				});
-				if (!isEphemeral && input.sessionKey) this.sessions.set(input.sessionKey, session);
+				if (sessionKey) this.keepSession(sessionKey, session);
 				else this.ephemeralSessions.add(session);
 				mode = "replay";
 				promptBlocks = renderHistoryReplayPrompt(input.turns);
@@ -798,7 +943,7 @@ export class AgySessionPool {
 				accountId: input.accountId,
 				signal: input.signal,
 			});
-			if (!isEphemeral && input.sessionKey) this.sessions.set(input.sessionKey, session);
+			if (sessionKey) this.keepSession(sessionKey, session);
 			else this.ephemeralSessions.add(session);
 			mode = "replay";
 			promptBlocks = renderHistoryReplayPrompt(input.turns);
@@ -905,8 +1050,6 @@ export class AgySessionPool {
 						session.bridge.resolveSuspendedCall(slot.liveCallId, bridgeResult);
 					} else if (slot) {
 						session.bridge.enqueuePrecomputedResult(slot.nfName, slot.canonicalArgs, bridgeResult);
-					} else {
-						session.bridge.enqueuePrecomputedResult(res.name, "", bridgeResult);
 					}
 				}
 
@@ -988,19 +1131,6 @@ export class AgySessionPool {
 					const toolUses: AgentToolUse[] = [];
 					const unmatchedLive = [...arrivedCalls];
 
-					const claimLiveMatch = (
-						nfName: string,
-						canonicalArgs: string,
-					): IncomingBridgeToolCall | undefined => {
-						const exactIdx = unmatchedLive.findIndex(
-							(c) => c.nfName === nfName && c.canonicalArgs === canonicalArgs,
-						);
-						if (exactIdx >= 0) return unmatchedLive.splice(exactIdx, 1)[0];
-						const nameIdx = unmatchedLive.findIndex((c) => c.nfName === nfName);
-						if (nameIdx >= 0) return unmatchedLive.splice(nameIdx, 1)[0];
-						return undefined;
-					};
-
 					const transcriptBridgeCalls = (stepWithTools?.toolCalls ?? [])
 						.filter((tc) => tc.rawName.startsWith(AGY_MCP_WIRE_PREFIX))
 						.map((tc) => {
@@ -1016,8 +1146,7 @@ export class AgySessionPool {
 						);
 
 					if (transcriptMatchesArrived) {
-						for (const tc of transcriptBridgeCalls) {
-							const live = claimLiveMatch(tc.nfName, tc.canonicalArgs);
+						for (const [tc, live] of pairTranscriptCalls(transcriptBridgeCalls, unmatchedLive)) {
 							const toolUseId = `agy_call_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 							toolUses.push({
 								toolUseId,
@@ -1146,8 +1275,8 @@ export class AgySessionPool {
 
 			if (isEphemeral || !keepSessionAfterStep) {
 				this.ephemeralSessions.delete(session);
-				if (input.sessionKey && this.sessions.get(input.sessionKey) === session) {
-					this.sessions.delete(input.sessionKey);
+				if (sessionKey && this.sessions.get(sessionKey) === session) {
+					this.sessions.delete(sessionKey);
 				}
 				await session.close().catch(() => undefined);
 			}
@@ -1219,6 +1348,7 @@ export class AgySessionPool {
 			cwd: runtimeDir,
 		});
 
+		let sessionId: string | undefined;
 		try {
 			await client.initialize(signal);
 			const created = await client.newSession(
@@ -1228,6 +1358,7 @@ export class AgySessionPool {
 				},
 				signal,
 			);
+			sessionId = created.sessionId;
 
 			const modelOpt = created.configOptions?.find((opt) => opt.id === "model");
 			const thoughtOpt = created.configOptions?.find((opt) => opt.id === "thought_level");
@@ -1349,6 +1480,7 @@ export class AgySessionPool {
 			structuredBridge?.close();
 			await client.close().catch(() => undefined);
 			await rm(runtimeDir, { recursive: true, force: true }).catch(() => undefined);
+			await removeAgySessionRecords(sessionId);
 		}
 	}
 
@@ -1362,7 +1494,7 @@ export class AgySessionPool {
 		accountId?: string;
 	}): Promise<ImageGenerationResponse> {
 		this.sweepStaleDirsOnce();
-		const runtimeDir = await prepareImageGenRuntimeDir();
+		const { runtimeDir } = await prepareImageGenRuntimeDir();
 		const client = new AgyAcpClient({
 			executable: params.executable,
 			args: [
@@ -1376,12 +1508,14 @@ export class AgySessionPool {
 			cwd: runtimeDir,
 		});
 
+		let sessionId: string | undefined;
 		try {
 			await client.initialize(params.request.signal);
 			const created = await client.newSession(
 				{ cwd: runtimeDir, mcpServers: [] },
 				params.request.signal,
 			);
+			sessionId = created.sessionId;
 
 			const instructions = [
 				`Generate an image with the following prompt:\n${params.request.prompt}`,
@@ -1491,7 +1625,22 @@ export class AgySessionPool {
 		} finally {
 			await client.close().catch(() => undefined);
 			await rm(runtimeDir, { recursive: true, force: true }).catch(() => undefined);
+			await removeAgySessionRecords(sessionId);
 		}
+	}
+
+	/**
+	 * Read the live keyring entry into the account index. While an account change is pending
+	 * the saved index is returned instead of waiting for it.
+	 */
+	async syncAccounts(): Promise<AgyAccountIndex> {
+		const queued = this.accountQueue;
+		const idle = await Promise.race([
+			queued.then(() => true),
+			new Promise<boolean>((resolve) => setTimeout(resolve, 0, false)),
+		]);
+		if (!idle) return agyAccounts.state();
+		return this.withAccountLock(() => agyAccounts.syncCurrent()).catch(() => agyAccounts.state());
 	}
 
 	/** Return cached probe info synchronously for UI/readiness queries. */
@@ -1507,7 +1656,7 @@ export function getAgySessionPool(): AgySessionPool {
 	if (!singletonPool) singletonPool = new AgySessionPool();
 	if (!resetHookRegistered) {
 		resetHookRegistered = true;
-		registerUpstreamSessionResetHook((narratorId) => {
+		onUpstreamSessionReset((narratorId) => {
 			if (singletonPool) {
 				void singletonPool.closeSession(narratorId).catch(() => undefined);
 			}
@@ -1530,29 +1679,27 @@ export async function disposeAgySessionPool(): Promise<void> {
 }
 
 /**
- * Best-effort non-blocking startup warmup when `agy` is installed and enabled:
- * syncs the active keyring account, probes the model catalog if uncached, and
- * refreshes the active account's subscription quota snapshot.
+ * Best-effort background preparation once an administrator has turned Antigravity on (server
+ * start or the settings change itself): finds `agy`, records the signed-in account, reads the
+ * model list if it is not cached, and refreshes the subscription quota. Does nothing at all
+ * while the provider is off.
  */
-export async function warmupAgyOnStartup(): Promise<void> {
+export async function warmupAgy(): Promise<void> {
+	if (!isAgyEnabled(settings.antigravity)) return;
 	const pool = getAgySessionPool();
-	const executable = pool.resolveExecutable();
+	const executable = await detectAgy(settings.antigravity?.executablePath);
 	if (!executable) return;
-	const state = await agyAccounts.syncCurrent().catch(() => agyAccounts.state());
+	const state = await pool.syncAccounts();
 	const probe = await pool.probe(undefined, false).catch(() => null);
 	if (probe?.state === "ready") {
 		await refreshAgyQuota(executable, state.activeId ?? "default").catch(() => undefined);
 	}
 }
 
-export function isRetryableAgyError(err: unknown): boolean {
-	if (!(err instanceof AgyTransportError)) return false;
-	return /exited unexpectedly|timed out|ECONNRESET|EPIPE/i.test(err.message);
-}
-
-export function getActiveAgyAccountId(): Promise<string | undefined> {
-	return agyAccounts
-		.state()
-		.then((s) => s.activeId)
-		.catch(() => undefined);
+/** Follow the switch in the settings: prepare on enable, close every process on disable. */
+export function applyAgyEnabledChange(before: boolean, after: boolean): void {
+	if (before === after) return;
+	void (after ? warmupAgy() : disposeAgySessionPool()).catch((error) =>
+		logger.warn("Applying the Antigravity switch failed", { error: String(error) }),
+	);
 }

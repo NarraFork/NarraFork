@@ -9,6 +9,7 @@ import { ANTIGRAVITY_THOUGHT_LEVELS } from "@shared/antigravity";
 import { proxyOverrideSchema } from "@shared/proxy-settings";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import { agyAccounts } from "../lib/agent/agy/agy-accounts";
 import { isAgyKeyringSupported } from "../lib/agent/agy/agy-keyring";
@@ -19,9 +20,10 @@ import {
 	openAgyLogin,
 	submitAgyLogin,
 } from "../lib/agent/agy/agy-login";
-import { invalidateAgyModelCache, peekAgyProbe } from "../lib/agent/agy/agy-models";
+import { detectAgy, peekAgyProbe } from "../lib/agent/agy/agy-models";
 import { refreshAgyQuota } from "../lib/agent/agy/agy-quota";
 import { getAgySessionPool } from "../lib/agent/agy/agy-session-pool";
+import { isAgyEnabled } from "../lib/agent/agy/agy-settings";
 import { saveSettings, settings } from "../lib/settings";
 import { settingsUpdateLock } from "../lib/settings/write-lock";
 import { requireAdmin } from "../middleware/auth";
@@ -33,7 +35,6 @@ const boundedBody = bodyLimit({
 
 const configSchema = z
 	.object({
-		disabled: z.boolean().optional(),
 		executablePath: z
 			.string()
 			.max(1024)
@@ -53,6 +54,18 @@ const enabledSchema = z.object({ enabled: z.boolean() }).strict();
 
 export const antigravityRoutes = new Hono();
 antigravityRoutes.use("*", requireAdmin);
+
+/**
+ * Everything below starts `agy` or touches the system keyring, so it needs the explicit
+ * opt-in. Reading the state and saving settings work while the provider is off.
+ */
+const requireEnabled = createMiddleware(async (c, next) => {
+	if (!isAgyEnabled(settings.antigravity)) return c.json({ error: "请先启用 Antigravity" }, 400);
+	await next();
+});
+for (const path of ["/models/*", "/quota/*", "/login", "/login/*", "/accounts/*"]) {
+	antigravityRoutes.use(path, requireEnabled);
+}
 
 antigravityRoutes.onError((error, c) => {
 	const msg =
@@ -75,19 +88,18 @@ antigravityRoutes.onError((error, c) => {
 
 antigravityRoutes.get("/", async (c) => {
 	const pool = getAgySessionPool();
-	const executable = pool.resolveExecutable();
-	const keyringSupported = await isAgyKeyringSupported();
-	const accountState = await agyAccounts.syncCurrent().catch(() => agyAccounts.state());
-	const effectiveDisabled = Boolean(
-		settings.antigravity?.disabled || settings.agent.disabledProviders?.includes("antigravity"),
-	);
+	const enabled = isAgyEnabled(settings.antigravity);
+	const executable = await pool.ensureExecutable();
+	const keyringSupported = enabled && (await isAgyKeyringSupported());
+	// While the provider is off only the saved index is read, never the keyring.
+	const accountState = enabled ? await pool.syncAccounts() : await agyAccounts.state();
 	return c.json({
 		installed: Boolean(executable),
 		resolvedExecutable: executable ?? undefined,
 		installUrl: agyInstallUrl(),
 		keyringSupported,
-		config: { ...(settings.antigravity ?? {}), disabled: effectiveDisabled },
-		probe: peekAgyProbe(executable, settings.antigravity?.executablePath),
+		config: { ...(settings.antigravity ?? {}), enabled },
+		probe: peekAgyProbe(executable),
 		...accountState,
 	});
 });
@@ -118,16 +130,11 @@ antigravityRoutes.patch("/", boundedBody, async (c) => {
 		};
 		const nextSettings = structuredClone(settings);
 		nextSettings.antigravity = next;
-		if (data.disabled !== undefined) {
-			const disabledSet = new Set(nextSettings.agent.disabledProviders ?? []);
-			if (data.disabled) disabledSet.add("antigravity");
-			else disabledSet.delete("antigravity");
-			nextSettings.agent.disabledProviders = [...disabledSet];
-		}
 		saveSettings(nextSettings);
-		invalidateAgyModelCache();
+		if (data.executablePath !== undefined && isAgyEnabled(next)) {
+			await detectAgy(next.executablePath);
+		}
 		if (
-			data.disabled ||
 			data.executablePath !== undefined ||
 			data.proxy !== undefined ||
 			data.disableAutoUpdate !== undefined
@@ -146,9 +153,8 @@ antigravityRoutes.post("/models/refresh", async (c) => {
 	if (result.state === "ready") {
 		const executable = pool.resolveExecutable();
 		if (executable) {
-			void agyAccounts
-				.syncCurrent()
-				.catch(() => agyAccounts.state())
+			void pool
+				.syncAccounts()
 				.then((state) => refreshAgyQuota(executable, state.activeId ?? "default"))
 				.catch(() => undefined);
 		}
@@ -158,9 +164,9 @@ antigravityRoutes.post("/models/refresh", async (c) => {
 
 antigravityRoutes.post("/quota/refresh", async (c) => {
 	const pool = getAgySessionPool();
-	const executable = pool.resolveExecutable();
+	const executable = await pool.ensureExecutable();
 	if (!executable) return c.json({ error: "尚未找到 agy 可执行文件" }, 400);
-	const state = await agyAccounts.syncCurrent().catch(() => agyAccounts.state());
+	const state = await pool.syncAccounts();
 	const accountId = state.activeId ?? "default";
 	const snapshot = await refreshAgyQuota(executable, accountId, {
 		force: true,
@@ -169,7 +175,8 @@ antigravityRoutes.post("/quota/refresh", async (c) => {
 	return c.json({ accountId, quota: snapshot });
 });
 
-antigravityRoutes.post("/login", (c) => {
+antigravityRoutes.post("/login", async (c) => {
+	await getAgySessionPool().ensureExecutable();
 	return c.json(openAgyLogin(c.get("user").sub, getAgySessionPool()));
 });
 
@@ -188,7 +195,7 @@ antigravityRoutes.delete("/login/:id", (c) => {
 });
 
 antigravityRoutes.post("/accounts/capture", async (c) => {
-	const account = await getAgySessionPool().changeAccount(
+	const account = await getAgySessionPool().withAccountLock(
 		() => agyAccounts.captureCurrent(),
 		c.req.raw.signal,
 	);
@@ -230,6 +237,5 @@ antigravityRoutes.delete("/accounts/:id", async (c) => {
 		() => agyAccounts.remove(c.req.param("id")),
 		c.req.raw.signal,
 	);
-	invalidateAgyModelCache();
 	return c.json({ ok: true });
 });

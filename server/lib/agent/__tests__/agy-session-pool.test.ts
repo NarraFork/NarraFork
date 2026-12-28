@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resetActiveUpstreamSession } from "../../../services/narrator-session-state";
+import { AgyTransportError } from "../agy/acp-transport";
 import { AGY_DENY_INTERNAL_PAYLOAD, AGY_HOOK_CLI_FLAG, evaluateAgyHook } from "../agy/agy-hook-cli";
 import {
 	AgySessionPool,
 	buildAgyHookCommands,
 	getAgySessionPool,
+	pairTranscriptCalls,
 	resetAgySessionPoolForTest,
+	toolNamesOutsidePrefix,
 } from "../agy/agy-session-pool";
-import { agyTranscriptPath } from "../agy/agy-transcript";
+import { agyBrainDir, agyTranscriptPath, removeAgySessionRecords } from "../agy/agy-transcript";
+import { isRetryableError } from "../error-handling";
 import type { NeutralTurn } from "../projection/turns";
 import type { ParsedStreamEvent } from "../provider";
 
@@ -22,7 +26,6 @@ import type { ParsedStreamEvent } from "../provider";
  */
 const FAKE_AGY_TS = `
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -40,7 +43,7 @@ function writeRpc(obj: unknown) {
 }
 
 function appendTranscript(step: unknown) {
-	const file = join(homedir(), ".gemini", "antigravity-cli", "brain", sessionId, ".system_generated", "logs", "transcript_full.jsonl");
+	const file = join((process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME) ?? "", ".gemini", "antigravity-cli", "brain", sessionId, ".system_generated", "logs", "transcript_full.jsonl");
 	mkdirSync(dirname(file), { recursive: true });
 	appendFileSync(file, JSON.stringify(step) + "\\n", "utf8");
 }
@@ -142,6 +145,38 @@ async function handleRequest(msg: any) {
 				status: "DONE",
 				usage: { input_tokens: 25, cache_read_tokens: 0, output_tokens: 4 },
 			});
+			writeRpc({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+			return;
+		}
+
+		if (promptText.includes("PRINT_HOOKS")) {
+			writeRpc({
+				jsonrpc: "2.0",
+				method: "session/update",
+				params: {
+					sessionId,
+					update: {
+						sessionUpdate: "agent_message_chunk",
+						content: { type: "text", text: readFileSync(hooksFile, "utf8") },
+					},
+				},
+			});
+			writeRpc({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+			return;
+		}
+
+		if (promptText.includes("TRIGGER_SLOW")) {
+			for (let i = 0; i < 6; i++) {
+				writeRpc({
+					jsonrpc: "2.0",
+					method: "session/update",
+					params: {
+						sessionId,
+						update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: String(i) } },
+					},
+				});
+				await Bun.sleep(80);
+			}
 			writeRpc({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
 			return;
 		}
@@ -251,6 +286,26 @@ function createFakeAgyExecutable(dir: string): string {
 	return shPath;
 }
 
+const LOOKUP_TOOLS = [
+	{
+		name: "Lookup",
+		description: "Lookup a value by key",
+		inputSchema: {
+			type: "object",
+			properties: { key: { type: "string" } },
+			required: ["key"],
+		},
+	},
+];
+
+async function waitUntil(condition: () => boolean): Promise<void> {
+	const deadline = Date.now() + 5_000;
+	while (!condition()) {
+		if (Date.now() > deadline) throw new Error("condition not reached in time");
+		await Bun.sleep(20);
+	}
+}
+
 describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 	const pools: AgySessionPool[] = [];
 	const cleanupDirs: string[] = [];
@@ -321,7 +376,7 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 		expect(toolUses[1]?.input).toEqual({ key: "beta" });
 		expect(step1Events.find((e) => e.usage)?.usage?.inputTokens).toBe(100);
 
-		// 2. While parent is SUSPENDED, run a concurrent reflection call using isolated reflection transportSessionKey!
+		// 2. While parent is SUSPENDED, run a concurrent reflection call as a one-off step!
 		const refEvents: ParsedStreamEvent[] = [];
 		for await (const ev of pool.runChatStep({
 			executable: fakeExe,
@@ -335,7 +390,8 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 				},
 			],
 			accountId: "acc-test",
-			sessionKey: "reflection:narrator-shared:req-1",
+			// The same key as the suspended parent: a one-off step must leave that session alone.
+			sessionKey: "narrator-shared",
 			ephemeral: true,
 			signal: AbortSignal.timeout(15_000),
 		})) {
@@ -630,16 +686,189 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 		resetAgySessionPoolForTest();
 	});
 
+	/** One user turn against the fake `agy`. */
+	function step(pool: AgySessionPool, executable: string, text: string, sessionKey?: string) {
+		return pool.runChatStep({
+			executable,
+			bareModel: "gemini-4-hydrogen",
+			systemPrompt: "Base system prompt",
+			tools: LOOKUP_TOOLS,
+			turns: [{ kind: "input", items: [{ envelopeId: "u", role: "user", text, images: [] }] }],
+			accountId: "acc-test",
+			sessionKey,
+			signal: AbortSignal.timeout(15_000),
+		});
+	}
+
+	async function collect(events: AsyncIterable<ParsedStreamEvent>) {
+		const all: ParsedStreamEvent[] = [];
+		for await (const event of events) all.push(event);
+		return {
+			text: all.map((event) => event.text ?? "").join(""),
+			sessionId: all.find((event) => event.conversationId)?.conversationId ?? "",
+		};
+	}
+
+	function setup() {
+		const dir = mkdtempSync(join(tmpdir(), "agy-pool-"));
+		cleanupDirs.push(dir);
+		const pool = new AgySessionPool();
+		pools.push(pool);
+		return { pool, executable: createFakeAgyExecutable(dir) };
+	}
+
+	test("an account change waits for running steps, and new steps wait for the change", async () => {
+		const { pool, executable } = setup();
+		const order: string[] = [];
+		const endStep = await pool.beginStep();
+		const running = collect(step(pool, executable, "TRIGGER_SLOW", "narrator-a"))
+			.then((result) => {
+				order.push("step finished");
+				return result;
+			})
+			.finally(endStep);
+		const change = pool.changeAccount(async () => {
+			order.push("account changed");
+		});
+		const next = pool.beginStep().then((release) => {
+			order.push("next step started");
+			release();
+		});
+		expect((await running).text).toBe("012345");
+		await Promise.all([change, next]);
+		expect(order).toEqual(["step finished", "account changed", "next step started"]);
+	});
+
+	test("a step that outlasts the wait fails as retryable", async () => {
+		const { pool, executable } = setup();
+		const endStep = await pool.beginStep();
+		const started = Promise.withResolvers<void>();
+		const running = (async () => {
+			for await (const event of step(pool, executable, "TRIGGER_SLOW", "narrator-b")) {
+				if (event.text) started.resolve();
+			}
+		})();
+		const failure = running.then(
+			() => null,
+			(error: unknown) => error,
+		);
+		await started.promise;
+		await pool.drainAndDispose(undefined, 10);
+		const error = await failure;
+		endStep();
+		expect(error).toBeInstanceOf(AgyTransportError);
+		expect(isRetryableError(error)).toBe(true);
+	});
+
+	test("waiting for an account change stops when the request is aborted", async () => {
+		const { pool } = setup();
+		const change = Promise.withResolvers<void>();
+		const pending = pool.changeAccount(() => change.promise);
+		const controller = new AbortController();
+		const waiting = pool.beginStep(controller.signal);
+		controller.abort(new Error("stopped by the user"));
+		await expect(waiting).rejects.toThrow("stopped by the user");
+		change.resolve();
+		await pending;
+	});
+
+	test("closes idle sessions without a new request, and removes agy's record of them", async () => {
+		const { pool, executable } = setup();
+		const idle = await collect(step(pool, executable, "HELLO", "narrator-idle"));
+		const suspended = await collect(
+			step(pool, executable, "TRIGGER_PARALLEL_TOOLS", "narrator-waiting"),
+		);
+		cleanupTranscripts.push(idle.sessionId, suspended.sessionId);
+		expect(existsSync(agyTranscriptPath(idle.sessionId))).toBe(true);
+
+		pool.evictIdleSessions(Date.now() + 31 * 60_000);
+		await waitUntil(() => !existsSync(agyBrainDir(idle.sessionId)));
+		// Waiting for a tool result is not idle yet.
+		expect(existsSync(agyBrainDir(suspended.sessionId))).toBe(true);
+		pool.evictIdleSessions(Date.now() + 3 * 60 * 60_000);
+		await waitUntil(() => !existsSync(agyBrainDir(suspended.sessionId)));
+	});
+
+	test("never deletes outside agy's session folder", async () => {
+		const home = mkdtempSync(join(tmpdir(), "agy-home-"));
+		cleanupDirs.push(home);
+		const variable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+		const saved = process.env[variable];
+		process.env[variable] = home;
+		try {
+			const other = agyBrainDir("someone-elses-session");
+			mkdirSync(other, { recursive: true });
+			for (const id of ["..", ".", "", "../../secret", "a/b", undefined]) {
+				await removeAgySessionRecords(id);
+			}
+			expect(existsSync(other)).toBe(true);
+			await removeAgySessionRecords("someone-elses-session");
+			expect(existsSync(other)).toBe(false);
+		} finally {
+			process.env[variable] = saved;
+		}
+	});
+
+	test("the tool hook starts for every name except NarraFork's own tools", () => {
+		const matcher = new RegExp(toolNamesOutsidePrefix("mcp_n_"));
+		for (const name of [
+			"run_command",
+			"manage_task",
+			"mcp_other_Read",
+			"mcp_n",
+			"mcp",
+			"call_mcp_tool",
+			"",
+		])
+			expect(matcher.test(name)).toBe(true);
+		for (const name of ["mcp_n_Read", "mcp_n_nf_call_tool"]) expect(matcher.test(name)).toBe(false);
+	});
+
+	test("the hook file follows agy's documented format and its command decides", async () => {
+		const { pool, executable } = setup();
+		const reply = await collect(step(pool, executable, "PRINT_HOOKS", "narrator-hooks"));
+		cleanupTranscripts.push(reply.sessionId);
+		const hooks = JSON.parse(reply.text);
+		const [gate] = hooks.narrafork.PreToolUse;
+		expect(gate.matcher).toBe(toolNamesOutsidePrefix("mcp_n_"));
+		expect(hooks.narrafork.PreInvocation[0].command).toContain("pre-invoke");
+		if (process.platform === "win32") return;
+		const decide = async (name: string) => {
+			const hook = Bun.spawn(["sh", "-c", gate.hooks[0].command], {
+				stdin: new Blob([JSON.stringify({ toolCall: { name, args: {} } })]),
+				stdout: "pipe",
+			});
+			return JSON.parse(await new Response(hook.stdout).text()).decision;
+		};
+		expect(await decide("run_command")).toBe("deny");
+		expect(await decide("mcp_n_Read")).toBe("allow");
+	});
+
+	test("pairs recorded calls by arguments before names", () => {
+		const recorded = [
+			{ nfName: "Read", canonicalArgs: "/a" },
+			{ nfName: "Read", canonicalArgs: "/b" },
+		];
+		const b = { nfName: "Read", canonicalArgs: "/b" };
+		expect(pairTranscriptCalls(recorded, [b])).toEqual([
+			[recorded[0] as (typeof recorded)[0], undefined],
+			[recorded[1] as (typeof recorded)[0], b],
+		]);
+		const reworded = { nfName: "Read", canonicalArgs: "/a " };
+		expect(pairTranscriptCalls(recorded, [b, reworded])[0]?.[1]).toBe(reworded);
+	});
+
 	test("compiled hook commands route through --agy-hook before shouldRunManager and never launch manager", async () => {
 		const compiledCmds = buildAgyHookCommands({
 			compiled: true,
 			execPath: "D:\\narrafork\\dist\\narrafork.exe",
-			denyScript: "C:\\tmp\\deny-internal.js",
+			allowedTool: "mcp_n_",
+			gateScript: "C:\\tmp\\tool-gate.js",
 			preInvokeScript: "C:\\tmp\\pre-invoke.js",
 			injectionFile: "C:\\Users\\Test User\\.narrafork\\pending-injection.json",
 		});
-		expect(compiledCmds.denyCommand).toBe(
-			`"D:\\narrafork\\dist\\narrafork.exe" ${AGY_HOOK_CLI_FLAG} deny`,
+		expect(compiledCmds.gateCommand).toBe(
+			`"D:\\narrafork\\dist\\narrafork.exe" ${AGY_HOOK_CLI_FLAG} tool-gate mcp_n_`,
 		);
 		expect(compiledCmds.preInvokeCommand).toBe(
 			`"D:\\narrafork\\dist\\narrafork.exe" ${AGY_HOOK_CLI_FLAG} pre-invoke "C:\\Users\\Test User\\.narrafork\\pending-injection.json"`,
@@ -648,11 +877,12 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 		const devCmds = buildAgyHookCommands({
 			compiled: false,
 			execPath: "C:\\bun\\bun.exe",
-			denyScript: "C:\\tmp\\deny-internal.js",
+			allowedTool: "mcp_n_",
+			gateScript: "C:\\tmp\\tool-gate.js",
 			preInvokeScript: "C:\\tmp\\pre-invoke.js",
 			injectionFile: "C:\\tmp\\pending-injection.json",
 		});
-		expect(devCmds.denyCommand).toBe('"C:\\bun\\bun.exe" "C:\\tmp\\deny-internal.js"');
+		expect(devCmds.gateCommand).toBe('"C:\\bun\\bun.exe" "C:\\tmp\\tool-gate.js" mcp_n_');
 		expect(devCmds.preInvokeCommand).toBe('"C:\\bun\\bun.exe" "C:\\tmp\\pre-invoke.js"');
 
 		// Guard: server/index.ts must intercept AGY_HOOK_CLI_FLAG before shouldRunManager so compiled
@@ -664,8 +894,18 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 		expect(hookIdx).toBeGreaterThan(0);
 		expect(managerIdx).toBeGreaterThan(hookIdx);
 
-		// Unit evaluation of both hook actions.
-		expect(evaluateAgyHook(["deny"])).toBe(AGY_DENY_INTERNAL_PAYLOAD);
+		// Unit evaluation of both hook actions. Everything but NarraFork's own tools is denied.
+		const gate = (toolCall: unknown) =>
+			JSON.parse(evaluateAgyHook(["tool-gate", "mcp_n_"], () => JSON.stringify({ toolCall })))
+				.decision;
+		expect(gate({ name: "mcp_n_Read" })).toBe("allow");
+		expect(gate({ name: "run_command" })).toBe("deny");
+		expect(gate({ name: "a_tool_added_later" })).toBe("deny");
+		expect(gate({ name: "call_mcp_tool", args: { ServerName: "n" } })).toBe("allow");
+		expect(gate({ name: "call_mcp_tool", args: { ServerName: "someone-else" } })).toBe("deny");
+		expect(evaluateAgyHook(["tool-gate", "mcp_n_"], () => "not json")).toBe(
+			AGY_DENY_INTERNAL_PAYLOAD,
+		);
 		const tempDir = mkdtempSync(join(tmpdir(), "agy-hook-cli-"));
 		cleanupDirs.push(tempDir);
 		const injectionFile = join(tempDir, "pending-injection.json");
@@ -679,11 +919,15 @@ describe("AgySessionPool end-to-end ACP + MCP bridge", () => {
 
 		// Real subprocess execution through server/index.ts --agy-hook (must exit 0 immediately
 		// without opening DB, instance lock, or server).
-		const denyProc = Bun.spawn([process.execPath, indexPath, AGY_HOOK_CLI_FLAG, "deny"], {
-			stdout: "pipe",
-			stderr: "pipe",
-			windowsHide: true,
-		});
+		const denyProc = Bun.spawn(
+			[process.execPath, indexPath, AGY_HOOK_CLI_FLAG, "tool-gate", "mcp_n_"],
+			{
+				stdin: new Blob([JSON.stringify({ toolCall: { name: "manage_task" } })]),
+				stdout: "pipe",
+				stderr: "pipe",
+				windowsHide: true,
+			},
+		);
 		const [denyOut, denyExit] = await Promise.all([
 			new Response(denyProc.stdout).text(),
 			denyProc.exited,

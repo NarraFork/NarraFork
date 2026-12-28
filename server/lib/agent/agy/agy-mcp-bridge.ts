@@ -489,8 +489,9 @@ export class AgyMcpBridge {
 
 	/**
 	 * Queue a precomputed result for a parallel batch call that `agy` has not yet requested over
-	 * HTTP. When `agy` calls `tools/call` for it, the bridge returns the result in 0ms without
-	 * suspending or emitting a new tool step.
+	 * HTTP. When `agy` calls `tools/call` with the same arguments, the bridge returns the result
+	 * in 0ms without suspending or emitting a new tool step. A call with other arguments runs on
+	 * its own: matching by name alone would hand one file's content to a read of another.
 	 */
 	enqueuePrecomputedResult(nfName: string, canonicalArgs: string, result: BridgeToolResult): void {
 		// If a matching suspended call already arrived while NF was executing, resolve it immediately!
@@ -500,13 +501,6 @@ export class AgyMcpBridge {
 				entry.call.nfName === nfName &&
 				entry.call.canonicalArgs === canonicalArgs
 			) {
-				this.removeFromUnclaimed(callId);
-				this.resolveSuspendedCall(callId, result);
-				return;
-			}
-		}
-		for (const [callId, entry] of this.suspended) {
-			if (!entry.settled && entry.call.nfName === nfName) {
 				this.removeFromUnclaimed(callId);
 				this.resolveSuspendedCall(callId, result);
 				return;
@@ -550,17 +544,10 @@ export class AgyMcpBridge {
 	}
 
 	private takePrecomputed(nfName: string, canonicalArgs: string): BridgeToolResult | undefined {
-		const exactIdx = this.precomputedQueue.findIndex(
+		const index = this.precomputedQueue.findIndex(
 			(item) => item.nfName === nfName && item.canonicalArgs === canonicalArgs,
 		);
-		if (exactIdx >= 0) {
-			return this.precomputedQueue.splice(exactIdx, 1)[0]?.result;
-		}
-		const nameIdx = this.precomputedQueue.findIndex((item) => item.nfName === nfName);
-		if (nameIdx >= 0) {
-			return this.precomputedQueue.splice(nameIdx, 1)[0]?.result;
-		}
-		return undefined;
+		return index >= 0 ? this.precomputedQueue.splice(index, 1)[0]?.result : undefined;
 	}
 
 	private async handleHttpRequest(req: Request): Promise<Response> {

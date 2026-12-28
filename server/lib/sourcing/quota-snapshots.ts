@@ -344,18 +344,14 @@ export async function antigravityQuotaEntries(
 	isAdmin: boolean,
 	staleWhileRevalidate = false,
 ): Promise<QuotaSnapshotEntry[]> {
-	if (settings.antigravity?.disabled || settings.agent.disabledProviders?.includes("antigravity")) {
-		return [];
-	}
+	// `null` while the provider is off, so nothing below starts a process or reads an account.
 	const executable = getAgySessionPool().resolveExecutable();
 	if (!executable) return [];
 	const state = await agyAccounts.state().catch(() => ({ accounts: [], activeId: undefined }));
 	const activeId = state.activeId ?? "default";
-	const ready =
-		cachedAgyModels(executable, {
-			disabled: settings.antigravity?.disabled,
-			configuredPath: settings.antigravity?.executablePath,
-		}).length > 0;
+	const ready = cachedAgyModels(settings.antigravity).length > 0;
+	// The account id is derived from the Google account, so only administrators get it.
+	const publicId = (accountId: string) => (isAdmin ? accountId : "current");
 	if (staleWhileRevalidate && ready) {
 		void refreshAgyQuota(executable, activeId).catch(() => undefined);
 	}
@@ -371,7 +367,7 @@ export async function antigravityQuotaEntries(
 			if (!quota.windows.length) continue;
 			if (accountId === activeId) hasActiveEntry = true;
 			entries.push({
-				groupId: `antigravity:${accountId}:${group.name}`,
+				groupId: `antigravity:${publicId(accountId)}:${group.name}`,
 				prefix: "antigravity",
 				templateId: "antigravity",
 				credentialId: isAdmin ? accountId : null,
@@ -385,7 +381,7 @@ export async function antigravityQuotaEntries(
 	}
 	if (!hasActiveEntry && ready && refreshingActive) {
 		entries.push({
-			groupId: `antigravity:${activeId}`,
+			groupId: `antigravity:${publicId(activeId)}`,
 			prefix: "antigravity",
 			templateId: "antigravity",
 			credentialId: isAdmin ? activeId : null,

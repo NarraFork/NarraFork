@@ -2,12 +2,12 @@
  * Probe `agy acp` for available bare models, thought levels, protocol version and auth state.
  *
  * Results are cached in memory and on disk (`~/.narrafork/antigravity/agy-probe.json`) keyed
- * by executable fingerprint so startup and `/api/settings` remain instant and synchronous.
+ * by executable fingerprint. `detectAgy` reads the disk copy once per lookup; everything on a
+ * model request or settings read only peeks at memory.
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
 	AntigravityCatalog,
@@ -20,8 +20,10 @@ import type { AcpConfigOption } from "./acp-protocol";
 import { AgyTransportError } from "./acp-transport";
 import { isAgyAuthError } from "./agy-accounts";
 import { AgyAcpClient } from "./agy-client";
-import { agyExecutableFingerprint, resolveAgyExecutable } from "./agy-locate";
+import { agyExecutableFingerprint, locateAgyExecutable, peekAgyExecutable } from "./agy-locate";
+import { type AgyProviderSettings, isAgyEnabled } from "./agy-settings";
 import { isAgyThoughtLevel } from "./agy-thought-level";
+import { removeAgySessionRecords } from "./agy-transcript";
 
 export interface AgyProbeResult {
 	state: AntigravityProbeState;
@@ -47,11 +49,11 @@ function probeFilePath(): string {
 	return join(getNarraforkHome(), "antigravity", "agy-probe.json");
 }
 
-function readDiskProbe(fingerprint: string): AgyProbeResult | null {
+async function readDiskProbe(fingerprint: string): Promise<AgyProbeResult | null> {
 	try {
-		const path = probeFilePath();
-		if (!existsSync(path)) return null;
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<ProbeDiskCache> | null;
+		const parsed = JSON.parse(
+			await readFile(probeFilePath(), "utf8"),
+		) as Partial<ProbeDiskCache> | null;
 		if (
 			parsed?.version === 1 &&
 			parsed.fingerprint === fingerprint &&
@@ -61,7 +63,7 @@ function readDiskProbe(fingerprint: string): AgyProbeResult | null {
 			return parsed.result;
 		}
 	} catch {
-		// Ignore corrupted cache.
+		// Missing or corrupted cache.
 	}
 	return null;
 }
@@ -122,37 +124,41 @@ export function parseAgyCatalogFromConfigOptions(
 	};
 }
 
-/** Synchronously peek at the latest known probe state without spawning `agy`. */
-export function peekAgyProbe(executable?: string | null, configuredPath?: string): AgyProbeResult {
-	const resolved = executable === undefined ? resolveAgyExecutable(configuredPath) : executable;
-	if (!resolved) {
-		return { state: "not_checked", checkedAt: new Date(0).toISOString() };
+const NOT_CHECKED: AgyProbeResult = {
+	state: "not_checked",
+	checkedAt: new Date(0).toISOString(),
+};
+
+/** Find `agy` and restore its last probe result, without starting it. */
+export async function detectAgy(configuredPath?: string): Promise<string | null> {
+	const executable = await locateAgyExecutable(configuredPath);
+	if (!executable) return null;
+	const fp = agyExecutableFingerprint(executable);
+	if (cachedFingerprint !== fp) {
+		const fromDisk = await readDiskProbe(fp);
+		if (fromDisk && cachedFingerprint !== fp) {
+			cachedFingerprint = fp;
+			cachedProbe = fromDisk;
+		}
 	}
-	const fp = agyExecutableFingerprint(resolved);
-	if (cachedProbe && cachedFingerprint === fp) return cachedProbe;
-	const fromDisk = readDiskProbe(fp);
-	if (fromDisk) {
-		cachedFingerprint = fp;
-		cachedProbe = fromDisk;
-		return fromDisk;
-	}
-	return { state: "not_checked", checkedAt: new Date(0).toISOString() };
+	return executable;
 }
 
-/** Synchronously return cached bare Antigravity models (empty until first ready probe). */
-export function cachedAgyModels(
-	executable?: string | null,
-	options?: { disabled?: boolean; configuredPath?: string },
-): AntigravityModelEntry[] {
-	if (options?.disabled) return [];
-	const probe = peekAgyProbe(executable, options?.configuredPath);
-	if (probe.state !== "ready") return [];
-	return probe.catalog?.models ?? [];
+/** Latest known probe state of an executable, from memory only. */
+export function peekAgyProbe(executable: string | null | undefined): AgyProbeResult {
+	if (!executable || !cachedProbe) return NOT_CHECKED;
+	return cachedFingerprint === agyExecutableFingerprint(executable) ? cachedProbe : NOT_CHECKED;
 }
 
-export function invalidateAgyModelCache(): void {
-	cachedFingerprint = null;
-	cachedProbe = null;
+/**
+ * Bare Antigravity models from memory: empty while the provider is off, before the first
+ * successful probe, and when `agy` is missing. Runs on every model request, so it must not
+ * touch the file system.
+ */
+export function cachedAgyModels(config: AgyProviderSettings | undefined): AntigravityModelEntry[] {
+	if (!isAgyEnabled(config)) return [];
+	const probe = peekAgyProbe(peekAgyExecutable(config?.executablePath));
+	return probe.state === "ready" ? (probe.catalog?.models ?? []) : [];
 }
 
 /**
@@ -190,10 +196,12 @@ export async function probeAgyModels(
 			cwd: probeDir,
 		});
 
+		let sessionId: string | undefined;
 		try {
 			const init = await client.initialize(signal);
 			const version = init.agentInfo?.version;
 			const session = await client.newSession({ cwd: probeDir, mcpServers: [] }, signal);
+			sessionId = session.sessionId;
 			const catalog = parseAgyCatalogFromConfigOptions(session.configOptions);
 			await client.closeSession(session.sessionId);
 
@@ -231,6 +239,7 @@ export async function probeAgyModels(
 		} finally {
 			await client.close().catch(() => undefined);
 			await rm(probeDir, { recursive: true, force: true }).catch(() => undefined);
+			await removeAgySessionRecords(sessionId);
 		}
 	})();
 
@@ -242,8 +251,8 @@ export async function probeAgyModels(
 	}
 }
 
-/** Seed in-memory probe cache for tests. */
-export function setAgyProbeCacheForTest(executable: string, result: AgyProbeResult): void {
-	cachedFingerprint = agyExecutableFingerprint(executable);
-	cachedProbe = result;
+/** Seed or clear the in-memory probe cache of a located executable (tests only). */
+export function setAgyProbeCacheForTest(executable: string | null, result?: AgyProbeResult): void {
+	cachedFingerprint = executable && agyExecutableFingerprint(executable);
+	cachedProbe = result ?? null;
 }

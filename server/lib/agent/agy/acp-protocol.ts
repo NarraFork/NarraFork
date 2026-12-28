@@ -109,8 +109,7 @@ export interface AcpSessionSetConfigOptionResult {
 }
 
 export type AcpPromptContentBlock =
-	| { type: "text"; text: string }
-	| { type: "image"; data: string; mimeType: string; uri?: string };
+	{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string; uri?: string };
 
 export interface AcpSessionPromptParams {
 	sessionId: string;

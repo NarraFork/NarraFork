@@ -17,7 +17,7 @@ export function attemptedToolCall(event: ParsedStreamEvent): boolean {
 /** A clean SSE EOF alone is not evidence of a complete text response. */
 export async function* requireTextCompletion(
 	events: AsyncIterable<ParsedStreamEvent>,
-	protocol: "Gemini" | "Chat Completions" | "Anthropic",
+	protocol: "Gemini" | "Chat Completions" | "Anthropic" | "Antigravity",
 ): AsyncGenerator<ParsedStreamEvent> {
 	let ended = false;
 	for await (const event of events) {

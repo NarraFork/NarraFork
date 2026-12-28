@@ -6,14 +6,18 @@ import type { QuotaSnapshotEntry } from "@shared/quota-snapshot";
 import { AgyTransportError } from "../agy/acp-transport";
 import {
 	type AgyAccountIndex,
-	type AgyAccountStorage,
 	AgyAccounts,
+	type AgyAccountStorage,
 	identifyCredential,
 	isAgyAuthError,
 	isQuotaExhaustedError,
 } from "../agy/agy-accounts";
 import { renderInputItemsToPromptBlocks } from "../agy/agy-history";
-import type { AgyKeyringCredential } from "../agy/agy-keyring";
+import {
+	type AgyKeyringCredential,
+	decodeMacKeyringValue,
+	macKeyringWriteCommand,
+} from "../agy/agy-keyring";
 import {
 	AGY_NETWORK_ERROR,
 	cancelAgyLogin,
@@ -25,6 +29,7 @@ import {
 } from "../agy/agy-login";
 import { parseAgyCatalogFromConfigOptions } from "../agy/agy-models";
 import { agyGroupToQuotaSnapshot, parseAgyUsageJson } from "../agy/agy-quota";
+import { AgySessionPool } from "../agy/agy-session-pool";
 import { mapReasoningEffortToAgyThoughtLevel } from "../agy/agy-thought-level";
 
 function makeMemoryStorage(supported = true): {
@@ -185,6 +190,7 @@ describe("agy accounts, login, quota & thought level", () => {
 		const finished = Promise.withResolvers<void>();
 		const coordinator = {
 			resolveExecutable: () => "/fake/agy",
+			withAccountLock: async <T>(work: () => Promise<T>) => work(),
 			changeAccount: async <T>(work: () => Promise<T>) => work(),
 		};
 
@@ -267,6 +273,65 @@ describe("agy accounts, login, quota & thought level", () => {
 		cancelAgyLogin("admin-1", cancelFlow.id);
 		await new Promise((r) => setTimeout(r, 20));
 		expect(getAgyLogin("admin-1", cancelFlow.id).state).toBe("cancelled");
+	});
+
+	test("waiting for the person in the browser does not hold the account lock", async () => {
+		resetAgyLoginFlowForTest();
+		const pool = new AgySessionPool();
+		const finished = Promise.withResolvers<void>();
+		let fingerprint = "before";
+		const flow = openAgyLogin(
+			"admin-2",
+			{
+				resolveExecutable: () => "/fake/agy",
+				withAccountLock: (work, signal) => pool.withAccountLock(work, signal),
+				changeAccount: (work, signal) => pool.changeAccount(work, signal),
+			},
+			{
+				accounts: {
+					isKeyringAvailable: async () => true,
+					captureCurrent: async () => null,
+					currentFingerprint: async () => fingerprint,
+				},
+				start: (_exe, onUrl) => {
+					onUrl("https://accounts.google.com/o/oauth2/v2/auth?client_id=cid");
+					return {
+						submit: async () => {
+							fingerprint = "after";
+							finished.resolve();
+						},
+						finished: finished.promise,
+					};
+				},
+			},
+		);
+		await Bun.sleep(10);
+		expect(getAgyLogin("admin-2", flow.id).state).toBe("waiting");
+		// A request and an automatic switch both get through while the login is open.
+		(await pool.beginStep(AbortSignal.timeout(1_000)))();
+		expect(await pool.changeAccount(async () => "switched", AbortSignal.timeout(1_000))).toBe(
+			"switched",
+		);
+		await submitAgyLogin("admin-2", flow.id, "code");
+		await Bun.sleep(10);
+		expect(getAgyLogin("admin-2", flow.id).state).toBe("success");
+	});
+
+	test("macOS keychain values use go-keyring's encoding", () => {
+		const raw = makeCred("one@example.com", "r1").value;
+		const base64 = Buffer.from(raw).toString("base64");
+		expect(decodeMacKeyringValue(`go-keyring-base64:${base64}`)).toBe(raw);
+		expect(decodeMacKeyringValue(`go-keyring-encoded:${Buffer.from(raw).toString("hex")}`)).toBe(
+			raw,
+		);
+		expect(decodeMacKeyringValue(raw)).toBe(raw);
+		expect(macKeyringWriteCommand("gemini", "antigravity", raw)).toBe(
+			`add-generic-password -U -s "gemini" -a "antigravity" -w "go-keyring-base64:${base64}"\n`,
+		);
+		// `security -i` would cut the line and store half a credential.
+		expect(() => macKeyringWriteCommand("gemini", "antigravity", "x".repeat(3_100))).toThrow(
+			"长度超出 macOS 钥匙串限制",
+		);
 	});
 
 	test("parseAgyUsageJson and agyGroupToQuotaSnapshot convert native agy usage --json output", () => {
@@ -405,10 +470,6 @@ describe("agy accounts, login, quota & thought level", () => {
 			"Gemini · quotaSnapshot.window.5h",
 			"Claude/GPT · quotaSnapshot.window.5h",
 		]);
-		const disabledResult = buildModelMenuProviderBadges(entries, now, t, {
-			antigravity: { disabled: true },
-		});
-		expect(disabledResult.providerBadges?.antigravity).toBeUndefined();
 		const agentDisabledResult = buildModelMenuProviderBadges(entries, now, t, {
 			agent: { disabledProviders: ["antigravity"] },
 		});

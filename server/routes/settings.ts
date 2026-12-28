@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { BRAND_ICON_COLOR_PATTERN, BRAND_NAME_MAX_LENGTH } from "@shared/branding";
 import {
 	MAX_CUSTOM_DANGER_NAME_CHARS,
@@ -35,7 +36,8 @@ import { z } from "zod";
 import { activeDatabaseBackend } from "../db";
 import { agentGenerateWithMetaResolved } from "../lib/agent";
 import { cachedAgyModels } from "../lib/agent/agy/agy-models";
-import { disposeAgySessionPool } from "../lib/agent/agy/agy-session-pool";
+import { applyAgyEnabledChange } from "../lib/agent/agy/agy-session-pool";
+import { agyPrefixOwner, isAgyEnabled } from "../lib/agent/agy/agy-settings";
 import { serializeDiagnosticError } from "../lib/agent/diagnostic-fetch";
 import { listProviderReadiness, resolveProviderAndModel } from "../lib/agent/provider";
 import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url-tracker";
@@ -823,6 +825,8 @@ export const updateSettingsSchema = z
 			})
 			.partial()
 			.optional(),
+		// Everything else about Antigravity is saved through /settings/antigravity.
+		antigravity: z.object({ enabled: z.boolean().optional() }).optional(),
 		codex: z
 			.object({
 				proxy: proxyOverrideSchema,
@@ -1098,6 +1102,7 @@ async function buildModelListFields(source: NarraForkSettings) {
 		source.commandCode?.apiKey,
 		source.commandCode?.baseUrl,
 	);
+	const antigravityModels = cachedAgyModels(source.antigravity).map((model) => model.id);
 	return {
 		providerReadiness: await listProviderReadiness(),
 		// Executable-plugin providers, grouped per provider prefix. Read straight from
@@ -1113,17 +1118,8 @@ async function buildModelListFields(source: NarraForkSettings) {
 		commandcodeAvailable: hasConfiguredCommandCodeProvider(),
 		commandcodeModels: commandCodeCatalog.models,
 		commandcodeModelsPending: commandCodeCatalog.pending,
-		antigravityAvailable:
-			!source.antigravity?.disabled &&
-			!source.agent.disabledProviders?.includes("antigravity") &&
-			cachedAgyModels(undefined, {
-				disabled: source.antigravity?.disabled,
-				configuredPath: source.antigravity?.executablePath,
-			}).length > 0,
-		antigravityModels: cachedAgyModels(undefined, {
-			disabled: source.antigravity?.disabled,
-			configuredPath: source.antigravity?.executablePath,
-		}).map((model) => model.id),
+		antigravityAvailable: antigravityModels.length > 0,
+		antigravityModels,
 	};
 }
 
@@ -1800,11 +1796,22 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 				"codex",
 				"tokendance",
 				"auto",
-				"antigravity",
+				ANTIGRAVITY_PROVIDER,
 				"__agg__",
 				"__unavailable__",
 			]);
-			const allPrefixes: Array<{ prefix: string; source: string; legacyTokenDance?: boolean }> = [];
+			// A connection that had this prefix before the built-in provider existed keeps it until
+			// that provider is turned on.
+			const agyOwnerId =
+				(validated.antigravity?.enabled ?? isAgyEnabled(current.antigravity))
+					? undefined
+					: agyPrefixOwner(current)?.id;
+			const allPrefixes: Array<{
+				prefix: string;
+				source: string;
+				legacyTokenDance?: boolean;
+				legacyAgy?: boolean;
+			}> = [];
 			const previousCustomProviders = [
 				...(current.customApiProviders ?? []),
 				...(current.openaiProviders ?? []),
@@ -1816,6 +1823,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 					allPrefixes.push({
 						prefix: p.prefix,
 						source: `Custom API "${p.name || p.id}"`,
+						legacyAgy: p.prefix === ANTIGRAVITY_PROVIDER && p.id === agyOwnerId,
 						legacyTokenDance: isLegacyTokenDancePrefixAllowed(
 							p,
 							previousCustomProviders,
@@ -1829,6 +1837,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 					allPrefixes.push({
 						prefix: p.prefix,
 						source: `NUG "${p.name || p.id}"`,
+						legacyAgy: p.prefix === ANTIGRAVITY_PROVIDER && p.id === agyOwnerId,
 						legacyTokenDance: isLegacyTokenDancePrefixAllowed(
 							p,
 							current.nugProviders ?? [],
@@ -1837,8 +1846,8 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 					});
 			}
 			// Check reserved prefix conflicts
-			for (const { prefix, source, legacyTokenDance } of allPrefixes) {
-				if (RESERVED_PREFIXES.has(prefix) && !legacyTokenDance) {
+			for (const { prefix, source, legacyTokenDance, legacyAgy } of allPrefixes) {
+				if (RESERVED_PREFIXES.has(prefix) && !legacyTokenDance && !legacyAgy) {
 					throw new ValidationError(
 						`Provider prefix "${prefix}" is reserved (built-in provider). ` +
 							`Please choose a different prefix for ${source}.`,
@@ -2147,19 +2156,10 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 			delete merged.clientFingerprint.claudeCliVersion;
 		}
 
+		const agyWasEnabled = isAgyEnabled(current.antigravity);
 		const oauthExternalWebSocketChanged =
 			JSON.stringify(current.oauth?.externalWebSocket ?? {}) !==
 			JSON.stringify(merged.oauth?.externalWebSocket ?? {});
-
-		if (validated.agent?.disabledProviders !== undefined) {
-			const agyDisabled = Boolean(merged.agent.disabledProviders?.includes("antigravity"));
-			if (Boolean(merged.antigravity?.disabled) !== agyDisabled) {
-				merged.antigravity = { ...merged.antigravity, disabled: agyDisabled };
-				if (agyDisabled) {
-					void disposeAgySessionPool();
-				}
-			}
-		}
 
 		normalizeCustomApiProviderSettings(merged);
 		normalizeSearchSettings(merged);
@@ -2189,6 +2189,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		} else {
 			saveSettings(merged);
 		}
+		applyAgyEnabledChange(agyWasEnabled, isAgyEnabled(merged.antigravity));
 		// Invalidate account/transport identities immediately after a successful save.
 		syncDeepSeekBalanceCache();
 		syncProviderBalanceCache();

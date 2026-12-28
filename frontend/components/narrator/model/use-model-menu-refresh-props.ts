@@ -23,13 +23,7 @@ export interface ProviderHeaderActions {
 }
 
 type RefreshKind =
-	| "openai"
-	| "anthropic"
-	| "gemini"
-	| "nug"
-	| "commandcode"
-	| "tokendance"
-	| "antigravity";
+	"openai" | "anthropic" | "gemini" | "nug" | "commandcode" | "tokendance" | "antigravity";
 
 interface ProviderRef {
 	id?: string;
@@ -48,6 +42,7 @@ export function buildProviderRefreshTargets(
 				anthropicProviders?: unknown;
 				geminiProviders?: unknown;
 				nugProviders?: unknown;
+				antigravity?: { enabled?: boolean };
 		  }
 		| undefined,
 	options: { nug: boolean; admin: boolean },
@@ -68,7 +63,7 @@ export function buildProviderRefreshTargets(
 	if (options.admin) {
 		out.CommandCode = { kind: "commandcode" };
 		out.tokendance = { kind: "tokendance" };
-		out.antigravity = { kind: "antigravity" };
+		if (settingsData?.antigravity?.enabled) out.antigravity = { kind: "antigravity" };
 	}
 	return out;
 }

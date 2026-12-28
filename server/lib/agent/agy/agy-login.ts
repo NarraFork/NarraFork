@@ -16,12 +16,7 @@ const MAX_LOGIN_LINE = 8192;
 const MAX_DIAGNOSTIC_LINES = 12;
 
 export type AgyLoginState =
-	| "starting"
-	| "waiting"
-	| "submitted"
-	| "success"
-	| "failed"
-	| "cancelled";
+	"starting" | "waiting" | "submitted" | "success" | "failed" | "cancelled";
 
 export interface AgyLoginStatus {
 	id: string;
@@ -34,6 +29,9 @@ export interface AgyLoginStatus {
 
 export interface AgyLoginCoordinator {
 	resolveExecutable(): string | null;
+	/** Serialized with account changes; running conversations go on. */
+	withAccountLock<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+	/** Also closes the `agy` processes that still use the previous account. */
 	changeAccount<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T>;
 }
 
@@ -204,50 +202,59 @@ export function openAgyLogin(
 	current.ready = ready.promise;
 	current.releaseReady = ready.resolve;
 
-	void coordinator
-		.changeAccount(async () => {
-			const hasKeyring = await deps.accounts.isKeyringAvailable();
-			if (hasKeyring) await deps.accounts.captureCurrent();
-			const before = hasKeyring ? await deps.accounts.currentFingerprint() : undefined;
-			signal.throwIfAborted();
+	// The person may take minutes in the browser. Only the two short steps that touch the
+	// keyring hold the account lock, so conversations and automatic switching go on meanwhile.
+	void (async () => {
+		const { hasKeyring, before } = await coordinator.withAccountLock(async () => {
+			const available = await deps.accounts.isKeyringAvailable();
+			if (available) await deps.accounts.captureCurrent();
+			return {
+				hasKeyring: available,
+				before: available ? await deps.accounts.currentFingerprint() : undefined,
+			};
+		}, signal);
+		signal.throwIfAborted();
 
-			current.process = deps.start(
-				executable,
-				(authUrl) => {
-					if (current.state === "starting" && !signal.aborted) {
-						current.state = "waiting";
-						current.authUrl = authUrl;
-					}
-					current.releaseReady?.();
-				},
-				signal,
-				(line) => {
-					if (current.diagnostics.length >= MAX_DIAGNOSTIC_LINES) current.diagnostics.shift();
-					current.diagnostics.push(line);
-				},
-			);
+		current.process = deps.start(
+			executable,
+			(authUrl) => {
+				if (current.state === "starting" && !signal.aborted) {
+					current.state = "waiting";
+					current.authUrl = authUrl;
+				}
+				current.releaseReady?.();
+			},
+			signal,
+			(line) => {
+				if (current.diagnostics.length >= MAX_DIAGNOSTIC_LINES) current.diagnostics.shift();
+				current.diagnostics.push(line);
+			},
+		);
 
-			void current.process.finished.finally(() => current.releaseReady?.());
-			const ceiling = setTimeout(() => current.releaseReady?.(), READY_TIMEOUT_MS);
-			await current.ready;
-			await current.process.finished;
-			clearTimeout(ceiling);
-			signal.throwIfAborted();
+		void current.process.finished.finally(() => current.releaseReady?.());
+		const ceiling = setTimeout(() => current.releaseReady?.(), READY_TIMEOUT_MS);
+		await current.ready;
+		await current.process.finished;
+		clearTimeout(ceiling);
+		signal.throwIfAborted();
 
-			if (hasKeyring) {
+		if (hasKeyring) {
+			await coordinator.changeAccount(async () => {
 				const after = await deps.accounts.currentFingerprint();
 				if (current.state !== "submitted" || !after || before === after) {
 					throw new Error("Antigravity 登录未收到新的登录凭据");
 				}
 				await deps.accounts.captureCurrent();
-			} else {
-				const code = current.process.exitCode?.();
-				if (current.state !== "submitted" || (code !== undefined && code !== 0)) {
-					throw new Error("Antigravity 登录未完成，请确认授权或重试");
-				}
+			}, signal);
+		} else {
+			const code = current.process.exitCode?.();
+			if (current.state !== "submitted" || (code !== undefined && code !== 0)) {
+				throw new Error("Antigravity 登录未完成，请确认授权或重试");
 			}
-			current.state = "success";
-		}, signal)
+			await coordinator.changeAccount(async () => undefined, signal);
+		}
+		current.state = "success";
+	})()
 		.catch((error: unknown) => {
 			current.state = current.controller.signal.aborted ? "cancelled" : "failed";
 			if (current.state !== "failed") return;

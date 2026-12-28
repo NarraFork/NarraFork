@@ -5,11 +5,7 @@
 export const ANTIGRAVITY_PROVIDER = "antigravity" as const;
 
 export type AntigravityProbeState =
-	| "not_checked"
-	| "ready"
-	| "login_required"
-	| "incompatible"
-	| "unavailable";
+	"not_checked" | "ready" | "login_required" | "incompatible" | "unavailable";
 
 export type AntigravityThoughtLevel = "low" | "medium" | "high" | "xhigh";
 

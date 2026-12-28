@@ -11,6 +11,7 @@ import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { identifyService, type SourceProtocol, type SourceRegion } from "@shared/sourcing/identify";
 import { TOKENDANCE_PREFIX } from "@shared/tokendance";
 import { pluginProviderRegistry } from "../../services/plugin-provider-registry";
+import { agyPrefixOwner, isAgyEnabled } from "../agent/agy/agy-settings";
 import { COMMAND_CODE_PREFIX } from "../commandcode-protocol";
 import { getSettingsRevision, settings } from "../settings";
 import { getServiceTemplate, type ServiceTemplateId, type ServiceTemplateKind } from "./templates";
@@ -78,14 +79,19 @@ function buildSourceGroups(): readonly SourceGroupView[] {
 			disabled: !!settings.commandCode?.disabled,
 			endpoint: settings.commandCode?.baseUrl ? { baseUrl: settings.commandCode.baseUrl } : {},
 		}),
-		group("antigravity", {
-			id: ANTIGRAVITY_PROVIDER,
-			prefix: ANTIGRAVITY_PROVIDER,
-			name: "Antigravity",
-			disabled: !!settings.antigravity?.disabled,
-			endpoint: {},
-		}),
 	];
+	const agyEnabled = isAgyEnabled(settings.antigravity);
+	if (agyEnabled || !agyPrefixOwner(settings)) {
+		groups.push(
+			group("antigravity", {
+				id: ANTIGRAVITY_PROVIDER,
+				prefix: ANTIGRAVITY_PROVIDER,
+				name: "Antigravity",
+				disabled: !agyEnabled,
+				endpoint: {},
+			}),
+		);
+	}
 	for (const config of settings.customApiProviders ?? []) {
 		const { templateId, region } = identifyService(config);
 		groups.push(

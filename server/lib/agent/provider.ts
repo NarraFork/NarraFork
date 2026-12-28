@@ -43,7 +43,7 @@ import { getTokenDanceCatalogModels, getTokenDanceRuntimeConfig } from "../token
 import type { UsageData } from "../usage-tracking";
 import { cachedAgyModels } from "./agy/agy-models";
 import { AntigravityProvider } from "./agy/agy-provider";
-import { getAgySessionPool } from "./agy/agy-session-pool";
+import { agyPrefixOwner, isAgyEnabled } from "./agy/agy-settings";
 import { AnthropicProvider } from "./anthropic-provider";
 import { CodexProvider } from "./codex-provider";
 import type { CodexRequestLineage } from "./codex-request";
@@ -165,10 +165,11 @@ export interface ChatParams extends ProtocolChatParams {
 	resetUpstreamSession?: boolean;
 	/**
 	 * Exact decision tools permitted when executing inside a nested reflection gate
-	 * (`dangerReflection`, `exitPlanMode`, `taskReflection`). Stateless HTTP adapters
-	 * ignore this to keep the parent's KV prefix cache intact; isolated subprocess
-	 * adapters (`AntigravityProvider`) narrow their reflection session's tool bridge to
-	 * these tools so the reviewer cannot invoke disallowed workspace/shell tools.
+	 * (`dangerReflection`, `exitPlanMode`, `taskReflection`). HTTP and WebSocket adapters
+	 * ignore this: a reflection shares the parent's session, connection and prefix cache.
+	 * `AntigravityProvider` keeps one subprocess per conversation, which may be waiting for
+	 * the very tool under review, so it runs a reflection in a separate one-off session that
+	 * only offers these tools.
 	 */
 	reflectionAllowedTools?: readonly string[];
 	/**
@@ -519,30 +520,22 @@ builtinProviderSources.register("CommandCode", {
 });
 
 builtinProviderSources.register(ANTIGRAVITY_PROVIDER, {
-	resolve: (provider) => {
-		if (
-			provider !== ANTIGRAVITY_PROVIDER ||
-			settings.antigravity?.disabled ||
-			settings.agent.disabledProviders?.includes(ANTIGRAVITY_PROVIDER)
-		)
-			return null;
-		if (!getAgySessionPool().resolveExecutable()) return null;
-		return new AntigravityProvider();
-	},
-	listReadiness: () => [
-		{
-			id: `builtin:${ANTIGRAVITY_PROVIDER}`,
-			prefix: ANTIGRAVITY_PROVIDER,
-			name: "Antigravity",
-			ready:
-				!settings.antigravity?.disabled &&
-				!settings.agent.disabledProviders?.includes(ANTIGRAVITY_PROVIDER) &&
-				cachedAgyModels(undefined, {
-					disabled: settings.antigravity?.disabled,
-					configuredPath: settings.antigravity?.executablePath,
-				}).length > 0,
-		},
-	],
+	// The adapter looks `agy` up itself and reports a missing installation on the first request.
+	resolve: (provider) =>
+		provider === ANTIGRAVITY_PROVIDER && isAgyEnabled(settings.antigravity)
+			? new AntigravityProvider()
+			: null,
+	listReadiness: () =>
+		!isAgyEnabled(settings.antigravity) && agyPrefixOwner(settings)
+			? []
+			: [
+					{
+						id: `builtin:${ANTIGRAVITY_PROVIDER}`,
+						prefix: ANTIGRAVITY_PROVIDER,
+						name: "Antigravity",
+						ready: cachedAgyModels(settings.antigravity).length > 0,
+					},
+				],
 });
 
 /** API families expose the same instances used to construct their adapters. */
@@ -732,16 +725,13 @@ function defaultModelForProvider(provider: string): string | null {
 		const normalized = prefixProviderModel("codex", codexCustom);
 		return normalized ?? "codex:gpt-5.5";
 	}
-	if (provider === ANTIGRAVITY_PROVIDER) {
+	if (provider === ANTIGRAVITY_PROVIDER && isAgyEnabled(settings.antigravity)) {
 		const configured = prefixProviderModel(
 			ANTIGRAVITY_PROVIDER,
 			settings.antigravity?.defaultModel,
 		);
 		if (configured) return configured;
-		const first = cachedAgyModels(undefined, {
-			disabled: settings.antigravity?.disabled,
-			configuredPath: settings.antigravity?.executablePath,
-		})[0]?.id;
+		const first = cachedAgyModels(settings.antigravity)[0]?.id;
 		return first ? `${ANTIGRAVITY_PROVIDER}:${first}` : null;
 	}
 

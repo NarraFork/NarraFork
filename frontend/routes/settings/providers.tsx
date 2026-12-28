@@ -155,6 +155,7 @@ function prepareProviderSettingsSave(state: ProvidersState) {
 			customApiProviders: normalizedCustomApiProviders,
 			nugProviders: normalizedNugProviders,
 			commandCode: state.commandCode,
+			antigravity: { enabled: state.antigravityEnabled },
 			agent: {
 				hiddenModels: [...state.hiddenModels],
 				customModels: state.customModels,
@@ -387,12 +388,19 @@ function SettingsProvidersPage() {
 	const getPrefixError = useCallback(
 		(prefix: string, currentProviderId: string): string | undefined => {
 			if (!prefix) return undefined;
-			if (RESERVED_PREFIXES.has(prefix)) return t("prefixReserved", { prefix });
+			// A connection that had this prefix before the built-in provider keeps it while that is off.
+			const keepsAgyPrefix =
+				prefix === "antigravity" &&
+				!state.antigravityEnabled &&
+				[...savedProviderSnapshot.customApiProviders, ...savedProviderSnapshot.nugProviders].some(
+					(provider) => provider.id === currentProviderId && provider.prefix === prefix,
+				);
+			if (RESERVED_PREFIXES.has(prefix) && !keepsAgyPrefix) return t("prefixReserved", { prefix });
 			const dupId = allPrefixToId.get(prefix);
 			if (dupId && dupId !== currentProviderId) return t("prefixDuplicate", { prefix });
 			return undefined;
 		},
-		[RESERVED_PREFIXES, allPrefixToId, t],
+		[RESERVED_PREFIXES, allPrefixToId, savedProviderSnapshot, state.antigravityEnabled, t],
 	);
 
 	// Generate a unique prefix derived from a base string. If the base is already
@@ -708,10 +716,10 @@ function SettingsProvidersPage() {
 		queryKey: ["admin", "antigravity"],
 		queryFn: ({ signal }) =>
 			request<{
-				config?: { disabled?: boolean };
 				accounts: Array<{ id: string; email?: string; note?: string }>;
 			}>("/settings/antigravity", { signal }),
-		enabled: user?.role === "admin",
+		// Asking while it is on reads the system keyring, so an unused provider is never asked.
+		enabled: user?.role === "admin" && savedProviderSnapshot.antigravityEnabled,
 		staleTime: 30_000,
 		retry: false,
 	});
@@ -946,11 +954,15 @@ function SettingsProvidersPage() {
 			),
 		[antigravityAccounts.data, t],
 	);
-	const antigravityConfigDisabled = Boolean(antigravityAccounts.data?.config?.disabled);
 	const providerGroups = useMemo(() => {
 		const byName = new Intl.Collator(providerSortLocale, { numeric: true, sensitivity: "base" });
 		const byPrefix = new Map<string, ModelOption[]>();
-		const platformPrefixes = new Set(["codex", "CommandCode", "antigravity"]);
+		const platformPrefixes = new Set(["codex", "CommandCode"]);
+		// An older connection may already use this prefix; then its own card is the one to show.
+		const agyPrefixTaken = [...state.customApiProviders, ...state.nugProviders].some(
+			(provider) => provider.prefix === "antigravity",
+		);
+		if (!agyPrefixTaken || state.antigravityEnabled) platformPrefixes.add("antigravity");
 		if (tokenDance?.connected) platformPrefixes.add("tokendance");
 		// Executable-plugin providers, keyed by prefix. They are presented like platform
 		// providers (single instance, not user-addable) but need their own lookup because
@@ -1068,8 +1080,8 @@ function SettingsProvidersPage() {
 						? tokenDanceDisabled
 						: prefix === "CommandCode"
 							? state.commandCode.disabled
-							: prefix === "antigravity"
-								? state.disabledProviders.has("antigravity") || antigravityConfigDisabled
+							: prefix === "antigravity" && isPlatform
+								? !state.antigravityEnabled
 								: state.disabledProviders.has(prefix) || !!match?.disabled;
 
 				// 开关在草稿中立即更新，排序等保存后再移动卡片。
@@ -1079,8 +1091,10 @@ function SettingsProvidersPage() {
 						? savedProviderSnapshot.tokenDanceDisabled
 						: prefix === "CommandCode"
 							? savedProviderSnapshot.commandCode.disabled
-							: savedProviderSnapshot.disabledProviders.includes(savedMatch?.prefix ?? prefix) ||
-								!!savedMatch?.disabled;
+							: prefix === "antigravity" && isPlatform
+								? !savedProviderSnapshot.antigravityEnabled
+								: savedProviderSnapshot.disabledProviders.includes(savedMatch?.prefix ?? prefix) ||
+									!!savedMatch?.disabled;
 				const label = match
 					? match.name?.trim() || prefix || match.id
 					: providerLabels[prefix]?.trim() || prefix;
@@ -1136,7 +1150,7 @@ function SettingsProvidersPage() {
 		savedProviderSnapshot,
 		tokenDanceDisabled,
 		antigravityAccountLabels,
-		antigravityConfigDisabled,
+		state.antigravityEnabled,
 		t,
 	]);
 
@@ -1148,9 +1162,13 @@ function SettingsProvidersPage() {
 		const target = search.provider;
 		if (!target) return null;
 		if (target === "tokendance") return tokenDance?.connected ? "tokendance" : null;
-		if (target === "antigravity") return user?.role === "admin" ? target : null;
 		if (target === "codex" || target === "CommandCode") return target;
 		const configured = [...state.customApiProviders, ...state.nugProviders];
+		if (
+			target === "antigravity" &&
+			(state.antigravityEnabled || !configured.some((p) => p.prefix === target))
+		)
+			return user?.role === "admin" ? target : null;
 		const byId = configured.find((p) => p.id === target);
 		if (byId) return byId.id;
 		const lower = target.toLowerCase();
@@ -1163,6 +1181,7 @@ function SettingsProvidersPage() {
 		search.provider,
 		tokenDance?.connected,
 		user?.role,
+		state.antigravityEnabled,
 		state.customApiProviders,
 		state.nugProviders,
 		pluginProviderGroups,
@@ -1326,6 +1345,9 @@ function SettingsProvidersPage() {
 					}
 				>
 					<AntigravitySection
+						enabled={state.antigravityEnabled}
+						savedEnabled={savedProviderSnapshot.antigravityEnabled}
+						onToggleEnabled={(enabled) => dispatchers.setPlatformDisabled("antigravity", !enabled)}
 						hiddenModels={state.hiddenModels}
 						onToggleHidden={dispatchers.toggleHidden}
 					/>
@@ -1413,9 +1435,8 @@ function SettingsProvidersPage() {
 				onToggleProviderDisabled={(prefix) => {
 					// 平台集成（codex / Command Code / TokenDance）的开关一律写成草稿，
 					// 由底部保存条统一提交 —— 见 PLATFORM_PROVIDER_PREFIXES 的约定。
-					if (isPlatformProviderPrefix(prefix)) {
-						const group = providerGroups.find((item) => item.prefix === prefix);
-						if (!group) return;
+					const group = providerGroups.find((item) => item.prefix === prefix);
+					if (group?.isPlatform && isPlatformProviderPrefix(prefix)) {
 						dispatchers.setPlatformDisabled(prefix, !group.disabled);
 						return;
 					}

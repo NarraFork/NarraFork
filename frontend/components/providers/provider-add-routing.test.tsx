@@ -304,6 +304,7 @@ beforeEach(() => {
 		providerLabels: { existing: "Existing provider", draft: "New draft" },
 		codexModels: [],
 		commandcodeModels: [],
+		antigravityModels: [],
 		openaiByProvider: [],
 		anthropicByProvider: [],
 		geminiByProvider: [],
@@ -1213,6 +1214,7 @@ describe("provider deep link resolution", () => {
 			providerLabels: { xiaomi: "Xiaomi" },
 			codexModels: [],
 			commandcodeModels: [],
+			antigravityModels: [],
 			openaiByProvider: [
 				{
 					prefix: "xiaomi",
@@ -1284,8 +1286,8 @@ describe("provider add nested route", () => {
 				});
 			expect(router.state.location.pathname).toBe("/settings/providers");
 			expectOriginalDisabled();
-			// codex + CommandCode + existing: CommandCode 平台卡加入概览后多一张。
-			expect(providerButtons()).toHaveLength(3);
+			// codex + CommandCode + Antigravity + existing。
+			expect(providerButtons()).toHaveLength(4);
 			expect(container.textContent).not.toContain("Discard this draft");
 			expectNoSave();
 		});
@@ -1330,8 +1332,8 @@ describe("provider add nested route", () => {
 			await leaveDetail();
 			expectOriginalDisabled();
 			expect(container.textContent).toContain(text("unsavedSave"));
-			// codex + CommandCode + existing + 新增的 draft。
-			expect(providerButtons()).toHaveLength(4);
+			// codex + CommandCode + Antigravity + existing + 新增的 draft。
+			expect(providerButtons()).toHaveLength(5);
 		});
 	}
 
@@ -1978,8 +1980,8 @@ describe("provider add nested route", () => {
 		await click(button("addProviderCancel"));
 		expect(router.state.location.pathname).toBe("/settings/providers");
 		expect(container.textContent).toContain("Existing provider");
-		// codex + CommandCode + existing：CommandCode 平台卡加入概览后多一张。
-		expect(providerButtons()).toHaveLength(3);
+		// codex + CommandCode + Antigravity + existing。
+		expect(providerButtons()).toHaveLength(4);
 		expectNoSave();
 	});
 });
@@ -2002,7 +2004,7 @@ describe("草稿删除供应商", () => {
 		await click(remove);
 		// Cached model groups can outlive the draft connection until the save is sent.
 		expect(queryProviderButton("Existing provider")).toBeUndefined();
-		expect(providerButtons()).toHaveLength(2);
+		expect(providerButtons()).toHaveLength(3);
 		expectNoSave();
 	}
 
@@ -2029,5 +2031,40 @@ describe("草稿删除供应商", () => {
 		expect(persistedProviders()).toEqual([]);
 		expect(queryProviderButton("Existing provider")).toBeUndefined();
 		expect(container.textContent).not.toContain(text("unsavedSave"));
+	});
+});
+
+describe("Antigravity 默认关闭", () => {
+	const askedAntigravity = () =>
+		(globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([url]) =>
+			String(url).includes("/settings/antigravity"),
+		);
+
+	test("没有开启时不读取它的状态；开关先进草稿，保存后才生效", async () => {
+		await mount("/settings/providers?provider=antigravity");
+		const toggle = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+			(input) =>
+				input
+					.closest("label, .mantine-Switch-root")
+					?.textContent?.includes(settingsLocale.antigravity.enabled),
+		);
+		if (!toggle) throw new Error("Missing the Antigravity switch");
+		expect(toggle.checked).toBe(false);
+		expect(container.textContent).toContain(settingsLocale.antigravity.enabledHint);
+		expect(askedAntigravity()).toEqual([]);
+
+		// linkedom dispatches clicks without the browser's default checkbox toggle.
+		toggle.checked = true;
+		await click(toggle);
+		expect(saveCalls).toBe(0);
+		expect(askedAntigravity()).toEqual([]);
+		await click(button("unsavedSave"));
+		expect(savedPayloads[0]?.antigravity).toEqual({ enabled: true });
+	});
+
+	test("打开供应商页面和别的供应商都不会读取它的状态", async () => {
+		await mount("/settings/providers");
+		await click(providerButton("Existing provider"));
+		expect(askedAntigravity()).toEqual([]);
 	});
 });

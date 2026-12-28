@@ -5,9 +5,33 @@ export const AGY_PROVIDER_PREFIX = ANTIGRAVITY_PROVIDER;
 
 export type AgyThoughtLevel = AntigravityThoughtLevel;
 
+/** The one place that decides whether Antigravity is on. Missing settings mean off. */
+export function isAgyEnabled(config: AgyProviderSettings | undefined): boolean {
+	return config?.enabled === true;
+}
+
+type PrefixedConnection = { id: string; prefix?: string };
+interface PrefixedConnections {
+	customApiProviders?: readonly PrefixedConnection[];
+	nugProviders?: readonly PrefixedConnection[];
+}
+
+/**
+ * The connection that already used the prefix `antigravity` before this provider existed.
+ * It keeps working as long as the built-in provider is off.
+ */
+export function agyPrefixOwner(source: PrefixedConnections): PrefixedConnection | undefined {
+	return [...(source.customApiProviders ?? []), ...(source.nugProviders ?? [])].find(
+		(connection) => connection.prefix === AGY_PROVIDER_PREFIX,
+	);
+}
+
 export interface AgyProviderSettings {
-	/** Disable the built-in Antigravity provider without clearing saved config or accounts. */
-	disabled?: boolean;
+	/**
+	 * Off unless an administrator turned it on. While off NarraFork never looks for `agy`,
+	 * starts it or reads the system keyring; saved config and accounts are kept.
+	 */
+	enabled?: boolean;
 	/** Optional explicit absolute path to the `agy` executable; blank auto-detects. */
 	executablePath?: string;
 	/** Bare default model ID (without `antigravity:` prefix), e.g. `gemini-4-neon`. */

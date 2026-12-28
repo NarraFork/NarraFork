@@ -210,6 +210,43 @@ describe("agy-mcp-bridge", () => {
 		expect(fastJson.result.content[0]?.text).toBe("contents of a.ts");
 	});
 
+	test("a result never answers a call with other arguments", async () => {
+		const bridge = new AgyMcpBridge([
+			{
+				name: "Read",
+				description: "",
+				inputSchema: { type: "object", properties: { path: { type: "string" } } },
+			},
+		]);
+		activeBridges.push(bridge);
+		const read = (path: string) =>
+			fetch(bridge.url, {
+				method: "POST",
+				body: JSON.stringify({
+					jsonrpc: "2.0",
+					id: path,
+					method: "tools/call",
+					params: { name: "Read", arguments: { path } },
+				}),
+			}).then((response) => response.text());
+		const calls: string[] = [];
+		const arrived = Promise.withResolvers<string>();
+		bridge.setOnToolCall((call) => {
+			calls.push(call.canonicalArgs);
+			arrived.resolve(call.callId);
+		});
+
+		// Ready before `/b` is asked for, and again while that call waits.
+		bridge.enqueuePrecomputedResult("Read", canonicalizeToolArgs({ path: "/a" }), { text: "A" });
+		const second = read("/b");
+		const callId = await arrived.promise;
+		bridge.enqueuePrecomputedResult("Read", canonicalizeToolArgs({ path: "/c" }), { text: "C" });
+		bridge.resolveSuspendedCall(callId, { text: "B" });
+		expect(await second).toContain('"text":"B"');
+		expect(await read("/a")).toContain('"text":"A"');
+		expect(calls).toEqual([canonicalizeToolArgs({ path: "/b" })]);
+	});
+
 	test("createStructuredOutputBridge exposes single schema tool and captures arguments", async () => {
 		const bridge = createStructuredOutputBridge(
 			{

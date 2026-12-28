@@ -4,7 +4,8 @@
  * `agy` uses `github.com/zalando/go-keyring` with hardcoded `service = "gemini"` and
  * `user = "antigravity"`:
  * - Windows Credential Manager: target name `gemini:antigravity`
- * - macOS Keychain: generic password with `-s gemini -a antigravity`
+ * - macOS Keychain: generic password with `-s gemini -a antigravity`, whose value go-keyring
+ *   wraps as `go-keyring-base64:<base64>` (older releases: `go-keyring-encoded:<hex>`)
  * - Linux Secret Service: attributes `service=gemini`, `username=antigravity`
  *
  * NarraFork stores per-account backups in the same OS keyring under its own namespace
@@ -32,6 +33,36 @@ export interface AgyKeyringCredential {
 /** Windows `CRED_MAX_CREDENTIAL_BLOB_SIZE` limit (2560 bytes). */
 const WIN32_MAX_BLOB_BYTES = 2560;
 const KEYRING_TIMEOUT_MS = 5_000;
+
+/** go-keyring's markers for an encoded macOS value; without the current one `agy` reads raw text. */
+const MAC_BASE64_PREFIX = "go-keyring-base64:";
+const MAC_HEX_PREFIX = "go-keyring-encoded:";
+/** `security -i` cuts longer command lines, which would store a broken credential. */
+const MAC_MAX_COMMAND_BYTES = 4095;
+
+/** Unwrap a macOS Keychain value the way go-keyring reads it. */
+export function decodeMacKeyringValue(stored: string): string {
+	if (stored.startsWith(MAC_BASE64_PREFIX)) {
+		return Buffer.from(stored.slice(MAC_BASE64_PREFIX.length), "base64").toString("utf8");
+	}
+	if (stored.startsWith(MAC_HEX_PREFIX)) {
+		return Buffer.from(stored.slice(MAC_HEX_PREFIX.length), "hex").toString("utf8");
+	}
+	return stored;
+}
+
+/**
+ * The `security -i` line that stores a value the way go-keyring writes it. It goes through
+ * stdin, because `-w <password>` as an argument would show the credential in process lists.
+ */
+export function macKeyringWriteCommand(service: string, user: string, value: string): string {
+	const encoded = `${MAC_BASE64_PREFIX}${Buffer.from(value, "utf8").toString("base64")}`;
+	const command = `add-generic-password -U -s "${service}" -a "${user}" -w "${encoded}"\n`;
+	if (Buffer.byteLength(command) > MAC_MAX_COMMAND_BYTES) {
+		throw new Error("Antigravity 凭据长度超出 macOS 钥匙串限制");
+	}
+	return command;
+}
 
 const PS_TYPE_NAME = "NarraForkAgyCredential";
 const PS_TYPE_SOURCE = String.raw`
@@ -259,8 +290,8 @@ export async function readAgyCredential(accountId?: string): Promise<AgyKeyringC
 		]);
 		if (exitCode === 44 || /could not be found/i.test(stderr)) return null;
 		if (exitCode !== 0) throw new Error("无法读取 macOS 钥匙串中的 Antigravity 凭据");
-		const trimmed = stdout.replace(/\r?\n$/, "");
-		return trimmed ? { userName: user, value: trimmed } : null;
+		const value = decodeMacKeyringValue(stdout.trim());
+		return value ? { userName: user, value } : null;
 	}
 
 	if (process.platform === "linux") {
@@ -301,11 +332,10 @@ export async function writeAgyCredential(
 
 	if (process.platform === "darwin") {
 		const { service, user } = serviceAndUser(accountId);
-		// Pass secret via `security -i` stdin command line? `-w <password>` exposes on argv,
-		// so use interactive `security -i` when payload has no newlines, or fallback safely.
-		const escaped = credential.value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-		const interactiveCmd = `add-generic-password -U -s "${service}" -a "${user}" -w "${escaped}"\n`;
-		const { exitCode } = await runProcess(["/usr/bin/security", "-i"], interactiveCmd);
+		const { exitCode } = await runProcess(
+			["/usr/bin/security", "-i"],
+			macKeyringWriteCommand(service, user, credential.value),
+		);
 		if (exitCode !== 0) throw new Error("无法写入 macOS 钥匙串中的 Antigravity 凭据");
 		return;
 	}

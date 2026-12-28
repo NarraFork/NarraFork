@@ -1,16 +1,46 @@
 /**
  * Locate the user-installed `agy` CLI executable without bundling or downloading it.
+ *
+ * Looking it up touches the file system and, on Windows, the registry. Model lists and
+ * readiness checks run on every model request, so they only read the remembered result
+ * (`peekAgyExecutable`), "not found" included. `locateAgyExecutable` does the real lookup
+ * and runs only at startup, after a settings change and on an explicit refresh.
  */
 
-import { execFileSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 
 const EXECUTABLE = process.platform === "win32" ? "agy.exe" : "agy";
+const REGISTRY_TIMEOUT_MS = 800;
+const execFileAsync = promisify(execFile);
+
+interface LocatedAgy {
+	configured: string;
+	executable: string | null;
+	/** Path, size and mtime at lookup time, so an upgraded `agy` invalidates its caches. */
+	fingerprint: string;
+}
+
+interface AgyLookup {
+	configured: string;
+	result: Promise<string | null>;
+}
+
+let located: LocatedAgy | null = null;
+let lookup: AgyLookup | null = null;
+
+/** Home directory as `agy` (Go `os.UserHomeDir`) resolves it. */
+export function agyHomeDir(): string {
+	const fromEnv = process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
+	return fromEnv || homedir();
+}
 
 function knownInstallPaths(): string[] {
-	const home = homedir();
+	const home = agyHomeDir();
 	const paths = [join(home, ".local", "bin", EXECUTABLE)];
 	if (process.platform === "win32") {
 		const local = process.env.LOCALAPPDATA ?? join(home, "AppData", "Local");
@@ -32,29 +62,30 @@ function knownInstallPaths(): string[] {
 	return paths;
 }
 
-function registryInstallPaths(): string[] {
+async function registryInstallPaths(): Promise<string[]> {
 	if (process.platform !== "win32") return [];
 	const keys = [
 		"HKCU\\Software\\Antigravity\\CLI",
 		"HKLM\\Software\\Antigravity\\CLI",
 		"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AntigravityCLI",
 	];
-	const paths: string[] = [];
-	for (const key of keys) {
-		try {
-			const output = execFileSync("reg", ["query", key, "/v", "InstallLocation"], {
-				encoding: "utf8",
-				timeout: 800,
-				windowsHide: true,
-				stdio: ["ignore", "pipe", "ignore"],
-			});
-			const value = /InstallLocation\s+REG_[A-Z_]+\s+(.+)/.exec(output)?.[1]?.trim();
-			if (value && isAbsolute(value)) paths.push(join(value, EXECUTABLE));
-		} catch {
-			// Registry key absent or `reg` unavailable — fall through to PATH.
-		}
-	}
-	return paths;
+	const found = await Promise.all(
+		keys.map(async (key) => {
+			try {
+				const { stdout } = await execFileAsync("reg", ["query", key, "/v", "InstallLocation"], {
+					encoding: "utf8",
+					timeout: REGISTRY_TIMEOUT_MS,
+					windowsHide: true,
+				});
+				const value = /InstallLocation\s+REG_[A-Z_]+\s+(.+)/.exec(stdout)?.[1]?.trim();
+				return value && isAbsolute(value) ? join(value, EXECUTABLE) : null;
+			} catch {
+				// Registry key absent or `reg` unavailable: fall through to PATH.
+				return null;
+			}
+		}),
+	);
+	return found.filter((path): path is string => path !== null);
 }
 
 function pathCandidates(): string[] {
@@ -64,11 +95,11 @@ function pathCandidates(): string[] {
 		.map((dir) => join(dir, EXECUTABLE));
 }
 
-function isRunnable(candidate: string): boolean {
+async function isRunnable(candidate: string): Promise<boolean> {
 	if (!isAbsolute(candidate)) return false;
 	try {
-		if (!statSync(candidate).isFile()) return false;
-		if (process.platform !== "win32") accessSync(candidate, constants.X_OK);
+		if (!(await stat(candidate)).isFile()) return false;
+		if (process.platform !== "win32") await access(candidate, constants.X_OK);
 		else if (!candidate.toLowerCase().endsWith(".exe")) return false;
 		return true;
 	} catch {
@@ -76,33 +107,70 @@ function isRunnable(candidate: string): boolean {
 	}
 }
 
-/**
- * Resolve an executable path for `agy`.
- *
- * When an explicit path is configured, never silently fall back to another binary.
- * Otherwise check known install locations, Windows registry, and finally PATH.
- */
-export function resolveAgyExecutable(configured?: string): string | null {
-	if (configured?.trim()) {
-		const explicit = configured.trim();
-		return isRunnable(explicit) ? explicit : null;
-	}
-	for (const candidate of knownInstallPaths()) if (isRunnable(candidate)) return candidate;
-	for (const candidate of registryInstallPaths()) if (isRunnable(candidate)) return candidate;
-	for (const candidate of pathCandidates()) if (isRunnable(candidate)) return candidate;
+async function firstRunnable(candidates: readonly string[]): Promise<string | null> {
+	for (const candidate of candidates) if (await isRunnable(candidate)) return candidate;
 	return null;
 }
 
-/** Cheap fingerprint combining path, size and mtime to invalidate probe caches on upgrade. */
-export function agyExecutableFingerprint(executable: string): string {
+async function findExecutable(configured: string): Promise<string | null> {
+	// An explicitly configured path never silently falls back to another binary.
+	if (configured) return firstRunnable([configured]);
+	return (
+		(await firstRunnable(knownInstallPaths())) ??
+		(await firstRunnable(await registryInstallPaths())) ??
+		(await firstRunnable(pathCandidates()))
+	);
+}
+
+async function fingerprintOf(executable: string): Promise<string> {
 	try {
-		const stat = statSync(executable);
-		return `${executable}|${stat.size}|${Math.trunc(stat.mtimeMs)}`;
+		const info = await stat(executable);
+		return `${executable}|${info.size}|${Math.trunc(info.mtimeMs)}`;
 	} catch {
 		return executable;
 	}
 }
 
+/** Look `agy` up now and remember the answer for `peekAgyExecutable`. */
+export function locateAgyExecutable(configuredPath?: string): Promise<string | null> {
+	const configured = configuredPath?.trim() ?? "";
+	if (lookup?.configured === configured) return lookup.result;
+	const current: AgyLookup = { configured, result: Promise.resolve(null) };
+	lookup = current;
+	current.result = (async () => {
+		try {
+			const executable = await findExecutable(configured);
+			const fingerprint = executable ? await fingerprintOf(executable) : "";
+			// A lookup for an older path that finishes late must not replace the current one.
+			if (lookup === current) located = { configured, executable, fingerprint };
+			return executable;
+		} finally {
+			if (lookup === current) lookup = null;
+		}
+	})();
+	return current.result;
+}
+
+/**
+ * Last lookup result without touching the file system: the path, `null` when `agy` was not
+ * found, `undefined` when this configured path has not been looked up yet.
+ */
+export function peekAgyExecutable(configuredPath?: string): string | null | undefined {
+	return located?.configured === (configuredPath?.trim() ?? "") ? located.executable : undefined;
+}
+
+/** Cache key of an executable; carries its version once that executable has been located. */
+export function agyExecutableFingerprint(executable: string): string {
+	return located?.executable === executable ? located.fingerprint : executable;
+}
+
 export function agyInstallUrl(): string {
 	return "https://antigravity.google/docs/cli";
+}
+
+/** Seed or clear the remembered lookup (tests only). */
+export function setLocatedAgyForTest(executable: string | null | undefined, configured = ""): void {
+	lookup = null;
+	located =
+		executable === undefined ? null : { configured, executable, fingerprint: executable ?? "" };
 }

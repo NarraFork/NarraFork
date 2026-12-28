@@ -30,7 +30,6 @@ import { AntigravityQuotaRefreshButton } from "../narrator/model/AntigravityQuot
 import { QuotaSnapshotIndicator } from "../narrator/model/QuotaSnapshotIndicator";
 
 interface Config {
-	disabled?: boolean;
 	executablePath?: string;
 	defaultModel?: string;
 	defaultThoughtLevel?: AntigravityThoughtLevel | null;
@@ -69,13 +68,43 @@ const queryKey = ["admin", "antigravity"] as const;
 const pending = (state: Login["state"] | undefined) =>
 	!state || state === "starting" || state === "waiting" || state === "submitted";
 
-export function AntigravitySection({
-	hiddenModels,
-	onToggleHidden,
-}: {
+interface AntigravitySectionProps {
+	/** The switch belongs to the page draft, like every other platform provider. */
+	enabled: boolean;
+	savedEnabled: boolean;
+	onToggleEnabled: (enabled: boolean) => void;
 	hiddenModels: ReadonlySet<string>;
 	onToggleHidden: (value: string) => void;
-}) {
+}
+
+export function AntigravitySection({
+	enabled,
+	savedEnabled,
+	onToggleEnabled,
+	hiddenModels,
+	onToggleHidden,
+}: AntigravitySectionProps) {
+	const { t } = useTranslation("settings", { keyPrefix: "antigravity" });
+	return (
+		<Stack gap="sm">
+			<Switch
+				label={t("enabled")}
+				description={t("enabledHint")}
+				checked={enabled}
+				onChange={(event) => onToggleEnabled(event.currentTarget.checked)}
+			/>
+			{savedEnabled && (
+				<AntigravityDetails hiddenModels={hiddenModels} onToggleHidden={onToggleHidden} />
+			)}
+		</Stack>
+	);
+}
+
+/** Mounted only while the provider is on: reading its state looks up `agy` and the keyring. */
+function AntigravityDetails({
+	hiddenModels,
+	onToggleHidden,
+}: Pick<AntigravitySectionProps, "hiddenModels" | "onToggleHidden">) {
 	const { t } = useTranslation("settings", { keyPrefix: "antigravity" });
 	const confirm = useConfirmDialog();
 	const qc = useQueryClient();
@@ -240,10 +269,8 @@ export function AntigravitySection({
 			) : null}
 			{data.switchIncomplete && <Alert color="yellow">{t("incomplete")}</Alert>}
 			<Group>
-				<Badge color={data.probe.state === "ready" && !data.config.disabled ? "green" : "gray"}>
-					{t(
-						data.config.disabled ? "disabled" : !data.installed ? "notInstalled" : data.probe.state,
-					)}
+				<Badge color={data.probe.state === "ready" ? "green" : "gray"}>
+					{t(data.installed ? data.probe.state : "notInstalled")}
 				</Badge>
 				{probing && <Loader size="xs" />}
 				{data.probe.version && <Text size="sm">{data.probe.version}</Text>}
@@ -260,12 +287,6 @@ export function AntigravitySection({
 					<AntigravityQuotaRefreshButton onDone={() => void quotaSnapshots.refetch()} />
 				)}
 			</Group>
-
-			<Switch
-				label={t("enabled")}
-				checked={!config.disabled}
-				onChange={(event) => setDraft({ ...draft, disabled: !event.currentTarget.checked })}
-			/>
 
 			<Group align="flex-end" gap="xs" wrap="nowrap">
 				<TextInput
@@ -324,9 +345,7 @@ export function AntigravitySection({
 			<Switch
 				label={t("disableAutoUpdate")}
 				checked={config.disableAutoUpdate ?? true}
-				onChange={(event) =>
-					setDraft({ ...draft, disableAutoUpdate: event.currentTarget.checked })
-				}
+				onChange={(event) => setDraft({ ...draft, disableAutoUpdate: event.currentTarget.checked })}
 			/>
 
 			<ProxyOverrideField

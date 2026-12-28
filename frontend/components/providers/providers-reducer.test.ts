@@ -368,6 +368,7 @@ describe("平台 provider 的开关走草稿", () => {
 			nugProviders: [],
 			commandCode: { apiKey: "********abcd" },
 			tokendance: { disabled: false },
+			antigravity: { enabled: true },
 			agent: { disabledProviders: [] },
 		});
 	}
@@ -381,7 +382,7 @@ describe("平台 provider 的开关走草稿", () => {
 			["codex", (state: ProvidersState) => state.disabledProviders.has("codex")],
 			["CommandCode", (state: ProvidersState) => state.commandCode.disabled],
 			["tokendance", (state: ProvidersState) => state.tokenDanceDisabled],
-			["antigravity", (state: ProvidersState) => state.disabledProviders.has("antigravity")],
+			["antigravity", (state: ProvidersState) => !state.antigravityEnabled],
 		] as const;
 
 		for (const [prefix, read] of cases) {
@@ -397,6 +398,19 @@ describe("平台 provider 的开关走草稿", () => {
 			expect(read(reverted)).toBe(false);
 			expect(dirtyLabel(reverted, snapshot)).toBe("<i>false</i>");
 		}
+	});
+
+	test("Antigravity 没有保存过开关时是关闭的，开启同样只改草稿", () => {
+		const base = providersStateFromSettings({ agent: { disabledProviders: [] } });
+		expect(base.antigravityEnabled).toBe(false);
+		const next = providersReducer(base, {
+			type: "SET_PLATFORM_DISABLED",
+			prefix: "antigravity",
+			disabled: false,
+		});
+		expect(next.antigravityEnabled).toBe(true);
+		expect(next.disabledProviders.size).toBe(0);
+		expect(dirtyLabel(next, createSnapshot(base))).toBe("<i>true</i>");
 	});
 
 	test("平台清单是判定开关路径的唯一依据", () => {

@@ -37,7 +37,6 @@ interface BadgeSettings {
 	nugProviders?: unknown;
 	tokendance?: unknown;
 	commandCode?: unknown;
-	antigravity?: unknown;
 	agent?: unknown;
 }
 
@@ -60,9 +59,6 @@ export function buildModelMenuProviderBadges(
 	}
 	if ((settingsData?.commandCode as { disabled?: boolean } | undefined)?.disabled) {
 		disabled.add("CommandCode");
-	}
-	if ((settingsData?.antigravity as { disabled?: boolean } | undefined)?.disabled) {
-		disabled.add("antigravity");
 	}
 	const agentDisabled = (settingsData?.agent as { disabledProviders?: unknown } | undefined)
 		?.disabledProviders;

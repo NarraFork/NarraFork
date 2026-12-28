@@ -131,6 +131,8 @@ beforeEach(() => {
 		],
 		tokendance: { apiKey: "", generation: 0, disabled: false },
 		commandCode: { baseUrl: "https://cc.example", apiKey: "" },
+		// Off by default, and a source that is off is never available.
+		antigravity: { enabled: true },
 	});
 });
 afterEach(() => {
@@ -166,7 +168,7 @@ describe("template auto routing", () => {
 		);
 		for (const group of groups) {
 			expect(autoSourceFacts(group.prefix, now).subscription).toBe(
-				["codex", "kimi-code", "opencode-go"].includes(group.templateId),
+				["codex", "kimi-code", "opencode-go", "antigravity"].includes(group.templateId),
 			);
 		}
 		expect(autoSourceFacts("unknown-source", now)).toEqual({

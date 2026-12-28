@@ -99,7 +99,8 @@ describe("source groups", () => {
 			["codex", "codex", "known", "codex", false],
 			["tokendance", "tokendance", "known", "tokendance", true],
 			["CommandCode", "command-code", "known", "CommandCode", false],
-			["antigravity", "antigravity", "known", "antigravity", false],
+			// Off until an administrator turns it on.
+			["antigravity", "antigravity", "known", "antigravity", true],
 			["kimiCn", "kimi-code", "known", "kimi", false],
 			["kimiIntl", "kimi-code", "known", "kimi2", false],
 			["go", "opencode-go", "known", "opencode", false],

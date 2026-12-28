@@ -16,9 +16,10 @@
  */
 
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ParsedStreamEvent } from "../provider";
+import { agyHomeDir } from "./agy-locate";
 
 export interface AgyTranscriptToolCall {
 	/** Raw tool name from `transcript_full.jsonl` (typically `mcp_n_<wireName>`). */
@@ -32,11 +33,23 @@ export interface AgyTranscriptPlannerStep {
 }
 
 export function agyBrainDir(sessionId: string): string {
-	return join(homedir(), ".gemini", "antigravity-cli", "brain", sessionId);
+	return join(agyHomeDir(), ".gemini", "antigravity-cli", "brain", sessionId);
 }
 
 export function agyTranscriptPath(sessionId: string): string {
 	return join(agyBrainDir(sessionId), ".system_generated", "logs", "transcript_full.jsonl");
+}
+
+/**
+ * Delete the local records `agy` kept for a session NarraFork created. They hold the full
+ * conversation in plain text, and NarraFork never resumes a closed `agy` session.
+ */
+export async function removeAgySessionRecords(sessionId: string | undefined): Promise<void> {
+	// The id becomes a directory name, so accept nothing that could leave the brain folder.
+	if (!sessionId || !/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(sessionId)) return;
+	await rm(agyBrainDir(sessionId), { recursive: true, force: true, maxRetries: 2 }).catch(
+		() => undefined,
+	);
 }
 
 function readNum(obj: Record<string, unknown>, ...keys: string[]): number | undefined {

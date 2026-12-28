@@ -21,16 +21,25 @@ export class AgyTransportError extends Error {
 	readonly code?: number;
 	readonly data?: unknown;
 	readonly diagnostics: readonly string[];
+	/** The agent loop may send the same request again. Unset leaves the decision to it. */
+	readonly retryable?: boolean;
 
 	constructor(
 		message: string,
-		options?: { code?: number; data?: unknown; diagnostics?: readonly string[]; cause?: unknown },
+		options?: {
+			code?: number;
+			data?: unknown;
+			diagnostics?: readonly string[];
+			cause?: unknown;
+			retryable?: boolean;
+		},
 	) {
 		super(message, options?.cause ? { cause: options.cause } : undefined);
 		this.name = "AgyTransportError";
 		this.code = options?.code;
 		this.data = options?.data;
 		this.diagnostics = options?.diagnostics ?? [];
+		if (options?.retryable !== undefined) this.retryable = options.retryable;
 	}
 }
 
@@ -310,8 +319,11 @@ export class AcpTransport {
 			return;
 		}
 		this.closed = true;
+		// NarraFork closed it, for example to change the account: nothing is wrong with the
+		// request, and the next attempt starts a fresh process.
 		const closeErr = new AgyTransportError("agy acp transport closed", {
 			diagnostics: this.diagnostics(),
+			retryable: true,
 		});
 		this.rejectAllPending(closeErr);
 

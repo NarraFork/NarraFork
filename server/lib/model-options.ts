@@ -5,6 +5,7 @@ import { parseModelId } from "@shared/model-id";
 import { routingRule } from "@shared/model-routing";
 import { parseModelSelection } from "@shared/model-selection";
 import { pluginProviderRegistry } from "../services/plugin-provider-registry";
+import { isAgyEnabled } from "./agent/agy/agy-settings";
 import { autoSourceFacts } from "./agent/auto-route-signals";
 import { getCodexManager } from "./codex-manager";
 import {
@@ -103,7 +104,7 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		fallbackConfig.set("tokendance", {});
 	if (settings.commandCode?.apiKey?.trim() && !settings.commandCode.disabled)
 		fallbackConfig.set("CommandCode", {});
-	if (!settings.antigravity?.disabled && settings.antigravity?.defaultModel?.trim())
+	if (isAgyEnabled(settings.antigravity) && settings.antigravity?.defaultModel?.trim())
 		fallbackConfig.set(ANTIGRAVITY_PROVIDER, {
 			defaultModel: settings.antigravity.defaultModel,
 		});

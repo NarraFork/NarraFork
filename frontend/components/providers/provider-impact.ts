@@ -42,6 +42,7 @@ export function affectedProviders(saved: SavedSnapshot, next: SavedSnapshot): Af
 	if (next.commandCode.disabled && !saved.commandCode.disabled)
 		turnedOff("CommandCode", "Command Code");
 	if (next.tokenDanceDisabled && !saved.tokenDanceDisabled) turnedOff("tokendance", "TokenDance");
+	if (saved.antigravityEnabled && !next.antigravityEnabled) turnedOff("antigravity", "Antigravity");
 	return affected;
 }
 

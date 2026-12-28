@@ -198,12 +198,8 @@ registerModelOptionsCapture("command-code", (group) =>
 	captureCommandCodeModelOptions(group, s().commandCode?.apiKey, s().commandCode?.baseUrl),
 );
 registerModelOptionsCapture("antigravity", (group) =>
-	captureModelOptionsArray(
-		cachedAgyModels(undefined, {
-			disabled: s().antigravity?.disabled,
-			configuredPath: s().antigravity?.executablePath,
-		}),
-		(model) => optionInput(group, model.id, model.name),
+	captureModelOptionsArray(cachedAgyModels(s().antigravity), (model) =>
+		optionInput(group, model.id, model.name),
 	),
 );
 registerModelOptionsCapture("tokendance", (group) => {
@@ -229,10 +225,7 @@ registerModelListReader("command-code", () => {
 	);
 });
 registerModelListReader("antigravity", () =>
-	cachedAgyModels(undefined, {
-		disabled: s().antigravity?.disabled,
-		configuredPath: s().antigravity?.executablePath,
-	}).map((model) => ({ id: model.id })),
+	cachedAgyModels(s().antigravity).map((model) => ({ id: model.id })),
 );
 
 export function registerOpenaiModelChecker(checker: (model: string) => boolean): void {
@@ -303,7 +296,6 @@ function getDisabledProviderPrefixes(): Set<string> {
 	const disabled = new Set(s().agent.disabledProviders ?? []);
 	const tokenDance = getTokenDanceRuntimeConfig();
 	if (tokenDance?.disabled) disabled.add("tokendance");
-	if (s().antigravity?.disabled) disabled.add(ANTIGRAVITY_PROVIDER);
 	for (const provider of [
 		...(s().customApiProviders ?? []),
 		...(s().openaiProviders ?? []),
@@ -788,11 +780,7 @@ function listCommandCodeModelValues(): string[] {
 }
 
 function listAntigravityModelValues(): string[] {
-	if (s().antigravity?.disabled) return [];
-	return cachedAgyModels(undefined, {
-		disabled: s().antigravity?.disabled,
-		configuredPath: s().antigravity?.executablePath,
-	}).map((model) => `${ANTIGRAVITY_PROVIDER}:${model.id}`);
+	return cachedAgyModels(s().antigravity).map((model) => `${ANTIGRAVITY_PROVIDER}:${model.id}`);
 }
 
 /**
@@ -1015,15 +1003,9 @@ export function hasConfiguredCommandCodeProvider(): boolean {
 	return !config?.disabled && !!resolveCommandCodeToken(config?.apiKey).credential;
 }
 
-/** Antigravity 就绪与否以本地自检缓存的可用模型为准。 */
+/** Antigravity 就绪与否以本地自检缓存的可用模型为准；没有开启时一律没有。 */
 export function hasConfiguredAntigravityProvider(): boolean {
-	return (
-		!s().antigravity?.disabled &&
-		cachedAgyModels(undefined, {
-			disabled: s().antigravity?.disabled,
-			configuredPath: s().antigravity?.executablePath,
-		}).length > 0
-	);
+	return cachedAgyModels(s().antigravity).length > 0;
 }
 
 /**
