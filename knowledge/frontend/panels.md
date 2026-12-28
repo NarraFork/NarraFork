@@ -64,6 +64,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 
 ## 关键规则
 - `dockview/DockviewSurface.tsx:DockviewSurface` 统一提供主题（`DOCKVIEW_THEME_CLASS`，显式传入自有 theme 以免 dockview 默认暗色主题的变量盖掉 `theme.css`）、拖放和标签菜单；面板组件表、外部拖入的落点处理（`onDropSubject`/`onDidDrop`）、布局存取都由调用方注入。
+- 三个 dock 都用 `defaultRenderer="always"`：切走的标签页不卸载，dockview 只在它的 `.dv-render-overlay` 上写行内 `visibility: hidden`。`theme.css` 据此再加 `content-visibility: hidden`，后台面板不参与布局，里面的 `ResizeObserver` 与 `IntersectionObserver` 也不触发，切回来那一帧一次补上。面板需要按尺寸更新时照常用 `ResizeObserver`，不必自己判断是否在后台。
 - 拖放分三区（`dockview/drop-intent.ts`）：中心小方块 `swap`（`panel-swap.ts:swapPanels` 互换两个面板的网格位置），四周 `merge`（并入目标组标签），外缘带 `left/right/above/below` 分割；默认 `edge: 0.2`、`swapHalf: 0.14`，`allowedSplits` 可限制方向（移动端抽屉只允许上下，`NarratorDock` 的 `thresholds` 属性透传）。
 - WCO：填满标题栏页的 dock（单会话 dock、大纲页 dock）顶上的标签条是窗口标题栏行；`dockview/dock-wco.ts:bindDockWcoControls(api, 主面板 id)` 把主面板组右侧碰到标题栏的组下移到窗口按钮之下（`data-nf-wco-below-controls`），主面板组的可见标签条在标题栏里放不下控件时（被压窄在右沿）它也下移；标签条的 `data-nf-titlebar-row` 一变（高度在覆盖层加 1 与普通面板头之间变），它还在下一帧重排那个组，否则 `defaultRenderer="always"` 的内容层停在旧位置，差 5px（盖住标签下沿或留缝）。详见[前端通用工具](utils.md)。只在桌面 dock 里绑定（`NarratorDock` 的 `device === "desktop"`，`OutlinePageDock` 只在桌面渲染）。
 - 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：表面的主角面板永远不被关闭（连左右批量也不含它）。哪些组件是主角由 `DockviewSurface` 的 `closeProtected` 决定，经 `SurfaceTab.tsx:DockviewCloseProtectedContext` 传给标签菜单；默认 `DEFAULT_CLOSE_PROTECTED` 只有 `chat`，大纲页传 `OUTLINE_PAGE_CLOSE_PROTECTED`（页面主面板 `outline-main`，否则「全部关闭」会关掉页面本身、存下的布局随之回到默认）。`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
