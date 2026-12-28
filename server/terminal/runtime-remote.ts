@@ -1,5 +1,6 @@
 /** Remote terminal runtime backed by a PTY on a remote executor device. */
 import { FEATURE_PTY_READY_STREAM_V1, PTY_CHANNELS } from "../../shared/executor-protocol/pty";
+import { encodeBase64 } from "../lib/base64";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
@@ -82,7 +83,7 @@ export function spawnRemotePty(
 	const sendWrite = (bytes: Uint8Array) =>
 		sendRpc(deviceId, "pty.write", {
 			ptyId,
-			dataB64: Buffer.from(bytes).toString("base64"),
+			dataB64: encodeBase64(bytes),
 		});
 	const flushQueuedInput = () => {
 		const writes = queuedWrites.splice(0);

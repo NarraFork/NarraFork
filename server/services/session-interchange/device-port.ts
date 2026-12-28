@@ -8,6 +8,7 @@
  */
 
 import type { TransferStatResult } from "../../lib/agent/execution/rpc-types";
+import { decodeBase64, encodeBase64 } from "../../lib/base64";
 import { ValidationError } from "../../lib/errors";
 import { settings } from "../../lib/settings";
 import { getConnectedDeviceHello, isDeviceOnline, sendRpc } from "../device-connection-service";
@@ -16,10 +17,6 @@ import type { DeviceSessionFsPort } from "./session-fs";
 
 /** Per-RPC deadline: a stalled device must not hold an import request open forever. */
 const RPC_TIMEOUT_MS = 30_000;
-
-function toBase64(bytes: Uint8Array): string {
-	return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
-}
 
 export function createDeviceSessionFsPort(
 	deviceId: string,
@@ -54,13 +51,13 @@ export function createDeviceSessionFsPort(
 				totalSize: number;
 			};
 			return {
-				bytes: new Uint8Array(Buffer.from(res.dataB64, "base64")),
+				bytes: decodeBase64(res.dataB64),
 				truncated: res.truncated,
 				totalSize: res.totalSize,
 			};
 		},
 		async write(path, bytes) {
-			await rpc("fs.write", { path, dataB64: toBase64(bytes) });
+			await rpc("fs.write", { path, dataB64: encodeBase64(bytes) });
 		},
 		async mkdirp(path) {
 			await rpc("fs.mkdirp", { path });

@@ -1,6 +1,7 @@
 // Screenshot mode — capture page as PNG image.
 // Requires Puppeteer + Chrome. No HTTP fallback possible.
 
+import { encodeBase64 } from "../base64";
 import { tryBrowserPage } from "./http-fetch";
 
 export async function fetchScreenshot(
@@ -26,7 +27,7 @@ export async function fetchScreenshot(
 			encoding: "binary",
 		});
 
-		const base64 = Buffer.from(buffer as Uint8Array).toString("base64");
+		const base64 = encodeBase64(buffer as Uint8Array);
 
 		return { base64, width, height };
 	} finally {

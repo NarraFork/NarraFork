@@ -3,6 +3,7 @@ import { activeDatabaseBackend, db } from "@server/db";
 import { artifactChunks, artifacts, narratorQuestions } from "@server/db/schema";
 import { type ExecutionBackend, LOCAL_DEVICE_ID } from "@server/lib/agent/execution/backend";
 import { resolveBackend } from "@server/lib/agent/execution/registry";
+import { encodeBase64 } from "@server/lib/base64";
 import { withDbRetry } from "@server/lib/db-resilience";
 import { AppError } from "@server/lib/errors";
 import { generateId } from "@server/lib/id";
@@ -340,7 +341,7 @@ async function appBody(
 		content: { kind: "app", js: preview.js, css: preview.css, kit },
 		sources: sources.map(({ path, bytes }) => ({
 			path,
-			data: Buffer.from(bytes).toString("base64"),
+			data: encodeBase64(bytes),
 		})),
 	};
 }

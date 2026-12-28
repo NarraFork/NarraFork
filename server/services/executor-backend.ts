@@ -83,6 +83,7 @@ import {
 	FS_STAT_RESOLVED_PATH_FEATURE,
 	FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE,
 } from "../lib/agent/execution/rpc-types";
+import { decodeBase64, encodeBase64 } from "../lib/base64";
 import { AppError } from "../lib/errors";
 import { pathsEqualForOS } from "../lib/platform-path";
 import { settings } from "../lib/settings";
@@ -94,13 +95,6 @@ import {
 	type SendRpcOptions,
 } from "./device-connection-service";
 import type { EditorRemoteRawSource } from "./editor-document-streams";
-
-function toBase64(bytes: Uint8Array): string {
-	return Buffer.from(bytes).toString("base64");
-}
-function fromBase64(b64: string): Uint8Array {
-	return Uint8Array.from(Buffer.from(b64, "base64"));
-}
 
 function remotePathsEqual(left: string, right: string, platform?: DevicePlatform): boolean {
 	return pathsEqualForOS(left, right, platform?.os ?? "posix");
@@ -318,7 +312,7 @@ export class ExecutorBackend implements ExecutionBackend {
 					chunk.bytes > 65536
 				)
 					throw new Error("Invalid remote editor observation");
-				const raw = Buffer.from(chunk.dataB64, "base64");
+				const raw = decodeBase64(chunk.dataB64);
 				if (raw.length !== chunk.bytes || offset + raw.length > bytes.length)
 					throw new Error("Invalid remote editor observation bytes");
 				bytes.set(raw, offset);
@@ -532,7 +526,7 @@ export class ExecutorBackend implements ExecutionBackend {
 			this.assertResolvedPath("fs.read", res.resolvedPath, expectedResolvedPath);
 		}
 		return {
-			bytes: fromBase64(res.dataB64),
+			bytes: decodeBase64(res.dataB64),
 			truncated: res.truncated,
 			totalSize: res.totalSize,
 			resolvedPath: res.resolvedPath,
@@ -566,7 +560,7 @@ export class ExecutorBackend implements ExecutionBackend {
 		if (expectedResolvedPath)
 			this.assertResolvedPath("fs.readLines", res.resolvedPath, expectedResolvedPath);
 		return {
-			bytes: fromBase64(res.dataB64),
+			bytes: decodeBase64(res.dataB64),
 			lineCount: res.lineCount,
 			...(res.totalLines !== undefined && { totalLines: res.totalLines }),
 			truncated: res.truncated,
@@ -654,7 +648,7 @@ export class ExecutorBackend implements ExecutionBackend {
 			"fs.write",
 			{
 				path,
-				dataB64: toBase64(bytes),
+				dataB64: encodeBase64(bytes),
 				...(expectedResolvedPath ? { expectedResolvedPath } : {}),
 				...(opts?.exclusive ? { exclusive: true, timeoutMs: budget?.timeoutMs } : {}),
 			},
@@ -681,8 +675,8 @@ export class ExecutorBackend implements ExecutionBackend {
 				"fs.writeConditional",
 				{
 					path,
-					dataB64: toBase64(bytes),
-					expectedDataB64: opts.expectedBytes === null ? null : toBase64(opts.expectedBytes),
+					dataB64: encodeBase64(bytes),
+					expectedDataB64: opts.expectedBytes === null ? null : encodeBase64(opts.expectedBytes),
 					expectedResolvedPath: opts.expectedResolvedPath,
 					timeoutMs: Math.min(opts.timeoutMs ?? 30_000, 30_000),
 				},
@@ -803,7 +797,7 @@ export class ExecutorBackend implements ExecutionBackend {
 			{ signal: params.signal, timeoutMs: params.timeoutMs + 10_000 },
 		)) as GrepRpcResult;
 		return {
-			stdoutBytes: fromBase64(res.stdoutB64),
+			stdoutBytes: decodeBase64(res.stdoutB64),
 			stderr: res.stderr,
 			exitCode: res.exitCode,
 			truncatedByBytes: res.truncatedByBytes,
