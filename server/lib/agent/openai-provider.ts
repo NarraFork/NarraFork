@@ -127,6 +127,7 @@ import {
 	type ResolvedToolDefinition,
 } from "./types";
 import {
+	MAX_PARAMETER_RETRIES,
 	omitUnsupportedParameters,
 	parseUnsupportedParameter,
 	stripUnsupportedParameter,
@@ -156,6 +157,7 @@ export function applyOpenAIModelMetadata(
 	model: string,
 	apiMode: OpenAIApiMode,
 	requested?: number,
+	chatLimitField: "max_tokens" | "max_completion_tokens" = "max_tokens",
 ): void {
 	const metadata = effectiveModelProfile(model);
 	// Codex endpoints (including NUG Codex) do not accept max_output_tokens.
@@ -163,7 +165,7 @@ export function applyOpenAIModelMetadata(
 	if (apiMode !== "codex") {
 		const limit = resolveOutputTokenLimit(metadata, requested);
 		if (limit !== undefined)
-			body[apiMode === "completions" ? "max_tokens" : "max_output_tokens"] = limit;
+			body[apiMode === "completions" ? chatLimitField : "max_output_tokens"] = limit;
 	}
 	if (metadata.reasoning?.supported === false) {
 		delete body.reasoning;
@@ -1168,7 +1170,13 @@ export class OpenAIProvider implements ProviderAdapter {
 		if (this.apiMode !== "codex" && params.conversationId) {
 			body.prompt_cache_key = params.promptCacheKey ?? params.conversationId;
 		}
-		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
+		applyOpenAIModelMetadata(
+			body,
+			params.model,
+			this.apiMode,
+			params.maxOutputTokens,
+			this.chatLimitField(),
+		);
 		applyOpenAIChatOptions(body, params, usesResponsesEndpoint(this.apiMode));
 		const requestHeaders = this.buildHeaders(
 			apiKey,
@@ -1201,7 +1209,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				])
 			: undefined;
 
-		// One strip-and-retry for endpoints that reject an optional request field
+		// Strip-and-retry for endpoints that reject an optional request field
 		// (observed: NUG Responses relays refusing `max_output_tokens`). Only safe
 		// before any stream event has been yielded — after that the consumer has
 		// already seen partial output and a silent re-send would duplicate it.
@@ -1239,7 +1247,8 @@ export class OpenAIProvider implements ProviderAdapter {
 			}).catch((error) => {
 				params.requestDump?.setResponseError(error);
 				params.requestDump?.finishResponseCapture(false);
-				if (attempt === 0 && stripUnsupportedParameter(body, params.model, error)) return null;
+				if (attempt < MAX_PARAMETER_RETRIES && stripUnsupportedParameter(body, params.model, error))
+					return null;
 				throw error;
 			});
 			if (!response) continue;
@@ -1263,7 +1272,8 @@ export class OpenAIProvider implements ProviderAdapter {
 					: createOpenAIApiError(response, "");
 				params.requestDump?.setResponseError(error);
 				params.requestDump?.finishResponseCapture(false);
-				if (attempt === 0 && stripUnsupportedParameter(body, params.model, error)) continue;
+				if (attempt < MAX_PARAMETER_RETRIES && stripUnsupportedParameter(body, params.model, error))
+					continue;
 				throw error;
 			}
 			const capture = captureResponseStream(
@@ -1286,7 +1296,11 @@ export class OpenAIProvider implements ProviderAdapter {
 						void reader.cancel().catch(() => {});
 					}
 					const error = createOpenAIApiError(response, errorCapture.text());
-					if (attempt === 0 && stripUnsupportedParameter(body, params.model, error)) continue;
+					if (
+						attempt < MAX_PARAMETER_RETRIES &&
+						stripUnsupportedParameter(body, params.model, error)
+					)
+						continue;
 					throw error;
 				}
 				if (usesResponsesEndpoint(this.apiMode)) {
@@ -1321,7 +1335,7 @@ export class OpenAIProvider implements ProviderAdapter {
 			} catch (error) {
 				params.requestDump?.setResponseError(error);
 				if (
-					attempt === 0 &&
+					attempt < MAX_PARAMETER_RETRIES &&
 					!yieldedEvent &&
 					stripUnsupportedParameter(body, params.model, error)
 				) {
@@ -1442,19 +1456,21 @@ export class OpenAIProvider implements ProviderAdapter {
 				}
 			};
 			omitUnsupportedParameters(body, model);
-			try {
-				return await attempt();
-			} catch (error) {
-				options?.signal?.throwIfAborted();
-				// Reuse the generic parameter recovery, but do not let it turn a
-				// non-400 or callback error into a schema capability downgrade.
-				if (
-					!(error instanceof ApiError) ||
-					error.status !== 400 ||
-					!stripUnsupportedParameter(body, model, error)
-				)
-					throw error;
-				return attempt();
+			for (let retry = 0; ; retry++) {
+				try {
+					return await attempt();
+				} catch (error) {
+					options?.signal?.throwIfAborted();
+					// Reuse the generic parameter recovery, but do not let it turn a
+					// non-400 or callback error into a schema capability downgrade.
+					if (
+						retry >= MAX_PARAMETER_RETRIES ||
+						!(error instanceof ApiError) ||
+						error.status !== 400 ||
+						!stripUnsupportedParameter(body, model, error)
+					)
+						throw error;
+				}
 			}
 		};
 
@@ -1522,7 +1538,13 @@ export class OpenAIProvider implements ProviderAdapter {
 			stream_options: { include_usage: true },
 		};
 		applyGenerateReasoningOptions(body, this.apiMode, model, options);
-		applyOpenAIModelMetadata(body, model, this.apiMode, options?.maxOutputTokens);
+		applyOpenAIModelMetadata(
+			body,
+			model,
+			this.apiMode,
+			options?.maxOutputTokens,
+			this.chatLimitField(),
+		);
 		if (useNativeFormat && options?.responseFormat) {
 			body.response_format = openAIChatResponseFormat(options.responseFormat);
 		}
@@ -1616,7 +1638,13 @@ export class OpenAIProvider implements ProviderAdapter {
 			stream_options: { include_usage: true },
 		};
 		applyGenerateReasoningOptions(body, this.apiMode, model, options);
-		applyOpenAIModelMetadata(body, model, this.apiMode, options?.maxOutputTokens);
+		applyOpenAIModelMetadata(
+			body,
+			model,
+			this.apiMode,
+			options?.maxOutputTokens,
+			this.chatLimitField(),
+		);
 		return withUnsupportedParameterFallback(model, body, (retryBody) =>
 			this.requestChatCompletionsTextWithMeta(baseUrl, apiKey, retryBody, options?.signal, options),
 		);
@@ -1930,7 +1958,15 @@ export class OpenAIProvider implements ProviderAdapter {
 		return headers;
 	}
 
-	/** Check if the base URL points to an official ChatGPT domain. */
+	/**
+	 * OpenAI's own Chat Completions deprecated `max_tokens`, and its reasoning
+	 * models reject it. Compatible gateways often know only the old name.
+	 */
+	private chatLimitField(): "max_tokens" | "max_completion_tokens" {
+		return this.isOfficialChatGPTDomain() ? "max_completion_tokens" : "max_tokens";
+	}
+
+	/** Check if the base URL points to an official OpenAI / ChatGPT domain. */
 	private isOfficialChatGPTDomain(): boolean {
 		const baseUrl = this.config.baseUrl;
 		if (!baseUrl) return true; // default URL is official

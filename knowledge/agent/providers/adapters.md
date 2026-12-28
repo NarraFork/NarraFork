@@ -99,7 +99,7 @@ verified_at: 7476b143f
   - 换适配器时代理、指纹、额外头、官方 API 标志留在连接上；选中协议与连接原适配器一致时不重建（`protocol-override.ts`）。
 - 上游拒绝时的降级，都是进程内、重启即忘（故意不落盘，避免上游已放开后仍被压制）：
   - 拒绝 `reasoningEffort: "none"`（"Reasoning is mandatory"）：按提供商和模型记住该限制，后续不再发送这个偏好。普通辅助请求可以去掉偏好再试一次；当[上下文压缩](../../flows/compaction.md)自己管理重试时，只记录能力并抛出第一次拒绝，由压缩层决定是否换模或动用剩余额度，不在适配器内补发。
-  - 拒绝某个请求字段（如 `max_output_tokens`）：学到后剥掉该字段重试，记忆表有上限（`unsupported-parameter-fallback.ts`）。
+  - 拒绝某个请求字段（如 `max_output_tokens`）：学到后剥掉该字段重试，记忆表有上限（`unsupported-parameter-fallback.ts`）。Chat Completions 的输出上限有两个字段名：官方域名发 `max_completion_tokens`，其他网关发 `max_tokens`（`openai-provider.ts:chatLimitField`）；上游明说改用另一个时换字段名重试并记住，换了仍被拒才去掉上限，不让请求失败。
   - 中转站忽略或拒绝 JSON-Schema 输出约束：按模型记住并降级，原生结构化输出仍是首选（`structured-output-fallback.ts`）。
   - 顶层联合类型的工具 schema 在提供商边界处展平，嵌套组合保持；展平会丢失属性间关联，不支持的约束只留诊断不猜测（`tool-schema-compat.ts`）；Gemini 另有 schema 清洗（`gemini-tool-schema.ts`）。
 - 响应体：非 JSON 响应（如 2xx 下的 HTML 挑战页）抛 `NonJsonResponseError`，JSON 上限 2MB、预览 4000 字符（`response-body.ts`）；用户内容里图片占位符 `[image #N: name]` 之后紧跟对应图片（`user-content-order.ts`）。

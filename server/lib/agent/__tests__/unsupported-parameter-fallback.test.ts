@@ -314,3 +314,140 @@ describe("Completions prompt cache key fallback", () => {
 		expect(requests[0]).not.toHaveProperty("prompt_cache_key");
 	});
 });
+
+describe("Chat Completions output limit field", () => {
+	const USE_COMPLETION_TOKENS =
+		"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.";
+	const USE_MAX_TOKENS =
+		'Unsupported parameter: "max_completion_tokens". Use "max_tokens" instead.';
+	const chatConfig = { ...config, apiMode: "completions" as const };
+	const originalFetch = globalThis.fetch;
+	let requests: Array<Record<string, unknown>> = [];
+	let rejections: Record<string, string> = {};
+	let savedOpenAI: typeof settings.openaiProviders;
+	let restoreOverrides: () => void = () => {};
+
+	beforeEach(() => {
+		requests = [];
+		rejections = {};
+		savedOpenAI = settings.openaiProviders;
+		settings.openaiProviders = [...(savedOpenAI ?? []), { ...chatConfig }];
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: { [model]: { maxOutputTokens: 2300 } },
+		});
+		globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+			const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+			requests.push(body);
+			for (const [field, message] of Object.entries(rejections)) {
+				if (field in body) return Response.json({ error: { message } }, { status: 400 });
+			}
+			return new Response(
+				'data: {"choices":[{"index":0,"delta":{"content":"{\\"title\\":\\"hi\\"}"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			);
+		}) as typeof fetch;
+	});
+
+	afterEach(() => {
+		globalThis.fetch = originalFetch;
+		settings.openaiProviders = savedOpenAI;
+		restoreOverrides();
+	});
+
+	/** Every way this provider talks to /chat/completions. */
+	const senders: Record<string, (provider: OpenAIProvider) => Promise<unknown>> = {
+		chat: async (provider) => {
+			for await (const _event of provider.chat({
+				conversationId: "output-limit",
+				content: "hello",
+				model,
+				cwd: process.cwd(),
+				history: [],
+				tools: [],
+				toolResults: [],
+				signal: new AbortController().signal,
+			})) {
+				/* drain */
+			}
+		},
+		generate: (provider) => provider.generateWithMeta("hello", model),
+		"structured generate": (provider) =>
+			provider.generateWithMeta("hello", model, undefined, {
+				responseFormat: {
+					type: "json_schema",
+					name: "title",
+					schema: {
+						type: "object",
+						properties: { title: { type: "string" } },
+						required: ["title"],
+						additionalProperties: false,
+					},
+				},
+			}),
+		"title from history": (provider) =>
+			provider.generateWithHistoryWithMeta("system", "hello", model),
+	};
+	const limits = () =>
+		requests.map(({ max_tokens, max_completion_tokens }) => ({
+			...(max_tokens !== undefined && { max_tokens }),
+			...(max_completion_tokens !== undefined && { max_completion_tokens }),
+		}));
+
+	for (const [name, send] of Object.entries(senders)) {
+		test(`${name}: OpenAI's own API gets max_completion_tokens, other gateways max_tokens`, async () => {
+			for (const baseUrl of ["", "https://api.openai.com/v1", "https://eu.api.openai.com/v1/"]) {
+				await send(new OpenAIProvider({ ...chatConfig, baseUrl }));
+			}
+			for (const baseUrl of [chatConfig.baseUrl, "https://api.openai.com.example.invalid/v1"]) {
+				await send(new OpenAIProvider({ ...chatConfig, baseUrl }));
+			}
+			expect(limits()).toEqual([
+				{ max_completion_tokens: 2300 },
+				{ max_completion_tokens: 2300 },
+				{ max_completion_tokens: 2300 },
+				{ max_tokens: 2300 },
+				{ max_tokens: 2300 },
+			]);
+		});
+
+		test(`${name}: renames the limit when the gateway names the other field`, async () => {
+			rejections = { max_tokens: USE_COMPLETION_TOKENS };
+			const provider = new OpenAIProvider({ ...chatConfig });
+			await send(provider);
+			expect(limits()).toEqual([{ max_tokens: 2300 }, { max_completion_tokens: 2300 }]);
+			// Learned: the next request goes straight to the accepted field.
+			requests = [];
+			await send(provider);
+			expect(limits()).toEqual([{ max_completion_tokens: 2300 }]);
+		});
+
+		test(`${name}: still drops the limit when the gateway refuses both fields`, async () => {
+			for (const second of [
+				USE_MAX_TOKENS,
+				"Unrecognized request argument supplied: max_completion_tokens",
+			]) {
+				resetUnsupportedParameterMemory();
+				requests = [];
+				rejections = { max_tokens: USE_COMPLETION_TOKENS, max_completion_tokens: second };
+				const provider = new OpenAIProvider({ ...chatConfig });
+				await send(provider);
+				expect(limits()).toEqual([{ max_tokens: 2300 }, { max_completion_tokens: 2300 }, {}]);
+				requests = [];
+				await send(provider);
+				expect(limits()).toEqual([{}]);
+			}
+		});
+
+		test(`${name}: a rejection that names no replacement still drops the limit`, async () => {
+			rejections = { max_tokens: "Unsupported parameter: max_tokens" };
+			await send(new OpenAIProvider({ ...chatConfig }));
+			expect(limits()).toEqual([{ max_tokens: 2300 }, {}]);
+		});
+	}
+
+	test("renames back to max_tokens when that is what the endpoint asks for", async () => {
+		rejections = { max_completion_tokens: USE_MAX_TOKENS };
+		await senders.chat(new OpenAIProvider({ ...chatConfig, baseUrl: "" }));
+		expect(limits()).toEqual([{ max_completion_tokens: 2300 }, { max_tokens: 2300 }]);
+	});
+});
