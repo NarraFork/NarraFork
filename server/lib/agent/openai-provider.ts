@@ -3890,34 +3890,45 @@ function parseSSELine(
 		for (const tc of delta.tool_calls) {
 			const idx = tc.index;
 
-			// First chunk for this tool call — initialize accumulator
-			if (tc.id && !toolAccum.has(idx)) {
-				const id = tc.id;
-				const name = tc.function?.name ?? "";
-				toolAccum.set(idx, { id, name, inputStream: new ToolInputStream(), emitted: false });
-				logger.debug("OpenAI tool call started", { toolCallId: id, toolName: name, index: idx });
-				// Emit initial chunk so the loop knows the tool name early
-				results.push({
-					toolUseChunk: {
-						toolUseId: id,
-						name,
-						input: undefined,
-						stop: false,
-						outputIndex: chunk.output_index,
-					},
-				});
+			let acc = toolAccum.get(idx);
+			if (!acc) {
+				acc = { id: "", name: "", inputStream: new ToolInputStream(), emitted: false };
+				toolAccum.set(idx, acc);
 			}
-
-			const acc = toolAccum.get(idx);
-			if (acc && !acc.emitted) {
-				if (tc.function?.arguments) {
-					toolInputStreamFor(acc).feed(tc.function.arguments);
+			if (!acc.emitted) {
+				// Some relays send arguments before the id or the name. Collect by index and
+				// publish the call, with everything collected so far, once both are known.
+				const announced = !!(acc.id && acc.name);
+				acc.id ||= tc.id ?? "";
+				acc.name ||= tc.function?.name ?? "";
+				let input = tc.function?.arguments;
+				if (input) toolInputStreamFor(acc).feed(input);
+				if (!acc.id || !acc.name) continue;
+				if (!announced) {
+					logger.debug("OpenAI tool call started", {
+						toolCallId: acc.id,
+						toolName: acc.name,
+						index: idx,
+					});
+					// Emit initial chunk so the loop knows the tool name early
+					results.push({
+						toolUseChunk: {
+							toolUseId: acc.id,
+							name: acc.name,
+							input: undefined,
+							stop: false,
+							outputIndex: chunk.output_index,
+						},
+					});
+					input = toolInputStreamFor(acc).materializeRaw();
+				}
+				if (input) {
 					// Emit argument delta (include name for consumer convenience)
 					results.push({
 						toolUseChunk: {
 							toolUseId: acc.id,
 							name: acc.name,
-							input: tc.function.arguments,
+							input,
 							stop: false,
 						},
 					});
@@ -3948,9 +3959,11 @@ function parseSSELine(
 			finishReason: choice.finish_reason,
 			accumulatedToolCalls: toolAccum.size,
 		});
-		// Emit stop for any tool calls that haven't been early-emitted yet
+		// Emit stop for any tool calls that haven't been early-emitted yet. One that never
+		// got a name goes out with its id only, which the loop reports as a nameless call;
+		// one without an id is logged and dropped by flushToolAccum below.
 		for (const [, acc] of toolAccum) {
-			if (!acc.emitted) {
+			if (!acc.emitted && acc.id) {
 				results.push({
 					toolUseChunk: {
 						toolUseId: acc.id,

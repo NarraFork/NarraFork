@@ -52,6 +52,15 @@ function responsesParser() {
 		parse: (event: ResponsesAPIChunk) => parseResponsesAPIEvent(event, tools, reasoning),
 	};
 }
+/** The arguments a consumer ends up with, using the loop's snapshot-over-deltas rule. */
+function chunkInput(chunks: NonNullable<ParsedStreamEvent["toolUseChunk"]>[]) {
+	const stream = new ToolInputStream();
+	stream.feed(
+		chunks.find((chunk) => chunk.finalInput)?.finalInput ??
+			chunks.map((chunk) => chunk.input ?? "").join(""),
+	);
+	return stream.finish();
+}
 afterEach(() => setOutboundFetchOverrideForTest(null));
 
 describe("provider incremental tool arguments", () => {
@@ -269,6 +278,163 @@ describe("provider incremental tool arguments", () => {
 			if (event.toolUseChunk?.input) stream.feed(event.toolUseChunk.input);
 		}
 		expect(stream.finish()).toEqual(expected);
+	});
+
+	const snapshotStart = {
+		type: "content_block_start",
+		index: 0,
+		content_block: {
+			type: "tool_use",
+			id: "snapshot",
+			name: "Write",
+			input: { file_path: "x", content: "full" },
+		},
+	};
+	const inputDelta = (partial_json: string) => ({
+		type: "content_block_delta",
+		index: 0,
+		delta: { type: "input_json_delta", partial_json },
+	});
+	const blockStop = { type: "content_block_stop", index: 0 };
+	const messageDelta = (stop_reason?: string) => ({
+		type: "message_delta",
+		delta: { stop_reason },
+	});
+	const snapshotInput = snapshotStart.content_block.input;
+
+	test.each([
+		["block stop", [blockStop, messageDelta("tool_use")], snapshotInput],
+		["no block stop", [messageDelta(), messageDelta("tool_use")], snapshotInput],
+		["empty delta", [inputDelta(""), blockStop, messageDelta("tool_use")], snapshotInput],
+		["deltas win", [inputDelta('{"content":"new"}'), blockStop], { content: "new" }],
+		["broken delta", [inputDelta('{"content":"cu'), blockStop], { _raw: '{"content":"cu' }],
+	])("Anthropic input on content_block_start: %s", async (_name, rest, expected) => {
+		const events = await collect(
+			parseAnthropicSSEStream(
+				sse([{ type: "message_start", message: { id: "msg" } }, snapshotStart, ...rest])
+					.body as ReadableStream<Uint8Array>,
+			),
+		);
+		const chunks = events.flatMap((event) => event.toolUseChunk ?? []);
+		expect(chunks.filter((chunk) => chunk.stop)).toHaveLength(1);
+		expect(chunkInput(chunks)).toEqual(expected);
+	});
+
+	test.each([
+		["max_tokens", [messageDelta("max_tokens")], ["max_tokens"]],
+		["refusal", [messageDelta("refusal")], ["refusal"]],
+		["EOF", [], []],
+	])(
+		"Anthropic input on content_block_start stays unfinished without a normal end: %s",
+		async (_name, rest, reasons) => {
+			const events = await collect(
+				parseAnthropicSSEStream(
+					sse([{ type: "message_start", message: { id: "msg" } }, snapshotStart, ...rest])
+						.body as ReadableStream<Uint8Array>,
+				),
+			);
+			expect(events.some((event) => event.toolUseChunk?.stop)).toBe(false);
+			expect(events.flatMap((event) => event.invalidState?.reason ?? [])).toEqual(reasons);
+		},
+	);
+
+	const toolDelta = (call: Record<string, unknown>) => ({
+		choices: [{ delta: { tool_calls: [{ index: 0, ...call }] } }],
+	});
+	const chatFinish = { choices: [{ delta: {}, finish_reason: "tool_calls" }] };
+
+	test.each([
+		[
+			"arguments before id and name",
+			[
+				toolDelta({ function: { arguments: '{"file_path":' } }),
+				toolDelta({ id: "late", function: { name: "Write", arguments: '"x"}' } }),
+			],
+		],
+		[
+			"complete arguments before id and name",
+			[
+				toolDelta({ function: { arguments: '{"file_path":"x"}' } }),
+				toolDelta({ id: "late", function: { name: "Write" } }),
+			],
+		],
+		[
+			"id, arguments, then name",
+			[
+				toolDelta({ id: "late" }),
+				toolDelta({ function: { arguments: '{"file_path":' } }),
+				toolDelta({ function: { name: "Write" } }),
+				toolDelta({ function: { arguments: '"x"}' } }),
+			],
+		],
+		[
+			"name, arguments, then id",
+			[
+				toolDelta({ function: { name: "Write" } }),
+				toolDelta({ function: { arguments: '{"file_path":"x"}' } }),
+				toolDelta({ id: "late" }),
+			],
+		],
+	])("Chat keeps early arguments: %s", async (_name, deltas) => {
+		const events = await chat([...deltas, chatFinish]);
+		const chunks = events.flatMap((event) => event.toolUseChunk ?? []);
+		expect(chunks.every((chunk) => chunk.toolUseId === "late" && chunk.name === "Write")).toBe(
+			true,
+		);
+		expect(chunks.filter((chunk) => chunk.stop)).toHaveLength(1);
+		expect(chunkInput(chunks)).toEqual({ file_path: "x" });
+		expect(events.some((event) => event.toolUses)).toBe(false);
+	});
+
+	test("Chat keeps interleaved calls apart while their ids are pending", async () => {
+		const at = (index: number, call: Record<string, unknown>) => toolDelta({ ...call, index });
+		const events = await chat([
+			at(0, { function: { arguments: '{"n":' } }),
+			at(1, { function: { arguments: '{"n":2' } }),
+			at(1, { id: "b", function: { name: "Read" } }),
+			at(0, { id: "a", function: { name: "Write", arguments: "1}" } }),
+			at(1, { function: { arguments: "}" } }),
+			chatFinish,
+		]);
+		const chunks = events.flatMap((event) => event.toolUseChunk ?? []);
+		for (const [id, name, n] of [
+			["a", "Write", 1],
+			["b", "Read", 2],
+		] as const) {
+			const own = chunks.filter((chunk) => chunk.toolUseId === id);
+			expect(own.every((chunk) => chunk.name === name)).toBe(true);
+			expect(chunkInput(own)).toEqual({ n });
+		}
+	});
+
+	test("Chat never invents a call whose id or name is missing at the end", async () => {
+		const nameless = await chat([
+			toolDelta({ id: "nameless", function: { arguments: '{"x":1}' } }),
+			chatFinish,
+		]);
+		// The id-only chunk is what the loop reports as a nameless tool call.
+		const chunks = nameless.flatMap((event) => event.toolUseChunk ?? []);
+		expect(chunks.at(-1)).toMatchObject({ toolUseId: "nameless", name: "", stop: true });
+		expect(chunks.some((chunk) => chunk.name)).toBe(false);
+		expect(nameless.some((event) => event.toolUses)).toBe(false);
+		const idless = await chat([
+			toolDelta({ function: { name: "Write", arguments: '{"x":1}' } }),
+			chatFinish,
+		]);
+		expect(idless.some((event) => event.toolUseChunk || event.toolUses)).toBe(false);
+	});
+
+	test("Chat keeps the first id when a later delta changes it at the same index", async () => {
+		const events = await chat([
+			toolDelta({ id: "first", function: { name: "Write", arguments: '{"x":' } }),
+			toolDelta({ id: "second", function: { name: "Read", arguments: "1}" } }),
+			chatFinish,
+		]);
+		const chunks = events.flatMap((event) => event.toolUseChunk ?? []);
+		expect(chunks.every((chunk) => chunk.toolUseId === "first" && chunk.name === "Write")).toBe(
+			true,
+		);
+		expect(chunkInput(chunks)).toEqual({ x: 1 });
 	});
 
 	test("Chat eager completion, malformed native stop and EOF full-input fallback", async () => {

@@ -66,7 +66,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
+verified_at: 7476b143f
 ---
 # 适配器与历史构造
 
@@ -79,6 +79,9 @@ verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 - `parseErrorDiagnostics` 读取 `retryable`、`resumable` 时依次检查 `diagnostics`、响应顶层、`error`、`diagnostics.error`；显式 `false` 不会被后面的字段覆盖。
 - Gemini、Anthropic 和 Chat Completions 纯文本辅助请求必须收到正常结束帧（如 `finish_reason: stop`、`[DONE]` 或 `message_stop`），只有部分文本就到 EOF 时报告 `silentDisconnect`，不接受半截摘要。`isToolCallStopReason` 统一识别 `tool_use`、`tool_calls`、`function_call` 和 `requires_action`。
 - OpenAI 的拒绝（Responses 的 `response.refusal.delta/.done` 与 `type: "refusal"` 内容段，Chat 的 `delta.refusal` / `message.refusal`）是模型自己写的回答：HTTP 与 Codex WebSocket 都作为普通文本事件发出，附 `stopReason: "refusal"`；增量为主，完成快照只补缺，单次响应上限 64K 字符。主循环照常落成助手文本并正常结束。标题、摘要、结构化输出、前缀重放等辅助请求则报 `refusal` 错误（不可重试，错误里不带拒绝原文，带已收到的用量），也不据此判定中转站不支持结构化输出。Anthropic 的 `stop_reason: refusal` 没有原文可显示，仍是 `invalidState`。
+- 流式工具参数的两种中转站差异：
+  - Anthropic（`parseAnthropicEvent`）：`content_block_start` 里的非空 `input` 只在没有任何增量文本时使用，由 `content_block_stop` 或 `tool_use` / `end_turn` 等正常停止原因以 `finalInput` 交付。被截断、拒绝或直接 EOF 时保持未完成，也不另报错误，由 [Agent Loop](../loop.md) 撤回工具卡并提醒模型。
+  - Chat Completions（`parseSSELine`）：按 `index` 累积，`id` 和 `name` 都到了才向循环公布这个调用并补发已收到的参数。同一 `index` 只认第一个 `id` 和名字；到结束仍缺名字的只带 `id` 交给循环按无名工具处理，缺 `id` 的记日志后丢弃。
 - `settings/provider.ts:resolveEffectiveModel` 先展开用途引用，`auto:` 按[同款模型的自动来源](../model-catalog/sourcing.md)选路；固定选择保留整个上游 ID（包括渠道）。旧聚合不再是可执行的提供商或模型，历史值只在[迁移边界](../../data/migrations.md)解释。
 - `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。
@@ -120,6 +123,7 @@ verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 - 改可切换协议集合：同步 `switchable-protocols.ts` 与 `protocol-override.ts`，由 `protocol-override.test.ts` 守着；前端选择器 `ModelProtocolSelect` 见 [模型目录与来源](../model-catalog/sourcing.md)。
 - 改工具 schema 展平或结构化输出降级：`tool-schema-compat.test.ts`、`structured-output-fallback.test.ts`、`response-format-providers.test.ts`、`provider-tool-schema.test.ts`。
 - 改 OpenAI 拒绝的解析：`openai-refusal.test.ts` 用本机上游走完三种传输的整个循环。
+- 改流式工具参数的累积或交付：`provider-tool-input-stream.test.ts`；截断后的恢复另见 `loop-provider-invalid-state.test.ts`。
 - 改原生媒体降级：`native-media-provider.test.ts`、`loop-native-media.test.ts`。
 - 改 Responses 工具结果与图片的顺序：当前请求、历史重放和 Codex WebSocket 共用 `native-media-provider.test.ts` 与 `codex-provider.test.ts` 的并行图片用例。
 - `shared/agent-protocol/` 不得引入 `server/` 依赖，插件会复用它。
