@@ -474,3 +474,95 @@ describe("the generated command is self-serving", () => {
 		}
 	});
 });
+
+/**
+ * The exchange has to accept exactly what generation accepted.
+ *
+ * Behind a TLS-terminating reverse proxy the request reaches this process as plain
+ * http, and only a trusted proxy can say otherwise. Judging the exchange by how the
+ * request looks here refused working https deployments, after the executor had
+ * already been installed on the target machine.
+ */
+describe("redeeming a generated command", () => {
+	interface Arrival {
+		/** Origin as this process sees it. */
+		origin: string;
+		headers?: Record<string, string>;
+		trustedProxy?: boolean;
+	}
+
+	async function redeem(script: string, arrival: Arrival) {
+		const { executorBootstrapRoutes, resetExecutorBootstrapRateLimit } =
+			await import("../executor-bootstrap");
+		resetExecutorBootstrapRateLimit();
+		const url = installUrls(script).get("linux-amd64");
+		if (!url) throw new Error("Bootstrap is missing linux-amd64");
+		const bootstrap = new Hono();
+		bootstrap.route("/api/executor", executorBootstrapRoutes);
+		return bootstrap.request(
+			`${arrival.origin}/api/executor/enroll/linux-amd64${new URL(url).search}`,
+			{ method: "POST", headers: arrival.headers ?? {} },
+			{ trustedProxy: arrival.trustedProxy ?? false },
+		);
+	}
+
+	async function generatedScript(serverBaseUrl: string): Promise<string> {
+		const response = await generate(await makeDevice(), { body: { serverBaseUrl } });
+		expect(response.status).toBe(200);
+		return (await response.json()).script;
+	}
+
+	test.each<[string, Arrival]>([
+		["the proxy sends no X-Forwarded-Proto", { origin: "http://nf.example.com" }],
+		[
+			"the proxy sends no X-Forwarded-Proto although it is trusted",
+			{ origin: "http://nf.example.com", trustedProxy: true },
+		],
+		[
+			"the proxy is not in the trusted list, so its headers are ignored",
+			{ origin: "http://nf.example.com", headers: { "X-Forwarded-Proto": "https" } },
+		],
+		[
+			"the proxy sits behind another TLS terminator and reports its own http hop",
+			{
+				origin: "http://nf.example.com",
+				headers: { "X-Forwarded-Proto": "http" },
+				trustedProxy: true,
+			},
+		],
+		["the proxy rewrites Host to its upstream name", { origin: "http://narrafork:7779" }],
+	])("an https command works when %s", async (_name, arrival) => {
+		const response = await redeem(await generatedScript("https://nf.example.com"), arrival);
+		expect(response.status).toBe(200);
+		expect((await response.json()).token).toMatch(/^rdev_[0-9a-f]{40}$/);
+	});
+
+	test("turning the private-network setting off also stops commands already generated", async () => {
+		if (!settings.devices) throw new Error("Missing device settings");
+		settings.devices.allowPlaintextEnrollmentOnPrivateNetwork = true;
+		const script = await generatedScript("http://192.168.1.20:7779");
+		const arrival = { origin: "http://192.168.1.20:7779" };
+
+		settings.devices.allowPlaintextEnrollmentOnPrivateNetwork = false;
+		const refused = await redeem(script, arrival);
+		expect(refused.status).toBe(403);
+		expect((await refused.json()).error).toContain("allowPlaintextEnrollmentOnPrivateNetwork");
+
+		// The refusal did not spend the ticket.
+		settings.devices.allowPlaintextEnrollmentOnPrivateNetwork = true;
+		expect((await redeem(script, arrival)).status).toBe(200);
+	});
+
+	test("a plaintext command cannot be made acceptable by request headers", async () => {
+		if (!settings.devices) throw new Error("Missing device settings");
+		settings.devices.allowPlaintextEnrollmentOnPrivateNetwork = true;
+		const script = await generatedScript("http://192.168.1.20:7779");
+		settings.devices.allowPlaintextEnrollmentOnPrivateNetwork = false;
+		const response = await redeem(script, {
+			origin: "http://127.0.0.1:7779",
+			headers: { "X-Forwarded-Proto": "https" },
+			trustedProxy: true,
+		});
+		expect(response.status).toBe(403);
+	});
+});

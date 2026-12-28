@@ -343,7 +343,7 @@ deviceRoutes.post("/:id/install-script", async (c) => {
 		signal: c.req.raw.signal,
 		deviceId: device.id,
 		deviceSlug: device.slug,
-		allowTokenDelivery: tokenDelivery === "enroll",
+		enrollmentOrigin: tokenDelivery === "enroll" ? resolvedBaseUrl : null,
 	});
 	const scripts = Object.fromEntries(
 		platforms.map((platform) => {

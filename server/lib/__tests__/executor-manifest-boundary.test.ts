@@ -244,7 +244,7 @@ describe("executor group ticket binding", () => {
 				"linux-amd64": bindings["linux-amd64"],
 				"darwin-arm64": bindings["darwin-arm64"],
 			},
-			{ allowTokenDelivery: true },
+			{ enrollmentOrigin: new URL("https://nf.example.com") },
 		);
 		attachExecutorTicketScripts(issued.ticket, {
 			"linux-amd64": LINUX_SCRIPT,
@@ -286,7 +286,7 @@ describe("executor group ticket binding", () => {
 				"windows-amd64": bindings["windows-amd64"],
 				"windows-arm64": bindings["windows-arm64"],
 			},
-			{ allowTokenDelivery: true },
+			{ enrollmentOrigin: new URL("https://nf.example.com") },
 		);
 		const script = { body: "windows", filename: "install.ps1", shell: "powershell" as const };
 		expect(() =>

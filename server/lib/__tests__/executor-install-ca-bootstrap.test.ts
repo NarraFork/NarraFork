@@ -509,7 +509,9 @@ describe("custom CA installer generation (never executes installers)", () => {
 								input({ platform, mode, tokenDelivery }),
 							);
 							expectSecureCurl(script);
-							const curls = script.split("\n").filter((line) => /^\s*curl\s/.test(line));
+							const curls = script
+								.split("\n")
+								.filter((line) => /^\s*(?:ENROLL_STATUS=\$\()?curl\s/.test(line));
 							expect(curls.length).toBe(tokenDelivery === "enroll" ? 2 : 1);
 							for (const curl of curls) expect(curl).toContain("--cacert");
 							const result = await runShell(["-n"], dir, env, script);

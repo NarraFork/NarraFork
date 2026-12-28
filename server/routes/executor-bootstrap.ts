@@ -13,9 +13,9 @@
  * The enroll endpoint is the only place in the system where a device key crosses
  * the wire in plaintext (everywhere else it only participates in the `/ws/device`
  * nonce/HMAC handshake), so it additionally requires a transport the key can
- * survive — see `executor-enrollment-policy.ts`. It is checked here rather than at
- * issue time as well, because the origin a request actually arrives on is the only
- * thing that reflects how the key will really travel.
+ * survive — see `executor-enrollment-policy.ts`. What is judged is the address the
+ * command was generated for, recorded on the ticket, not how this request looks after
+ * a reverse proxy — see `executor-bootstrap-ticket.ts`.
  */
 
 import { isExecutorPlatform } from "@shared/executor";
@@ -25,10 +25,7 @@ import { RateLimitError, ValidationError } from "../lib/errors";
 import { ensureExecutorBinary, ExecutorDistributionError } from "../lib/executor-binaries";
 import { acceptsGzip, ensureExecutorGzip } from "../lib/executor-binary-gzip";
 import { type ExecutorTicketPurpose, redeemExecutorTicket } from "../lib/executor-bootstrap-ticket";
-import {
-	enrollmentRefusalMessage,
-	evaluateEnrollmentTransport,
-} from "../lib/executor-enrollment-policy";
+import { enrollmentRefusalMessage } from "../lib/executor-enrollment-policy";
 import { logger } from "../lib/logger";
 import { resolvePublicOrigin } from "../lib/public-origin";
 import { settings } from "../lib/settings";
@@ -112,6 +109,8 @@ function authorize(c: Context, purpose: ExecutorTicketPurpose) {
 	const redemption = redeemExecutorTicket(c.req.query("ticket"), platform, purpose, {
 		ip,
 		userAgent: c.req.header("User-Agent") ?? null,
+		allowPrivateNetworkPlaintext:
+			settings.devices?.allowPlaintextEnrollmentOnPrivateNetwork ?? false,
 	});
 	return { ip, platform, redemption } as const;
 }
@@ -244,34 +243,32 @@ executorBootstrapRoutes.get("/download/:platform", async (c) => {
 // server state; a GET would additionally invite prefetchers and history to touch
 // the one URL that yields a credential.
 executorBootstrapRoutes.post("/enroll/:platform", async (c) => {
-	// Transport is checked BEFORE the ticket is redeemed. Redeeming first would
-	// burn the operator's only-once exchange on a request that was always going to
-	// be refused, forcing them to regenerate the install command for a
-	// configuration problem.
-	const origin = resolvePublicOrigin(c);
-	const transport = evaluateEnrollmentTransport({
-		origin,
-		allowPrivateNetworkPlaintext:
-			settings.devices?.allowPlaintextEnrollmentOnPrivateNetwork ?? false,
-	});
-	if (!transport.allowed) {
-		logger.warn("Refused executor enrollment over unsuitable transport", {
-			reason: transport.reason,
-			ip: getClientIp(c),
-		});
-		return c.json(
-			{ error: enrollmentRefusalMessage(transport.reason, { hostname: origin.hostname }) },
-			403,
-		);
-	}
-
 	const { ip, platform, redemption } = authorize(c, "token");
+	if (redemption.transport) {
+		const { reason, hostname } = redemption.transport;
+		logger.warn("Refused executor enrollment over unsuitable transport", {
+			reason,
+			hostname,
+			ip,
+			device: redemption.deviceSlug ?? redemption.deviceId ?? undefined,
+		});
+		return c.json({ error: enrollmentRefusalMessage(reason, { hostname }) }, 403);
+	}
 	if (!redemption.ok || !redemption.deviceId) {
 		// The highest-value rejection log in the system: a spent enrollment ticket is
 		// exactly the signature of a leaked install command, and `rejectionLogFields`
 		// names the client that redeemed it first.
 		logger.warn("Rejected executor enrollment", rejectionLogFields(platform, redemption, ip));
-		return c.json({ error: "Invalid or expired enrollment ticket" }, 403);
+		// The install script prints this text, so it carries the remedy. One wording for
+		// every ticket problem: it must not reveal whether a ticket exists.
+		return c.json(
+			{
+				error:
+					"This install command has expired, was already used, or is not valid. Generate a " +
+					"fresh one in NarraFork (Settings -> Remote devices) and run it again.",
+			},
+			403,
+		);
 	}
 
 	const enrolled = await enrollDeviceToken(redemption.deviceId, {
@@ -286,6 +283,13 @@ executorBootstrapRoutes.post("/enroll/:platform", async (c) => {
 		return c.json({ error: "This device is no longer available" }, 403);
 	}
 
-	logger.info("Executor enrolled", { deviceId: redemption.deviceId, platform, ip });
+	logger.info("Executor enrolled", {
+		deviceId: redemption.deviceId,
+		platform,
+		ip,
+		commandOrigin: redemption.enrollmentOrigin ?? undefined,
+		// Differs from the above behind a proxy that is untrusted or sends no headers.
+		requestOrigin: resolvePublicOrigin(c).origin,
+	});
 	return c.json({ token: enrolled.token }, 200, { "Cache-Control": "no-store" });
 });
