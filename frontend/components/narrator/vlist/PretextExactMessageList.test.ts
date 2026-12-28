@@ -151,6 +151,10 @@ describe("PretextExactMessageList", () => {
 			olderHistoryIntentAtRef: {},
 			detachFromBottom() {},
 			lodAltGesture: true,
+			listenWheelForLodStep: (_node: unknown, onWheel: (event: unknown) => void) => {
+				handlers.set("wheel", onWheel);
+				return () => {};
+			},
 			resolveWheelLodStep: () => null,
 			getDistanceFromBottom: () => distance,
 			BOTTOM_DISTANCE_EPSILON: 1,

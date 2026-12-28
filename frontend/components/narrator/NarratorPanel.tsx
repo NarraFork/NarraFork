@@ -114,11 +114,7 @@ import type { RevertActionConfirmOptions } from "../../lib/api/narrators";
 import type { SpecTaskItem } from "../../lib/api/spec";
 import { statusRegistry } from "../../lib/constants";
 import { collectElementTextPreview, compactWhitespacePreview } from "../../lib/dom-text";
-import {
-	calculateEffectiveTurnElapsedMs,
-	formatColonDuration,
-	formatFullLocaleDateTime,
-} from "../../lib/format";
+import { formatFullLocaleDateTime } from "../../lib/format";
 import { knowledgePersonalEntryDestination } from "../../lib/knowledge-review-nav";
 import {
 	type OutlineOpener,
@@ -1641,35 +1637,12 @@ function NarratorPanelBody({
 							? "green"
 							: "blue";
 
-	// --- Turn elapsed timer ---
+	// --- Turn elapsed time ---
+	// Only the raw stamps: the status bar's clock ticks by itself, so a running turn does not
+	// re-render this whole panel every second.
 	// Hooks must stay above the `if (!narrator) return` early exit below.
 	const turnStartedAt = narrator?.turnStartedAt as string | null | undefined;
 	const narratorUpdatedAt = narrator?.updatedAt as string | null | undefined;
-	const [turnElapsed, setTurnElapsed] = useState<number | null>(null);
-	useEffect(() => {
-		const update = () => {
-			const elapsedMs = calculateEffectiveTurnElapsedMs({
-				turnStartedAt,
-				endAt: showWorkIndicator ? undefined : narratorUpdatedAt,
-				nowMs: Date.now(),
-				substatus,
-			});
-			setTurnElapsed(elapsedMs == null ? null : Math.floor(elapsedMs / 1000));
-		};
-		update();
-		if (!turnStartedAt || !showWorkIndicator) return;
-		const id = setInterval(update, 1000);
-		return () => clearInterval(id);
-	}, [turnStartedAt, showWorkIndicator, narratorUpdatedAt, substatus]);
-	const turnElapsedText = useMemo(
-		() => (turnElapsed == null ? null : formatColonDuration(turnElapsed)),
-		[turnElapsed],
-	);
-	const turnStartedAtLabel = useMemo(() => {
-		if (!turnStartedAt) return null;
-		const time = formatFullLocaleDateTime(turnStartedAt, i18n.language);
-		return time ? t("toolStartedAt", { time }) : null;
-	}, [turnStartedAt, i18n.language, t]);
 
 	const todosCtxValue = useMemo(
 		() => ({
@@ -3538,8 +3511,9 @@ function NarratorPanelBody({
 								compactFailure,
 								compactProgressFragment,
 								quotaWaitText,
-								turnElapsedText,
-								turnStartedAtLabel,
+								turnStartedAt,
+								turnEndAt: narratorUpdatedAt,
+								substatus,
 								onOpenSpecTool: openSpecTool,
 								onScrollToMessageTarget: scrollToMessageTarget,
 							},

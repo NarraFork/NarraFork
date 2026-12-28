@@ -374,6 +374,7 @@ import { hostsUnpredictableBlock } from "./vlist-unpredictable-blocks";
 import { mergePinnedRowIndices, resolvePinnedRowIndices } from "./vlist-virtualization";
 import { createVListVisibleViewport } from "./vlist-visible-viewport";
 import { createVisualStateStore } from "./vlist-visual-state";
+import { listenWheelForLodStep } from "./vlist-wheel-listener";
 import { bucketViewportHeight } from "./vlist-width-settle";
 import type { WindowRowProjection } from "./vlist-window-row-reuse";
 import { VListContentViewModal } from "./VListContentViewModal";
@@ -4939,7 +4940,7 @@ export const PretextExactMessageList = memo(
 						}
 						return;
 					}
-					event.preventDefault();
+					if (event.cancelable) event.preventDefault();
 					emit(dir, event.clientY);
 				};
 				let lastTouchY = 0;
@@ -4983,12 +4984,12 @@ export const PretextExactMessageList = memo(
 				const onTouchEnd = (event: TouchEvent) => {
 					if (event.touches.length < 2) pinchActive = false;
 				};
-				node.addEventListener("wheel", onWheel, { passive: false });
+				const stopWheel = listenWheelForLodStep(node, onWheel, lodAltGesture);
 				node.addEventListener("touchstart", onTouchStart, { passive: true });
 				node.addEventListener("touchmove", onTouchMove, { passive: false });
 				node.addEventListener("touchend", onTouchEnd, { passive: true });
 				return () => {
-					node.removeEventListener("wheel", onWheel);
+					stopWheel();
 					node.removeEventListener("touchstart", onTouchStart);
 					node.removeEventListener("touchmove", onTouchMove);
 					node.removeEventListener("touchend", onTouchEnd);
