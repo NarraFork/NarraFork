@@ -99,7 +99,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: f135ac9b2e894763575cab85e61a8af84773f820
+verified_at: 136e6455021d2b3f1370960e5122cb9dd429190a
 ---
 # 消息列表
 
@@ -112,7 +112,9 @@ verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 - 懒加载边界：`NarratorPanel.tsx` 用 `lazy(() => import("./vlist/PretextExactMessageList"))`；`vlist/vlist-isolation.guard.test.ts` 扫描 `frontend/`，vlist 之外任何文件静态 import vlist 即失败（动态 `import()`、`*.test.*`、`*.browser-fixture.*` 放行）。`PretextExactMessageList.tsx` 文件头自称“experimental/opt-in”，已与此不符（以懒加载与守卫测试为准）。
 - 列表外的缓存失效只能经零依赖 `lib/pretext-document-cache-invalidation.ts` facade，不为清缓存静态 import vlist。未加载 lazy cache 时同步 no-op；cache 真正加载后安装唯一 owner，聊天撤权仍同步失效。HMR dispose 注销 owner/会话监听并清旧缓存；旧 cleanup 只能移除自己的 registration，不能卸掉新 owner（`pretext-document-cache-invalidation.test.ts`），OFF/未加载路径不因此拉取 vlist chunk。
 - 尾部摘要（`vlist/vlist-tail-meta.ts:buildTailMeta`，供重试/继续按钮与状态栏）从末尾往前找最后一条真实消息，跳过流式占位、错误卡、隐藏 epoch 标记，以及宿主写的非回合行（团队升级/解散说明、重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`，见[中断与恢复](../../narrator/recovery.md)）。
+- 摘要里的末条 ID 和上下文用量每来一条消息都会变，所以不进 `NarratorPanel` 的状态，放在 `message/message-list-tail-store.ts`。面板用 `useMessageListTail` 只取自己显示用的那一项，取出的值变了才重画；点击时才需要的最新 ID 直接 `get()`。
 - 零 DOM 测量：`vlist/zero-dom-measure.guard.test.ts` 扫 `measure/*`、`registry.ts`、`vlist-pipeline.ts`、`vlist-tail-meta.ts`、`vlist-live-patch.ts` 等纯路径文件，禁止 `getBoundingClientRect`/`offsetHeight`/`ResizeObserver`/`getComputedStyle`；布局内核在 `shared/pretext-layout/`，由其 `shared-core.guard.test.ts` 枚举扫描。例外：读者主动切换 Mermaid 实际尺寸、行内编辑的受控反馈（不允许异步公式、工具和表单把高度回写到行）、滚动容器外壳、`VListHarness.tsx`（开发期校准）。
+- 每次重建布局都会给所有行换新的 `spec` 对象。`ExactRow` 的 memo 用 `vlist-spec-equal.ts:sameSpecInput` 按值比较 `data`、`opts` 等对象字段，不能按引用比较，否则每条新消息、每个流式 token 都会重画全部可见行（`exact-row-memo.test.ts`）。给行加新的 `spec` 字段或 prop 时要一并加进比较。
 - 已提交行的高度只在用户操作后才变：`vlist-stable-height.guard.test.ts`（截断详情按完整上限预留高度、详情抓取要显式请求；反思通知不得渲染后再测量）。计划全文意图绑定当前会话和详情请求身份（含执行尝试）。首次主动补齐计划后按实际内容和上限重新排版，下条消息跟随收回的高度前移，保留原行距。
 - 窗口级选择（`pretext-window-choices.ts`）：首次一同展示的块可分组；追加、前插、重验不能重新选择旧块的最近段、结束轮、任务板固定、卡片测量时预留的边框和分隔线尺寸、团队芯片或重试序号。按当前会话和 LOD 管理，不以首行存储归属划界（可能是 fork 祖先）。不保留历史正文链。读者显式切换 LOD 重选默认项；按时间新插入的团队事件是新增行，不靠改高旧行显示。
 - 同步批次边界不代表视觉分段。`pretext-layout-manifest.ts` 把连续活动轨迹间距设为 0，整段首尾才各加一次 `TRACE_OUTER_PADDING_Y`，不把段间距或卡片留白重复算在低 LOD 每行上。追加、补块和宽度预览都不能靠改写相邻旧行高度消除空隙。
