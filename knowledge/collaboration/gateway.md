@@ -45,6 +45,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - IM 发送者没有经过验证的 NarraFork 身份：新映射的 `appUserId` 由 `resolveGatewayAppUserId` 取用户表中最早创建的 5 个用户：只有一个就用它；多个时取其中第一个管理员，其中没有管理员则取最早创建的。该 id 会成为该轮对话读知识库的 ACL 主体，不只是显示用。
 - 团队会话不能从 IM 驱动（原因：发送者身份不可证，会污染多人共享对话的发言归属），逐分支：
   - 普通消息：映射指向团队叙述者（协调者或其子代理）时不转发，回复"请去 NarraFork"（`forwardToNarrator` 里的 `refuseTeamSession`）。
+  - `/model <名称>` 经 `narratorService.updateModel` 保存，与页面上换模型同一条路径。
   - `/model`、`/status`、`/stop`、`/approve`、`/deny`：映射指向团队叙述者时同样拒绝，`/status` 也不透露任何状态。
   - 引用消息批准/拒绝：被等待的是团队叙述者的调用时拒绝（`refuseTeamDecision`）。
   - `/switch`：先过项目检查，再拒绝切到团队会话（先检查项目是为了不让发送者借此探测别的项目里哪些 id 是团队）。

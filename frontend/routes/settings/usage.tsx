@@ -13,7 +13,7 @@ import {
 	providerPrefixDisplay,
 } from "@frontend/lib/model-search";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
-import { usageHistoryApi } from "@frontend/lib/usage-history-api";
+import { usageHistoryApi, usageHistoryDateFilters } from "@frontend/lib/usage-history-api";
 import { usageHistoryCsv } from "@frontend/lib/usage-history-csv";
 import {
 	advanceUsageHistoryCursor,
@@ -54,7 +54,7 @@ import {
 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 export const Route = createFileRoute("/settings/usage")({
@@ -260,17 +260,16 @@ function SettingsUsagePage() {
 		[t],
 	);
 
-	const applyFilters = useCallback(() => {
+	const applyFilters = (startDay: string | null, endDay: string | null) => {
 		setCursorStack([]);
 		setFilters({
 			userId: tempFilters.userId,
 			provider: tempFilters.provider?.trim() || undefined,
 			model: tempFilters.model?.trim() || undefined,
 			kind: tempFilters.kind || undefined,
-			startDate: startDate ? new Date(`${startDate}T00:00:00.000Z`).toISOString() : undefined,
-			endDate: endDate ? new Date(`${endDate}T23:59:59.999Z`).toISOString() : undefined,
+			...usageHistoryDateFilters(startDay, endDay),
 		});
-	}, [tempFilters, startDate, endDate]);
+	};
 
 	const resetFilters = () => {
 		setTempFilters({});
@@ -286,15 +285,7 @@ function SettingsUsagePage() {
 		setStartDate(start);
 		setEndDate(end);
 		setActivePreset(preset);
-		setCursorStack([]);
-		setFilters({
-			userId: tempFilters.userId,
-			provider: tempFilters.provider?.trim() || undefined,
-			model: tempFilters.model?.trim() || undefined,
-			kind: tempFilters.kind || undefined,
-			startDate: new Date(`${start}T00:00:00.000Z`).toISOString(),
-			endDate: new Date(`${end}T23:59:59.999Z`).toISOString(),
-		});
+		applyFilters(start, end);
 	};
 
 	const handleExportCsv = () => {
@@ -453,7 +444,11 @@ function SettingsUsagePage() {
 							minDate={startDate ?? undefined}
 							popoverProps={{ withinPortal: true }}
 						/>
-						<Button size="xs" leftSection={<IconFilter size={14} />} onClick={applyFilters}>
+						<Button
+							size="xs"
+							leftSection={<IconFilter size={14} />}
+							onClick={() => applyFilters(startDate, endDate)}
+						>
 							{t("usageHistoryApplyFilters")}
 						</Button>
 						<Button

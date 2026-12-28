@@ -44,6 +44,7 @@ import {
 	CodexWebSocketFallbackError,
 	streamCodexResponsesWebSocket,
 } from "./codex-websocket";
+import { buildCommandCodeSessionHeader } from "./commandcode-session";
 import { fetchWithNetworkDiagnostics } from "./diagnostic-fetch";
 import { parseErrorDiagnostics, parseUpstreamErrorEnvelope } from "./error-diagnostics";
 import {
@@ -1167,7 +1168,12 @@ export class OpenAIProvider implements ProviderAdapter {
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
 		applyOpenAIChatOptions(body, params, usesResponsesEndpoint(this.apiMode));
-		const requestHeaders = this.buildHeaders(apiKey, params.conversationId, codexIdentity);
+		const requestHeaders = this.buildHeaders(
+			apiKey,
+			params.conversationId,
+			codexIdentity,
+			params.promptCacheKey,
+		);
 
 		// Both tool continuations and strip-and-retry attempts use the first token.
 		const turnState = codexIdentity
@@ -1851,6 +1857,7 @@ export class OpenAIProvider implements ProviderAdapter {
 		apiKey: string,
 		conversationId?: string,
 		codexIdentity?: CodexRequestIdentity,
+		promptCacheKey?: string,
 	): Record<string, string> {
 		const fingerprint = this.resolveFingerprint(conversationId);
 		const headers: Record<string, string> = {
@@ -1876,6 +1883,15 @@ export class OpenAIProvider implements ProviderAdapter {
 			buildOpencodeSessionHeader({
 				baseUrl: this.config.baseUrl,
 				conversationId,
+				extraHeaders: this.config.extraHeaders,
+			}),
+			// Command Code 的 Provider API 自 2026-12-23 起要求每次推理请求带
+			// `CommandCode-Session-Id`（缺了 400 session_id_required）。
+			buildCommandCodeSessionHeader({
+				baseUrl: this.config.baseUrl,
+				providerId: this.config.id,
+				// 顺便提问和前缀重放借用宿主的缓存键，会话头也要跟着宿主才能命中同一份缓存。
+				conversationId: promptCacheKey ?? conversationId,
 				extraHeaders: this.config.extraHeaders,
 			}),
 		);

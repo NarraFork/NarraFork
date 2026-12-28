@@ -4068,6 +4068,8 @@ export const narratorService = {
 	updateTitle: narratorPersistence.updateTitle.bind(narratorPersistence),
 	updateCwd: narratorPersistence.updateCwd.bind(narratorPersistence),
 	updateModel: narratorPersistence.updateModel.bind(narratorPersistence),
+	clearProviderUnavailableError:
+		narratorPersistence.clearProviderUnavailableError.bind(narratorPersistence),
 	updatePermissionMode: narratorPersistence.updatePermissionMode.bind(narratorPersistence),
 	updateReasoningEffort: narratorPersistence.updateReasoningEffort.bind(narratorPersistence),
 	updateFastModeOverride: narratorPersistence.updateFastModeOverride.bind(narratorPersistence),

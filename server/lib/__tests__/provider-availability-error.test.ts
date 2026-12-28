@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { serializeCatalogErrorMessage } from "@shared/error-catalog";
 import { ProviderRegistryError } from "../../services/plugin-provider-registry";
-import { isProviderUnavailableError } from "../provider-availability-error";
+import { resolveProviderAndModel } from "../agent/provider";
+import {
+	isProviderUnavailableError,
+	isStoredProviderUnavailableError,
+} from "../provider-availability-error";
+import { DefaultModelNotConfiguredError } from "../settings/provider";
 
 describe("isProviderUnavailableError", () => {
 	test("matches every resolver error that means the model reference is unusable", () => {
@@ -71,5 +77,40 @@ describe("isProviderUnavailableError", () => {
 		expect(isProviderUnavailableError(undefined)).toBe(false);
 		expect(isProviderUnavailableError(null)).toBe(false);
 		expect(isProviderUnavailableError({ code: "not configured" })).toBe(false);
+	});
+});
+
+describe("isStoredProviderUnavailableError", () => {
+	test("recognizes what a failed run stores for an unusable provider", () => {
+		const thrown: unknown[] = [
+			new DefaultModelNotConfiguredError(),
+			new ProviderRegistryError("PROVIDER_UNAVAILABLE", "Provider x is unavailable: runtime-crash"),
+			new Error('OpenAI API key not configured for provider "x".'),
+		];
+		try {
+			resolveProviderAndModel("deleted-provider:m1");
+		} catch (error) {
+			thrown.push(error);
+		}
+		expect(thrown).toHaveLength(4);
+		for (const error of thrown) {
+			expect(isStoredProviderUnavailableError(serializeCatalogErrorMessage(error))).toBe(true);
+			expect(isStoredProviderUnavailableError(String(error))).toBe(true);
+		}
+	});
+
+	test("does not claim other failures that merely sound similar", () => {
+		for (const message of [
+			"404 The requested model is not available in your region.",
+			'MCP server "files" is not configured',
+			"Plugin is disabled",
+			"Device abc is not available to this narrator",
+			'400 {"error":"Provider \\"x\\" is not configured. Contact support"}',
+			'{"type":"catalog_error","error":"busy","messageCode":"DB_BUSY"}',
+			"{not json",
+			"",
+			null,
+		])
+			expect(isStoredProviderUnavailableError(message)).toBe(false);
 	});
 });

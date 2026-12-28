@@ -7,7 +7,7 @@
  * so nothing leaks between tests or into other suites.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import { narrators } from "../../db/schema";
 import { resolveProviderAndModel } from "../../lib/agent/provider";
@@ -381,6 +381,41 @@ describe("broken model migration", () => {
 		expect(applied.entries.map((entry) => entry.id)).toEqual([stable]);
 		expect((await readNarrator(stable)).model).toBe("good:model-a");
 		expect((await readNarrator(racing)).model).toBe("yyy:changed-by-user");
+	});
+
+	test("takes the old provider's error off migrated and restored narrators, and no other", async () => {
+		useProvider("good", ["model-a"]);
+		const gone = await createNarrator({ suffix: "gone-error", model: "cun:some-model" });
+		const other = await createNarrator({ suffix: "other-error", model: "cun:some-model" });
+		const errors = new Map([
+			[
+				gone,
+				'Provider "cun" is not configured. Please check your provider settings or choose a different model.',
+			],
+			[other, "429 Too Many Requests"],
+		]);
+		const fail = async () => {
+			for (const [id, errorMessage] of errors)
+				await db
+					.update(narrators)
+					.set({ errorMessage, substatus: '["error"]' })
+					.where(eq(narrators.id, id));
+		};
+		const stored = async (id: string) =>
+			db.query.narrators.findFirst({
+				where: eq(narrators.id, id),
+				columns: { errorMessage: true, substatus: true },
+			});
+
+		await fail();
+		await migrateBrokenModelNarrators({ targetModel: "good:model-a", narratorIds: [gone, other] });
+		expect(await stored(gone)).toEqual({ errorMessage: null, substatus: "[]" });
+		expect(await stored(other)).toMatchObject({ errorMessage: "429 Too Many Requests" });
+
+		await fail();
+		await undoLastBrokenModelMigration();
+		expect(await stored(gone)).toEqual({ errorMessage: null, substatus: "[]" });
+		expect(await stored(other)).toMatchObject({ errorMessage: "429 Too Many Requests" });
 	});
 
 	test("requires at least one narrator", async () => {

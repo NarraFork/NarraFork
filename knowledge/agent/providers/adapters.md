@@ -104,7 +104,7 @@ verified_at: 567af687c
 - `useFastModeUpdates` 收到快速模式偏好提示或连接建立时，刷新会话详情与用户偏好的 `ui`、`detail` 投影，不连带重读同一缓存前缀下的最近标签分页。标签增量和重连由[最近标签页](../../collaboration/recent-tabs.md)独立处理。
 - 速度偏好由 `narrators.fastModeOverride` 决定（见[会话外观与状态](../../narrator/lifecycle/session-surface.md)）。每次请求按实际渠道检查 `fastModeTierForRequest`，包括 Auto 换源与重试。非 Codex、协议已切离 Codex、关闭或所选档位不支持时省略 `service_tier`，不擅自改成另一加速档位。
 - `codexFastModeTiers`：`supports_service_tier: false` 禁用；显式 `service_tiers` 按 ID 识别 `priority`（也接受 `fast`）与 `ultrafast`，空数组表示都不支持。未声明时保持原有 priority，只有模型卡列出 `input_cost_per_token_ultrafast` 或 `output_cost_per_token_ultrafast` 数值时才推定支持极速。这不是账号可用性保证。
-- 引用模型却解析不出提供商时（PROVIDER_NOT_FOUND / PROVIDER_UNAVAILABLE / PROVIDER_CONFIG_INVALID）是不可重试的注册表错误，与瞬时上游失败区分（`provider-availability-error.ts`）。
+- 引用模型却解析不出提供商时（PROVIDER_NOT_FOUND / PROVIDER_UNAVAILABLE / PROVIDER_CONFIG_INVALID）是不可重试的注册表错误，与瞬时上游失败区分（`provider-availability-error.ts`）。读回已存的报错文本时用更严格的 `isStoredProviderUnavailableError`，它决定换模型后报错是否清掉，新增这类报错的措辞时要一起改。
 
 ## 从哪读起
 - `server/lib/agent/provider.ts`：接口与适配器工厂（来源注册与解析见 [模型提供商](index.md)）。

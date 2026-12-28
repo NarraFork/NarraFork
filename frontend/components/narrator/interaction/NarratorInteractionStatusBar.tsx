@@ -150,8 +150,9 @@ export interface NarratorInteractionStatusBarProps {
 		compactProgressFragment: string;
 		/** Label for a quota wait, including reset instant when the server reported one. */
 		quotaWaitText: string;
-		turnElapsedText: string | null;
-		turnStartedAtLabel: string | null;
+		turnStartedAt: string | null | undefined;
+		turnEndAt: string | null | undefined;
+		substatus: readonly string[];
 		onOpenSpecTool: () => void;
 		onScrollToMessageTarget: (opts: {
 			domIds: string[];
@@ -829,21 +830,23 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 									· {t("compactFailed")}
 								</Text>
 							)}
-							{workIndicator.turnElapsedText && !isWorkspacePreview && (
+							{workIndicator.turnStartedAt && !isWorkspacePreview && (
 								<TurnElapsedTime
-									text={`· ${t("lastTurnDuration", { duration: workIndicator.turnElapsedText })}`}
-									startedAtLabel={workIndicator.turnStartedAtLabel}
+									turnStartedAt={workIndicator.turnStartedAt}
+									endAt={workIndicator.turnEndAt}
+									substatus={workIndicator.substatus}
 									isMobile={isMobileViewport}
 								/>
 							)}
 						</Group>
 					)}
 				</Group>
-				{workIndicator.show && !isWorkspacePreview && workIndicator.turnElapsedText && (
+				{workIndicator.show && !isWorkspacePreview && workIndicator.turnStartedAt && (
 					<Box style={{ display: "flex", flexShrink: 0 }}>
 						<TurnElapsedTime
-							text={workIndicator.turnElapsedText}
-							startedAtLabel={workIndicator.turnStartedAtLabel}
+							turnStartedAt={workIndicator.turnStartedAt}
+							running
+							substatus={workIndicator.substatus}
 							isMobile={isMobileViewport}
 						/>
 					</Box>

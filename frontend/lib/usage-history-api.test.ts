@@ -1,6 +1,25 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { ApiError } from "./api/client";
-import { usageHistoryApi } from "./usage-history-api";
+import { usageHistoryApi, usageHistoryDateFilters } from "./usage-history-api";
+
+describe("usageHistoryDateFilters", () => {
+	test.each([
+		["Asia/Shanghai", "2026-11-05", "2026-11-04T16:00:00.000Z", "2026-11-05T15:59:59.999Z"],
+		["America/New_York", "2026-03-08", "2026-03-08T05:00:00.000Z", "2026-03-09T03:59:59.999Z"],
+		["America/New_York", "2026-11-01", "2026-11-01T04:00:00.000Z", "2026-11-02T04:59:59.999Z"],
+	])("uses the full local day in %s on %s", (timeZone, day, startDate, endDate) => {
+		const options = new Intl.DateTimeFormat().resolvedOptions();
+		const resolvedOptions = spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions");
+		resolvedOptions.mockReturnValue({ ...options, timeZone });
+		try {
+			expect(usageHistoryDateFilters(day, day)).toEqual({ startDate, endDate });
+			expect(usageHistoryDateFilters(day, null)).toEqual({ startDate, endDate: undefined });
+			expect(usageHistoryDateFilters(null, day)).toEqual({ startDate: undefined, endDate });
+		} finally {
+			resolvedOptions.mockRestore();
+		}
+	});
+});
 
 describe("usageHistoryApi", () => {
 	const g = globalThis as typeof globalThis & {
