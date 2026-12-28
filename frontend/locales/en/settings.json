@@ -3205,7 +3205,7 @@
 		"resting": "Resting, back {{time}}",
 		"cooldownReason": {
 			"rate_limited": "Rate limited by the provider",
-			"quota": "Allowance used up until the window resets",
+			"quota": "Allowance used up, plan expired or account unavailable; used again once it recovers",
 			"forbidden": "The provider refused this key for now"
 		},
 		"refreshUsage": "Refresh usage",

@@ -87,6 +87,7 @@ function deepseekSnapshot(balance: PersistedBalance): QuotaSnapshot {
 			unit: info.currency,
 			remaining: Number(info.totalBalance),
 		})),
+		...(isAvailable !== null ? { available: isAvailable } : {}),
 		detail: { isAvailable, balanceInfos },
 	};
 }

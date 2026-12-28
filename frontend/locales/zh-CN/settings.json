@@ -3205,7 +3205,7 @@
 		"resting": "休息中，{{time}}恢复",
 		"cooldownReason": {
 			"rate_limited": "被供应商限流",
-			"quota": "额度用完，窗口重置后恢复",
+			"quota": "额度用完、订阅到期或账户不可用，恢复后继续使用",
 			"forbidden": "供应商暂时拒绝了这个 Key"
 		},
 		"refreshUsage": "刷新用量",

@@ -300,6 +300,29 @@ describe("template auto routing", () => {
 		}
 	});
 
+	for (const [entry, unusable] of [
+		[customSources[2]!, { available: false }],
+		[customSources[3]!, { expiresAt: now - 1 }],
+	] as const) {
+		test(`${entry.prefix}: a key known to be unusable yields to the next one while that is recent`, () => {
+			const first = entry.add("first");
+			const blocked = snapshot({ ...unusable, balances: [{ unit: "CNY", remaining: 1 }] });
+			remember(first.id, entry.identity(first), blocked);
+			expect(autoSourceFacts(entry.prefix, now).available).toBe(false);
+			// No refill time is known, so none is promised.
+			expect(autoSourcePreview(entry.prefix, now)).toEqual({ label: "first" });
+			const second = entry.add("second");
+			expect(autoSourceFacts(entry.prefix, now).available).toBe(true);
+			expect(autoSourcePreview(entry.prefix, now)).toEqual({ label: "second" });
+			remember(second.id, entry.identity(second), blocked);
+			expect(autoSourceFacts(entry.prefix, now).available).toBe(false);
+			// Old or failed observations prove nothing.
+			expect(autoSourceFacts(entry.prefix, now + 11 * 60_000).available).toBe(true);
+			remember(first.id, entry.identity(first), { ...blocked, error: "probe failed" });
+			expect(autoSourceFacts(entry.prefix, now).available).toBe(true);
+		});
+	}
+
 	for (const entry of walletSources) {
 		test(`${entry.prefix}: a real wallet identity blocks exhausted keys but not an unknown sibling`, () => {
 			const key = entry.add();
