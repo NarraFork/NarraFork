@@ -44,7 +44,7 @@ keywords:
   - team-sop
   - /api/narrators/:id/spec
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 5f03ab5b58878b4bb8fc3fcfc6f1d1e643326f13
 ---
 # 动态 Spec
 
@@ -76,8 +76,9 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 设置页「Agent」里的「大纲系统」开关（`outline.replaceSpec`，默认关闭）打开后，本来用 Dynamic Spec 的会话都改用步骤和目标，任务后端是 `steps`（`task-source/backend.ts:readTaskBackend` 现算，不写进 `narrators.task_backend`）。已有会话从下一次请求起也一样，关掉就恢复；已经在旧块大纲里的会话不受影响，`outline.enabled` 是另一个开关。
 - 存储是 `narrator_steps`，每会话一行（步骤和目标），随会话删除，不进数据导出。服务 `agent-steps.ts`，任务来源 `task-source/steps.ts`，工具 `tools/steps.ts`，提示词 `prompts/steps.ts`，测试 `agent-steps.test.ts`。
 - 步骤：会话自己列，每次交整份，≤ 20 条，每条一行 ≤ 200 字。只是进度，没做完不会续跑。
-- 目标：`/goal` 加的，≤ 20 个。会话不能改也不能删，只能用 `Steps` 的 `finished` 带上结果办结，不再跑任务反思；人可以在面板里收回。续跑只看目标，规则同受保护任务。
-- 第一次读到没有这一行的会话时，把 `tasks.json` 里没做完的带过来：受保护的变成目标，其余变成步骤（`takeOverSpecTasks`）。原文件从不改动，所以关掉开关后，已办结的目标在旧文件里还是没做完的样子。
+- 目标：≤ 20 个，`/goal` 加的，或会话自己加的（`byAgent`）。会话用 `Steps` 的 `finished` 带上结果办结，不跑任务反思；人可以在面板里收回。续跑只看目标，规则同受保护任务。
+- 会话改目标：`Steps` 的 `goals`，带编号和文字是改写，只有文字是新加，只有编号是撤掉，拆分就是改写一个再加几个。改写和撤掉先过 `taskReflection`，和改受保护任务走同一道关（`loop.ts:protectedChangesOf`），没过关时 `writeAgentSteps` 拒绝整次调用。人的目标第一次被改写时，原话留在 `original`，面板和压缩摘要都会带上它；改了目标的那张工具卡片也列出目标。
+- 第一次读到没有这一行的会话时，把 `tasks.json` 里没做完的带过来：受保护的变成目标，其余变成步骤（`takeOverSpecTasks`）。原文件从不改动，所以关掉开关后，已办结的目标在旧文件里还是没做完的样子，改写过的还是原来的文字；再打开时接着用这里的目标，不重新带。
 - 会话读写 `spec://` 一律被拒绝并说明该用什么（`tool-executor.ts:getOutlineSpecRejection`）。`behavior_fence` 位置不变，只有人能写（面板里的「行为规则」），照旧注入。插件的任务命令经 `plugin-steps-compat.ts` 转换。
 - 面板：`SpecPanel.tsx` 换成 `StepsPanel.tsx`，旧文件只读可看。
 
@@ -85,7 +86,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 新增内置 Spec 文件：加进 `spec-vfs-service.ts:BUILTIN_FILES`（两条权限轴要明确），并检查 `listSpecFiles` / `resetSpecNamespace`、路由的 `panelEditable` 与前端面板标签；内置文件不可删除是既定规则。
 - 新增支持 `spec://` 的工具：更新 `spec-uri.ts` 的 `SPEC_FILE_TOOLS` / `assertToolSpecPaths` / `toolNamesSpecPath`，并在工具里走 `specVfsService`；`spec-path-boundary.test.ts`、`spec-path-routing.test.ts`、`spec-vfs-tools.test.ts` 会拦。
 - 改任务文件格式或状态集合：`spec-task-service.ts`、`task-source/spec.ts`、前端 `RenderSpecTask` 等渲染、`spec-reminder.ts` 的摘要一起改；`spec-task-service.test.ts` 与 `spec-reminder.test.ts` 覆盖。
-- 不变量：行为边界只能在用户回合首个工具调用写；保护任务的变更必须经 `taskReflection` 或人；Spec 写入必须同时留修订；outline 会话不得写任务文件。
+- 不变量：行为边界只能在用户回合首个工具调用写；保护任务和人给的目标，变更必须经 `taskReflection` 或人；Spec 写入必须同时留修订；outline 会话不得写任务文件。
 - 新增写入口：必须发 `spec:changed`/`spec_changed` 并考虑通知 Agent 的路径（队列与插话二选一，不要每次保存都唤醒空闲叙述者）。
 - 改 spec 相关表：按 CLAUDE.md 先改 `schema.ts` 再生成迁移，并核对 `data-portability.ts`。
 

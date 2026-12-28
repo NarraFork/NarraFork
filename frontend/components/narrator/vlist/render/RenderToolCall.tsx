@@ -1484,6 +1484,8 @@ const SPEC_TASK_GLYPH: Record<string, { Icon: ComponentType<IconProps>; color: s
 	doing: { Icon: IconPlayerPlay, color: "blue" },
 	blocked: { Icon: IconBan, color: "orange" },
 	todo: { Icon: IconChevronRight, color: "yellow" },
+	// A goal the session gave up (`Steps`).
+	dropped: { Icon: IconX, color: "gray" },
 };
 
 /**
@@ -1806,7 +1808,9 @@ function DetailBlocks({
 					const toneColor =
 						isError && data.tone === "warning" ? "var(--mantine-color-yellow-text)" : color;
 					const lineColor =
-						taskStatus === "done" || dimmed ? "var(--mantine-color-dimmed)" : toneColor;
+						taskStatus === "done" || taskStatus === "dropped" || dimmed
+							? "var(--mantine-color-dimmed)"
+							: toneColor;
 					return (
 						<InlineLines
 							// blocks are a stable ordered list

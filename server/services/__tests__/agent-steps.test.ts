@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { agentMessageTasks, narrators, narratorSteps } from "../../db/schema";
 import { stepsTool } from "../../lib/agent/tools/steps";
+import { grantTaskReflection } from "../../lib/agent/tools/task-reflection";
 import { teamStatusTool } from "../../lib/agent/tools/team-status";
 import type { ToolContext } from "../../lib/agent/types";
 import { settings } from "../../lib/settings";
@@ -192,6 +193,69 @@ describe("goals", () => {
 		expect(await readSessionWork("boss")).toEqual({ goals: [], steps: [] });
 	});
 
+	const edit = (narratorId: string, goals: object[], reviewed = true) => {
+		const toolUseId = `edit-${goals.length}`;
+		if (reviewed) grantTaskReflection(narratorId, toolUseId);
+		return stepsTool.execute(
+			{ steps: [], goals: goals.map((goal) => ({ reason: "they asked", ...goal })) },
+			{ ...context(narratorId), currentToolUseId: toolUseId },
+		);
+	};
+
+	test("the session rewords, splits, adds and drops them; a person's words are kept", async () => {
+		await addAgentGoal("boss", "ship everything");
+		const [{ id }] = (await readSessionWork("boss")).goals;
+		const result = await edit("boss", [
+			{ goal: id, text: "ship the server" },
+			{ text: "ship the app" },
+		]);
+		const { goals } = await readSessionWork("boss");
+		expect(goals).toEqual([
+			{ id, text: "ship the server", original: "ship everything" },
+			{ id: goals[1].id, text: "ship the app", byAgent: true },
+		]);
+		expect(result.output).toContain("ship the app");
+		expect(result.metadata?.tasks).toEqual(
+			goals.map(({ text }) => ({ text, status: "doing", protected: true })),
+		);
+		// Compact keeps the words the goal came from; later rewordings do not replace them.
+		await edit("boss", [{ goal: id, text: "ship the API" }]);
+		const source = await taskSourceForNarrator("boss");
+		expect(await source.compactContext("en")).toContain(
+			`[${id}] ship the API (the person's own words: ship everything)`,
+		);
+		expect(await source.openTasks()).toMatchObject({
+			tasks: [{ text: `[${id}] ship the API` }, { text: `[${goals[1].id}] ship the app` }],
+		});
+		await forkAgentSteps("boss", "helper", false);
+		expect((await readSessionWork("helper")).goals[0].original).toBe("ship everything");
+
+		await edit("boss", [{ goal: id, text: "ship everything" }]);
+		expect((await readSessionWork("boss")).goals[0]).toEqual({ id, text: "ship everything" });
+		const dropped = await edit("boss", [{ goal: goals[1].id }]);
+		expect(dropped.metadata?.tasks).toEqual([
+			{ text: "ship the app", status: "dropped", protected: true },
+			{ text: "ship everything", status: "doing", protected: true },
+		]);
+	});
+
+	test("an edit without a review, or with a mistake in it, changes nothing", async () => {
+		await addAgentGoal("boss", "ship it");
+		await addAgentGoal("boss", "write it up");
+		const before = await readSessionWork("boss");
+		const [{ id }] = before.goals;
+		expect((await edit("boss", [{ goal: id }], false)).output).toContain("taskReflection");
+		for (const goals of [
+			[{ goal: id, text: "smaller" }, { goal: "nope" }],
+			[{ goal: id }, { goal: id, text: "again" }],
+			[{ goal: id, text: "write it up" }],
+			[{}],
+			Array.from({ length: 19 }, (_, index) => ({ text: `more ${index}` })),
+		])
+			expect((await edit("boss", goals)).isError).toBe(true);
+		expect(await readSessionWork("boss")).toEqual(before);
+	});
+
 	test("an open one continues the session; steps alone never do", async () => {
 		const source = await taskSourceForNarrator("boss");
 		await steps("boss", [["build", "doing"]]);
@@ -278,13 +342,24 @@ describe("the switch", () => {
 		const { goals, steps: moved } = await readSessionWork("boss");
 		expect(goals.map((goal) => goal.text)).toEqual(["the goal"]);
 		expect(moved).toEqual([{ text: "stuck step", status: "todo" }]);
+		await addAgentGoal("boss", "another goal");
+		const [, another] = (await readSessionWork("boss")).goals;
+		grantTaskReflection("boss", "switch");
+		await stepsTool.execute(
+			{ steps: [], goals: [{ goal: another.id, text: "reworded", reason: "asked" }] },
+			{ ...context("boss"), currentToolUseId: "switch" },
+		);
 		await finish("boss", goals[0].id);
-		expect(await readSessionWork("boss")).toEqual({ goals: [], steps: [] });
+		const here = await readSessionWork("boss");
+		expect(here.goals).toEqual([{ id: another.id, text: "reworded", original: "another goal" }]);
 
 		settings.outline.replaceSpec = false;
 		expect((await taskSourceForNarrator("boss")).backend).toBe("spec");
 		expect((await readSpecFile("boss", "spec://tasks.json")).content).toBe(before);
 		expect((await readAgentSteps(["boss"])).size).toBe(0);
+
+		settings.outline.replaceSpec = true;
+		expect(await readSessionWork("boss")).toEqual(here);
 	});
 
 	test("spec:// is closed to the session; people keep writing the behavior rules", async () => {

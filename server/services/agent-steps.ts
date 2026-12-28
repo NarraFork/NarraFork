@@ -14,10 +14,12 @@ import {
 	AGENT_STEP_TEXT_MAX,
 	AGENT_STEPS_MAX,
 	type AgentGoal,
+	type AgentGoalEdit,
 	type AgentStep,
 	type AgentStepsNode,
 	type AgentStepsResponse,
 	type AgentStepStatus,
+	goalEditKind,
 } from "@shared/agent-steps";
 import { eq, sql } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
@@ -31,6 +33,7 @@ import { logger } from "../lib/logger";
 import { runAtomicWrite } from "./agent-runtime/runtime-write";
 import { communicationRead } from "./narrator-communication/reader";
 import { isSpecReplaced } from "./outline/feature";
+import { type ProtectedTaskMutation, SpecProtectedTaskError } from "./spec-task-service";
 
 /** Ids of one read; longer lists are read in pages. */
 const READ_PAGE = 200;
@@ -63,7 +66,12 @@ function parseGoals(json: unknown): AgentGoal[] {
 			.filter(
 				(goal): goal is AgentGoal => typeof goal?.id === "string" && typeof goal?.text === "string",
 			)
-			.map(({ id, text }) => ({ id, text }));
+			.map(({ id, text, original, byAgent }) => ({
+				id,
+				text,
+				...(typeof original === "string" ? { original } : {}),
+				...(byAgent === true ? { byAgent } : {}),
+			}));
 	} catch {
 		return [];
 	}
@@ -228,43 +236,135 @@ const updatePostgres = (database: BunSQLDatabase, narratorId: string, change: Pg
 
 const goalId = () => generateId().slice(0, 6);
 
-/**
- * Replaces the step list, and finishes the goals named. Throws on a goal that is not open, and
- * then changes nothing.
- */
-export async function writeAgentSteps(
-	narratorId: string,
-	steps: readonly AgentStep[],
-	finishedGoals: readonly string[] = [],
-): Promise<SessionWork> {
-	const next = normalizeSteps(steps);
-	await readSessionWork(narratorId);
-	const work = await update(narratorId, (row) => {
-		const goals = row?.goals ?? [];
-		for (const id of finishedGoals)
-			if (!goals.some((goal) => goal.id === id))
-				throw new ValidationError(
-					`No open goal "${id}". Open goals: ${goals.map((goal) => goal.id).join(", ") || "none"}.`,
-				);
-		return { goals: goals.filter((goal) => !finishedGoals.includes(goal.id)), steps: next };
-	});
-	await announce(narratorId);
-	return work ?? { goals: [], steps: next };
-}
-
-/** A person's goal; one with the same text is not added twice. */
-export async function addAgentGoal(narratorId: string, text: string): Promise<{ added: boolean }> {
+function goalText(text: string): string {
 	const goal = text.trim();
 	if (!goal) throw new ValidationError("A goal needs a text.");
 	if ([...goal].length > AGENT_GOAL_TEXT_MAX)
 		throw new ValidationError(`A goal may have at most ${AGENT_GOAL_TEXT_MAX} characters.`);
+	return goal;
+}
+
+function withGoal(goals: readonly AgentGoal[], goal: AgentGoal): AgentGoal[] {
+	if (goals.length >= AGENT_GOALS_MAX)
+		throw new ValidationError(`A session may have at most ${AGENT_GOALS_MAX} open goals.`);
+	return [...goals, goal];
+}
+
+/**
+ * What the session's edits would take from its open goals: the commitments taskReflection reviews,
+ * as it does protected tasks under Dynamic Spec. Adding a goal, or sending one as it stands, takes
+ * nothing.
+ */
+function goalMutations(
+	goals: readonly AgentGoal[],
+	edits: readonly AgentGoalEdit[],
+): ProtectedTaskMutation[] {
+	return edits.flatMap((edit): ProtectedTaskMutation[] => {
+		const goal = goals.find((item) => item.id === edit.goal);
+		const text = edit.text?.trim();
+		if (!goal || text === goal.text) return [];
+		return [
+			{
+				kind: text ? "modify" : "delete",
+				text: goal.text,
+				fromStatus: "doing",
+				toStatus: text ? "doing" : "deleted",
+				details: [
+					...(text ? [`→ ${text}`] : []),
+					...(goal.original ? [`Original: ${goal.original}`] : []),
+					edit.reason,
+				].join("\n"),
+				createdBy: goal.byAgent ? "assistant" : "user",
+			},
+		];
+	});
+}
+
+/** {@link goalMutations} on the goals as they are now. */
+export async function readGoalMutations(
+	narratorId: string,
+	edits: readonly AgentGoalEdit[],
+): Promise<ProtectedTaskMutation[]> {
+	return goalMutations((await readSessionWork(narratorId)).goals, edits);
+}
+
+function editGoals(goals: readonly AgentGoal[], edits: readonly AgentGoalEdit[]): AgentGoal[] {
+	let next = [...goals];
+	for (const edit of edits) {
+		const kind = goalEditKind(edit);
+		if (kind === "drop") {
+			next = next.filter((goal) => goal.id !== edit.goal);
+			continue;
+		}
+		const text = goalText(edit.text ?? "");
+		if (next.some((goal) => goal.text === text && goal.id !== edit.goal))
+			throw new ValidationError(`There is already a goal with this text: ${text}`);
+		if (kind === "add") {
+			next = withGoal(next, { id: goalId(), text, byAgent: true });
+			continue;
+		}
+		next = next.map((goal) => {
+			if (goal.id !== edit.goal) return goal;
+			if (goal.byAgent) return { ...goal, text };
+			const original = goal.original ?? goal.text;
+			return { id: goal.id, text, ...(original === text ? {} : { original }) };
+		});
+	}
+	return next;
+}
+
+export interface AgentGoalChange {
+	/** Ids of the goals reached. */
+	finished?: readonly string[];
+	edits?: readonly AgentGoalEdit[];
+	/** taskReflection agreed to this call. */
+	reviewed?: boolean;
+}
+
+/**
+ * The session's own write: replaces the step list, finishes the goals named and edits its goals.
+ * All of it or nothing: throws on a goal that is not open, and on rewording or dropping one
+ * without a review. `closed` are the goals this took off the list.
+ */
+export async function writeAgentSteps(
+	narratorId: string,
+	steps: readonly AgentStep[],
+	{ finished = [], edits = [], reviewed = false }: AgentGoalChange = {},
+): Promise<SessionWork & { closed: AgentGoal[] }> {
+	const next = normalizeSteps(steps);
+	const named = [...finished, ...edits.flatMap((edit) => edit.goal ?? [])];
+	const twice = named.find((id, index) => named.indexOf(id) !== index);
+	if (twice) throw new ValidationError(`Goal "${twice}" is named twice in this call.`);
+	await readSessionWork(narratorId);
+	let closed: AgentGoal[] = [];
+	const work = await update(narratorId, (row) => {
+		const goals = row?.goals ?? [];
+		for (const id of named)
+			if (!goals.some((goal) => goal.id === id))
+				throw new ValidationError(
+					`No open goal "${id}". Open goals: ${goals.map((goal) => goal.id).join(", ") || "none"}.`,
+				);
+		const mutations = goalMutations(goals, edits);
+		if (mutations.length > 0 && !reviewed) throw new SpecProtectedTaskError(mutations);
+		const kept = editGoals(
+			goals.filter((goal) => !finished.includes(goal.id)),
+			edits,
+		);
+		closed = goals.filter((goal) => !kept.some((item) => item.id === goal.id));
+		return { goals: kept, steps: next };
+	});
+	await announce(narratorId);
+	return { ...(work ?? { goals: [], steps: next }), closed };
+}
+
+/** A person's goal; one with the same text is not added twice. */
+export async function addAgentGoal(narratorId: string, text: string): Promise<{ added: boolean }> {
+	const goal = goalText(text);
 	await readSessionWork(narratorId);
 	const added = await update(narratorId, (row) => {
 		const goals = row?.goals ?? [];
 		if (goals.some((item) => item.text === goal)) return null;
-		if (goals.length >= AGENT_GOALS_MAX)
-			throw new ValidationError(`A session may have at most ${AGENT_GOALS_MAX} open goals.`);
-		return { steps: row?.steps ?? [], goals: [...goals, { id: goalId(), text: goal }] };
+		return { steps: row?.steps ?? [], goals: withGoal(goals, { id: goalId(), text: goal }) };
 	});
 	if (added) await announce(narratorId);
 	return { added: added !== null };

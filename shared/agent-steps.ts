@@ -5,8 +5,9 @@
  * dispatch it works on: whoever assigned the work reads how far it is. Steps are progress, never a
  * task: an open one does not keep a session running.
  *
- * Goals: what a person told the session to reach (`/goal`). The session cannot change or drop one,
- * only finish it with a result; an open one is what auto-continuation goes on.
+ * Goals: what a person told the session to reach (`/goal`), or the session set itself because a
+ * person demanded it. The session finishes one with a result, and may reword or drop one once
+ * taskReflection agrees; an open one is what auto-continuation goes on.
  */
 export const AGENT_STEP_STATUSES = ["todo", "doing", "done"] as const;
 export type AgentStepStatus = (typeof AGENT_STEP_STATUSES)[number];
@@ -19,6 +20,25 @@ export interface AgentStep {
 export interface AgentGoal {
 	id: string;
 	text: string;
+	/** The person's own words, once the session has reworded their goal. */
+	original?: string;
+	/** The session set it, not a person. */
+	byAgent?: true;
+}
+
+/** One edit of the session to its goals; `goalEditKind` says which. */
+export interface AgentGoalEdit {
+	goal?: string;
+	text?: string;
+	reason: string;
+}
+
+/** With an id and a text it rewords a goal, with a text alone it adds one, with an id alone it drops one. */
+export function goalEditKind(
+	edit: Pick<AgentGoalEdit, "goal" | "text">,
+): "add" | "reword" | "drop" {
+	if (!edit.goal) return "add";
+	return edit.text ? "reword" : "drop";
 }
 
 export const AGENT_GOALS_MAX = 20;

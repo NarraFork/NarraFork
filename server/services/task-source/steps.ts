@@ -114,7 +114,12 @@ export function createStepsTaskSource(narratorId: string): NarratorTaskSource {
 		async compactContext(locale) {
 			try {
 				const { goals, steps } = await read();
-				return getStepsCompactContext(goals.map(goalText), steps, locale);
+				const lines = goals.map((goal) =>
+					goal.original
+						? `${goalText(goal)} (${locale === "zh-CN" ? "人的原话" : "the person's own words"}: ${goal.original})`
+						: goalText(goal),
+				);
+				return getStepsCompactContext(lines, steps, locale);
 			} catch {
 				return null;
 			}
