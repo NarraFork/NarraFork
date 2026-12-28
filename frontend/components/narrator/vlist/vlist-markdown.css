@@ -317,3 +317,22 @@
    states. Height-neutrality is
    unchanged: the card sweep is an `inset: 0` overlay, the row shimmer only recolours
    text. */
+
+/* A chat bubble's side padding (SPACING.sm) belongs to the line beside it, so a drag that
+   starts or ends there selects that line and not another paragraph. */
+[data-vlist-bubble-markdown] [data-vlist-inline-block] > [data-vlist-line]::before,
+[data-vlist-bubble-markdown] [data-vlist-inline-block] > [data-vlist-line]::after {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 12px;
+}
+
+[data-vlist-bubble-markdown] [data-vlist-inline-block] > [data-vlist-line]::before {
+	right: 100%;
+}
+
+[data-vlist-bubble-markdown] [data-vlist-inline-block] > [data-vlist-line]::after {
+	left: 100%;
+}

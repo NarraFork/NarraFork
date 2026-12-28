@@ -449,6 +449,7 @@ function UserBubble({
 	// With nothing between them, the first line also lies under the header: where a platform
 	// keeps the pointer's column above a line, a drag drifting up then still follows it.
 	const blankAbove = bodyIndex === 0 ? contentTop : 0;
+	const lastBlock = measured.blocks.at(-1);
 	// The bubble's bottom padding, for the last line of whichever body block is last.
 	const blankBelow = (index: number) =>
 		index === measured.blocks.length - 1 ? USER_BUBBLE_PADDING : 0;
@@ -490,11 +491,15 @@ function UserBubble({
 						return (
 							<div
 								key="user-markdown"
+								// Its lines reach into the side padding (vlist-markdown.css).
+								data-vlist-bubble-markdown
 								style={{
 									position: "absolute",
 									top,
-									left: USER_BUBBLE_PADDING,
+									left: 0,
 									width: body.contentWidth,
+									boxSizing: "content-box",
+									paddingInline: USER_BUBBLE_PADDING,
 									height: block.height,
 									// This is an exact-height body, not a scroll viewport. Native
 									// scrollbars consume its reserved text line on classic-scrollbar
@@ -549,6 +554,10 @@ function UserBubble({
 						/>
 					);
 				})}
+				{/* Markdown lines take in only the sides; below them reads as the end of the body. */}
+				{lastBlock?.kind === "fixed" && lastBlock.tag === "user-markdown" ? (
+					<CaretFiller top={measured.height - USER_BUBBLE_PADDING} height={USER_BUBBLE_PADDING} />
+				) : null}
 				{bodyBlock ? (
 					<div
 						style={{
