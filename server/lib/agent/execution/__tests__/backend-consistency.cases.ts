@@ -231,8 +231,10 @@ export function describeBackendConsistency(
 					await b.writeFileBytes(at("two.lines"), bytes("2"));
 					const read = (name: string, expectedResolvedPath?: string) =>
 						b.readLines(at(name), { startLine: 1, maxBytes: 10, expectedResolvedPath });
-					expect(text((await read("one.lines", at("one.lines"))).bytes)).toBe("1");
-					await expect(read("one.lines", at("two.lines"))).rejects.toThrow();
+					const { canonicalPath: one } = await b.resolvePathIdentity(at("one.lines"));
+					const { canonicalPath: two } = await b.resolvePathIdentity(at("two.lines"));
+					expect(text((await read("one.lines", one)).bytes)).toBe("1");
+					await expect(read("one.lines", two)).rejects.toThrow();
 					await expect(read("absent.lines")).rejects.toThrow();
 					await expect(read(".")).rejects.toThrow();
 				},
