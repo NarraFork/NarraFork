@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
 	isValidGitHubRepository,
 	OFFICIAL_GITHUB_REPOSITORY,
-} from "../../shared/github-repository";
+} from "../../shared/github-repository.ts";
 
 export function githubRepositoryFromOrigin(origin: string): string | undefined {
 	const match =

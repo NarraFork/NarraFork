@@ -74,6 +74,7 @@ import { isPublicSharePath } from "./lib/app-path-classify";
 import { getRouterBasepath } from "./lib/base-path";
 import { installHostBridge } from "./lib/host-bridge";
 import { getInitialNamespaces, initI18n } from "./lib/i18n";
+import { applyInitialAppearance } from "./lib/initial-appearance";
 
 /**
  * Apply the persisted plugin theme attribute before React mounts so the first
@@ -98,20 +99,8 @@ async function bootstrap() {
 	 * Same reason as the plugin theme above: write the stored palette and wallpaper before
 	 * the first paint. React re-applies them on mount, but by then a full reload would
 	 * already have flashed the default colours.
-	 *
-	 * Loaded with a dynamic import, not a static one. These modules must run before
-	 * `createRoot`, but they are not part of the entry's HMR graph: `main.tsx` cannot
-	 * accept an update, so a static import would reload the whole page on every edit of
-	 * the palette, the wallpaper, or anything they reach.
 	 */
-	if (!isPublicShare) {
-		const [{ applyInitialPalette }, { applyInitialBackground }] = await Promise.all([
-			import("@frontend/lib/palette-apply"),
-			import("@frontend/lib/app-background"),
-		]);
-		applyInitialPalette();
-		applyInitialBackground();
-	}
+	if (!isPublicShare) applyInitialAppearance();
 	/*
 	 * Session handoff with an editor host that embeds this app (the VS Code extension).
 	 *

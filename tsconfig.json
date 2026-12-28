@@ -11,6 +11,7 @@
 		"resolveJsonModule": true,
 		"isolatedModules": true,
 		"noEmit": true,
+		"allowImportingTsExtensions": true,
 		"types": ["bun-types", "vite-plugin-pwa/client"],
 		"paths": {
 			"@server/*": ["./server/*"],

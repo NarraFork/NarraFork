@@ -3,9 +3,9 @@ import { join, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { bundledLanguagesAlias, bundledLanguagesInfo } from "shiki";
 import { defineConfig, type Plugin } from "vite";
-import { editorCodecBuffer } from "./build/editor-codec-buffer";
-import { remoteModuleBoundaries } from "./build/remote-boundaries";
-import { createShikiLanguageAliasMap } from "./build/shiki-language-aliases";
+import { editorCodecBuffer } from "./build/editor-codec-buffer.ts";
+import { remoteModuleBoundaries } from "./build/remote-boundaries.ts";
+import { createShikiLanguageAliasMap } from "./build/shiki-language-aliases.ts";
 
 const root = resolve(import.meta.dirname);
 const aliases = createShikiLanguageAliasMap(bundledLanguagesInfo, bundledLanguagesAlias);
