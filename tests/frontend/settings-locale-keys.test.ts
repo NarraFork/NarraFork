@@ -98,6 +98,9 @@ const TEMPLATE_KEYS = [
 	...["ready", "unknown", "unavailable", "missing", "partial", "hidden"].map(
 		(s) => `modelFlow.${s}`,
 	),
+	...["not_checked", "ready", "login_required", "incompatible", "unavailable"].map(
+		(state) => `antigravity.${state}`,
+	),
 	...["ReadOnly", "DontAsk", "Bypass"].map((mode) => `oauthAppsPolicyPermissionMode${mode}Desc`),
 	...["Gentle", "Chime", "Alert", "Soft"].map((name) => `notifySound${name}`),
 ];

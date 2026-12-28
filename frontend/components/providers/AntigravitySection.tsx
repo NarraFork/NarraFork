@@ -84,12 +84,12 @@ export function AntigravitySection({
 	hiddenModels,
 	onToggleHidden,
 }: AntigravitySectionProps) {
-	const { t } = useTranslation("settings", { keyPrefix: "antigravity" });
+	const { t } = useTranslation("settings");
 	return (
 		<Stack gap="sm">
 			<Switch
-				label={t("enabled")}
-				description={t("enabledHint")}
+				label={t("antigravity.enabled")}
+				description={t("antigravity.enabledHint")}
 				checked={enabled}
 				onChange={(event) => onToggleEnabled(event.currentTarget.checked)}
 			/>
@@ -105,7 +105,7 @@ function AntigravityDetails({
 	hiddenModels,
 	onToggleHidden,
 }: Pick<AntigravitySectionProps, "hiddenModels" | "onToggleHidden">) {
-	const { t } = useTranslation("settings", { keyPrefix: "antigravity" });
+	const { t } = useTranslation("settings");
 	const confirm = useConfirmDialog();
 	const qc = useQueryClient();
 	const [draft, setDraft] = useState<Config>({});
@@ -155,8 +155,8 @@ function AntigravityDetails({
 
 	const groupLabel = (name: string | undefined): string => {
 		if (!name) return "";
-		if (/^GEMINI/i.test(name)) return t("quotaGroupGemini");
-		if (/CLAUDE/i.test(name)) return t("quotaGroupClaude");
+		if (/^GEMINI/i.test(name)) return t("antigravity.quotaGroupGemini");
+		if (/CLAUDE/i.test(name)) return t("antigravity.quotaGroupClaude");
 		return name;
 	};
 
@@ -224,7 +224,7 @@ function AntigravityDetails({
 		try {
 			await action();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : t("failed"));
+			setError(err instanceof Error ? err.message : t("antigravity.failed"));
 		} finally {
 			working.current = false;
 			setBusy(false);
@@ -247,7 +247,7 @@ function AntigravityDetails({
 		return (
 			<Group gap="xs">
 				{!status.isError && <Loader size="xs" />}
-				<Text c="dimmed">{t(status.isError ? "failed" : "loading")}</Text>
+				<Text c="dimmed">{t(status.isError ? "antigravity.failed" : "antigravity.loading")}</Text>
 			</Group>
 		);
 	}
@@ -263,14 +263,14 @@ function AntigravityDetails({
 		<Stack gap="sm">
 			{(error ?? login.data?.error) && <Alert color="red">{error ?? login.data?.error}</Alert>}
 			{login.data?.state === "failed" && login.data.diagnostics?.length ? (
-				<Alert color="gray" title={t("diagnostics")}>
+				<Alert color="gray" title={t("antigravity.diagnostics")}>
 					{login.data.diagnostics.join("\n")}
 				</Alert>
 			) : null}
-			{data.switchIncomplete && <Alert color="yellow">{t("incomplete")}</Alert>}
+			{data.switchIncomplete && <Alert color="yellow">{t("antigravity.incomplete")}</Alert>}
 			<Group>
 				<Badge color={data.probe.state === "ready" ? "green" : "gray"}>
-					{t(data.installed ? data.probe.state : "notInstalled")}
+					{t(data.installed ? `antigravity.${data.probe.state}` : "antigravity.notInstalled")}
 				</Badge>
 				{probing && <Loader size="xs" />}
 				{data.probe.version && <Text size="sm">{data.probe.version}</Text>}
@@ -281,7 +281,7 @@ function AntigravityDetails({
 					disabled={!data.installed || busy || activeLogin}
 					onClick={() => void run(refresh)}
 				>
-					{t("refresh")}
+					{t("antigravity.refresh")}
 				</Button>
 				{data.installed && data.probe.state === "ready" && (
 					<AntigravityQuotaRefreshButton onDone={() => void quotaSnapshots.refetch()} />
@@ -291,7 +291,7 @@ function AntigravityDetails({
 			<Group align="flex-end" gap="xs" wrap="nowrap">
 				<TextInput
 					style={{ flex: 1 }}
-					label={t("executable")}
+					label={t("antigravity.executable")}
 					placeholder="agy"
 					value={config.executablePath || data.resolvedExecutable || ""}
 					onChange={(event) => setDraft({ ...draft, executablePath: event.currentTarget.value })}
@@ -305,24 +305,28 @@ function AntigravityDetails({
 					target="_blank"
 					rel="noopener noreferrer"
 				>
-					{t("install")}
+					{t("antigravity.install")}
 				</Button>
 			</Group>
 
 			{!data.installed && (
 				<Text size="xs" c="dimmed">
-					{t(data.config.executablePath ? "configuredPathHint" : "installHint")}
+					{t(
+						data.config.executablePath
+							? "antigravity.configuredPathHint"
+							: "antigravity.installHint",
+					)}
 				</Text>
 			)}
 			{data.installed && data.probe.error && (
-				<Alert color="yellow" title={t("probeError")}>
+				<Alert color="yellow" title={t("antigravity.probeError")}>
 					{data.probe.error}
 				</Alert>
 			)}
 
 			<Select
-				label={t("model")}
-				placeholder={t("default")}
+				label={t("antigravity.model")}
+				placeholder={t("antigravity.default")}
 				clearable
 				data={models.map(({ id, name }) => ({ value: id, label: name }))}
 				value={config.defaultModel || null}
@@ -330,8 +334,8 @@ function AntigravityDetails({
 			/>
 
 			<Select
-				label={t("effort")}
-				placeholder={t("default")}
+				label={t("antigravity.effort")}
+				placeholder={t("antigravity.default")}
 				clearable
 				data={levels}
 				value={config.defaultThoughtLevel ?? null}
@@ -341,14 +345,14 @@ function AntigravityDetails({
 			/>
 
 			<Switch
-				label={t("autoSwitch")}
+				label={t("antigravity.autoSwitch")}
 				disabled={!data.keyringSupported}
 				checked={config.autoSwitchAccount ?? false}
 				onChange={(event) => setDraft({ ...draft, autoSwitchAccount: event.currentTarget.checked })}
 			/>
 
 			<Switch
-				label={t("disableAutoUpdate")}
+				label={t("antigravity.disableAutoUpdate")}
 				checked={config.disableAutoUpdate ?? true}
 				onChange={(event) => setDraft({ ...draft, disableAutoUpdate: event.currentTarget.checked })}
 			/>
@@ -376,13 +380,13 @@ function AntigravityDetails({
 						})
 					}
 				>
-					{t("save")}
+					{t("antigravity.save")}
 				</Button>
 			</Group>
 
 			{models.length > 0 && (
 				<Stack gap="xs">
-					<Text fw={600}>{t("visibleModels")}</Text>
+					<Text fw={600}>{t("antigravity.visibleModels")}</Text>
 					{models.map(({ id, name }) => (
 						<Switch
 							key={id}
@@ -395,10 +399,10 @@ function AntigravityDetails({
 			)}
 
 			<Stack gap="xs">
-				<Text fw={600}>{t("accounts")}</Text>
+				<Text fw={600}>{t("antigravity.accounts")}</Text>
 				{!data.keyringSupported && (
 					<Text size="xs" c="dimmed">
-						{t("singleAccountHint")}
+						{t("antigravity.singleAccountHint")}
 					</Text>
 				)}
 				<Group>
@@ -413,14 +417,18 @@ function AntigravityDetails({
 							})
 						}
 					>
-						{t("login")}
+						{t("antigravity.login")}
 					</Button>
 				</Group>
 
 				{activeLogin && (
 					<Stack gap="xs">
 						<Text size="sm">
-							{t(login.data?.state === "submitted" ? "submitted" : "loginHint")}
+							{t(
+								login.data?.state === "submitted"
+									? "antigravity.submitted"
+									: "antigravity.loginHint",
+							)}
 						</Text>
 						{login.data?.state === "waiting" && login.data.authUrl && (
 							<Button
@@ -430,13 +438,13 @@ function AntigravityDetails({
 								target="_blank"
 								rel="noopener noreferrer"
 							>
-								{t("openGoogle")}
+								{t("antigravity.openGoogle")}
 							</Button>
 						)}
 						{login.data?.state !== "submitted" && (
 							<>
 								<PasswordInput
-									label={t("code")}
+									label={t("antigravity.code")}
 									value={code}
 									maxLength={4096}
 									autoComplete="off"
@@ -458,7 +466,7 @@ function AntigravityDetails({
 										})
 									}
 								>
-									{t("submit")}
+									{t("antigravity.submit")}
 								</Button>
 							</>
 						)}
@@ -473,12 +481,14 @@ function AntigravityDetails({
 								})
 							}
 						>
-							{t("cancel")}
+							{t("antigravity.cancel")}
 						</Button>
 					</Stack>
 				)}
 
-				{login.data?.state === "success" && <Alert color="green">{t("loggedIn")}</Alert>}
+				{login.data?.state === "success" && (
+					<Alert color="green">{t("antigravity.loggedIn")}</Alert>
+				)}
 
 				{!data.keyringSupported && activeAccountQuotas.length > 0 && (
 					<Group gap="xs">
@@ -499,14 +509,14 @@ function AntigravityDetails({
 					<Group key={account.id} justify="space-between" wrap="nowrap">
 						<Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
 							<Text size="sm" truncate>
-								{account.email ?? `${t("account")} ${account.id.slice(0, 8)}`}
+								{account.email ?? `${t("antigravity.account")} ${account.id.slice(0, 8)}`}
 							</Text>
 							{editingNote === account.id ? (
 								<Group gap={4} wrap="nowrap">
 									<TextInput
 										size="xs"
 										autoFocus
-										placeholder={t("notePlaceholder")}
+										placeholder={t("antigravity.notePlaceholder")}
 										value={noteDraft}
 										maxLength={120}
 										onChange={(event) => setNoteDraft(event.currentTarget.value)}
@@ -516,7 +526,7 @@ function AntigravityDetails({
 										}}
 									/>
 									<Button size="xs" variant="subtle" onClick={() => void saveNote(account.id)}>
-										{t("save")}
+										{t("antigravity.save")}
 									</Button>
 								</Group>
 							) : (
@@ -529,7 +539,7 @@ function AntigravityDetails({
 										setEditingNote(account.id);
 									}}
 								>
-									{account.note ?? t("addNote")}
+									{account.note ?? t("antigravity.addNote")}
 								</Button>
 							)}
 						</Group>
@@ -546,12 +556,16 @@ function AntigravityDetails({
 									}
 								/>
 							))}
-							{account.id === data.activeId && <Badge color="green">{t("active")}</Badge>}
+							{account.id === data.activeId && (
+								<Badge color="green">{t("antigravity.active")}</Badge>
+							)}
 							<Switch
 								size="xs"
 								checked={!account.disabled}
 								disabled={busy || activeLogin}
-								aria-label={t("enabledToggle", { name: account.note ?? account.email ?? "" })}
+								aria-label={t("antigravity.enabledToggle", {
+									name: account.note ?? account.email ?? "",
+								})}
 								onChange={(event) => {
 									const enabled = event.currentTarget.checked;
 									void run(async () => {
@@ -575,7 +589,7 @@ function AntigravityDetails({
 										})
 									}
 								>
-									{t("switch")}
+									{t("antigravity.switch")}
 								</Button>
 							)}
 							<Button
@@ -584,14 +598,14 @@ function AntigravityDetails({
 								size="xs"
 								disabled={busy || activeLogin}
 								onClick={async () => {
-									if (!(await confirm({ message: t("removeConfirm") }))) return;
+									if (!(await confirm({ message: t("antigravity.removeConfirm") }))) return;
 									await run(async () => {
 										await request(`${PATH}/accounts/${account.id}`, { method: "DELETE" });
 										await invalidateAll();
 									});
 								}}
 							>
-								{t("remove")}
+								{t("antigravity.remove")}
 							</Button>
 						</Group>
 					</Group>
