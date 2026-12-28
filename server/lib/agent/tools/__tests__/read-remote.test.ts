@@ -46,7 +46,7 @@ function remoteRead(content: string | Uint8Array, maxRpcBytes = Number.POSITIVE_
 		narratorId: "read-remote-test",
 		cwd: "/remote",
 		signal: new AbortController().signal,
-		permissionMode: "bypassPermissions",
+		locale: "en",
 		requestPermission: async () => ({ behavior: "allow" }),
 		resolveBackend: () => backend,
 	};
