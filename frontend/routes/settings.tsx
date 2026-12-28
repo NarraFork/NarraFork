@@ -24,7 +24,12 @@ import {
 } from "../hooks/usePlatform";
 import { useScrollToHash } from "../hooks/useScrollToHash";
 import { SettingsDraftContext, type SettingsDraftRef } from "../hooks/useSettingsDraft";
-import { APP_VIEWPORT_BOTTOM, SAFE_AREA_INSET_BOTTOM } from "../lib/safe-area";
+import {
+	APP_SHELL_HEADER_OFFSET,
+	APP_SHELL_MAIN_PADDING_BOTTOM,
+	APP_VIEWPORT_BOTTOM,
+	SAFE_AREA_INSET_BOTTOM,
+} from "../lib/safe-area";
 import {
 	getSettingsNavGroups,
 	getVisibleSettingsNavItems,
@@ -36,11 +41,13 @@ export const Route = createFileRoute("/settings")({
 	component: SettingsLayout,
 });
 
-/** Fill Main to its visible bottom, leaving only the device safe area and WCO title-bar strip. */
-const SETTINGS_SIDEBAR_HEIGHT = `calc(
-	${APP_VIEWPORT_BOTTOM} - var(--mantine-spacing-md) - ${SAFE_AREA_INSET_BOTTOM} -
-	var(--nf-wco-strip-height, 0px)
-)`;
+/**
+ * The viewport minus everything Main pads: the shell header's offset and the `md` gutter above,
+ * `APP_SHELL_MAIN_PADDING_BOTTOM` below. Leaving either out makes short pages scroll.
+ */
+// Under WCO the shell's title-bar strip sticks over Main's top edge (styles/wco.css): the
+// sidebar sticks below it and is that much shorter (the variable is unset outside WCO).
+const SETTINGS_SIDEBAR_HEIGHT = `calc(${APP_VIEWPORT_BOTTOM} - ${APP_SHELL_HEADER_OFFSET} - var(--mantine-spacing-md) - ${APP_SHELL_MAIN_PADDING_BOTTOM} - var(--nf-wco-strip-height, 0px))`;
 
 function SettingsLayout() {
 	const { data: user } = useCurrentUser();
@@ -103,15 +110,16 @@ function SettingsLayout() {
 					style={{
 						borderRight: "1px solid var(--mantine-color-default-border)",
 						position: "sticky",
-						// Keep the nav within Main's scrollport: its height subtracts Main's top inset
-						// and the device safe area. Under WCO, the sticky inset and height account for
-						// the title-bar strip exactly once.
+						// AppShell.Main owns the header offset + md gutter as scroll-container padding.
+						// A sticky inset is measured from that padded edge, so any value beyond the WCO
+						// title-bar strip's height would add the same offset again once Main becomes
+						// scrollable; under WCO the nav sticks just below that strip.
 						top: "var(--nf-wco-strip-height, 0px)",
 						maxHeight: SETTINGS_SIDEBAR_HEIGHT,
 					}}
 					visibleFrom="sm"
 				>
-					<ScrollArea.Autosize mah={SETTINGS_SIDEBAR_HEIGHT} pr="xs">
+					<ScrollArea h={SETTINGS_SIDEBAR_HEIGHT} pr="xs">
 						{navGroups.map((group, index) => (
 							<Fragment key={group.id}>
 								<Text
@@ -148,7 +156,7 @@ function SettingsLayout() {
 								<Text size="xs">{t("instanceAdminOnlyHint")}</Text>
 							</Alert>
 						)}
-					</ScrollArea.Autosize>
+					</ScrollArea>
 				</Box>
 
 				{/* Main content column */}
