@@ -14,6 +14,7 @@ import type {
 	UsageStackedTimeSeriesResponse,
 	UserUsageTotalsResponse,
 } from "@frontend/types/usage-history";
+import { addBuckets, bucketStartAt, DEFAULT_USAGE_TIME_ZONE } from "@shared/usage-time-zone";
 import { ApiError, authorizedFetch, readFetchError } from "./api/client";
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -28,10 +29,27 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 /** 读者的日历：统计按它切日，服务端不会用自己进程的时区去猜。 */
 function readerTimeZone(): string {
 	try {
-		return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+		return Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_USAGE_TIME_ZONE;
 	} catch {
-		return "UTC";
+		return DEFAULT_USAGE_TIME_ZONE;
 	}
+}
+
+export function usageHistoryDateFilters(
+	startDay: string | null,
+	endDay: string | null,
+): Pick<UsageHistoryFilters, "startDate" | "endDate"> {
+	const timeZone = readerTimeZone();
+	const midnightLabel = (day: string) => `${day}T00:00:00.000Z`;
+	const start = startDay ? bucketStartAt(midnightLabel(startDay), timeZone) : null;
+	// 接口包含结束时刻；下一日的起点不一定离当天起点正好 24 小时。
+	const nextDayStart = endDay
+		? bucketStartAt(addBuckets(midnightLabel(endDay), 1, "day"), timeZone)
+		: null;
+	return {
+		startDate: start?.toISOString(),
+		endDate: nextDayStart ? new Date(nextDayStart.getTime() - 1).toISOString() : undefined,
+	};
 }
 
 function appendUsageHistoryFilters(params: URLSearchParams, filters: UsageHistoryFilters): void {
