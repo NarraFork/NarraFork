@@ -26,7 +26,7 @@ keywords:
   - setSqlStatementObserver
   - keepNames
 status: draft
-verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
+verified_at: 083fdbc5523c793b760c860681fda39c1653fc52
 ---
 # 主线程阻塞分析
 
@@ -40,7 +40,7 @@ verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
 
 ## 采样器（`lib/main-thread/sampler.ts`）
 - 用 `node:inspector` 的 Profiler，间隔 10ms（`MAIN_THREAD_SAMPLING_INTERVAL_MS`）。每 10 秒，或卡顿后提前（每秒最多一次），停止再立即重启，把关闭的一段交给服务，同时给出切段时刻（profile 自己的 `endTime` 是最后一个样本的时间，不能当窗口结束）。
-- Bun 只在 JS 或它调用的原生代码（`bun:sqlite`、`JSON.parse` 等）运行时出样本，空闲不出，所以样本数 × 间隔就是忙碌时间；样本时间与 `performance.timeOrigin + performance.now()` 同一时钟。原生调用显示为调用方下面的一帧（如 `get`、`parse`）。
+- Bun 只在 JS 或它调用的原生代码（`bun:sqlite`、`JSON.parse` 等）运行时出样本，空闲不出，所以样本数 × 间隔就是忙碌时间；样本时间跟着系统时钟走（同 `Date.now()`）。不能用 `performance.timeOrigin + performance.now()` 去对：它保留进程启动时的偏差，系统校时后卡顿里就一个样本都对不上。切窗时取当下的 `Date.now() - performance.now()` 换算。原生调用显示为调用方下面的一帧（如 `get`、`parse`）。
 - 运行时手动 `POST /api/diagnostics/cpu-profile` 改由采样器切出一段返回（`cpuProfiler.setContinuousCapture`）：Bun 每线程只有一个采样器，否则第二次录制会报“已在运行”。`cpu-profiler.ts` 的 `inspectorInUse()` 与 `postToInspector` 两处共用。
 
 ## 入口计时（`lib/main-thread/entries.ts`）

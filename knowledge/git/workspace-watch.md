@@ -11,6 +11,8 @@ anchors:
   - server/services/__tests__/git-workspace-consistency.executor.integration.ts
   - server/services/git-workspace.ts
   - server/services/git-workspace.test.ts
+  - server/lib/shared-fresh-runs.ts
+  - server/lib/shared-fresh-runs.test.ts
   - server/services/git-workspace-access.ts
   - server/services/git-workspace-access-scan.ts
   - server/services/git-workspace-path-policy.ts
@@ -47,16 +49,16 @@ keywords:
   - 改动归属
   - file_attributions
 status: draft
-verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
+verified_at: 083fdbc5523c793b760c860681fda39c1653fc52
 ---
 # 工作区归属与监听
 
 一个叙述者对应哪个 git 工作树、当前用户能不能读写它、谁改了哪些文件、改动如何推给订阅者。git 命令本身与状态缓存见 [git 服务与状态](service-status.md)。
 
 ## 关键规则
-- 工作区由叙述者解析，不信任客户端路径：`resolveNarratorGitTarget` 取叙述者的 cwd 与设备。远程设备取 `workspaceDirectories` 中该设备记录的目录（旧行回退其 `workspaceContext`），没有记录时才用设备 `defaultCwd`；本地用会话 cwd。随后探测 `rev-parse`（超时 10s、输出 32KB），得到 `GitWorkspaceState`（ready / not_git / missing_directory / git_unavailable / access_denied / device_offline / unsupported），并以 `sha256(设备, 根路径)` 算出 `workspaceKey` / `repositoryKey`。裸仓库一律 unsupported（`git-workspace.ts:probeLocalGitWorkspace`）。
+- 工作区由叙述者解析，不信任客户端路径：`resolveNarratorGitTarget` 取叙述者的 cwd 与设备。远程设备取 `workspaceDirectories` 中该设备记录的目录（旧行回退其 `workspaceContext`），没有记录时才用设备 `defaultCwd`；本地用会话 cwd。随后探测 `rev-parse`（超时 10s、输出 32KB），得到 `GitWorkspaceState`（ready / not_git / missing_directory / git_unavailable / access_denied / device_offline / unsupported），并以 `sha256(设备, 根路径)` 算出 `workspaceKey` / `repositoryKey`。裸仓库一律 unsupported（`git-workspace.ts:probeLocalGitWorkspace`）。本地探测按目录合并（`lib/shared-fresh-runs.ts:SharedFreshRuns`）：调用者只加入还没开始的那次，正在跑时后来的一起等下一次，所以结果不会比请求旧；最后一个调用者取消时才中止进程。共享的只有目录事实，访问判定仍按会话各做一遍。
 - 请求带的 `workspaceKey` 与当前解析结果不符就报 409 `GIT_WORKSPACE_CHANGED`（`assertGitWorkspaceKey`）；`cachedDiscovery` 仅用于展示类读取，写操作始终走未缓存探测。
-- 访问判定 `authorizeGitTargetForPrincipal`：总预算 30s，工作区解析后的项目与路径检查再限 5s（`GitAccessScan`，超时报 503 `GIT_WORKSPACE_ACCESS_CHECK_UNAVAILABLE`，即失败关闭）。依次检查叙述者 ACL、上下文项目、远程设备授权、OAuth 运行时策略、执行策略对 cwd/根/仓库路径的读写（`gitPathPolicyAllows`，整树操作不能跳过被禁子目录），并对本地后端拒绝 NarraFork 数据目录与 .ssh/.aws/.gnupg/.kube 等密钥路径。
+- 访问判定 `authorizeGitTargetForPrincipal`：总预算 30s，工作区解析后的项目与路径检查再限 5s（`GitAccessScan`，超时报 503 `GIT_WORKSPACE_ACCESS_CHECK_UNAVAILABLE`，即失败关闭）。依次检查叙述者 ACL、上下文项目、远程设备授权、OAuth 运行时策略、执行策略对 cwd/根/仓库路径的读写（`gitPathPolicyAllows`，整树操作不能跳过被禁子目录），并对本地后端拒绝 NarraFork 数据目录与 .ssh/.aws/.gnupg/.kube 等密钥路径（私有目录的真实位置最多复用 5 秒，见[审批流程](../security/tool-permissions/flow.md)的受保护路径）。
 - 被拒原因：`gitPathPolicyDecision` 的 `deny` 判定带上挡路的黑名单规则（`evaluatePath` 造成的拒绝没有），`authorizeGitTargetWithinBudget` 把它作为 403 `GIT_WORKSPACE_ACCESS_DENIED` 的 `details = { denial: { code: "directory_rule", rulePath?, source?, projectId? } }` 抛出；`redactDeniedTarget` 把同一个 `denial` 写进 `access_denied` 的占位工作区（之后 `requireReadyGitTarget` 的 403 也带它），`getNarratorGitSummary` 的 403 占位工作区和订阅的 `git_workspace_error`（`kind: "denied"`）也带它（`gitWorkspaceDenialIn`）。`source` 说明规则设在哪里：`global`、`project`（附 `projectId`）、`narrator`（本会话自己的），以及 `parent`（策略来源链上的其他会话；按规则的 `ownerId` 与本会话不同判断，`directoryRuleDenial`）。`rulePath`、`source`、`projectId` 只给管理员或叙述者所有者（`principal.isAdmin || narrator.ownerUserId === principal.userId`），其他调用者只拿到 `{ code: "directory_rule" }`：规则路径会透露 `redactDeniedTarget` 抹掉的工作区路径。`denyAll` 规则设在工作树内、就是工作树或在它的上级目录时，整个工作区都不可管理（改 `denyWrite`、停用或删除规则即可恢复，见 `git-workspace.test.ts` 的 `a denyAll directory rule inside the worktree names itself in the refusal`）。
 - 工作树退役预检、删除和恢复专用 `authorizeGitWorktreeRemovalForPrincipal`：在会话和仓库的写授权之外，还按目标规范路径复核设备、权限、保护目录和相关项目。仅当 cwd 或检出根因子目录白名单而非黑名单被拒时，才可用精确目标的 `full` 或主树 `.worktrees` 的 `full`（仅直接子项），并返回 `removalOnlyPath` 交退役服务核实同仓 Git 清单和 ready 登记。仅对账已开始的退役时可用未决日志中同路径同仓的 ready 登记快照，不扩展新删除权限；一般 Git、列表、创建和 Git 元数据路径均不享此例外。见 `git-workspace.test.ts` 的 `single-worktree retirement authorization`。
 - 非管理员还要过「相关项目」检查：路径祖先或其子孙登记为别人的项目时，必须对该项目有读权限，写权限取交集；被拒绝时目标被抹掉路径和键，只剩 `access_denied`（`redactDeniedTarget`）。`capabilities.write` 为假时写请求直接 403。
