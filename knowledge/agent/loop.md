@@ -59,7 +59,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 ---
 # Agent Loop
 
@@ -73,6 +73,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 没有宿主的循环（反思、搜索探测）用 `loop-transcript.ts:LoopTranscript` 在内存里维护同样形状的行，请求同样走 `buildAdapterHistory`，没有第二套构造方式。
 - 工具调用分组：同一轮内的 tool_use 按提供商顺序分组，连续的并行安全工具并发，其余各自成组形成串行屏障（`shared/tool-parallel-groups.ts:groupToolExecutions`）。Bash 默认串行，仅 `parallel: true` 且无 `strict_serial` 才可并行；Agent 之后的 Watch/Send、Send 之后的 Watch 开新组。流式过程中可以提前启动已成形的调用（`tool-execution-groups.ts:selectStreamingToolExecutions`），参数流没有形成合法输入的调用不会被执行（`loop.ts:shouldEagerExecuteTool`）。
 - 模型请求边界先由 `beforeQuestionModelInput` 对投影后的异步答复执行权限检查（失败阻止请求），再调用尽力而为的采用回调；不能用写入历史或已物化回执代替实际供给。
+- 运行时模型/强度覆盖由 `getRuntimeSettingsOverride` 在首轮、重试和超时重试边界读取，`applyPendingRuntimeSettings` 解析新模型（仅 `reasoningEffort` 变化时不解析模型）。新模型解析失败直接抛错让本轮以可读原因失败，不再静默沿用旧 adapter 发请求；`getRuntimeSettingsOverride` 自身的异常仍按拒绝策略冒泡，`hasPendingRuntimeSettingsOverride` 的探测失败按无待切换处理。
 - Turn 身份：每次 `agentLoop` 入口生成一个 `turnId`（或沿用 `config.turnId`），`rootTurnId` 缺省等于它，并写回 config；同一调用的重试、工具后续请求与 `runReflectionLoop` 的嵌套循环复用这两个值。每个 `ChatParams` 还透传 `config.codexLineage`。
 - 恢复工具调用不经过 `agentLoop` 入口：`executePersistedToolAfterReflections` 在 reflection 或 Agent 委派之前，先为 recovered config 确定 `turnId`（沿用或新生成）与 `rootTurnId`（config → `codexLineage.rootTurnId` → 本次 turnId），因此恢复 reflection 复用恢复 turn，嵌套委派仍保留原根 turn。
 - 工具执行器把宿主配置中的 `scheduledTaskId`、`turnId` / `rootTurnId` 传给 `ToolContext`；这些值不来自模型参数，也不替代权限判断（`tool-executor.ts:executeToolUntraced`）。

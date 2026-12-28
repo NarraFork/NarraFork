@@ -19,7 +19,7 @@ keywords:
   - modelProtocols
   - tutorial
 status: draft
-verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
+verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 ---
 # 模型提供商
 
@@ -33,7 +33,7 @@ verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 - 设置页与路由：添加连接、模型列表缓存、本机导入，在 [设置页与路由](settings-ui.md)。
 
 ## 关键规则
-- 模型 ID 形如 `prefix:model`，`resolveProviderAndModel` 先查内置来源（`ProviderSourceRegistry`，路由与就绪状态必须一起注册），内置都不接受时才查插件提供的外部来源，因此插件不能抢占内置前缀；都没有则抛出 “provider is not configured”（`provider.ts`）。前缀 `tutorial` 已退役，直接报错。
+- 模型 ID 形如 `prefix:model`，`resolveProviderAndModel` 先查内置来源（`ProviderSourceRegistry`，路由与就绪状态必须一起注册），内置都不接受时才查插件提供的外部来源，因此插件不能抢占内置前缀；都没有则抛出 `Provider "<prefix>" is not configured for model "<requestedModel>"`，并提示检查供应商设置、恢复供应商或换模型（`provider.ts`）。前缀 `tutorial` 已退役，直接报错。
 - 内置来源：tokendance、codex、CommandCode，以及 anthropic / nug / openai / gemini 四族按配置实例化的 API 连接（`registerCredentialProviderSource`）。
 - 多密钥连接包 `PooledProvider`，单密钥直连（判定分支见 [凭证池与存储](../credentials.md)）。
 - 引用模型却解析不出提供商时是不可重试的注册表错误，与瞬时上游失败区分，见适配器节点。

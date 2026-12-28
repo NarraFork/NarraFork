@@ -3,7 +3,12 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { testEnvironment } from "../../../tests/preload";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessageRefs, narratorMessages, narrators } from "../../db/schema";
-import { registerAutoSourceProbe, resolveEffectiveModel, settings } from "../../lib/settings";
+import {
+	AutoModelUnavailableError,
+	registerAutoSourceProbe,
+	resolveEffectiveModel,
+	settings,
+} from "../../lib/settings";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
 
 // Keep this heavy import graph out of the pure routing tests. No module mocks:
@@ -27,6 +32,7 @@ function bindAutoSourceProbe() {
 	registerAutoSourceProbe((provider) => ({
 		available: available[provider] ?? false,
 		subscription: false,
+		configured: settings.customApiProviders?.some((it) => it.prefix === provider) ?? false,
 	}));
 }
 
@@ -219,5 +225,27 @@ describe("real ensureNarrator auto-source affinity after eviction", () => {
 		expect(rebuilt.model).toBe(NUG2);
 		expect(rebuilt.provider).toBe("nug2");
 		expect(rebuilt._modelSelectionRef).toBe(NUG2);
+	});
+
+	test("a deleted provider is not a candidate even when a legacy custom model still names it", async () => {
+		seedNarrator("session", AUTO);
+		await startOnNugjp("session");
+		settings.customApiProviders = settings.customApiProviders?.filter(
+			(provider) => provider.prefix !== "nugjp",
+		);
+		settings.agent.customModels = [
+			{ value: NUG2, label: NUG2, provider: "nug2" },
+			{ value: "claude-opus-4-6", label: "legacy", provider: "nugjp" },
+		];
+		available.nug2 = true;
+		// The persisted sticky binding and the stale custom model must not win the route.
+		expect(resolveEffectiveModel(AUTO, NUGJP)).toBe(NUG2);
+		evict("session");
+		const rebuilt = await ensureNarrator("session", "en");
+		expect(rebuilt.model).toBe(NUG2);
+		expect(rebuilt.provider).toBe("nug2");
+		// With no configured source left the error names the auto model, not a dead prefix.
+		settings.customApiProviders = [];
+		expect(() => resolveEffectiveModel(AUTO)).toThrow(AutoModelUnavailableError);
 	});
 });

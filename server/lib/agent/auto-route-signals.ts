@@ -11,10 +11,11 @@ export function autoSourceFacts(
 	provider: string,
 	now = Date.now(),
 	value?: string,
-): Pick<RoutingSource, "available" | "subscription" | "recoversAt"> {
+): Pick<RoutingSource, "available" | "subscription" | "recoversAt"> & { configured?: boolean } {
 	const group = getSourceGroupByPrefix(provider);
-	// Unknown prefixes still reach the lower-level resolver's configuration error.
-	if (!group) return { available: true, subscription: false };
+	// A binding whose prefix owns no configured source can never resolve; leave it out of
+	// auto routing instead of letting it win as if it were serviceable.
+	if (!group) return { available: false, subscription: false, configured: false };
 	const template = getServiceTemplate(group.templateId);
 	const available =
 		!group.disabled &&

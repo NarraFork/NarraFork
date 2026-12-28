@@ -25,6 +25,8 @@ anchors:
   - shared/auto-route-strategy.test.ts
   - shared/model-routing.ts
   - server/lib/settings/provider.ts#autoCandidateGroups
+  - server/lib/settings/index.ts#purgeStaleAgentModelRefs
+  - server/routes/settings.ts#purgeRemovedProviderCaches
   - server/services/model-routing.ts
   - server/routes/model-routing.test.ts
   - server/routes/model-runtime.test.ts
@@ -130,7 +132,7 @@ keywords:
   - manualSources
   - inputLimited
 status: draft
-verified_at: c0169812699377b89bea4924a5f117a0785e1999
+verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 ---
 # 来源组与模型列表
 
@@ -157,9 +159,9 @@ verified_at: c0169812699377b89bea4924a5f117a0785e1999
   - 尚未入库的普通同供应商别名只选一个自动候选，精确优先，同等时取字典序较小的完整值。已经确认归属的来源和上游 ID 自带冒号的渠道按完整绑定分别参与，保留首次出现顺序；显式开启的来源不会再被旧的供应商去重逻辑吞掉。
   - 未入选的同款别名、关闭自动或供应商被排除的绑定仍可手动固定。没有自动候选不创建 `auto:` 入口；手动固定不受排序偏好影响。
 - `shared/model-routing.ts:routingRule` 按模型例外 → 实例默认 → 内置智能顺序查找，命中即整条采用。`orderAutoCandidates` 排列表，`decideAutoRoute` 返回来源和原因；前端 `previewModelSource` 用同一算法预测，不是[实际请求记录](catalog.md)。
-  - 可用且未受输入限制的来源始终优先。`autoRoutingSources` 比较同一模型各来源已声明的输入模态，缺少并集中某种模态则标 `inputLimited`；未声明不当作受限。受限只影响自动排序：菜单里该来源仍可手选并提示输入类型较少，自动项只在没有任何可用来源时禁用。`autoSourceFacts` 只读内存，结合来源开关和模板的模型、凭证可用性；订阅标记取自模板（Codex、Kimi Code、OpenCode Go）。
+  - 可用且未受输入限制的来源始终优先。`autoRoutingSources` 比较同一模型各来源已声明的输入模态，缺少并集中某种模态则标 `inputLimited`；未声明不当作受限。受限只影响自动排序：菜单里该来源仍可手选并提示输入类型较少，自动项只在没有任何可用来源时禁用。`autoSourceFacts` 只读内存，结合来源开关和模板的模型、凭证可用性；订阅标记取自模板（Codex、Kimi Code、OpenCode Go）。前缀找不到来源组时返回 `configured:false`、`available:false`（探测函数未报告 `configured` 时视为已配置），`autoCandidateGroups` 与 `autoRoutingSources` 都会过滤这类绑定，例如删除供应商后残留的旧 `customModels`；全部被过滤时与空集一样返回 `null`，选 `auto:` 得到不可用错误，不会解析到已删除前缀。
   - 智能 `smart` 依启用顺序逐项比较；内置为沿用上次来源 `sticky` → 订阅 `subscription` → 参考价 `price`（每百万输入与输出之和，未知价排后）。因素可重排或全关，相同优先级保持原序。
-  - 沿用按完整 `供应商:模型` 比较，同一网关的两个渠道不混为一个；只有供应商，或该绑定已不在候选里时，才按供应商匹配。
+  - 沿用按完整 `供应商:模型` 比较，同一网关的两个渠道不混为一个；只有供应商，或该绑定已不在候选里时，才按供应商匹配。引用已删除/未配置前缀的沿用值不会匹配任何候选，等价于没有粘性。
   - Kimi Code、OpenCode Go 的额度在 15 分钟内重置（`recoversAt`，模板 `waitsForReset`）时，正在用它的会话把它当作可用来排序，由[运行调度](../../narrator/runtime/orchestrator.md)的额度等待接手；其他来源没有等待路径，不能服务就换。
   - 手动 `ordered` 只用于单模型，按完整来源值排序；未列出的仍可用，跟在同等可用性的指定项之后。它是优先级，不是固定或禁用。
   - 首名可服务时，原因来自与次名分出胜负的条件；单项为 `only`，完全平手为 `fallback`。全不可服务时返回 `unavailable`，尽量保留上次绑定，否则取首项；空集返回 `null`。直接选中的 auto 没有候选会报错，摘要解析无候选则转默认模型，不能把失败的摘要候选当作本次决策。
@@ -191,7 +193,7 @@ verified_at: c0169812699377b89bea4924a5f117a0785e1999
 - 用途与显隐走实例草稿。离开设置时由[统一的离开确认](../../platform/settings.md)处理，在设置内切换页面不丢草稿。模型表、详情与覆盖见[模型目录](catalog.md)。
 - [供应商页](../providers/settings-ui.md)的 `AutoParticipationSwitch` 控制来源是否参与自动路由。`ModelProtocolSelect` 在来源参数的高级设置中使用，不由供应商列表写入；保存规则见[实例设置](../../platform/settings.md)。
 - 前缀迁移同时重写 `modelProtocols` 与旧 `modelProtocolOverrides`，保留上游 ID 内的冒号。还要改模型手动顺序及单步撤销里的绑定，涉及选路配置时更新其修订；协议键或顺序发生冲突，在移动连接级覆盖前拒绝迁移。
-- [旧模型引用](../../data/migrations.md)在启动和导入时迁移。改前缀走 `provider-prefix-migration-service.ts`，`rewriteLibrary` 和连接覆盖一起预检冲突，保持模型 ID 与渠道；`migrateProviderPrefixReferences` 只改设置草稿，模型库与覆盖在数据库更新成功后和设置保存同步写入，失败一起还原，中途停机由启动时的日志恢复回退。前缀中间可以有空格，首尾空白、换行和控制字符不行（`MODEL_BINDING_PATTERN`）。模型已不可用的叙述者批量修复见 `broken-model-migration-service.ts`（`countNarratorsByProvider` 在删除或停用供应商之前按前缀数出绑定的未归档会话，走状态索引和读 Worker，超时 5 秒；扫描 `scanBrokenModelNarrators` 按 id 键集每批 250 行在读 Worker 上执行，`worker-required`、30s 超时；`provider_missing` 默认勾选，`model_not_listed` 默认不勾，规则在前端 `broken-model-selection.ts`）。
+- [旧模型引用](../../data/migrations.md)在启动和导入时迁移。改前缀走 `provider-prefix-migration-service.ts`，`rewriteLibrary` 和连接覆盖一起预检冲突，保持模型 ID 与渠道；`migrateProviderPrefixReferences` 只改设置草稿，模型库与覆盖在数据库更新成功后和设置保存同步写入，失败一起还原，中途停机由启动时的日志恢复回退。前缀中间可以有空格，首尾空白、换行和控制字符不行（`MODEL_BINDING_PATTERN`）。模型已不可用的叙述者批量修复见 `broken-model-migration-service.ts`（`countNarratorsByProvider` 在删除或停用供应商之前按前缀数出绑定的未归档会话，走状态索引和读 Worker，超时 5 秒；扫描 `scanBrokenModelNarrators` 按 id 键集每批 250 行在读 Worker 上执行，`worker-required`、30s 超时；`provider_missing` 默认勾选，`model_not_listed` 默认不勾，规则在前端 `broken-model-selection.ts`）。删除供应商时 `purgeRemovedProviderCaches` 还会经 `purgeStaleAgentModelRefs` 清掉 `agent` 里指向该前缀的 `defaultModel`、summary/翻译/子代理/隐藏/自定义模型（含只在 `provider` 字段带前缀的旧格式）、`autoExcludedProviders`、`disabledProviders`、`providerOrder`、`modelProtocols`/`modelProtocolOverrides` 与 ordered 路由规则的 `sources`，并在设置保存后按批清空 `narrators.pendingModelRestore` 中指向旧前缀的值，避免临时模型收尾把旧绑定写回会话模型。
 
 ## 改它时
 - 加一类来源：`sourcing/templates.ts` 描述它（每个模板都带 `listModels`，由 `byId` 统一补上），目录持有者要 `registerModelListReader` 注册读取器，`source-groups.ts` 派生视图，`presets.ts` 经 `GET /api/sourcing/templates` 给前端；设置或插件注册表修订号变化才重建来源组。

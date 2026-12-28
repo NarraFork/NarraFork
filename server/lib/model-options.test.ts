@@ -10,6 +10,7 @@ import {
 	captureModelOptionsArray,
 	type ModelOptionInput,
 	ModelOptionsError,
+	registerModelOptionsCapture,
 } from "./model-options-contract";
 import { WorkerHandle } from "./worker-runtime/lifecycle";
 
@@ -21,11 +22,39 @@ const { decodeBundledCatalog } = await import("./model-catalog/source");
 const { librarySnapshot, libraryInventory, publishLibrary } =
 	await import("./model-catalog/model-library");
 const { CodexManager, __setCodexManagerForTests } = await import("./codex-manager");
+// The fixture connections below are synthetic; register the capture owner their protocol needs.
+const unregisterCapture = registerModelOptionsCapture("completions-compatible", () =>
+	captureModelOptionsArray([], (row) => row),
+);
 const clients: InstanceType<typeof ModelOptionsClient>[] = [];
+/** Synthetic fixture prefixes need configured sources so their auto facts are serviceable. */
+async function configureProviders(prefixes: string[]): Promise<() => void> {
+	const { settings, saveSettings } = await import("./settings");
+	const previous = settings.customApiProviders;
+	const existing = previous ?? [];
+	const added = prefixes.filter((prefix) => !existing.some((it) => it.prefix === prefix));
+	saveSettings({
+		...settings,
+		customApiProviders: [
+			...existing,
+			...added.map((prefix) => ({
+				id: `model-options-${prefix}`,
+				name: prefix,
+				prefix,
+				apiKey: `sk-${prefix}`,
+				baseUrl: "https://example.invalid/v1",
+				defaultModel: "m",
+				protocol: "completions-compatible" as const,
+			})),
+		],
+	});
+	return () => saveSettings({ ...settings, customApiProviders: previous });
+}
 afterEach(async () => {
 	await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 afterAll(() => {
+	unregisterCapture();
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
 	else process.env.NARRAFORK_HOME = previousHome;
 	rmSync(home, { recursive: true, force: true });
@@ -96,6 +125,7 @@ function client(
 test("the Worker keeps saved identity, price and channel pins; edits invalidate cursors and previews", async () => {
 	const old = libraryInventory();
 	const { settings } = await import("./settings");
+	const restoreProviders = await configureProviders(["relay"]);
 	const custom = settings.agent.customModels;
 	const modelId = "local-identity";
 	const first = "relay:kiro:unknown";
@@ -165,6 +195,7 @@ test("the Worker keeps saved identity, price and channel pins; edits invalidate 
 		});
 	} finally {
 		settings.agent.customModels = custom;
+		restoreProviders();
 		publishLibrary(old);
 	}
 });
@@ -172,6 +203,7 @@ test("the Worker keeps saved identity, price and channel pins; edits invalidate 
 test("the Worker applies input capability before custom order and honors connection overrides", async () => {
 	const { settings } = await import("./settings");
 	const { replaceModelOverridesForTests } = await import("./model-catalog");
+	const restoreProviders = await configureProviders(["first", "second"]);
 	const modelId = "claude-opus-4-6";
 	const first = `first:${modelId}`,
 		second = `second:${modelId}`;
@@ -221,6 +253,7 @@ test("the Worker applies input capability before custom order and honors connect
 		}
 	} finally {
 		settings.agent.modelRouting = old;
+		restoreProviders();
 	}
 });
 test("no startup/capture before actual demand; real worker builds 10k rows once and returns bounded pages", async () => {

@@ -883,6 +883,14 @@ export function purgeStaleAgentModelRefs(
 	};
 
 	let dirty = false;
+	if (isStale(settings.agent.defaultModel)) {
+		logger.warn("Cleared stale default model reference", {
+			previousValue: settings.agent.defaultModel,
+			stalePrefix: settings.agent.defaultModel.split(":")[0],
+		});
+		settings.agent.defaultModel = "";
+		dirty = true;
+	}
 	if (isStale(settings.agent.summaryModel)) {
 		logger.warn("Cleared stale summary model reference", {
 			previousValue: settings.agent.summaryModel,
@@ -919,11 +927,40 @@ export function purgeStaleAgentModelRefs(
 		settings.agent.autoExcludedProviders = cleanedExcluded;
 		dirty = true;
 	}
+	// Legacy custom models may omit the prefix from `value` and keep it in `provider`.
 	const origCustom = settings.agent.customModels ?? [];
-	const cleanedCustom = origCustom.filter((m) => !isStale(m.value));
+	const cleanedCustom = origCustom.filter(
+		(m) => !isStale(m.value) && !(m.provider && isPrefixStale(m.provider)),
+	);
 	if (cleanedCustom.length !== origCustom.length) {
 		settings.agent.customModels = cleanedCustom;
 		dirty = true;
+	}
+	for (const key of ["disabledProviders", "providerOrder"] as const) {
+		const original = settings.agent[key] ?? [];
+		const cleaned = original.filter((prefix) => !isPrefixStale(prefix));
+		if (cleaned.length !== original.length) {
+			settings.agent[key] = cleaned;
+			dirty = true;
+		}
+	}
+	for (const key of ["modelProtocols", "modelProtocolOverrides"] as const) {
+		const table = settings.agent[key];
+		if (!table) continue;
+		const staleKeys = Object.keys(table).filter((model) => isStale(model));
+		if (!staleKeys.length) continue;
+		for (const model of staleKeys) delete table[model];
+		dirty = true;
+	}
+	const routingOverrides = settings.agent.modelRouting?.overrides;
+	if (routingOverrides) {
+		for (const [modelId, rule] of Object.entries(routingOverrides)) {
+			if (rule.mode !== "ordered") continue;
+			const sources = rule.sources.filter((value) => !isStale(value));
+			if (sources.length === rule.sources.length) continue;
+			routingOverrides[modelId] = { ...rule, sources };
+			dirty = true;
+		}
 	}
 	return dirty;
 }

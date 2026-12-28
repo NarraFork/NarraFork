@@ -780,8 +780,8 @@ export function resolveProviderAndModel(
 	}
 
 	throw new Error(
-		`Provider "${requestedProvider}" is not configured. ` +
-			`Please check your provider settings or choose a different model.`,
+		`Provider "${requestedProvider}" is not configured for model "${requestedModel}". ` +
+			`Please check your provider settings or restore the provider, or choose a different model.`,
 	);
 }
 

@@ -55,8 +55,12 @@ afterEach(() => {
 });
 
 describe("auto route signals", () => {
-	test("unknown prefixes are available pay-per-use", () => {
-		expect(autoSourceFacts("not-configured")).toEqual({ available: true, subscription: false });
+	test("unknown prefixes are unconfigured, not serviceable pay-per-use sources", () => {
+		expect(autoSourceFacts("not-configured")).toEqual({
+			available: false,
+			subscription: false,
+			configured: false,
+		});
 	});
 
 	test("a Kimi Code plan is a subscription; a relay is not", () => {

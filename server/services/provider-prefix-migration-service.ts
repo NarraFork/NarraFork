@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { narrators } from "../db/schema";
 import { logger } from "../lib/logger";
@@ -96,6 +96,55 @@ export async function planProviderPrefixNarratorMigration(
 		await new Promise<void>((resolve) => setImmediate(resolve));
 	}
 	return { changes, narrators: affected };
+}
+
+const PENDING_RESTORE_BATCH_SIZE = 250;
+
+/**
+ * Clear `pendingModelRestore` values that name a removed provider prefix. A later run
+ * finalizer (or startup recovery) would otherwise write the deleted binding back into
+ * `narrators.model`. Only rows with a pending restore are read, in bounded pages.
+ */
+export async function clearRemovedProviderPendingModelRestores(
+	prefixes: readonly string[],
+): Promise<number> {
+	if (prefixes.length === 0) return 0;
+	const stale = new Set(prefixes);
+	let lastId: string | null = null;
+	let cleared = 0;
+	for (;;) {
+		const rows: Array<{ id: string; pendingModelRestore: string | null }> = await allRows(
+			selectFrom(narrators, {
+				id: narrators.id,
+				pendingModelRestore: narrators.pendingModelRestore,
+			})
+				.where(
+					lastId
+						? and(isNotNull(narrators.pendingModelRestore), gt(narrators.id, lastId))
+						: isNotNull(narrators.pendingModelRestore),
+				)
+				.orderBy(narrators.id)
+				.limit(PENDING_RESTORE_BATCH_SIZE),
+		);
+		if (rows.length === 0) break;
+		const updates: PlannedUpdate[] = [];
+		for (const row of rows) {
+			const pending = row.pendingModelRestore;
+			if (!pending) continue;
+			const prefix = pending.split(":")[0];
+			if (!prefix || !stale.has(prefix)) continue;
+			updates.push({
+				table: narrators,
+				set: { pendingModelRestore: null },
+				where: and(eq(narrators.id, row.id), eq(narrators.pendingModelRestore, pending)),
+			});
+		}
+		if (updates.length > 0) cleared += await applyUpdates(updates);
+		lastId = rows.at(-1)?.id ?? null;
+		if (rows.length < PENDING_RESTORE_BATCH_SIZE) break;
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+	return cleared;
 }
 
 function writeJournal(plan: ProviderPrefixMigrationPlan): void {

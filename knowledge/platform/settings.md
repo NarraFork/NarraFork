@@ -108,7 +108,7 @@ keywords:
   - ROUTING_GRANT_CONFLICT
   - 允许 Agent 修改选源规则
 status: draft
-verified_at: 99a93604e22d567a8a76b3410c32d644a720d0b4
+verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 ---
 # 设置与数据目录
 
@@ -127,6 +127,7 @@ verified_at: 99a93604e22d567a8a76b3410c32d644a720d0b4
   - 管理员：`buildSettingsResponse` 展开整份设置并逐项打码，供设置页读出再写回。不含 `mcpServers`，MCP 服务器只走 `/api/mcp`。
   - 普通用户：`buildRegularSettingsResponse` = `settings/regular-view.ts:regularSettingsView` 逐个列出的字段 + `buildModelListFields` 的模型列表 + 精简的 TokenDance 连接状态。只含界面要用的字段：模型选择与名称、套路页展示的默认提示词/命令名单/网页抓取规则/通知开关、设备页的一个开关。连接只给 id、名称、前缀、停用、默认模型和协议，`apiKey`（NUG 另有 `baseUrl`）只用固定占位表示「已填」。新增设置默认不在其中；普通用户能打开的页面要用到时再加，同时更新 `regular-view.test.ts` 与 `settings-regular-view.test.ts` 的字段清单。
 - PATCH 对 `agent` 只做一层合并，嵌套对象整体替换；`agent.computerUse` 与 `agent.webFetchPolicy` 例外，再合并一层：代理页只提交 `webFetchPolicy.proxy`，工具权限页只提交规则，互不覆盖；`proxy: { mode: "default" }` 清掉代理覆盖。
+- 删除供应商后，PATCH 在保存前调用 `purgeRemovedProviderCaches` 清掉该前缀的模型缓存与 `agent` 引用（`defaultModel`、summary/翻译/子代理、隐藏/自定义模型、`autoExcludedProviders`、`disabledProviders`、`providerOrder`、协议表、ordered 路由 `sources`），保存后按批清空 `narrators.pendingModelRestore` 中指向已删前缀的值；清 pending 失败只记日志，不阻断保存。改前缀走前缀迁移，不改前缀的删除才走这条清理。
 - [模型详情](../agent/model-catalog/catalog.md)通过管理员 `PATCH /api/settings` 传 `modelProtocolChange: { model, protocol, expected }`，不能同时提交整张协议表。锁内按 `provider:model` 取 `agent.modelProtocolOverrides` 优先、`agent.modelProtocols` 次之的当前值，与 `expected` 不符返回 409 `MODEL_PROTOCOL_CHANGED`。
   - 指定协议须在 `switchableModelProtocols` 内；保存到 `agent.modelProtocols`，移除同键旧覆盖，不改其他模型。
   - `protocol: null` 同时清掉两张表的该键，避免露出旧值；`modelProtocolChange` 本身不落盘。权限、冲突、可切换集合与清除行为见 `server/routes/model-runtime.test.ts`。

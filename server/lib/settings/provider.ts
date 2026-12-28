@@ -318,6 +318,9 @@ export function autoCandidateGroups(
 	for (const value of getVisibleModels()) {
 		const { provider } = parseModelId(value);
 		if (!provider || autoModelIdOf(value) !== null) continue;
+		// Stale custom models or caches can still list a deleted provider's prefix; it is
+		// not a source and must not enter auto routing as one.
+		if (autoSourceFactsFor(value).configured === false) continue;
 		const binding = libraryIdentity(value);
 		const { modelId, matchedVia } = binding ?? identifyModelValue(value);
 		if (modelId) onIdentity?.(value, modelId);
@@ -350,17 +353,19 @@ export function listAutoModelCandidates(modelId: string): string[] {
  * the key pool and usage caches that this settings module must not import. Without it every
  * source counts as available and pay-per-use.
  */
-/** `value` is the full `<prefix>:<model>` candidate (NUG availability is per gateway model). */
-export type AutoSourceProbe = (
-	provider: string,
-	value?: string,
-) => Pick<RoutingSource, "available" | "subscription" | "recoversAt">;
+/** `value` is the full `<prefix>:<model>` candidate (NUG availability is per gateway model).
+ * `configured: false` means no configured source owns the prefix, so the binding can never
+ * resolve; probes that do not report it are treated as configured. */
+export type AutoSourceFacts = Pick<RoutingSource, "available" | "subscription" | "recoversAt"> & {
+	configured?: boolean;
+};
+export type AutoSourceProbe = (provider: string, value?: string) => AutoSourceFacts;
 let autoSourceProbe: AutoSourceProbe | null = null;
 export function registerAutoSourceProbe(probe: AutoSourceProbe | null): void {
 	autoSourceProbe = probe;
 }
 
-function autoSourceFactsFor(value: string): ReturnType<AutoSourceProbe> {
+function autoSourceFactsFor(value: string): AutoSourceFacts {
 	return (
 		autoSourceProbe?.(parseModelId(value).provider as string, value) ?? {
 			available: true,
@@ -398,20 +403,23 @@ export function autoRoutingSources(
 	candidates = listAutoModelCandidates(modelId),
 ): RoutingSource[] {
 	const inputs = new Map<string, readonly string[]>();
-	const sources: RoutingSource[] = candidates.map((value) => {
+	const sources: RoutingSource[] = [];
+	for (const value of candidates) {
 		const provider = parseModelId(value).provider as string;
 		const facts = autoSourceFactsFor(value);
+		// A candidate whose prefix no longer has a configured source cannot resolve at all.
+		if (facts.configured === false) continue;
 		const { referencePrice: price, inputModalities } = routingMetadata(value);
 		if (inputModalities) inputs.set(value, inputModalities);
-		return {
+		sources.push({
 			value,
 			provider,
 			available: facts.available,
 			subscription: facts.subscription,
 			...(facts.recoversAt !== undefined && { recoversAt: facts.recoversAt }),
 			...(price !== undefined && { referencePrice: price }),
-		};
-	});
+		});
+	}
 	if (inputs.size > 1) {
 		const limited = inputLimitedValues(inputs);
 		for (const source of sources) if (limited.has(source.value)) source.inputLimited = true;

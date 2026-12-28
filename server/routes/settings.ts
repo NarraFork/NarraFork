@@ -135,6 +135,7 @@ import { listPluginProviderModelGroups } from "../services/plugin-provider-model
 import { pluginProviderRegistry } from "../services/plugin-provider-registry";
 import { getProjectDirStatus } from "../services/project-dir";
 import {
+	clearRemovedProviderPendingModelRestores,
 	commitProviderPrefixMigration,
 	planProviderPrefixNarratorMigration,
 } from "../services/provider-prefix-migration-service";
@@ -1317,9 +1318,10 @@ function getCustomApiProviderIdsWithQuotaIdentityChanges(
 
 /**
  * After settings are saved, detect providers that were removed and purge their
- * in-memory + on-disk model caches so no stale data lingers.
+ * in-memory + on-disk model caches so no stale data lingers. Returns the removed prefixes
+ * whose persisted narrator references still need clearing.
  */
-function purgeRemovedProviderCaches(prev: NarraForkSettings, next: NarraForkSettings): void {
+function purgeRemovedProviderCaches(prev: NarraForkSettings, next: NarraForkSettings): string[] {
 	const removedCustomApiIds = getRemovedProviderIds(
 		prev.customApiProviders,
 		next.customApiProviders,
@@ -1426,13 +1428,14 @@ function purgeRemovedProviderCaches(prev: NarraForkSettings, next: NarraForkSett
 	}
 	// Don't purge empty-prefix entries (would match everything)
 	removedPrefixes.delete("");
-	if (removedPrefixes.size === 0) return;
+	if (removedPrefixes.size === 0) return [];
 
 	if (purgeStaleAgentModelRefs(next, (prefix) => removedPrefixes.has(prefix))) {
 		logger.info("Purged stale agent references to removed providers", {
 			prefixes: [...removedPrefixes],
 		});
 	}
+	return [...removedPrefixes];
 }
 
 settingsRoutes.get("/", async (c) => {
@@ -2149,7 +2152,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 			});
 		}
 		// This also removes stale settings references; the final save below persists them.
-		purgeRemovedProviderCaches(current, merged);
+		const removedProviderPrefixes = purgeRemovedProviderCaches(current, merged);
 		const prefixPlan = await planProviderPrefixNarratorMigration(prefixChanges);
 
 		const vnetChanged = JSON.stringify(oldVNet ?? null) !== JSON.stringify(merged.vnet ?? null);
@@ -2162,6 +2165,22 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 			migratedNarrators = await commitProviderPrefixMigration(current, merged, prefixPlan);
 		} else {
 			saveSettings(merged);
+		}
+		if (removedProviderPrefixes.length > 0) {
+			try {
+				const cleared = await clearRemovedProviderPendingModelRestores(removedProviderPrefixes);
+				if (cleared > 0) {
+					logger.info("Cleared pending model restores for removed providers", {
+						prefixes: removedProviderPrefixes,
+						cleared,
+					});
+				}
+			} catch (error) {
+				logger.warn("Failed to clear pending model restores for removed providers", {
+					prefixes: removedProviderPrefixes,
+					error: String(error),
+				});
+			}
 		}
 		// Invalidate account/transport identities immediately after a successful save.
 		syncDeepSeekBalanceCache();

@@ -8,7 +8,7 @@ anchors:
   - server/lib/agent/loop.ts
   - server/lib/agent/tool-executor.ts
 status: draft
-verified_at: 567af687c
+verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 ---
 # 核心流程
 

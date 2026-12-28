@@ -142,6 +142,45 @@ describe("model references after aggregation retirement", () => {
 		expect(draft.agent.autoExcludedProviders).toEqual(["kept"]);
 	});
 
+	test("removing a provider clears default, legacy custom models, routing and protocol references", () => {
+		const draft = structuredClone(DEFAULTS);
+		draft.agent.defaultModel = "removed:model";
+		draft.agent.customModels = [
+			{ value: "model", label: "legacy", provider: "removed" },
+			{ value: "removed:model", label: "prefixed" },
+			{ value: "kept:model", label: "kept", provider: "kept" },
+		];
+		draft.agent.disabledProviders = ["removed", "kept"];
+		draft.agent.providerOrder = ["removed", "kept"];
+		draft.agent.modelProtocolOverrides = {
+			"removed:model": "openai-responses",
+			"kept:model": "openai-responses",
+		};
+		draft.agent.modelRouting = {
+			revision: "fixture",
+			overrides: {
+				"claude-opus-4-6": {
+					mode: "ordered",
+					sources: ["removed:model", "kept:model"],
+				},
+			},
+		};
+		expect(purgeStaleAgentModelRefs(draft, (prefix) => prefix === "removed")).toBe(true);
+		expect(draft.agent.defaultModel).toBe("");
+		expect(draft.agent.customModels).toEqual([
+			{ value: "kept:model", label: "kept", provider: "kept" },
+		]);
+		expect(draft.agent.disabledProviders).toEqual(["kept"]);
+		expect(draft.agent.providerOrder).toEqual(["kept"]);
+		expect(draft.agent.modelProtocolOverrides).toEqual({
+			"kept:model": "openai-responses",
+		});
+		expect(draft.agent.modelRouting?.overrides["claude-opus-4-6"]).toEqual({
+			mode: "ordered",
+			sources: ["kept:model"],
+		});
+	});
+
 	test("purging a stale summary model logs the previous value and prefix", async () => {
 		const { logger } = await import("../../logger");
 		const warnCalls: Array<Record<string, unknown> | undefined> = [];

@@ -65,7 +65,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 567af687c
+verified_at: f135ac9b2e894763575cab85e61a8af84773f820
 ---
 # 适配器与历史构造
 

@@ -252,7 +252,7 @@ describe("asynchronous runtime settings at real provider request boundaries", ()
 		["timeout", "no-op"],
 		["timeout", "failed"],
 	] as const)(
-		"%s pending %s switch finishes once and retains the consumer API association",
+		"%s pending %s switch stays at one provider request with its API association",
 		async (failure, switching) => {
 			let probes = 0;
 			chat = async function* (params) {
@@ -276,7 +276,7 @@ describe("asynchronous runtime settings at real provider request boundaries", ()
 					},
 				};
 			};
-			const { events, ids, pending } = await drainWithApiAssociations(
+			const running = drainWithApiAssociations(
 				config({
 					maxTransientRetries: 0,
 					firstTokenTimeoutMs: failure === "timeout" ? 10 : 0,
@@ -284,12 +284,31 @@ describe("asynchronous runtime settings at real provider request boundaries", ()
 						if (requests.length === 0) return null;
 						probes++;
 						if (probes === 1) return { model: B };
-						// An unsupported provider throws inside applyPendingRuntimeSettings,
-						// whose failed switch returns null just like a withdrawn override.
 						return switching === "failed" ? { model: "missing-switch-fixture:model" } : null;
 					},
 				}),
 			);
+			const settled = await running.then(
+				(result) => ({ result }),
+				(error: unknown) => ({ error }),
+			);
+			if (switching === "failed") {
+				// A switch that cannot resolve must fail the turn with its reason, never
+				// silently stab the request with the previous adapter.
+				expect(probes).toBe(2);
+				expect(requests).toHaveLength(1);
+				const terminal = settled.result?.events.at(-1);
+				const message =
+					settled.error instanceof Error
+						? settled.error.message
+						: terminal?.type === "error"
+							? terminal.message
+							: "";
+				expect(message).toContain('Provider "missing-switch-fixture" is not configured');
+				return;
+			}
+			if (settled.error) throw settled.error;
+			const { events, ids, pending } = settled.result!;
 			expect(probes).toBe(2);
 			expect(requests).toHaveLength(1);
 			const starts = events.filter((event) => event.type === "api_request_start");

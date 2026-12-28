@@ -170,8 +170,9 @@ describe("template auto routing", () => {
 			);
 		}
 		expect(autoSourceFacts("unknown-source", now)).toEqual({
-			available: true,
+			available: false,
 			subscription: false,
+			configured: false,
 		});
 	});
 
@@ -552,7 +553,7 @@ describe("template auto routing", () => {
 			dispose: () => {},
 		} as never);
 		installAutoRouteSignals();
-		const prefixes = [...listSourceGroups().map((group) => group.prefix), "unknown-source"];
+		const prefixes = listSourceGroups().map((group) => group.prefix);
 		const credentials = getCredentialStore();
 		const denyIO = () => {
 			throw new Error("routing attempted IO");
@@ -587,6 +588,12 @@ describe("template auto routing", () => {
 				expect(autoSourceFacts(prefix, now).available).toBe(true);
 				autoSourcePreview(prefix, now);
 			}
+			expect(autoSourceFacts("unknown-source", now)).toEqual({
+				available: false,
+				subscription: false,
+				configured: false,
+			});
+			autoSourcePreview("unknown-source", now);
 			for (const guard of guards) expect(guard).not.toHaveBeenCalled();
 			expect(fetchGuard).not.toHaveBeenCalled();
 		} finally {

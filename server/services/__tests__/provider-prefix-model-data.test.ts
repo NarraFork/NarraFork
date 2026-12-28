@@ -26,6 +26,7 @@ import {
 } from "../../lib/settings";
 import { discoverModels } from "../model-library";
 import {
+	clearRemovedProviderPendingModelRestores,
 	commitProviderPrefixMigration,
 	planProviderPrefixNarratorMigration,
 	recoverProviderPrefixMigrationOnStartup,
@@ -131,6 +132,23 @@ test("a failed database step leaves them alone too", async () => {
 	model("relay:private-x");
 	await rename();
 	expectPrefix("renamed", "relay");
+});
+
+test("removed provider prefixes clear pending model restores without touching kept ones", async () => {
+	const setPending = (pendingModelRestore: string | null) =>
+		db.update(narrators).set({ pendingModelRestore }).where(eq(narrators.id, narratorId)).run();
+	const pending = () =>
+		db
+			.select({ pendingModelRestore: narrators.pendingModelRestore })
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.get()?.pendingModelRestore;
+	setPending("removed:private-x");
+	expect(await clearRemovedProviderPendingModelRestores(["removed"])).toBe(1);
+	expect(pending()).toBeNull();
+	setPending("kept:private-x");
+	expect(await clearRemovedProviderPendingModelRestores(["removed"])).toBe(0);
+	expect(pending()).toBe("kept:private-x");
 });
 
 test("a stop between the model files and the settings is rolled back at startup", async () => {

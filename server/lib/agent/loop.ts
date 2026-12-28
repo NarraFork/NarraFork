@@ -3860,7 +3860,9 @@ async function* agentLoopInMetadataSnapshot(
 				reasoningEffort: settingsOverride?.reasoningEffort,
 				error: String(err),
 			});
-			return null;
+			// Never hide a model switch that cannot resolve behind the previous adapter:
+			// the turn must fail with the reason instead of silently calling the old provider.
+			throw err;
 		}
 
 		// Once the adapter or request state changes, preparation must succeed before
