@@ -34,6 +34,7 @@ const recentTabs = await import("../../hooks/useRecentTabs");
 mock.module("../../hooks/useRecentTabs", () => ({ ...recentTabs, addSubagentRecentTab: recent }));
 mock.module("../../lib/narrator-ws-manager", () => ({
 	narratorWSManager: {
+		getCredentialIdentity: () => null,
 		connect() {},
 		disconnect() {},
 		subscribe() {
