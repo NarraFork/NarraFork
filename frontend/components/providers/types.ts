@@ -33,6 +33,8 @@ export interface CustomApiProviderState {
 	prefix: string;
 	apiKey: string;
 	baseUrl: string;
+	/** Tried in order when `baseUrl` cannot be reached. */
+	backupBaseUrls?: string[];
 	defaultModel: string;
 	protocol: CustomApiProtocol;
 	geminiTransport?: "generate-content" | "interactions";

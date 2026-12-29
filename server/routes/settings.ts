@@ -22,6 +22,7 @@ import {
 	proxyOverrideSchema,
 	proxyUrlSchema as webFetchProxyUrlSchema,
 } from "@shared/proxy-settings";
+import { MAX_BACKUP_BASE_URLS, providerAddressSchema } from "@shared/relay-import";
 import {
 	MAX_RECORDING_REQUEST_BYTES,
 	MAX_RECORDING_RESPONSE_BYTES,
@@ -193,12 +194,15 @@ const extraHeadersSchema = z.record(z.string(), z.string().max(2048)).optional()
 /** 工具结果图片的去处（Chat Completions 通道），见 shared/tool-result-images.ts。 */
 const toolResultImagesSchema = z.enum(["off", "inline", "separate"]).optional();
 
+const backupBaseUrlsSchema = z.array(providerAddressSchema).max(MAX_BACKUP_BASE_URLS).optional();
+
 const customApiProviderSchema = z.object({
 	id: z.string().min(1),
 	name: z.string(),
 	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
+	backupBaseUrls: backupBaseUrlsSchema,
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	protocol: customApiProtocolSchema,
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
@@ -226,6 +230,7 @@ const openaiProviderSchema = z.object({
 	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
+	backupBaseUrls: backupBaseUrlsSchema,
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	responsesApi: z.boolean().optional(),
 	apiMode: z.enum(["responses", "completions", "codex"]).optional(),
@@ -248,6 +253,7 @@ const anthropicProviderSchema = z.object({
 	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
+	backupBaseUrls: backupBaseUrlsSchema,
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	proxy: proxyOverrideSchema,
 	tlsRejectUnauthorized: z.boolean().optional(),
@@ -289,6 +295,7 @@ const geminiProviderSchema = z.object({
 	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
+	backupBaseUrls: backupBaseUrlsSchema,
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
@@ -2419,8 +2426,13 @@ settingsRoutes.post("/fix-provider-baseurl", requireAdmin, async (c) => {
 	}
 	const newBaseUrl = `${normalized}/v1`;
 
+	// Backup addresses share the main one's path layout.
+	const backupBaseUrls = target.backupBaseUrls?.map((url) => {
+		const address = url.replace(/\/+$/, "");
+		return /\/v1$/i.test(address) ? address : `${address}/v1`;
+	});
 	const nextCustomApiProviders = customApiProviders.map((p) =>
-		p.id === target.id ? { ...p, baseUrl: newBaseUrl } : p,
+		p.id === target.id ? { ...p, baseUrl: newBaseUrl, backupBaseUrls } : p,
 	);
 
 	const merged: NarraForkSettings = {

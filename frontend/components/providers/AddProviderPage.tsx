@@ -20,7 +20,7 @@ import type {
 	ProviderConnectionSelection,
 	ProviderPreset,
 } from "@shared/sourcing/presets";
-import { IconArrowLeft, IconDownload, IconSearch } from "@tabler/icons-react";
+import { IconArrowLeft, IconClipboardText, IconDownload, IconSearch } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../../lib/api";
@@ -47,6 +47,7 @@ import {
 	searchProviderPresets,
 	useProviderPresets,
 } from "./provider-catalog";
+import { RelayImport } from "./RelayImport";
 import classes from "./AddProviderPage.module.css";
 
 const PROTOCOL_KEYS: Record<AddProviderType, string> = {
@@ -74,9 +75,12 @@ export function defaultAddProviderPresetId(
 export function AddProviderPage({
 	onClose,
 	onAdd,
+	relayImportText,
 }: {
 	onClose: () => void;
 	onAdd: (draft: AddProviderDraft) => void | Promise<void>;
+	/** The relay link this page was opened with. */
+	relayImportText?: string;
 }) {
 	const { t, i18n } = useTranslation("settings");
 	const tokenDance = useTokenDanceAdd();
@@ -84,7 +88,7 @@ export function AddProviderPage({
 	const catalogQuery = useProviderPresets();
 	const catalog = catalogQuery.data;
 	const restoredRef = useRef(false);
-	const locallyEditedRef = useRef(false);
+	const locallyEditedRef = useRef(!!relayImportText);
 	useEffect(() => {
 		const restored = tokenDance?.restoredAddPage;
 		if (!restored || !catalog || restoredRef.current || locallyEditedRef.current) return;
@@ -97,7 +101,7 @@ export function AddProviderPage({
 			(restored.connectionSelection as ProviderConnectionSelection | null) ?? null,
 		);
 		setShowConfig(!!restored.showConfig);
-		setImportSelected(false);
+		setImportSelected(null);
 		tokenDance?.consumeRestoredAddPage?.();
 	}, [catalog, tokenDance?.restoredAddPage, tokenDance?.consumeRestoredAddPage]);
 	const [query, setQuery] = useState("");
@@ -106,9 +110,11 @@ export function AddProviderPage({
 		useState<ProviderConnectionSelection | null>(null);
 	const [preset, setPreset] = useState<ProviderPreset | null>(null);
 	const [draft, setDraft] = useState<AddProviderDraft | null>(null);
-	const [showConfig, setShowConfig] = useState(false);
-	/** "Import from this machine" is the selected catalog entry. */
-	const [importSelected, setImportSelected] = useState(false);
+	const [showConfig, setShowConfig] = useState(!!relayImportText);
+	/** The import entry selected in the catalog instead of a preset. */
+	const [importSelected, setImportSelected] = useState<"local" | "relay" | null>(
+		relayImportText ? "relay" : null,
+	);
 	const [submitting, setSubmitting] = useState(false);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 	const submittingRef = useRef(false);
@@ -158,7 +164,7 @@ export function AddProviderPage({
 	/** Select a preset; `reveal` switches narrow layouts to its form (a user pick). */
 	const selectPreset = (next: ProviderPreset, reveal: boolean) => {
 		setSubmitError(null);
-		setImportSelected(false);
+		setImportSelected(null);
 		if (next.category === "platform-login") {
 			setPreset(next);
 			if (reveal) setShowConfig(true);
@@ -184,12 +190,12 @@ export function AddProviderPage({
 		locallyEditedRef.current = true;
 		selectPreset(next, true);
 	};
-	const chooseImport = () => {
+	const chooseImport = (source: "local" | "relay") => {
 		if (submittingRef.current) return;
 		locallyEditedRef.current = true;
 		setSubmitError(null);
 		setPreset(null);
-		setImportSelected(true);
+		setImportSelected(source);
 		setShowConfig(true);
 	};
 
@@ -208,7 +214,7 @@ export function AddProviderPage({
 		// Import needs no catalog, so a failed preset fetch must not hide it.
 		if (importAvailable) {
 			autoSelectedRef.current = true;
-			setImportSelected(true);
+			setImportSelected("local");
 			return;
 		}
 		if (!catalog) return;
@@ -291,9 +297,9 @@ export function AddProviderPage({
 							<UnstyledButton
 								data-local-import-option
 								className={classes.preset}
-								data-selected={importSelected || undefined}
-								aria-pressed={importSelected}
-								onClick={chooseImport}
+								data-selected={importSelected === "local" || undefined}
+								aria-pressed={importSelected === "local"}
+								onClick={() => chooseImport("local")}
 							>
 								<Group gap="xs" wrap="nowrap">
 									<IconDownload size={16} style={{ flexShrink: 0 }} />
@@ -301,6 +307,23 @@ export function AddProviderPage({
 								</Group>
 								<Text size="xs" c="dimmed">
 									{t("localImport.sourcesFound", { sources: detectedSourceNames })}
+								</Text>
+							</UnstyledButton>
+						)}
+						{importContext && (
+							<UnstyledButton
+								data-relay-import-option
+								className={classes.preset}
+								data-selected={importSelected === "relay" || undefined}
+								aria-pressed={importSelected === "relay"}
+								onClick={() => chooseImport("relay")}
+							>
+								<Group gap="xs" wrap="nowrap">
+									<IconClipboardText size={16} style={{ flexShrink: 0 }} />
+									<Text fw={600}>{t("relayImport.title")}</Text>
+								</Group>
+								<Text size="xs" c="dimmed">
+									{t("relayImport.optionDesc")}
 								</Text>
 							</UnstyledButton>
 						)}
@@ -403,13 +426,24 @@ export function AddProviderPage({
 							>
 								{t("addProviderBack")}
 							</Button>
-							<LocalProviderImport
-								importProvider={importContext.importProvider}
-								protocolLabel={(protocol) => t(PROTOCOL_KEYS[protocol])}
-								onImported={onClose}
-								detectedSources={importContext.detectedSources}
-								headingRef={headingRef}
-							/>
+							{importSelected === "relay" ? (
+								<RelayImport
+									importProvider={importContext.importProvider}
+									protocolLabel={(protocol) => t(PROTOCOL_KEYS[protocol])}
+									onImported={onClose}
+									configured={importContext.configured}
+									initialText={relayImportText}
+									headingRef={headingRef}
+								/>
+							) : (
+								<LocalProviderImport
+									importProvider={importContext.importProvider}
+									protocolLabel={(protocol) => t(PROTOCOL_KEYS[protocol])}
+									onImported={onClose}
+									detectedSources={importContext.detectedSources}
+									headingRef={headingRef}
+								/>
+							)}
 						</Stack>
 					) : preset?.category === "platform-login" ? (
 						<Stack p="md">

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Hono } from "hono";
+import { fetchWithBackupAddresses } from "../lib/agent/backup-address";
 import { logger } from "../lib/logger";
 import {
 	captureModelOptionsArray,
@@ -245,7 +246,12 @@ export async function fetchAnthropicModels(
 		try {
 			// Honour the global outbound proxy policy and this provider's proxy
 			// override, same as chat requests (plain fetch would bypass both).
-			const resp = await proxiedFetch(candidateUrl, { headers }, config.proxy);
+			const resp = await fetchWithBackupAddresses(
+				config,
+				candidateUrl,
+				{ headers },
+				(target, init) => proxiedFetch(target, init, config.proxy),
+			);
 			if (resp.ok) {
 				response = resp;
 				// candidates[0] is the configured base URL — no correction needed.
