@@ -30,6 +30,16 @@ export const DEFAULT_CONTEXT_THRESHOLDS: ContextThresholds = Object.freeze({
 	large: Object.freeze({ compactStart: 75 }),
 }) as ContextThresholds;
 
+export const LARGE_CONTEXT_BOUNDARY = 600_000;
+
+export function compactStartForWindow(
+	window: number | null | undefined,
+	thresholds?: ContextThresholds,
+): number {
+	const tier = window != null && window > LARGE_CONTEXT_BOUNDARY ? "large" : "standard";
+	return thresholds?.[tier]?.compactStart ?? DEFAULT_CONTEXT_THRESHOLDS[tier].compactStart;
+}
+
 /** A fresh, deeply-mutable copy of {@link DEFAULT_CONTEXT_THRESHOLDS}. */
 export function cloneDefaultContextThresholds(): ContextThresholds {
 	return {

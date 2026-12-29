@@ -1,4 +1,4 @@
-import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
+import { compactStartForWindow, type ContextThresholds } from "@shared/context-thresholds";
 import { type ContextUsageSnapshot, withContextWindow } from "@shared/context-usage";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
 import { useMemo, useRef } from "react";
@@ -14,6 +14,7 @@ export function useCurrentContextUsage(
 	summary: Pick<RuntimeModelSummary, "context"> | undefined,
 	/** The threshold sent along with `reported`. */
 	reportedCompactStart: number | null,
+	thresholds?: ContextThresholds,
 ) {
 	// Every settings change reads the summary again. Keep the last answer while that runs, or
 	// the indicator would fall back to the old request's window for a moment.
@@ -25,11 +26,9 @@ export function useCurrentContextUsage(
 		() => reported && withContextWindow(reported, context?.window),
 		[reported, context?.window],
 	);
-	const followsSettings = !snapshot || snapshot.contextWindow === context?.window;
-	return {
-		snapshot,
-		compactStart:
-			(followsSettings ? context?.compactStart : reportedCompactStart) ??
-			DEFAULT_CONTEXT_THRESHOLDS.standard.compactStart,
-	};
+	const window = snapshot?.contextWindow;
+	if (context && (!snapshot || window === context.window))
+		return { snapshot, compactStart: context.compactStart };
+	const liveThreshold = !thresholds || window == null ? reportedCompactStart : null;
+	return { snapshot, compactStart: liveThreshold ?? compactStartForWindow(window, thresholds) };
 }

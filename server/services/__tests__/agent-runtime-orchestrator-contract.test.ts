@@ -10,6 +10,7 @@ import { wavBytes, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import { insertToolCalls } from "../../../tests/tool-output";
 import {
+	apiRequests,
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
@@ -521,6 +522,18 @@ describe("automatic compaction uses the current effective window", () => {
 					promptTokens,
 				});
 				if (enlarged) {
+					const request = db
+						.select({
+							percentage: apiRequests.contextPercent,
+							snapshot: apiRequests.contextUsageSnapshotJson,
+						})
+						.from(apiRequests)
+						.where(eq(apiRequests.narratorId, h.session.narratorId))
+						.get();
+					expect(request).toMatchObject({
+						percentage: 80,
+						snapshot: { contextWindow: 250_000, percentage: 80 },
+					});
 					const reply = db
 						.select({
 							percentage: narratorMessages.contextPercent,
