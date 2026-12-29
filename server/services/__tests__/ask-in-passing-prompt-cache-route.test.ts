@@ -15,6 +15,7 @@ import {
 	promptCacheKeyFromTraits,
 	withCodexLineageTrait,
 } from "../../lib/narrator-utils";
+import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -163,9 +164,25 @@ describe("an aside borrows its source's prompt cache key", () => {
 
 	test("an aside from a subagent keeps generic and Codex cache ancestry separate", async () => {
 		await source("child-thread");
+		await db.insert(narrators).values({
+			id: "main",
+			traits: ["standalone"],
+			ownerUserId: "owner",
+			visibility: "private",
+			writeAudience: "owner",
+			createdAt: now,
+			updatedAt: now,
+		});
 		await db
 			.update(narrators)
 			.set({
+				type: "subagent",
+				variant: "subagent:worker",
+				subagentType: "worker",
+				parentNarratorId: "main",
+				aclRootNarratorId: "main",
+				policySourceNarratorId: "main",
+				runtimeRegistrationJson: delegationRegistration("main", "worker"),
 				traits: withCodexLineageTrait(["standalone"], {
 					kind: "subagent",
 					sessionId: "codex-root",
@@ -175,6 +192,13 @@ describe("an aside borrows its source's prompt cache key", () => {
 			.where(eq(narrators.id, "source"));
 		const { row } = await ask("source");
 
+		expect(row).toMatchObject({
+			type: "primary",
+			isAskInPassing: true,
+			askInPassingGroupId: "source",
+			permissionMode: "readOnly",
+			parentNarratorId: "source",
+		});
 		expect(promptCacheKeyFromTraits(row.traits)).toBe("child-thread");
 		expect(codexLineageFromTraits(row.traits)).toEqual({
 			kind: "side",

@@ -391,6 +391,13 @@ describe("current sender tail", () => {
 		).toBe(user);
 		expect(findCurrentSenderMessage([message({ role: "assistant" }), user])).toBe(user);
 	});
+	test("tools-changed notices behind a message leave the message as the current input", () => {
+		const user = message();
+		const loaded = message({ contentJson: [{ type: "tool_loaded", toolNames: ["Browser"] }] });
+		const unloaded = message({ contentJson: [{ type: "tool_unloaded", toolNames: ["Stop"] }] });
+		expect(findCurrentSenderMessage([user, loaded, unloaded])).toBe(user);
+		expect(findCurrentSenderMessage([user, message({ role: "assistant" }), loaded])).toBe(loaded);
+	});
 	test("assistant boundary and empty histories never return an older user", () => {
 		expect(findCurrentSenderMessage([])).toBeUndefined();
 		expect(

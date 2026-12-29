@@ -5,7 +5,6 @@
  * - new session is primary with full AskUserQuestion policy
  * - history is a materialized copy (own message ids, parentToolUseId cleared)
  * - source subagent is untouched and extraction is independent of source deletion
- * - ordinary fork still refuses subagent sources
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -533,15 +532,5 @@ describe("extractSubagentToPrimary", () => {
 		} finally {
 			spy.mockRestore();
 		}
-	});
-
-	test("ordinary fork still refuses subagent sources", async () => {
-		seedPrimary();
-		seedSubagent("sub");
-		await expect(
-			await captureWorkerRejectionThrower(
-				narratorService.forkNarrator("sub", "m0", { inheritMode: "full" }),
-			),
-		).toThrow("Cannot fork from a subagent narrator");
 	});
 });

@@ -238,22 +238,38 @@ export function projectMessageSenderForModel<T extends SenderMessage>(message: T
  * `shared/continue-tail.ts:isNonTurnHostRow`) are looked past too: after Retry keeps such a
  * notice behind the retried message, that message is still the current input, so its text is
  * matched to the persisted row instead of being sent again as separate system input. The
- * notice stays in the history.
+ * notice stays in the history. The same goes for the tools-changed notices the epoch
+ * reconcile writes behind an accepted message (a forked subagent gets them on its first
+ * turn): the message is the input. A notice with no message before it is still the tail.
  */
 export function findCurrentSenderMessage<T extends SenderMessage>(
 	messages: readonly T[],
 ): T | undefined {
+	let notice: T | undefined;
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];
+		const elements = Array.isArray(message.contentJson) ? message.contentJson : [];
 		if (
 			message.parentToolUseId ||
 			message.role === "sys" ||
 			message.role === "disp" ||
 			message.role === "system" ||
-			isNonTurnHostRow(message.role, Array.isArray(message.contentJson) ? message.contentJson : [])
+			isNonTurnHostRow(message.role, elements)
 		)
 			continue;
-		return message.role === "user" ? message : undefined;
+		if (message.role !== "user") break;
+		if (!isToolChangeNotice(elements)) return message;
+		notice ??= message;
 	}
-	return undefined;
+	return notice;
+}
+
+function isToolChangeNotice(elements: readonly unknown[]): boolean {
+	return (
+		elements.length > 0 &&
+		elements.every((element) => {
+			const type = (element as { type?: unknown } | null)?.type;
+			return type === "tool_loaded" || type === "tool_unloaded";
+		})
+	);
 }
