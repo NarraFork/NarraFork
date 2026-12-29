@@ -305,6 +305,14 @@ loop 自己抬起的提醒进 `pendingLoopInjections` 队列，在 turn 边界�
 
 `persistSubagentUserMessage` 现在**共用** `persistUserMessage` 的 insert 路径（传 `{ parentToolUseId }` 落位），只保留三件通用入口不该做的决定：向投递注册表认领归属（`claimAgentMessageOrigin`，consume-once，只能在真正投递 agent-to-agent 消息的路由上做）、AI 撰写时扣留 creator（`createdBy` 仍作审计留在行里）、以及附件 block 与 `[user sent image(s)]` 占位。
 
+### 5.3.1 请求体过大后的换图（`request-too-large-recovery.ts`）
+
+| source | body kind | schedule | 触发 |
+|---|---|---|---|
+| `media_omitted` | `mediaOmitted` | `none` | 上游以 413 等拒绝请求体；编排器写行后立即重发 |
+
+这一行同时就是记录：历史投影按 `body.items[].id` 决定不再发送哪些图片和音视频（`server/lib/agent/projection/omitted-media.ts`）。
+
 ### 5.4 cadence 抽象（`server/lib/injection-cadence.ts`）
 
 `InjectionCadence` 把"每 N 个完成工具调用做一次"独立出来。原先有三份各自长起来的计数器（`narrator-session` 两份、`subagent-executor` 一份），在一个要紧的细节上不一致：

@@ -757,6 +757,55 @@ export function isContextWindowExceededError(err: unknown): boolean {
 	return classifyLimitError(collectLimitErrorCandidates(err)) === "context_overflow";
 }
 
+const REQUEST_TOO_LARGE_REASONS = new Set([
+	"413",
+	"request_too_large",
+	"request_entity_too_large",
+	"request_body_too_large",
+	"payload_too_large",
+	"content_too_large",
+]);
+
+const REQUEST_TOO_LARGE_PATTERNS = [
+	/\b(?:request|request entity|request body|payload|content) (?:is )?too large\b/,
+	// "Request exceeds the maximum size", "Request payload size exceeds the limit: N bytes",
+	// "decoded body exceeds N bytes".
+	/\b(?:request|body|payload)(?: size)? exceeds\b.{0,60}\b(?:size|limit|bytes|[kmg]i?b)\b/,
+	/\bexceeded limit on max bytes\b/,
+	/请求体(?:过大|太大)/,
+];
+
+/**
+ * Whether the upstream refused the request for its size in bytes (HTTP 413 and the wordings
+ * gateways use with other statuses). Not a context overflow: a body can be too large with
+ * few tokens (images) and the other way round. Some providers answer 413 for a token budget
+ * (Groq's TPM limit), so wording that counts tokens is never this.
+ */
+export function isRequestTooLargeError(err: unknown): boolean {
+	const candidates = collectLimitErrorCandidates(err);
+	if (classifyLimitError(candidates)) return false;
+	if (candidates.messages.some((message) => /\btokens?\b/.test(message))) return false;
+	return (
+		candidates.reasons.some((reason) => REQUEST_TOO_LARGE_REASONS.has(reason)) ||
+		candidates.messages.some((message) =>
+			REQUEST_TOO_LARGE_PATTERNS.some((pattern) => pattern.test(message)),
+		) ||
+		hasStatus(err, 413)
+	);
+}
+
+function hasStatus(err: unknown, status: number): boolean {
+	if (!err || typeof err !== "object") return false;
+	const obj = err as Record<string, unknown>;
+	const diagnostics = obj.diagnostics;
+	return (
+		collectStatusCodes(obj).has(status) ||
+		(!!diagnostics &&
+			typeof diagnostics === "object" &&
+			collectStatusCodes(diagnostics as Record<string, unknown>).has(status))
+	);
+}
+
 export interface PaymentRequiredErrorInfo {
 	balance?: number;
 	required?: number;

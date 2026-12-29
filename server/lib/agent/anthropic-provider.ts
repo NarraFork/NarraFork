@@ -1586,7 +1586,8 @@ export class AnthropicProvider implements ProviderAdapter {
 
 		// A 400 rejects the request, not the route. In particular the gateway's
 		// /v1/anthropic base must not resend that body to /v1/anthropic/v1/messages.
-		if (response.ok || !canFallback || response.status === 400) {
+		// A 413 rejects its size, so sending the same megabytes again cannot help.
+		if (response.ok || !canFallback || response.status === 400 || response.status === 413) {
 			return response;
 		}
 

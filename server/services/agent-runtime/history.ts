@@ -213,6 +213,30 @@ export function projectQuestionFallbackToolResults(messages: RuntimeHistoryMessa
 	}
 }
 
+/**
+ * Source rows as the model reads them: `disp` rows dropped, own turns without a placement, and
+ * mutable row arrays and block metadata copied, so provider projections leave the shared
+ * source rows alone. Large text payloads are not copied.
+ */
+export function detachModelRows(
+	sourceMessages: readonly RuntimeHistorySourceMessage[],
+	ownPlacement: OwnTurnPlacement,
+): RuntimeHistoryMessage[] {
+	return sourceMessages
+		.filter((message) => message.role !== "disp")
+		.map((message) => ({
+			...message,
+			// Historical mounting is not nesting, even when no live run delivers there.
+			...(isTopLevelMessage(message, ownPlacement) ? { parentToolUseId: null } : {}),
+			contentJson: Array.isArray(message.contentJson)
+				? message.contentJson.map((block) =>
+						block && typeof block === "object" ? { ...block } : block,
+					)
+				: message.contentJson,
+			toolCalls: message.toolCalls?.map((call) => ({ ...call })),
+		}));
+}
+
 /** No principal changes, mailbox draining or persistence; attachment copies require explicit cwd. */
 export async function buildRuntimeHistory(
 	options: RuntimeHistoryOptions,
@@ -237,22 +261,8 @@ export async function buildRuntimeHistory(
 			? options.ownTurnPlacement
 			: await (await import("../narrator-session")).readSessionOwnTurnPlacement(options.narratorId);
 	checkBudget();
-	// Detach mutable row arrays and block metadata, not huge text payloads,
-	// so shared/COW source rows remain unchanged during provider projection.
 	options.preparation?.recordPhase("mapping");
-	let modelMessages = sourceMessages
-		.filter((message) => message.role !== "disp")
-		.map((message) => ({
-			...message,
-			// Historical mounting is not nesting, even when no live run delivers there.
-			...(isTopLevelMessage(message, ownPlacement) ? { parentToolUseId: null } : {}),
-			contentJson: Array.isArray(message.contentJson)
-				? message.contentJson.map((block) =>
-						block && typeof block === "object" ? { ...block } : block,
-					)
-				: message.contentJson,
-			toolCalls: message.toolCalls?.map((call) => ({ ...call })),
-		}));
+	let modelMessages = detachModelRows(sourceMessages, ownPlacement);
 	let currentInput = options.currentInput;
 	if (options.attachmentCwd) {
 		options.preparation?.recordPhase("attachments");

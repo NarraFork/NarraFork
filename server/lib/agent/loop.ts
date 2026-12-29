@@ -87,6 +87,7 @@ import {
 	isContextWindowExceededError,
 	isModelUnavailableError,
 	isPermanentBadRequest,
+	isRequestTooLargeError,
 	isResumableError,
 	isRetryableError,
 	matchOutputRetryRule,
@@ -1698,6 +1699,7 @@ export async function runReflectionLoop(
 				event.type === "resumable_error" ||
 				event.type === "retryable_error" ||
 				event.type === "context_length_exceeded" ||
+				event.type === "request_too_large" ||
 				event.type === "model_unavailable" ||
 				event.type === "payment_required" ||
 				event.type === "silent_disconnect"
@@ -6691,6 +6693,12 @@ async function* agentLoopInMetadataSnapshot(
 								yield { type: "context_length_exceeded", message };
 								return;
 							}
+							if (isRequestTooLargeError({ reason, message, diagnostics: requestDiagnostics })) {
+								yield* outputContent.flush();
+								yield* finishRequest(message);
+								yield { type: "request_too_large", message, diagnostics: requestDiagnostics };
+								return;
+							}
 							if (classification.category === "completion_limit") {
 								if (completionLimitMessage == null) {
 									completionLimitMessage = message;
@@ -7265,6 +7273,14 @@ async function* agentLoopInMetadataSnapshot(
 						yield* outputContent.flush();
 						yield* finishRequest(msg);
 						yield { type: "context_length_exceeded", message: msg };
+						return;
+					}
+					// Refused for its bytes, not its tokens: the caller leaves old media out and
+					// sends again. Before the retry rules, since the same body is refused again.
+					if (isRequestTooLargeError(err)) {
+						yield* outputContent.flush();
+						yield* finishRequest(msg);
+						yield { type: "request_too_large", message: msg, diagnostics: requestDiagnostics };
 						return;
 					}
 					// Resumable: a transient failure the gateway flagged as safe to

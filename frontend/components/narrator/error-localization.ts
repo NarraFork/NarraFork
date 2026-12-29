@@ -139,6 +139,10 @@ export function localizeNarratorError(
 			: t("quotaExhaustedWaitNotPossibleNoReset", { provider });
 	}
 
+	if (payload?.type === "request_body_too_large") {
+		return t("requestBodyTooLarge", { message: nonEmptyString(payload.message) ?? "" });
+	}
+
 	const contextKey = errorCode ? CONTEXT_KEYS[errorCode] : undefined;
 	if (contextKey) return t(contextKey);
 
