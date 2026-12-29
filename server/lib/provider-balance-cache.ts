@@ -17,6 +17,7 @@ import {
 	balanceErrorCode,
 	BalanceProbeRequestError,
 	balanceRootCandidates,
+	hasSiteQuotaConfig,
 } from "./provider-balance-adapters";
 import {
 	builtinProviderBalanceEngine,
@@ -28,6 +29,11 @@ import { type CustomApiProviderConfig, settings } from "./settings";
 import { importLegacyQuotaCache, QuotaStore, quotaStore } from "./sourcing/quota-store";
 
 export const PROVIDER_BALANCE_STALE_MS = 60_000;
+/**
+ * The same for the keys a new request would not use: one relay answers for all of them, so
+ * a pool of keys must not multiply its request rate.
+ */
+export const PROVIDER_BALANCE_SPARE_STALE_MS = 5 * 60_000;
 export const PROVIDER_BALANCE_MANUAL_THROTTLE_MS = 10_000;
 /**
  * How long a stored allowance may still be shown after a *transient* failure.
@@ -50,8 +56,9 @@ interface Task {
 	resolve: (value: ProviderBalanceSnapshot | null) => void;
 }
 interface Entry {
+	/** The provider's id. */
 	id: string;
-	/** Where the snapshot is stored: the credential a new request would use. */
+	/** The key this entry asks about, and where its snapshot is stored. */
 	credentialId: string;
 	identity: string;
 	config: CustomApiProviderConfig;
@@ -127,6 +134,19 @@ function withSelectedCredential(config: CustomApiProviderConfig): UsageSubject {
 	return chosen
 		? { ...subject, id: chosen.id, config: withProviderKey(config, chosen) }
 		: { ...subject, config: { ...config, apiKey: "" } };
+}
+
+/**
+ * The provider's other usable keys: each one has its own allowance on the relay. A site
+ * account is one allowance for the whole provider, so it is only read once.
+ */
+function spareCredentials(config: CustomApiProviderConfig, selectedId: string): UsageSubject[] {
+	const store = getProviderKeyStore();
+	if (!store.readable || hasSiteQuotaConfig(config)) return [];
+	return store
+		.list(config.id)
+		.filter((key) => !key.disabled && key.id !== selectedId)
+		.map((key) => ({ id: key.id, providerId: config.id, config: withProviderKey(config, key) }));
 }
 
 /** What survives a restart: the discovery result and the last good balance. */
@@ -353,7 +373,10 @@ interface CacheOptions {
 
 /** Bounded background jobs. Read paths never await upstream IO. */
 export class ProviderBalanceCache {
+	/** One per usable key, by credential id. */
 	private entries = new Map<string, Entry>();
+	/** Provider id → the credential a new request would use, which provider-level reads report. */
+	private selected = new Map<string, string>();
 	private queue: Task[] = [];
 	private active = 0;
 	private now: () => number;
@@ -365,25 +388,30 @@ export class ProviderBalanceCache {
 		this.store = options.store ?? new QuotaStore();
 	}
 
-	sync(): void {
+	/** Reconcile with the live settings and keys; reads of one provider only pay for that one. */
+	sync(providerId?: string): void {
+		const importLegacy = !!this.options.legacyFile && !this.legacyImported;
+		const only = importLegacy ? undefined : providerId;
 		const resolveCredential = this.options.resolveCredential ?? withSelectedCredential;
 		const globalProxy = this.options.globalProxy();
-		const providers = new Map(
-			this.options
-				.providers()
-				.map(resolveCredential)
-				.filter((credential) => isProviderBalanceCandidate(credential.config))
-				.map((credential) => [
-					credential.providerId,
-					{ ...credential, identity: providerBalanceQuotaIdentity(credential.config, globalProxy) },
-				]),
-		);
-		if (this.options.legacyFile && !this.legacyImported) {
+		const selected = new Map<string, UsageSubject & { identity: string }>();
+		const subjects = new Map<string, UsageSubject & { identity: string }>();
+		for (const config of this.options.providers()) {
+			if (only !== undefined && config.id !== only) continue;
+			const chosen = resolveCredential(config);
+			if (!isProviderBalanceCandidate(chosen.config)) continue;
+			for (const subject of [chosen, ...spareCredentials(config, chosen.id)]) {
+				const identity = providerBalanceQuotaIdentity(subject.config, globalProxy);
+				subjects.set(subject.id, { ...subject, identity });
+				if (subject === chosen) selected.set(config.id, { ...subject, identity });
+			}
+		}
+		if (this.options.legacyFile && importLegacy) {
 			this.legacyImported = true;
 			void importLegacyQuotaCache(
 				this.options.legacyFile,
 				parsePersistedProviderBalance,
-				[...providers.values()].map((p) => ({
+				[...selected.values()].map((p) => ({
 					legacyKey: p.providerId,
 					id: p.id,
 					identity: p.identity,
@@ -396,16 +424,21 @@ export class ProviderBalanceCache {
 				this.store,
 			);
 		}
-		for (const [id, entry] of this.entries) {
-			const current = providers.get(id);
-			if (!current || entry.identity !== current.identity || entry.credentialId !== current.id) {
-				this.entries.delete(id);
+		for (const id of only === undefined ? [...this.selected.keys()] : [only]) {
+			if (!selected.has(id)) this.selected.delete(id);
+		}
+		for (const [id, subject] of selected) this.selected.set(id, subject.id);
+		for (const [credentialId, entry] of this.entries) {
+			if (only !== undefined && entry.id !== only) continue;
+			const current = subjects.get(credentialId);
+			if (current?.identity !== entry.identity || current.providerId !== entry.id) {
+				this.entries.delete(credentialId);
 				this.cancel(entry);
-				if (!current) this.store.remove(entry.credentialId);
+				if (!selected.has(entry.id)) this.store.remove(credentialId);
 			}
 		}
-		for (const [id, { id: credentialId, config, identity }] of providers) {
-			if (this.entries.has(id)) continue;
+		for (const [credentialId, { providerId: id, config, identity }] of subjects) {
+			if (this.entries.has(credentialId)) continue;
 			let roots: string[] | null = null;
 			try {
 				roots = balanceRootCandidates(config);
@@ -427,7 +460,7 @@ export class ProviderBalanceCache {
 				nextManualAt: 0,
 				...(usable?.endpoint ? { endpoint: usable.endpoint } : {}),
 			};
-			this.entries.set(id, entry);
+			this.entries.set(credentialId, entry);
 			this.put(
 				entry,
 				usable
@@ -448,6 +481,35 @@ export class ProviderBalanceCache {
 						},
 			);
 		}
+	}
+
+	/** A key's entry; without a credential, that of the key a new request would use. */
+	private entryOf(id: string, credentialId = this.selected.get(id)): Entry | undefined {
+		const entry = credentialId === undefined ? undefined : this.entries.get(credentialId);
+		return entry?.id === id ? entry : undefined;
+	}
+
+	private isSpare(entry: Entry): boolean {
+		return this.selected.get(entry.id) !== entry.credentialId;
+	}
+
+	/** Selected keys first, so a large pool of spare ones never delays the balances in use. */
+	private inOrder(): Entry[] {
+		const all = [...this.entries.values()];
+		return [
+			...all.filter((entry) => !this.isSpare(entry)),
+			...all.filter((entry) => this.isSpare(entry)),
+		];
+	}
+
+	/**
+	 * Which endpoint answers is a property of the relay, so a spare key reuses what the
+	 * selected one discovered instead of trying every endpoint again; until then it waits.
+	 */
+	private canQuery(entry: Entry): boolean {
+		if (!this.isSpare(entry)) return true;
+		entry.endpoint ??= this.entryOf(entry.id)?.endpoint;
+		return entry.endpoint !== undefined;
 	}
 
 	/** The entry's state as the routes serve it, read from the store. */
@@ -486,7 +548,7 @@ export class ProviderBalanceCache {
 
 	/** Publish a new state (memory only; `persist` decides what reaches the disk). */
 	private put(entry: Entry, state: BalanceState): void {
-		if (this.entries.get(entry.id) !== entry) return;
+		if (this.entries.get(entry.credentialId) !== entry) return;
 		this.store.set(entry.credentialId, entry.identity, relaySnapshot(state, entry.endpoint), false);
 	}
 
@@ -548,7 +610,7 @@ export class ProviderBalanceCache {
 
 	/** Read one published identity without a full provider synchronization. */
 	peekGeneration(id: string): string | undefined {
-		const entry = this.entries.get(id);
+		const entry = this.entryOf(id);
 		const config = this.options.providers().find((provider) => provider.id === id);
 		if (!entry || !config || !isProviderBalanceCandidate(config)) return undefined;
 		const key = getProviderKeyStore().get(entry.credentialId);
@@ -561,15 +623,21 @@ export class ProviderBalanceCache {
 
 	generations(): Record<string, string> {
 		this.sync();
-		return Object.fromEntries([...this.entries].map(([id, e]) => [id, e.generation]));
+		return Object.fromEntries(
+			[...this.selected.keys()].flatMap((id) => {
+				const entry = this.entryOf(id);
+				return entry ? [[id, entry.generation]] : [];
+			}),
+		);
 	}
 
-	/** Read the direct probe slot only under the live selected credential identity. */
+	/** Read the direct probe slot only under the credential's live identity. */
 	quotaSnapshot(
 		id: string,
+		credentialId?: string,
 	): { credentialId: string; snapshot: QuotaSnapshot | undefined } | undefined {
-		this.sync();
-		const entry = this.entries.get(id);
+		this.sync(id);
+		const entry = this.entryOf(id, credentialId);
 		return entry
 			? {
 					credentialId: entry.credentialId,
@@ -580,15 +648,14 @@ export class ProviderBalanceCache {
 
 	/** Query the source-owned task, including refreshes that retain a settled snapshot. */
 	isRefreshing(id: string, credentialId?: string): boolean {
-		this.sync();
-		const entry = this.entries.get(id);
-		return !!entry?.task && (credentialId === undefined || entry.credentialId === credentialId);
+		this.sync(id);
+		return !!this.entryOf(id, credentialId)?.task;
 	}
 
 	/** Does not schedule network activity; useful immediately after scheduling a mutation. */
-	peek(id: string): ProviderBalanceSnapshot | null {
-		this.sync();
-		const entry = this.entries.get(id);
+	peek(id: string, credentialId?: string): ProviderBalanceSnapshot | null {
+		this.sync(id);
+		const entry = this.entryOf(id, credentialId);
 		return entry ? structuredClone(this.snapshot(entry)) : null;
 	}
 
@@ -599,23 +666,23 @@ export class ProviderBalanceCache {
 	}
 
 	private fillPending(): void {
-		for (const entry of this.entries.values()) {
+		for (const entry of this.inOrder()) {
 			if (this.queue.length >= (this.options.maxQueued ?? MAX_QUEUED)) break;
-			if (this.snapshot(entry).status === "pending" && !entry.task)
-				void this.schedule(entry, "probe");
+			if (this.snapshot(entry).status === "pending" && !entry.task && this.canQuery(entry))
+				void this.schedule(entry, this.isSpare(entry) ? "refresh" : "probe");
 		}
 	}
 
 	read(providerId?: string): Record<string, ProviderBalanceSnapshot> {
 		this.sync();
-		const selected = [...this.entries].filter(([id]) => !providerId || id === providerId);
-		for (const [, entry] of selected) {
+		const shown = this.inOrder().filter((entry) => !providerId || entry.id === providerId);
+		for (const entry of shown) {
+			if (!this.canQuery(entry)) continue;
+			const spare = this.isSpare(entry);
+			const staleMs = spare ? PROVIDER_BALANCE_SPARE_STALE_MS : PROVIDER_BALANCE_STALE_MS;
 			const snapshot = this.snapshot(entry);
-			if (snapshot.status === "pending") void this.schedule(entry, "probe");
-			else if (
-				snapshot.status === "supported" &&
-				this.now() - snapshot.attemptedAt >= PROVIDER_BALANCE_STALE_MS
-			) {
+			if (snapshot.status === "pending") void this.schedule(entry, spare ? "refresh" : "probe");
+			else if (snapshot.status === "supported" && this.now() - snapshot.attemptedAt >= staleMs) {
 				void this.schedule(entry, "refresh");
 			} else if (
 				// A transient failure with a known endpoint is retryable: without this the
@@ -623,20 +690,22 @@ export class ProviderBalanceCache {
 				// window expired. Deterministic failures are deliberately excluded.
 				snapshot.error === "request_failed" &&
 				entry.endpoint !== undefined &&
-				this.now() - snapshot.attemptedAt >= PROVIDER_BALANCE_STALE_MS
+				this.now() - snapshot.attemptedAt >= staleMs
 			) {
 				void this.schedule(entry, "refresh");
 			}
 		}
 		return Object.fromEntries(
-			selected.map(([id, entry]) => [id, structuredClone(this.snapshot(entry))]),
+			shown
+				.filter((entry) => !this.isSpare(entry))
+				.map((entry) => [entry.id, structuredClone(this.snapshot(entry))]),
 		);
 	}
 
 	/** Let HTTP callers report cooldown/backpressure instead of claiming a probe started. */
-	manualRetryAfterMs(id: string): number {
-		this.sync();
-		const entry = this.entries.get(id);
+	manualRetryAfterMs(id: string, credentialId?: string): number {
+		this.sync(id);
+		const entry = this.entryOf(id, credentialId);
 		if (!entry || entry.task || this.snapshot(entry).error === "invalid_configuration") return 0;
 		const cooldown = Math.max(0, entry.nextManualAt - this.now());
 		return this.queue.length >= (this.options.maxQueued ?? MAX_QUEUED)
@@ -645,13 +714,21 @@ export class ProviderBalanceCache {
 	}
 
 	/** Explicit, throttled admin action; defaults to discovering capability again. */
-	request(id: string, mode: Mode = "probe"): Promise<ProviderBalanceSnapshot | null> {
-		this.sync();
-		const entry = this.entries.get(id);
+	request(
+		id: string,
+		mode: Mode = "probe",
+		credentialId?: string,
+	): Promise<ProviderBalanceSnapshot | null> {
+		this.sync(id);
+		const entry = this.entryOf(id, credentialId);
 		if (!entry) return Promise.resolve(null);
 		if (entry.task) return entry.task.promise;
 		const snapshot = this.snapshot(entry);
-		if (snapshot.error === "invalid_configuration" || this.now() < entry.nextManualAt) {
+		if (
+			snapshot.error === "invalid_configuration" ||
+			this.now() < entry.nextManualAt ||
+			!this.canQuery(entry)
+		) {
 			return Promise.resolve(structuredClone(snapshot));
 		}
 		return this.schedule(entry, entry.endpoint ? mode : "probe");
@@ -696,10 +773,10 @@ export class ProviderBalanceCache {
 			this.options.roundTimeoutMs ?? ROUND_TIMEOUT_MS,
 		);
 		const current = () => {
-			this.sync();
+			this.sync(entry.id);
 			// Transport rejects abort-ignoring IO. An optional public metadata timeout
 			// may still legitimately return an already validated raw key allowance.
-			return this.entries.get(entry.id) === entry;
+			return this.entries.get(entry.credentialId) === entry;
 		};
 		try {
 			this.update(entry, {
@@ -738,14 +815,14 @@ export class ProviderBalanceCache {
 		} catch (error) {
 			// An aborted round is a failure if this identity still exists. A superseded
 			// request is instead discarded, even if its transport ignored cancellation.
-			this.sync();
-			if (this.entries.get(entry.id) === entry) {
+			this.sync(entry.id);
+			if (this.entries.get(entry.credentialId) === entry) {
 				this.update(entry, this.failureSnapshot(entry, error));
 			}
 		} finally {
 			clearTimeout(timer);
 			if (entry.task === task) entry.task = undefined;
-			if (this.entries.get(entry.id) === entry) this.persist(entry);
+			if (this.entries.get(entry.credentialId) === entry) this.persist(entry);
 			const elapsed = performance.now() - startedAt;
 			if (elapsed >= 2_000) {
 				const safeId = /^[\w-]{1,64}$/.test(entry.id) ? entry.id : "custom-provider";
@@ -754,7 +831,9 @@ export class ProviderBalanceCache {
 				);
 			}
 			task.resolve(
-				this.entries.get(entry.id) === entry ? structuredClone(this.snapshot(entry)) : null,
+				this.entries.get(entry.credentialId) === entry
+					? structuredClone(this.snapshot(entry))
+					: null,
 			);
 		}
 	}

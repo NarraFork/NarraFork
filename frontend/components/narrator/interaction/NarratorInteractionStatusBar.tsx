@@ -250,7 +250,7 @@ export interface NarratorInteractionStatusBarProps {
 
 	codexControls: {
 		supportsCodexControls: boolean;
-		isBuiltInCodexModel: boolean;
+		codexAccountPrefix: string | undefined;
 		renderFastModeControl: (position: "top-end" | "bottom-end") => React.ReactNode;
 	};
 
@@ -886,7 +886,8 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 							{contextIndicator}
 							<CodexQuotaIndicator
 								detailsOnly
-								enabled={codexControls.isBuiltInCodexModel && !isWorkspacePreview}
+								prefix={codexControls.codexAccountPrefix}
+								enabled={codexControls.codexAccountPrefix !== undefined && !isWorkspacePreview}
 								isAdmin={currentUser?.role === "admin"}
 								compact={isMobileViewport}
 							/>

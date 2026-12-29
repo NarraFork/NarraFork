@@ -16,8 +16,22 @@ import { logger } from "../logger";
  * The learned set is per-process and in-memory on purpose. Losing it on restart
  * costs one extra rejected attempt; persisting it would keep suppressing a
  * parameter long after the gateway (or its upstream) started accepting it.
+ *
+ * Per model: rejected field → the field to send instead, or null to omit it.
  */
-const unsupportedParametersByModel = new Map<string, Set<string>>();
+const unsupportedParametersByModel = new Map<string, Map<string, string | null>>();
+
+/** Chat Completions spells its output limit two ways; an endpoint may accept only one. */
+const OUTPUT_LIMIT_ALIASES: Record<string, string> = {
+	max_tokens: "max_completion_tokens",
+	max_completion_tokens: "max_tokens",
+};
+
+/**
+ * Two, because a renamed output limit can itself be refused: the second retry
+ * then drops it, so an endpoint that takes neither spelling still gets through.
+ */
+export const MAX_PARAMETER_RETRIES = 2;
 
 /**
  * Bound the learned map. Keys are caller-supplied model ids, so an unbounded
@@ -46,53 +60,98 @@ export function modelRejectsParameter(model: string, parameter: string): boolean
 	return unsupportedParametersByModel.get(model)?.has(parameter) ?? false;
 }
 
-function rememberUnsupportedParameter(model: string, parameter: string): void {
-	let set = unsupportedParametersByModel.get(model);
-	if (!set) {
+function rememberUnsupportedParameter(
+	model: string,
+	parameter: string,
+	replacement: string | null,
+): void {
+	let learned = unsupportedParametersByModel.get(model);
+	if (!learned) {
 		if (unsupportedParametersByModel.size >= MAX_REMEMBERED_MODELS) {
 			// Drop the oldest insertion (Map preserves order) rather than clearing
 			// everything, so the busiest models keep their learned state.
 			const oldest = unsupportedParametersByModel.keys().next();
 			if (!oldest.done) unsupportedParametersByModel.delete(oldest.value);
 		}
-		set = new Set();
-		unsupportedParametersByModel.set(model, set);
+		learned = new Map();
+		unsupportedParametersByModel.set(model, learned);
 	}
-	set.add(parameter);
+	learned.set(parameter, replacement);
+}
+
+/** Remove a field, carrying its value over to `replacement` when there is one. */
+function dropParameter(
+	body: Record<string, unknown>,
+	parameter: string,
+	replacement: string | null,
+): void {
+	if (replacement) body[replacement] = body[parameter];
+	delete body[parameter];
+}
+
+/** The other spelling of the output limit, when the error says to use it ("Use 'x' instead"). */
+function suggestedReplacement(model: string, parameter: string, err: unknown): string | null {
+	const alias = OUTPUT_LIMIT_ALIASES[parameter];
+	if (!alias || modelRejectsParameter(model, alias)) return null;
+	const suggestion = new RegExp(`\\buse\\s+["'\`]?${alias}\\b`, "i");
+	return errorTextCandidates(err).some((text) => suggestion.test(text)) ? alias : null;
 }
 
 /**
- * Strip the field this error rejected and remember it for `model`.
- * Returns true when a field was actually removed (callers may then retry).
+ * An output limit we renamed ourselves, refused in whatever words the endpoint
+ * uses ("Unrecognized request argument supplied: …"). Before the rename existed
+ * the limit was simply dropped and the request went through; keep that outcome.
+ */
+function rejectedRename(
+	body: Record<string, unknown>,
+	model: string,
+	err: unknown,
+): string | undefined {
+	for (const replacement of unsupportedParametersByModel.get(model)?.values() ?? []) {
+		if (
+			replacement &&
+			replacement in body &&
+			errorTextCandidates(err).some((text) => text.includes(replacement))
+		) {
+			return replacement;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Strip (or, for an output limit, rename) the field this error rejected and
+ * remember it for `model`. Returns true when the body changed (callers may then retry).
  */
 export function stripUnsupportedParameter(
 	body: Record<string, unknown>,
 	model: string,
 	err: unknown,
 ): boolean {
-	const parameter = unsupportedParameterFromError(err);
+	const parameter = unsupportedParameterFromError(err) ?? rejectedRename(body, model, err);
 	if (!parameter || !(parameter in body)) return false;
 	// This is an execution restriction, not an optional hint. Fail instead of enabling tools.
 	if (parameter === "tool_choice" && body.tool_choice === "none") return false;
-	delete body[parameter];
-	rememberUnsupportedParameter(model, parameter);
-	logger.warn("Endpoint rejected a request parameter; stripping it for retry", {
+	const replacement = suggestedReplacement(model, parameter, err);
+	dropParameter(body, parameter, replacement);
+	rememberUnsupportedParameter(model, parameter, replacement);
+	logger.warn("Endpoint rejected a request parameter; changing it for retry", {
 		model,
 		parameter,
+		replacement,
 		error: err instanceof Error ? err.message : String(err),
 	});
 	return true;
 }
 
 /**
- * Drop every field this model is known to reject. Applied before every send so
- * a later request never re-pays the doomed first attempt.
+ * Drop or rename every field this model is known to reject. Applied before every
+ * send so a later request never re-pays the doomed first attempt.
  */
 export function omitUnsupportedParameters(body: Record<string, unknown>, model: string): void {
-	const set = unsupportedParametersByModel.get(model);
-	if (!set) return;
-	for (const parameter of set) {
-		if (parameter in body) delete body[parameter];
+	// Insertion order: a rename is learned before its replacement can be rejected.
+	for (const [parameter, replacement] of unsupportedParametersByModel.get(model) ?? []) {
+		if (parameter in body) dropParameter(body, parameter, replacement);
 	}
 }
 
@@ -135,12 +194,12 @@ export function isUnsupportedParameterError(err: unknown): boolean {
 
 /**
  * Run a request, transparently recovering from an endpoint that rejects an
- * optional request field (today: `max_output_tokens` on Responses-compatible
+ * optional request field (e.g. `max_output_tokens` on Responses-compatible
  * relays).
  *
  * Only fields present on the body can be stripped. A field the caller never
- * sent is not this failure mode. After a successful recovery the field is
- * remembered for `model` so subsequent requests omit it entirely.
+ * sent is not this failure mode. The outcome is remembered for `model`, so
+ * subsequent requests start from the accepted shape.
  */
 export async function withUnsupportedParameterFallback<T>(
 	model: string,
@@ -148,18 +207,11 @@ export async function withUnsupportedParameterFallback<T>(
 	run: (body: Record<string, unknown>) => Promise<T>,
 ): Promise<T> {
 	omitUnsupportedParameters(body, model);
-	try {
-		return await run(body);
-	} catch (err) {
-		const parameter = unsupportedParameterFromError(err);
-		if (!parameter || !(parameter in body)) throw err;
-		delete body[parameter];
-		rememberUnsupportedParameter(model, parameter);
-		logger.warn("Endpoint rejected a request parameter; retrying without it", {
-			model,
-			parameter,
-			error: err instanceof Error ? err.message : String(err),
-		});
-		return run(body);
+	for (let retry = 0; ; retry++) {
+		try {
+			return await run(body);
+		} catch (err) {
+			if (retry >= MAX_PARAMETER_RETRIES || !stripUnsupportedParameter(body, model, err)) throw err;
+		}
 	}
 }

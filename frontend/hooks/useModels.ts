@@ -1,3 +1,4 @@
+import type { CodexGroupOption } from "@shared/codex-groups";
 import { parseModelSelection } from "@shared/model-selection";
 import type { TokenDancePublicConnection } from "@shared/tokendance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -161,6 +162,10 @@ export function getConfiguredFallbackModels(
 		configuredPrefixes.set("tokendance", { name: settings.tokendance.name || "TokenDance" });
 	if (settings.codexAvailable && !disabledPrefixes.has("codex")) {
 		configuredPrefixes.set("codex", { name: "Codex", type: "codex" });
+	}
+	for (const group of (settings.codexGroups ?? []) as CodexGroupOption[]) {
+		if (group.available && !disabledPrefixes.has(group.prefix))
+			configuredPrefixes.set(group.prefix, { name: group.name, type: "codex" });
 	}
 
 	for (const [prefix, configured] of configuredPrefixes) {
@@ -518,6 +523,19 @@ export function useAllModels(enabled = true) {
 					bareModel: id,
 				}))
 			: [];
+		const codexGroups: CodexGroupOption[] = settingsData?.codexGroups ?? [];
+		const codexGroupModels: ProviderModels[] = codexGroups
+			.filter((group) => group.available)
+			.map(({ prefix, name }) => ({
+				prefix,
+				name,
+				models: codexModelIds.map((id) => ({
+					value: modelValue(prefix, id),
+					label: id,
+					provider: prefix,
+					bareModel: id,
+				})),
+			}));
 
 		// --- Command Code models (fetched from the Provider API, cached server-side) ---
 		const commandcodeModelIds: string[] = settingsData?.commandcodeModels ?? [];
@@ -642,6 +660,8 @@ export function useAllModels(enabled = true) {
 				})),
 			);
 		if (codexModels.length > 0) addGroup("codex", codexModels, "codex");
+		for (const { prefix, name } of codexGroups) providerLabels[prefix] = name;
+		for (const group of codexGroupModels) addGroup(group.prefix, group.models, "codex");
 		if (commandcodeModels.length > 0) addGroup("CommandCode", commandcodeModels, "CommandCode");
 		if (antigravityModels.length > 0) addGroup("antigravity", antigravityModels);
 		// Executable-plugin providers, after every builtin so a plugin never reorders
@@ -861,6 +881,8 @@ export function useAllModels(enabled = true) {
 			aliases,
 			/** Codex models only. */
 			codexModels,
+			/** The same models once more for each extra Codex account group. */
+			codexGroupModels,
 			commandcodeModels,
 			/** Antigravity models only. */
 			antigravityModels,

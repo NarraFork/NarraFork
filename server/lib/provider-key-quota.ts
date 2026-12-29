@@ -1,9 +1,10 @@
 /**
  * What is known about a key's allowance, for choosing keys.
  *
- * The quota store (sourcing/quota-store.ts) registers the one probe: a key whose snapshot
- * shows a window used up is blocked until that window refills, and the key pool skips it
- * until then instead of finding out from a failed request. Leaf module so the store and
+ * The quota store (sourcing/quota-store.ts) registers the probes: a key whose snapshot
+ * shows a window used up is blocked until that window refills, one whose plan expired or
+ * whose account is unavailable for as long as that observation is recent, and the key pool
+ * skips it until then instead of finding out from a failed request. Leaf module so the store and
  * the pool can both import it.
  */
 type Probe = (keyId: string, now: number) => number | undefined;

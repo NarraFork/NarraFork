@@ -1,3 +1,4 @@
+import { isCodexPrefix } from "../codex-groups";
 import { getEffectiveModelProfile } from "../model-catalog";
 import {
 	getAnthropicProviderConfig,
@@ -46,7 +47,7 @@ export function isNativeSearchEnabled(config: NarraForkSettings = settings): boo
  * toggled, not a permanent regression.
  */
 export function usesInlineNativeSearch(provider: string, model: string): boolean {
-	if (provider === "codex" && settings.codex?.useWebSearch === false) return false;
+	if (isCodexPrefix(settings, provider) && settings.codex?.useWebSearch === false) return false;
 	if (getOpenaiProviderConfig(provider)?.codexWebSearch === false) return false;
 	return (
 		getEffectiveModelProfile(model.startsWith(`${provider}:`) ? model : `${provider}:${model}`)

@@ -1,4 +1,5 @@
-import { Button, Group, Text } from "@mantine/core";
+import { Button, Checkbox, Group, Text } from "@mantine/core";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 export function httpUrl(value: string): string | null {
@@ -10,7 +11,11 @@ export function httpUrl(value: string): string | null {
 	}
 }
 export type PreviewAction =
-	{ kind: "prompt" | "link"; text: string } | { kind: "form"; text: string; submit: () => void };
+	| { kind: "link"; text: string }
+	/** `remember`: offer to let canvases act without this question from now on. */
+	| { kind: "prompt"; text: string; remember?: boolean }
+	| { kind: "command"; text: string; remember: boolean; run: () => void }
+	| { kind: "form"; text: string; submit: () => void };
 
 /** Host controls are siblings of the scrollable iframe, never part of its zoom. */
 export function PreviewActionBar({
@@ -18,15 +23,18 @@ export function PreviewActionBar({
 	formFailed,
 	sendFailed,
 	onSend,
+	onRemember,
 	onDone,
 }: {
 	action: PreviewAction | null;
 	formFailed: boolean;
 	sendFailed: boolean;
 	onSend: (text: string) => boolean;
+	onRemember?: () => void;
 	onDone: () => void;
 }) {
 	const { t } = useTranslation("narrator");
+	const [remember, setRemember] = useState(false);
 	if (!action)
 		return formFailed || sendFailed ? (
 			<Text
@@ -67,8 +75,19 @@ export function PreviewActionBar({
 			>
 				{kind === "link"
 					? t("genUi.linkConfirm", { url: text })
-					: t(kind === "form" ? "genUi.formConfirm" : "genUi.promptConfirm", { text })}
+					: kind === "command"
+						? text
+						: t(kind === "form" ? "genUi.formConfirm" : "genUi.promptConfirm", { text })}
 			</Text>
+			{(kind === "command" || kind === "prompt") && action.remember && (
+				<Checkbox
+					data-preview-remember
+					size="xs"
+					label={t("genUi.actDirectly")}
+					checked={remember}
+					onChange={(event) => setRemember(event.currentTarget.checked)}
+				/>
+			)}
 			{kind === "link" ? (
 				<Button
 					size="compact-xs"
@@ -85,12 +104,14 @@ export function PreviewActionBar({
 					data-preview-confirm
 					size="compact-xs"
 					onClick={() => {
+						if (remember && (kind === "command" || kind === "prompt")) onRemember?.();
 						if (kind === "form") action.submit();
+						else if (kind === "command") action.run();
 						else if (!onSend(text)) return; // A throttled chat click leaves the bar up.
 						onDone();
 					}}
 				>
-					{t("genUi.promptSend")}
+					{t(kind === "command" ? "genUi.commandRun" : "genUi.promptSend")}
 				</Button>
 			)}
 			<Button data-preview-cancel size="compact-xs" variant="default" onClick={onDone}>

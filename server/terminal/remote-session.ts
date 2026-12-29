@@ -16,6 +16,7 @@
  * device can leave a shell orphaned.
  */
 import type * as RpcTypes from "../lib/agent/execution/rpc-types";
+import { encodeBase64 } from "../lib/base64";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -564,7 +565,7 @@ export function spawnRemoteSession(
 						{
 							sessionId,
 							writeId: next.writeId,
-							dataB64: Buffer.from(next.bytes).toString("base64"),
+							dataB64: encodeBase64(next.bytes),
 						},
 						rpcOpts,
 					);

@@ -67,6 +67,7 @@ verified_at: 36c358f66ec61fde9c1795753b1321f02e7db142
 - [浏览器与网页](web.md)：Browser、WebFetch、WebSearch。
 - [桌面控制](computer-use.md)：ComputerUse，经 open-computer-use 操作 NarraFork 宿主机桌面，默认关闭、仅管理员本人可用，远程设备不可用。
 - [与人交互的工具](interaction.md)：Notification、Send、ShareFile、Artifact、Canvas。
+- [画布的实时数据和操作](canvas-data.md)：画布读取、跟随会话数据，点击后操作会话。
 - [流程与协作工具](workflow.md)：计划模式、定时任务、技能、知识包、团队、worktree 与设备切换、回忆、生图。
 - [管理工具](admin.md)：让会话管理 NarraFork 自身的工具：各类 *Admin、ModelRouting、插件安装、引导设置。
 - [工具执行日志](execution-log.md)：管理员对 `narrator_tool_calls` 的全局只读视图：游标分页、过滤、凭证脱敏与设置页展示。

@@ -137,7 +137,7 @@ verified_at: c0169812699377b89bea4924a5f117a0785e1999
 回答「有哪些连接（来源）、各来源缓存了哪些模型、`auto:` 模型从哪些来源出」。模型卡本身（窗口、价格）见 [模型目录](catalog.md)。
 
 ## 关键规则
-- 来源组（`sourcing/source-groups.ts`，入口，锚在总览节点）是旧 settings 数组派生的只读视图：Codex、TokenDance、Command Code 三个单例，加自定义 API、NUG 与可执行插件提供商；settings 或插件注册表修订号变化才重建；重复 id/前缀保留先出现者。
+- 来源组（`sourcing/source-groups.ts`，入口，锚在总览节点）是旧 settings 数组派生的只读视图：Codex、TokenDance、Command Code 三个单例，加 Codex 的额外账号分组（`settings.codex.groups`，模板仍是 `codex`），加自定义 API、NUG 与可执行插件提供商；settings 或插件注册表修订号变化才重建；重复 id/前缀保留先出现者。
 - `sourcing/allocate-group.ts:createGroupAllocator` 在数据导入与凭证导入时统一分配 id 和前缀，避开宿主保留前缀，冲突时前缀加 `-2`、`-3`。
 - 缓存模型列表经模板读取（`sourcing/templates.ts:listCachedTemplateModels`，`sourcing/model-list-readers.ts`）：各目录持有者用 `registerModelListReader(来源, 读取函数)` 注册同步读取器（只读已有缓存，不触发刷新、不应用 agent 的隐藏/禁用过滤），重新注册会替换旧读取器，旧持有者的注销函数不会删掉替换者。`readTemplateModelList` 选读取器的分支，每条一行：
   - 模板是 `codex`、`tokendance`、`command-code`、`nug`、`plugin`：用同名单例读取器（`singletonSources`）。
@@ -145,7 +145,7 @@ verified_at: c0169812699377b89bea4924a5f117a0785e1999
   - 没有对应读取器：返回空列表。
   - 注册处：`routes/anthropic.ts`（`anthropic-messages`）、`routes/openai.ts`（`openai-responses`、`completions-compatible`）、`routes/gemini.ts`（`gemini-compatible`）、`routes/nug.ts`（`nug`）、`lib/settings/provider.ts`（codex、tokendance、command-code）、`services/plugin-platform-services.ts`（`plugin`，读插件注册表里 `providerInstanceId` 与组 id 完全相等的实例的全部模型，含已禁用）。
 - `GET /api/anthropic|openai|gemini|nug/providers/:id/models` 用 `source-groups.ts:sourceGroupForConnection` 为当前连接（含已禁用、未保存的草稿）构造来源组视图，再由 `listCachedTemplateModels` 按模板读到的 id 过滤该路由自己的缓存模型，保留其完整元数据和顺序，返回 `fromCache: true`；OpenAI 路由的协议由 `customApiProtocolFromOpenAI(config)` 决定，没有配置时按 `completions-compatible`。
-- `sourcing/templates.ts` 描述一类上游（`known`/`api`、官方端点、是否多凭证、是否订阅），来源组与预设都从它取类型和端点；`presets.ts` 经 `GET /api/sourcing/templates` 提供添加提供商的预设目录。模板上的额度探测函数（`probeQuota`）在运行时代码里没有调用方，只有测试用到（未核实是否仍在接入中）。
+- `sourcing/templates.ts` 描述一类上游（`known`/`api`、官方端点、是否多凭证、是否订阅），来源组与预设都从它取类型和端点；`presets.ts` 经 `GET /api/sourcing/templates` 提供添加提供商的预设目录。模板上的额度探测函数（`probeQuota`）由手动刷新额度的 `refreshQuotaSnapshots` 逐个凭据调用，见[供应商余额与额度](../provider-quota.md)。
 - `services/model-library.ts:startModelLibrary` 在启动、设置变化、供应商列表发布和 `plugin:provider_models_changed` 时合并调度发现；发现中再收到通知则等本轮结束后重读。`ModelOptionsCacheMap.set` 和 Command Code 成功发布经 `notifyModelListPublished` 发无参数通知。`GET /auto` 另会等待 `discoverModels`，不用打开菜单才能建档。
 - `discoverModels` 合并并发读取，只为新上架的具体绑定建档，包含隐藏项；已保存的归属、名称、自动参与偏好和[参数基线](catalog.md)不随重新发现或目录升级重建。每 32 项让出事件循环，发布前核对修订。总数会超过 2048 时，先按入库先后淘汰已下架且没人改过的来源（无 `edited` 标记、无单独参数，模型也没改名或并入过别的模型），再按「未隐藏优先、完整值排序」收到上限为止。
   - `discoverModels` 不抛错，返回 `limit`（没收全）、`unreadable`（库文件读坏）或 `failed`，原因变化时记一条日志。`GET /auto` 照常返回已有的库和自动列表，附 `libraryIssue`，设置里的模型列表据此提示管理员；读坏时不附 `library`，前端直接列供应商模型。

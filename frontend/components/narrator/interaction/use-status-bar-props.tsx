@@ -236,7 +236,7 @@ export function useStatusBarProps(
 		},
 		codexControls: {
 			supportsCodexControls: modelSelection.fastModeTiers.length > 0,
-			isBuiltInCodexModel: modelSelection.isBuiltInCodexModel,
+			codexAccountPrefix: modelSelection.codexAccountPrefix,
 			renderFastModeControl,
 		},
 		quota: options.quota,

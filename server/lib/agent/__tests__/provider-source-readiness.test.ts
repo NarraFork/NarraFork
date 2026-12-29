@@ -27,7 +27,7 @@ beforeEach(() => {
 	codexReady = false;
 	Object.defineProperty(codexManager, "hasAvailableCredentials", {
 		configurable: true,
-		get: () => codexReady,
+		value: () => codexReady,
 	});
 	settings.agent.disabledProviders = [];
 	settings.agent.customModels = [];

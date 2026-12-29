@@ -48,6 +48,8 @@ export const APPEARANCE_PREFERENCES = {
 	),
 	narrafork_lod_alt_gesture: local(true, "narrafork_lod_alt_gesture"),
 	narrafork_selection_buttons: local(true, "narrafork_selection_buttons"),
+	// Follows the account: it is one decision about canvases, not about this screen.
+	narrafork_canvas_actions: { ...local(false, "narrafork_canvas_actions"), defaultSync: true },
 	// Retired: these switches were removed. The entries stay so an account that synced one still
 	// validates (`isAccountAppearanceValues` rejects the WHOLE stored object on one unknown key,
 	// which would drop every other synced preference).

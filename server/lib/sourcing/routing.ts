@@ -1,5 +1,5 @@
 /** In-memory API-key routing shared by templates; no adapter construction or quota restore. */
-import type { QuotaSnapshot } from "@shared/quota-snapshot";
+import { type QuotaSnapshot, quotaUnusableUntil } from "@shared/quota-snapshot";
 import { keyCooldown } from "../agent/pooled-provider";
 import { peekProviderKeyStore, withProviderKey } from "../provider-keys";
 import { quotaStore, STREAM_QUOTA_SOURCE } from "./quota-store";
@@ -109,6 +109,9 @@ export function keyRouting<T extends KeyConfig>(
 					blocked: !!failure && failure.reason !== "rate_limited",
 					until: failure?.until,
 				},
+				// No `until`: this is when to look again, not a promised recovery. A stream's own
+				// expiry only dates its numbers, so just the direct probe counts here.
+				{ blocked: quotaUnusableUntil(probe, now) !== undefined },
 				quotaBlock(probe, now, !options.probeBalanceIsFallback && (balances?.probe ?? true)),
 				// Only the owner's comparable NUG balance choice changes; windows remain independent.
 				quotaBlock(

@@ -44,6 +44,7 @@ import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url
 import { switchableModelProtocols } from "../lib/agent/switchable-protocols";
 import { maskAuthSettings, maskSecret } from "../lib/auth-settings";
 import { normalizeBrandingSettings } from "../lib/branding";
+import { codexAccountScope, extraCodexGroups } from "../lib/codex-groups";
 import { getCodexManager } from "../lib/codex-manager";
 import { peekCommandCodeModels } from "../lib/commandcode-models";
 import { closeAllComputerUseSessions } from "../lib/computer-use/session";
@@ -1113,7 +1114,13 @@ async function buildModelListFields(source: NarraForkSettings) {
 		anthropicModelsGrouped: getAnthropicCachedModelsGrouped(),
 		nugModelsGrouped: getNugCachedModelsGrouped(source.nugProviders ?? []),
 		geminiModelsGrouped: getGeminiCachedModelsGrouped(),
-		codexAvailable: getCodexManager().hasAvailableCredentials,
+		codexAvailable: getCodexManager().hasAvailableCredentials(codexAccountScope(source, "codex")),
+		codexGroups: extraCodexGroups(source).map(({ id, prefix, name }) => ({
+			id,
+			prefix,
+			name,
+			available: getCodexManager().hasAvailableCredentials(codexAccountScope(source, prefix)),
+		})),
 		codexModels: getBuiltinCodexModels(),
 		commandcodeAvailable: hasConfiguredCommandCodeProvider(),
 		commandcodeModels: commandCodeCatalog.models,
@@ -1794,6 +1801,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 			// `auto` selects a source for `auto:<model>` values (shared/auto-model.ts).
 			const RESERVED_PREFIXES = new Set([
 				"codex",
+				...extraCodexGroups(current).map((group) => group.prefix),
 				"tokendance",
 				"auto",
 				ANTIGRAVITY_PROVIDER,

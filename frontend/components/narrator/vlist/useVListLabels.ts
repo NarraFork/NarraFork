@@ -331,6 +331,7 @@ export function useVListLabels(): VListLabels {
 			genUiInspect: t("genUi.summary.inspect"),
 			genUiCreate: t("genUi.summary.create"),
 			genUiKit: t("genUi.kit.title"),
+			genUiReference: t("genUi.summary.reference"),
 			status_fail: t("traceRowMark.failed"),
 			// ── compact / segment-compact indicator lines ───────────────────────────
 			compacting: t("compacting"),

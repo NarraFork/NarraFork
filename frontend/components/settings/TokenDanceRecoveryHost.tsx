@@ -111,6 +111,11 @@ export function TokenDanceRecoveryHost() {
 		return () => window.removeEventListener(TOKENDANCE_RECOVERY_EVENT, handle);
 	}, [queryClient, generation]);
 	const close = useCallback(() => setDetail(null), []);
+	const manage = () => {
+		close();
+		setGeneration(undefined);
+		void navigate({ to: "/settings/providers", search: { provider: "tokendance" } });
+	};
 	return (
 		<>
 			{generation !== undefined && (
@@ -118,6 +123,7 @@ export function TokenDanceRecoveryHost() {
 					opened
 					generation={generation}
 					onClose={() => setGeneration(undefined)}
+					onManage={manage}
 				/>
 			)}
 			{detail && (
@@ -127,10 +133,7 @@ export function TokenDanceRecoveryHost() {
 					onClose={close}
 					onRecharge={() => void recharge()}
 					failed={failed}
-					onManage={() => {
-						close();
-						void navigate({ to: "/settings/providers", search: { provider: "tokendance" } });
-					}}
+					onManage={manage}
 				/>
 			)}
 		</>

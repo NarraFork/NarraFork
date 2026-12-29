@@ -38,6 +38,7 @@ import {
 	startDeviceCodeFlow,
 } from "./codex-auth";
 import { getCodexCredentialDedupeKeys as getCredentialDedupeKeys } from "./codex-credential-dedupe";
+import type { CodexAccountScope } from "./codex-groups";
 import { isCodexPersonalAccessToken } from "./codex-pat";
 import {
 	CodexUsageFetchError,
@@ -957,12 +958,17 @@ export class CodexManager {
 	/**
 	 * @param seedSessionKey another session whose account to start from when `sessionKey` has
 	 * none yet (read only; see ChatParams.stickySessionSeed).
+	 * @param scope the accounts of one Codex group; the whole pool when absent.
 	 */
-	async acquireContext(sessionKey?: string, seedSessionKey?: string): Promise<CallContext> {
+	async acquireContext(
+		sessionKey?: string,
+		seedSessionKey?: string,
+		scope?: CodexAccountScope,
+	): Promise<CallContext> {
 		this.reviveQuotaResetCredentials();
 		this.applyCachedQuotaStates();
 		this.pruneSessionAffinity();
-		const total = this.poolEntries.length;
+		const total = this.poolIn(scope).length;
 		const triedIds = new Set<string>();
 		// Priority mode deliberately follows priority instead of session affinity.
 		const stickyEnabled = this.loadBalancingMode !== "priority" && !!sessionKey;
@@ -973,10 +979,10 @@ export class CodexManager {
 				: undefined;
 
 		while (triedIds.size < total) {
-			const entry = this.selectEntry(triedIds, stickyId);
+			const entry = this.selectEntry(triedIds, stickyId, scope);
 			if (!entry) {
-				if (this.trySelfHeal()) {
-					const healed = this.selectEntry(triedIds);
+				if (this.trySelfHeal(scope)) {
+					const healed = this.selectEntry(triedIds, undefined, scope);
 					if (healed) {
 						const ctx = await this.tryEnsureToken(healed);
 						if (ctx) {
@@ -998,12 +1004,17 @@ export class CodexManager {
 		}
 
 		if (stickyEnabled && sessionKey) this.unbindSession(sessionKey);
-		throw new Error(`All Codex credentials exhausted (available: ${this.availableCount}/${total})`);
+		throw new Error(
+			`All Codex credentials exhausted (available: ${this.countAvailable(scope)}/${total})`,
+		);
 	}
 
 	/** Use the anchor credential without assigning or changing any session affinity. */
-	async acquirePinnedContext(credentialId: string): Promise<CallContext> {
-		const entry = this.poolEntries.find((entry) => entry.id === credentialId);
+	async acquirePinnedContext(
+		credentialId: string,
+		scope?: CodexAccountScope,
+	): Promise<CallContext> {
+		const entry = this.poolIn(scope).find((entry) => entry.id === credentialId);
 		const context = entry && !entry.disabled ? await this.tryEnsureToken(entry) : null;
 		if (!context || !this.isCredentialCurrent(context.credential)) {
 			throw new Error("The parent Codex credential is unavailable for replay");
@@ -1024,10 +1035,20 @@ export class CodexManager {
 		return this.entries.filter((e) => !isArchivedCodexCredential(e));
 	}
 
-	private selectEntry(excludeIds?: Set<string>, stickyId?: string): CodexCredential | null {
+	/** The live pool of one Codex group. */
+	private poolIn(scope?: CodexAccountScope): CodexCredential[] {
+		return scope ? this.poolEntries.filter((e) => scope(e.id)) : this.poolEntries;
+	}
+
+	private selectEntry(
+		excludeIds?: Set<string>,
+		stickyId?: string,
+		scope?: CodexAccountScope,
+	): CodexCredential | null {
 		const tierOrder = this.getEffectiveTierOrder();
 		return (
-			selectPoolEntry(this.entries, {
+			// A sticky account outside the scope is not among the candidates, so it is ignored.
+			selectPoolEntry(scope ? this.poolIn(scope) : this.entries, {
 				now: Date.now(),
 				mode: this.loadBalancingMode,
 				exclude: excludeIds,
@@ -1260,15 +1281,20 @@ export class CodexManager {
 		this.saveState(id);
 	}
 
-	reportFailure(id: string): boolean {
-		return this.reportPoolFault(id, { kind: "failure" });
+	/** Like the other fault reports: whether the scope still has an account to fail over to. */
+	reportFailure(id: string, scope?: CodexAccountScope): boolean {
+		return this.reportPoolFault(id, { kind: "failure" }, scope);
 	}
 
 	reportQuotaExhausted(id: string, resetsAt?: number): boolean {
 		return this.reportPoolFault(id, { kind: "quota", resetsAt });
 	}
 
-	async reportQuotaExhaustedAndRefreshUsage(id: string, resetsAt?: number): Promise<boolean> {
+	async reportQuotaExhaustedAndRefreshUsage(
+		id: string,
+		resetsAt?: number,
+		scope?: CodexAccountScope,
+	): Promise<boolean> {
 		this.reportQuotaExhausted(id, resetsAt);
 		this.upstreamQuotaRefreshes.add(id);
 		try {
@@ -1287,7 +1313,7 @@ export class CodexManager {
 			this.upstreamQuotaRefreshes.delete(id);
 		}
 
-		return this.hasUsablePoolCredential();
+		return this.countAvailable(scope) > 0;
 	}
 
 	markBanned(id: string): boolean {
@@ -1297,6 +1323,7 @@ export class CodexManager {
 	private reportPoolFault(
 		id: string,
 		fault: Extract<PoolFault, { kind: "failure" | "quota" }> | { kind: "banned" },
+		scope?: CodexAccountScope,
 	): boolean {
 		const stats = this.stats.get(id) ?? { successCount: 0, failureCount: 0 };
 		const failure = poolFailureState(
@@ -1322,16 +1349,16 @@ export class CodexManager {
 		}
 		this.saveState(id);
 		this.rescheduleUsageRefresh();
-		return this.hasUsablePoolCredential();
+		return this.countAvailable(scope) > 0;
 	}
 
 	// ==================== Self-healing ====================
 
-	private trySelfHeal(): boolean {
+	private trySelfHeal(scope?: CodexAccountScope): boolean {
 		const revivedQuota = this.reviveQuotaResetCredentials();
 		// Archived credentials are retired, so healing them would only churn the
 		// stored state without ever making a request possible.
-		const pool = this.poolEntries;
+		const pool = this.poolIn(scope);
 		const hasTooManyFailures = pool.some(
 			(e) => e.disabled && e.disabledReason === "too_many_failures",
 		);
@@ -1499,7 +1526,7 @@ export class CodexManager {
 		};
 	}
 
-	getPublicQuotaOverview(): PublicCodexQuotaOverview {
+	getPublicQuotaOverview(scope?: CodexAccountScope): PublicCodexQuotaOverview {
 		this.reviveQuotaResetCredentials();
 		this.applyCachedQuotaStates();
 		this.pruneSessionAffinity();
@@ -1507,7 +1534,7 @@ export class CodexManager {
 		const now = Date.now();
 		// Remaining-capacity numbers must reflect what can actually serve traffic,
 		// so retired credentials are excluded from the quota rollup.
-		const pool = this.poolEntries;
+		const pool = this.poolIn(scope);
 		const summary = buildCodexUsageSummary(pool, now);
 		const trend = buildCodexUsageForecast(pool, now);
 		const visibleTiers = this.getEffectiveTierOrder().filter(
@@ -2726,8 +2753,8 @@ export class CodexManager {
 	// ==================== Accessors ====================
 
 	/** Read-only credential ids for quota projection; never builds status/forecast state. */
-	get quotaCredentialIds(): string[] {
-		return this.poolEntries.map((entry) => entry.id);
+	quotaCredentialIds(scope?: CodexAccountScope): string[] {
+		return this.poolIn(scope).map((entry) => entry.id);
 	}
 
 	/** The live usage projection's source; no forecast, network request or write. */
@@ -2740,24 +2767,30 @@ export class CodexManager {
 	 * blocks are runtime state; manual/legacy disables, bans and archival retire a credential.
 	 * Pure in-memory read: never revive, apply quota, select an account, or persist state.
 	 */
-	get hasConfiguredCredentials(): boolean {
+	hasConfiguredCredentials(scope?: CodexAccountScope): boolean {
 		return this.entries.some(
 			(entry) =>
 				!isArchivedCodexCredential(entry) &&
-				(!entry.disabled || isBlockReason(entry.disabledReason)),
+				(!entry.disabled || isBlockReason(entry.disabledReason)) &&
+				(!scope || scope(entry.id)),
 		);
 	}
 
 	/** Lightweight availability check without building account snapshots or quota forecasts. */
-	get hasAvailableCredentials(): boolean {
+	hasAvailableCredentials(scope?: CodexAccountScope): boolean {
 		this.reviveQuotaResetCredentials();
 		this.applyCachedQuotaStates();
-		return this.entries.some((entry) => !isArchivedCodexCredential(entry) && !entry.disabled);
+		return this.countAvailable(scope) > 0;
 	}
 
 	/** Enabled, non-archived credentials — i.e. what can actually serve a request. */
 	get availableCount(): number {
-		return this.poolEntries.filter((e) => !e.disabled).length;
+		return this.countAvailable();
+	}
+
+	/** `availableCount` within one Codex group; also the "can I fail over?" signal. */
+	countAvailable(scope?: CodexAccountScope): number {
+		return this.poolIn(scope).filter((e) => !e.disabled).length;
 	}
 
 	/**
@@ -2767,8 +2800,13 @@ export class CodexManager {
 	 * modes rotate, so the label is only the highest-priority one, marked by the caller.
 	 * When none can serve, the earliest quota reset among the resting accounts is reported.
 	 */
-	get routingPreview(): { label?: string; resetsAt?: number; rotating: boolean } {
-		const available = this.poolEntries.filter((e) => !e.disabled);
+	routingPreview(scope?: CodexAccountScope): {
+		label?: string;
+		resetsAt?: number;
+		rotating: boolean;
+	} {
+		const pool = this.poolIn(scope);
+		const available = pool.filter((e) => !e.disabled);
 		const chosen = available.reduce<CodexCredential | undefined>(
 			(best, e) => (!best || e.priority < best.priority ? e : best),
 			undefined,
@@ -2783,7 +2821,7 @@ export class CodexManager {
 				rotating,
 			};
 		}
-		const resets = this.poolEntries
+		const resets = pool
 			.map((e) => e.quotaResetsAt)
 			.filter((t): t is number => typeof t === "number" && t > Date.now())
 			.sort((a, b) => a - b)[0];
@@ -2793,15 +2831,6 @@ export class CodexManager {
 	/** Number of retired credentials whose data is retained. */
 	get archivedCount(): number {
 		return this.entries.filter(isArchivedCodexCredential).length;
-	}
-
-	/**
-	 * Whether any credential in the live pool can still serve a request. Callers
-	 * use this as the "should I fail over?" signal, so archived credentials must
-	 * not count: they are never selected.
-	 */
-	private hasUsablePoolCredential(): boolean {
-		return this.poolEntries.some((e) => !e.disabled);
 	}
 
 	get hasCredentials(): boolean {

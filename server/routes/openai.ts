@@ -24,6 +24,7 @@ import {
 import { registerModelListReader } from "../lib/sourcing/model-list-readers";
 import { sourceGroupForConnection } from "../lib/sourcing/source-groups";
 import { getServiceTemplate } from "../lib/sourcing/templates";
+import { resolveClientFingerprint } from "../lib/user-agent";
 
 export const openaiRoutes = new Hono();
 
@@ -268,7 +269,22 @@ export async function fetchOpenaiModels(
 		return { models: getBuiltinCodexModels().map((id) => ({ id })) };
 	}
 
+	// The operator's own User-Agent and headers, resolved as for inference. Without
+	// a configured User-Agent this request keeps the runtime's default one.
+	const fingerprint = resolveClientFingerprint({
+		mode: config.userAgentMode,
+		custom: config.customUserAgent,
+		fallback: "",
+		extraHeaders: config.extraHeaders,
+	});
 	const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+	if (fingerprint.userAgent) headers["User-Agent"] = fingerprint.userAgent;
+	if (config.apiMode === "codex") {
+		headers.originator = "narrafork";
+		if (config.codexAccountId && isOfficialCodexDomain(baseUrl)) {
+			headers["ChatGPT-Account-Id"] = config.codexAccountId;
+		}
+	}
 	// The catalog is a request to the same gateway as inference, and OpenCode
 	// announced that requests without a session header may start erroring — an
 	// empty model dropdown is how that would surface here.
@@ -282,14 +298,8 @@ export async function fetchOpenaiModels(
 			providerId: config.id,
 			extraHeaders: config.extraHeaders,
 		}),
-		config.extraHeaders,
+		fingerprint.headers,
 	);
-	if (config.apiMode === "codex") {
-		headers.originator = "narrafork";
-		if (config.codexAccountId && isOfficialCodexDomain(baseUrl)) {
-			headers["ChatGPT-Account-Id"] = config.codexAccountId;
-		}
-	}
 	const candidates = buildModelsUrls(baseUrl);
 	const errors: string[] = [];
 

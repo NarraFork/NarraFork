@@ -12,12 +12,13 @@ import { identifyService, type SourceProtocol, type SourceRegion } from "@shared
 import { TOKENDANCE_PREFIX } from "@shared/tokendance";
 import { pluginProviderRegistry } from "../../services/plugin-provider-registry";
 import { agyPrefixOwner, isAgyEnabled } from "../agent/agy/agy-settings";
+import { extraCodexGroups } from "../codex-groups";
 import { COMMAND_CODE_PREFIX } from "../commandcode-protocol";
 import { getSettingsRevision, settings } from "../settings";
 import { getServiceTemplate, type ServiceTemplateId, type ServiceTemplateKind } from "./templates";
 
 export interface SourceGroupView {
-	/** The connection id; singletons use `codex` / `tokendance` / `CommandCode`. */
+	/** The connection id; singletons use `codex` / `tokendance` / `CommandCode`, extra Codex groups their own. */
 	id: string;
 	templateId: ServiceTemplateId;
 	kind: ServiceTemplateKind;
@@ -65,6 +66,9 @@ export function sourceGroupForConnection(
 function buildSourceGroups(): readonly SourceGroupView[] {
 	const groups: SourceGroupView[] = [
 		group("codex", { id: "codex", prefix: "codex", name: "Codex", disabled: false, endpoint: {} }),
+		...extraCodexGroups(settings).map(({ id, prefix, name }) =>
+			group("codex", { id, prefix, name: name || prefix, disabled: false, endpoint: {} }),
+		),
 		group("tokendance", {
 			id: TOKENDANCE_PREFIX,
 			prefix: TOKENDANCE_PREFIX,

@@ -6,6 +6,7 @@ import {
 } from "@shared/media-attachments";
 import { z } from "zod/v4";
 import { specVfsService } from "../../../services/spec-vfs-service";
+import { encodeBase64 } from "../../base64";
 import { isSecretPlatformPath, SECRET_PATH_TOOL_REFUSAL } from "../../fs-secret-paths";
 import { deleteUploadedMedia, saveUploadedMedia, validateMediaBytes } from "../../media-uploads";
 import { settings } from "../../settings";
@@ -274,7 +275,7 @@ export const readTool: ToolDefinition = {
 				return {
 					output: `[Native ${type}: ${file_path} (${(bytes.byteLength / 1024).toFixed(1)} KB, ${mediaType})]`,
 					title: file_path,
-					media: [{ type, mediaType, base64: Buffer.from(bytes).toString("base64"), filename }],
+					media: [{ type, mediaType, base64: encodeBase64(bytes), filename }],
 					mediaRefs: [mediaRefToContentBlock(ref, ctx.narratorId)],
 					metadata: { isMedia: true, mediaType, filePath: resolvedPath, size: bytes.byteLength },
 				};

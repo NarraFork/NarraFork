@@ -25,6 +25,7 @@ import {
 import { localReasoningEffort, type ReasoningEffort } from "@shared/reasoning-effort";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
 import { cachedAgyModels } from "../agent/agy/agy-models";
+import { CODEX_PREFIX, codexAccountScope, extraCodexGroups, isCodexPrefix } from "../codex-groups";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
 import {
@@ -97,6 +98,11 @@ export function getBuiltinCodexModels(): string[] {
 			...FALLBACK_BUILTIN_CODEX_MODELS,
 		]),
 	];
+}
+
+/** `codex` and the prefixes of the extra account groups. */
+function codexPrefixes(): string[] {
+	return [CODEX_PREFIX, ...extraCodexGroups(s()).map((group) => group.prefix)];
 }
 
 // ---------------------------------------------------------------------------
@@ -185,9 +191,11 @@ registerExtraModelSource("tokendance", {
 // Register codex model checker and lister immediately
 registerCodexModelChecker((model) => getBuiltinCodexModels().includes(model));
 registerCodexModelLister(() =>
-	getCodexManager().hasConfiguredCredentials
-		? getBuiltinCodexModels().map((m) => `codex:${m}`)
-		: [],
+	codexPrefixes().flatMap((prefix) =>
+		getCodexManager().hasConfiguredCredentials(codexAccountScope(s(), prefix))
+			? getBuiltinCodexModels().map((m) => `${prefix}:${m}`)
+			: [],
+	),
 );
 
 // The options Worker loads Codex catalog variants itself; only send the tiny compatibility floor.
@@ -860,7 +868,7 @@ export function getOpenaiProviderConfig(prefix?: string): OpenAIProviderConfig |
 
 export function usesCodexApiMode(prefix?: string): boolean {
 	if (!prefix) return false;
-	if (prefix === "codex") return true;
+	if (isCodexPrefix(s(), prefix)) return true;
 	return getOpenaiProviderConfig(prefix)?.apiMode === "codex";
 }
 
@@ -882,7 +890,7 @@ export function usesCodexModel(prefix?: string, model?: string): boolean {
 
 export function usesStatefulApi(prefix?: string): boolean {
 	if (!prefix) return false;
-	if (prefix === "codex") return true;
+	if (isCodexPrefix(s(), prefix)) return true;
 	const mode = getOpenaiProviderConfig(prefix)?.apiMode;
 	return mode === "codex" || mode === "responses";
 }
@@ -988,10 +996,10 @@ function hasConfiguredAnthropicProvider(): boolean {
 	return providers.some((p) => !p.disabled && !!p.apiKey);
 }
 
-function hasConfiguredCodexProvider(): boolean {
+function hasConfiguredCodexProvider(prefix: string): boolean {
 	if (!s().codex) return false;
 	try {
-		return getCodexManager().availableCount > 0;
+		return getCodexManager().countAvailable(codexAccountScope(s(), prefix)) > 0;
 	} catch {
 		return false;
 	}
@@ -1056,8 +1064,8 @@ function getConfiguredProviderCandidates(): string[] {
 			if (!p.disabled && p.apiKey) available.add(p.prefix || "anthropic");
 		}
 	}
-	if (hasConfiguredCodexProvider()) {
-		available.add("codex");
+	for (const prefix of codexPrefixes()) {
+		if (hasConfiguredCodexProvider(prefix)) available.add(prefix);
 	}
 	if (hasConfiguredCommandCodeProvider()) {
 		available.add("CommandCode");

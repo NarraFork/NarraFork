@@ -1,3 +1,4 @@
+import { CANVAS_DATA_MESSAGE } from "@shared/canvas-data";
 import { CANVAS_APP_RUNTIME } from "@shared/gen-ui-canvas-runtime";
 import {
 	UI_ACTION_PROPS,
@@ -119,6 +120,7 @@ function isolate(
   app.title = "Canvas";
   const markup = ${options.markup};
   const interactive = ${options.interactive};
+  const liveData = interactive && !markup;
   let loaded = false;
   let actions;
   const stop = () => {
@@ -133,7 +135,7 @@ function isolate(
   addEventListener("message", event => {
     const type = event.data?.type;
     if (!app.contentWindow) return;
-    if (event.source === parent && (type === "narrafork:preview-check" || type === "narrafork:preview-theme" || (markup && type === "narrafork:ui-tree"))) {
+    if (event.source === parent && (type === "narrafork:preview-check" || type === "narrafork:preview-theme" || (markup && type === "narrafork:ui-tree") || (liveData && type === "${CANVAS_DATA_MESSAGE}"))) {
       app.contentWindow.postMessage(event.data, "*");
     } else if (event.source === app.contentWindow) {
       // The bootstrap transfers its port before running any kit or app code. Ignore
@@ -144,7 +146,8 @@ function isolate(
           if (app.contentWindow) parent.postMessage({...data, type:"narrafork:canvas-action"}, "*");
         };
       } else if (["narrafork:preview-limited", "narrafork:preview-present", "narrafork:preview-left"].includes(type)
-        || (interactive && (type === "narrafork:ui-action" || type === "narrafork:ui-persist"))) {
+        || (interactive && (type === "narrafork:ui-action" || type === "narrafork:ui-persist"))
+        || (liveData && type === "${CANVAS_DATA_MESSAGE}")) {
         parent.postMessage(event.data, "*");
       }
     }
@@ -203,6 +206,9 @@ export function createPreviewShell(
 (() => {
   "use strict";
   const config = ${config};
+  // The policy covers requests, not peer connections. A frame that can hold live data has no
+  // use for them, and a nested frame is another origin that may not load anyway.
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) delete window[name];
   // This must run before *any* workspace code (including a project kit). The app
   // can post arbitrary window messages, but never sees the sending port. Bind
   // browser primitives now: an app may replace prototypes or shadow window.event.
@@ -410,6 +416,7 @@ export function createPreviewShell(
       updateTheme = setScheme;
       return h(builtin.MantineCore.MantineProvider, {
         theme: builtin.theme,
+        cssVariablesResolver: builtin.cssVariablesResolver,
         forceColorScheme: scheme,
         colorSchemeManager: { get: () => scheme, set: () => {}, subscribe: () => {}, unsubscribe: () => {}, clear: () => {} }
       }, props.children);

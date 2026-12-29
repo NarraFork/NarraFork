@@ -16,6 +16,7 @@ import type {
 	EditorRawReadOpen,
 } from "../../shared/editor-provider-contracts";
 import { editorRawEncoding } from "../../shared/editor-stream-codec";
+import { decodeBase64 } from "../lib/base64";
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
@@ -72,7 +73,7 @@ function remoteChunkBytes(chunk: EditorRawReadChunk, maxBytes: number) {
 		chunk.dataB64.length > Math.ceil(maxBytes / 3) * 4
 	)
 		throw streamError("EDITOR_STREAM_INVALID");
-	const bytes = Uint8Array.from(Buffer.from(chunk.dataB64, "base64"));
+	const bytes = decodeBase64(chunk.dataB64);
 	if (bytes.length !== chunk.bytes || (!bytes.length && !chunk.eof))
 		throw streamError("EDITOR_STREAM_INVALID");
 	return bytes;

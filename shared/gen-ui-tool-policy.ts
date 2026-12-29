@@ -20,6 +20,7 @@ export const GEN_UI_ACTIONS = [
 	"inspect",
 	"kit_status",
 	"kit_build",
+	"data_reference",
 ] as const;
 export type GenUiToolAction = (typeof GEN_UI_ACTIONS)[number];
 
@@ -31,7 +32,11 @@ export function isGenUiReadAction(input: unknown): boolean {
 	const action = args ? args.action : input;
 	if (args?.artifactId !== undefined || args?.handoffId !== undefined) return false;
 	return (
-		action === "show" || action === "render" || action === "request" || action === "kit_status"
+		action === "show" ||
+		action === "render" ||
+		action === "request" ||
+		action === "kit_status" ||
+		action === "data_reference"
 	);
 }
 

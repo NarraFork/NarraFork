@@ -95,6 +95,31 @@ test("public totals retain total and consumed amounts without losing micro-unit 
 	}
 });
 
+test("a balance made of granted and topped-up credit lists both parts per currency", () => {
+	const value: PublicQuotaSnapshot = {
+		...snapshot,
+		plan: undefined,
+		windows: [],
+		balances: [
+			{ unit: "CNY", remaining: 12.5, granted: 2.5, toppedUp: 10 },
+			{ unit: "USD", remaining: 1, granted: 0, toppedUp: 1 },
+		],
+	};
+	const view = quotaSnapshotView(value, "", t);
+	expect(view.rows).toEqual([
+		{ label: "CNY", value: "12.5 CNY" },
+		{ label: "Granted (CNY)", value: "2.5 CNY" },
+		{ label: "Topped up (CNY)", value: "10 CNY" },
+		{ label: "USD", value: "1 USD" },
+		{ label: "Granted (USD)", value: "0 USD" },
+		{ label: "Topped up (USD)", value: "1 USD" },
+	]);
+	// The parts explain the balance; they never become the badge or its severity.
+	expect(view.unavailableText).toBe("12.5 CNY · 1 USD");
+	expect(view.level).toBe("ok");
+	expect(quotaSnapshotText(value, t).detailsText).toContain("Granted (CNY): 2.5 CNY");
+});
+
 test("expired allowances hide spendable numbers without fabricating zero or a reset", () => {
 	const value = { ...snapshot, expiresAt: 2_000 };
 	const before = quotaSnapshotView(value, "Provider", t, 1_999);

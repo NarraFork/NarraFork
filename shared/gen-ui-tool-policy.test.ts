@@ -7,7 +7,7 @@ import {
 } from "./gen-ui-tool-policy";
 
 describe("GenUI file tool permission classification", () => {
-	test("show, render, request and kit_status write nothing to the workspace", () => {
+	test("showing, asking and reading references write nothing to the workspace", () => {
 		expect(GEN_UI_ACTIONS).toEqual([
 			"create",
 			"show",
@@ -16,8 +16,9 @@ describe("GenUI file tool permission classification", () => {
 			"inspect",
 			"kit_status",
 			"kit_build",
+			"data_reference",
 		]);
-		for (const action of ["show", "render", "request", "kit_status"])
+		for (const action of ["show", "render", "request", "kit_status", "data_reference"])
 			expect(isGenUiReadAction(action)).toBe(true);
 		for (const action of [
 			"create",

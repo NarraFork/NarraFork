@@ -86,7 +86,10 @@ function deepseekSnapshot(balance: PersistedBalance): QuotaSnapshot {
 		balances: balanceInfos.map((info) => ({
 			unit: info.currency,
 			remaining: Number(info.totalBalance),
+			granted: Number(info.grantedBalance),
+			toppedUp: Number(info.toppedUpBalance),
 		})),
+		...(isAvailable !== null ? { available: isAvailable } : {}),
 		detail: { isAvailable, balanceInfos },
 	};
 }

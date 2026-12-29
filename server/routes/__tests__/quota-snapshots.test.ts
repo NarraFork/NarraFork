@@ -193,6 +193,16 @@ describe("unified quota API", () => {
 			/private-identity|private-balance|identity|extra|detail/,
 		);
 	});
+	test("public balances keep only finite granted and topped-up parts", () => {
+		const project = (granted: unknown, toppedUp: unknown) =>
+			publicQuotaSnapshot({
+				...snap(),
+				balances: [{ unit: "CNY", remaining: 3, granted, toppedUp }],
+			} as unknown as QuotaSnapshot)?.balances[0];
+		expect(project(0, 3)).toEqual({ unit: "CNY", remaining: 3, granted: 0, toppedUp: 3 });
+		for (const value of [NaN, Infinity, null, "private-token", { secret: "private" }])
+			expect(project(value, value)).toEqual({ unit: "CNY", remaining: 3 });
+	});
 	test("invalid observation times are omitted, not converted into never-observed null markers", () => {
 		for (const value of [NaN, Infinity, -1, "private-token", { identity: "private-identity" }]) {
 			const projected = publicQuotaSnapshot({
@@ -386,6 +396,60 @@ describe("unified quota API", () => {
 			quotaStore.remove(key.id, STREAM_QUOTA_SOURCE);
 		}
 	});
+	for (const endpoint of ["balance", "none"] as const) {
+		test(`administrators see every relay key's own allowance (allowance endpoint: ${endpoint})`, async () => {
+			const fetch = spyOn(outbound, "outboundFetch").mockImplementation(async (_url, init) => {
+				if (endpoint === "none") return new Response("not found", { status: 404 });
+				const second = new Headers(init?.headers).get("authorization") === "Bearer second-secret";
+				return Response.json({
+					mode: "unrestricted",
+					isValid: true,
+					unit: "USD",
+					balance: second ? 0 : 5,
+				});
+			});
+			const id = `quota-relay-keys-${endpoint}`;
+			saveSettings({
+				...settings,
+				customApiProviders: [{ ...config(id), baseUrl: "https://gateway.example/v1" }],
+			});
+			const store = getProviderKeyStore();
+			const second = store.add(id, { apiKey: "second-secret" });
+			const keyIds = store.list(id).map((key) => key.id);
+			try {
+				readQuotaSnapshots(true);
+				for (let i = 0; i < 200; i++) {
+					if (!byGroup(readQuotaSnapshots(true, false), id).some((entry) => entry.refreshing))
+						break;
+					await Bun.sleep(1);
+				}
+				const admin = byGroup(readQuotaSnapshots(true, false), id);
+				expect(admin.map((entry) => entry.credentialId)).toEqual(keyIds);
+				expect(admin.map((entry) => entry.primary)).toEqual([true, false]);
+				expect(admin.map((entry) => entry.refreshing)).toEqual([false, false]);
+				const user = byGroup(readQuotaSnapshots(false, false), id);
+				expect(user).toHaveLength(1);
+				if (endpoint === "none") {
+					expect(admin.map((entry) => [entry.supported, entry.snapshot])).toEqual([
+						[false, null],
+						[false, null],
+					]);
+					return;
+				}
+				expect(admin.map((entry) => entry.snapshot?.balances)).toEqual([
+					[{ unit: "USD", remaining: 5 }],
+					[{ unit: "USD", remaining: 0 }],
+				]);
+				expect(user[0]?.snapshot?.balances).toEqual([{ unit: "USD", remaining: 5 }]);
+				// An explicit refresh reaches the named key, which keeps its own cooldown.
+				expect(fetch).toHaveBeenCalledTimes(2);
+				expect((await refresh("admin", { groupId: id, credentialId: second.id })).status).toBe(429);
+			} finally {
+				for (const keyId of keyIds) quotaStore.remove(keyId);
+				store.remove(second.id);
+			}
+		});
+	}
 	test("plugin unsupported and unprobed allowance stay null, never synthetic zero", () => {
 		pluginProviderRegistry.register({
 			kind: "executable-plugin",
@@ -607,7 +671,7 @@ describe("unified quota API", () => {
 		const manager = getCodexManager();
 		Object.defineProperty(manager, "quotaCredentialIds", {
 			configurable: true,
-			value: ["private-plus", "private-team"],
+			value: () => ["private-plus", "private-team"],
 		});
 		spyOn(manager, "usageOf").mockImplementation((id) => ({
 			plan_type: id === "private-plus" ? "plus" : "team",
@@ -653,7 +717,7 @@ describe("unified quota API", () => {
 			const manager = getCodexManager();
 			Object.defineProperty(manager, "quotaCredentialIds", {
 				configurable: true,
-				value: ["known-five-hour", "unknown-duration"],
+				value: () => ["known-five-hour", "unknown-duration"],
 			});
 			spyOn(manager, "usageOf").mockImplementation((id) => ({
 				plan_type: "team",
@@ -704,7 +768,10 @@ describe("unified quota API", () => {
 	);
 	test("Codex custom windows aggregate by label, with unnamed and null-ratio coverage kept unknown", () => {
 		const manager = getCodexManager();
-		Object.defineProperty(manager, "quotaCredentialIds", { configurable: true, value: ["a", "b"] });
+		Object.defineProperty(manager, "quotaCredentialIds", {
+			configurable: true,
+			value: () => ["a", "b"],
+		});
 		const data: Record<string, QuotaSnapshot> = {
 			a: {
 				...snap(),
@@ -747,7 +814,7 @@ describe("unified quota API", () => {
 			const manager = getCodexManager();
 			Object.defineProperty(manager, "quotaCredentialIds", {
 				configurable: true,
-				value: ["codex-private-a", "codex-private-b"],
+				value: () => ["codex-private-a", "codex-private-b"],
 			});
 			spyOn(manager, "usageOf").mockImplementation((id) =>
 				id === "codex-private-a"

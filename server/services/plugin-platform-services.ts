@@ -547,8 +547,14 @@ export function createPluginPlatformServices(
 	const pluginCommandRegistry =
 		options.pluginCommandRegistry ??
 		new PluginCommandRegistry({
-			resolveRuntime: (pluginId) => {
-				const runtime = runtimeSupervisor.get(pluginId);
+			resolveRuntime: async (pluginId, contributionId) => {
+				let runtime = runtimeSupervisor.get(pluginId);
+				// A panel can stay open longer than its idle backend, and nothing else would start
+				// that again. A backend that never ran still needs its view's `onView`.
+				if (runtime && ["stopped", "starting", "handshaking"].includes(runtime.state)) {
+					await toolBridge.activatePlugin(pluginId, `onCommand:${contributionId}`);
+					runtime = runtimeSupervisor.get(pluginId);
+				}
 				return runtime && ["active", "degraded"].includes(runtime.state) ? runtime : undefined;
 			},
 		});
@@ -683,6 +689,9 @@ export function createPluginPlatformServices(
 				return existing as unknown as ProviderRuntimeLike;
 			}
 			const started = await runtimeSupervisor.start(pluginId);
+			// The process is up, but the manager still has to bind this generation to the host;
+			// until then the plugin's own host calls (config, secrets, storage) are refused.
+			await toolBridge.activatePlugin(pluginId, reason);
 			logger.debug("plugin runtime activated for provider use", { pluginId, reason });
 			return started as unknown as ProviderRuntimeLike;
 		});

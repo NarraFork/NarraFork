@@ -79,7 +79,7 @@ keywords:
   - ModelRouting.history
   - listModelRoutingHistory
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 ---
 # 用量与费用
 
@@ -95,6 +95,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
   - `reply`：无错误且关联本会话 assistant 消息。
   - `completed`：无错误但没有上述关联，不能据此断言有已保存回复（`model-routing-history.test.ts`）。
 - 写入口 `user-usage-totals.ts:insertApiRequestWithUserUsage`：单个事务内插入明细（主键冲突则不插、返回 false，因此重复完成不会重复计费）、`addUsageDaily` 累加日汇总，有 `userId` 时再 upsert 用户合计。只做索引查找与 upsert，不做聚合扫描；失败要抛出，不允许明细没有汇总。新行打上 `tokenAccountingVersion = TOKEN_ACCOUNTING_VERSION`（当前为 1：未缓存输入与缓存读、缓存写分开存放）。
+- `trackApiRequest` 包住的辅助请求抛错时，错误对象上带 `usage`（目前是模型拒绝，见[适配器](providers/adapters.md)）就连同错误一起记账，否则用量记 0。
 - 归属（`usage-daily.ts:resolveRequestAttribution`）：付费人 `billingUserId` 取根叙述者（`aclRootNarratorId`，否则自身）的 owner，项目 `projectId` 取根叙述者的主项目；无叙述者时付费人为发起人、无项目。子代理继承所在会话的归属。两者在写入时冻结，不随用户或项目删除而改写（表上无外键）。`userId` 是发起人，可与 `billingUserId` 不同。
 - `usage_daily` 以 UTC 日 + 付费用户 + 项目 + 提供商 + 凭证 + 模型为唯一键（空值存空串），累加请求数、各 token 桶、费用与“未定价请求数”。费用 `costStatus` 为 `complete` / `partial` / `unknown`（空表示未改动的历史记录）；只有 complete（或空）且 `costUsd` 有限非负才算已定价。汇总状态由 `aggregateCostStatus`：无未定价为 complete，有 partial 或部分未定价为 partial，否则 unknown（`lib/cost-estimate.ts`）。
 - 数据导入时，`addImportedRequestsToUsageDaily` 用一条 SQL 把新插入的行（rowid 大于导入前最大值，重复导入不会重复计入）并入日汇总；旧导出没有付费人时依次用叙述者 owner、发起人兜底。

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { link, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { encodeBase64 } from "./base64";
 import { AppError, ValidationError } from "./errors";
 import { generateShortId } from "./id";
 import { logger } from "./logger";
@@ -661,18 +662,10 @@ export interface ImageBase64Result {
  * remote images are handled identically without a filesystem round trip.
  */
 export function imageBytesToBase64(bytes: Uint8Array): ImageBase64Result {
-	// Header inspection goes through the bounded view, never a copy. `Buffer.from(bytes)`
-	// on a Uint8Array duplicates the entire (up to 20 MiB) payload, and the Read tool's
-	// remote branch hands us exactly that shape — so the old `Buffer.isBuffer(bytes) ? …`
-	// preamble added a full synchronous memcpy on the main thread purely to parse 256 KiB.
+	// Header inspection takes the bounded view; both steps avoid copying the payload.
 	const header = imageHeaderView(bytes);
-	// Encoding needs the whole payload, but a *view* over it is enough — this is the
-	// same zero-copy construction `imageHeaderView` uses, just unbounded.
-	const full = Buffer.isBuffer(bytes)
-		? bytes
-		: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	return {
-		base64: full.toString("base64"),
+		base64: encodeBase64(bytes),
 		detectedMediaType: detectImageMime(header),
 		dimensions: parseImageDimensions(header),
 	};

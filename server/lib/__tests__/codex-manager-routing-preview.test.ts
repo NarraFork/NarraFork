@@ -50,8 +50,8 @@ describe("CodexManager routingPreview", () => {
 		const path = join(dir, "codex-credentials.json");
 		const before = Bun.file(path).size;
 		const mtime = statSync(path).mtimeMs;
-		expect(manager.routingPreview.label).toBe("Account a");
-		expect(manager.routingPreview.rotating).toBe(false);
+		expect(manager.routingPreview().label).toBe("Account a");
+		expect(manager.routingPreview().rotating).toBe(false);
 		expect(statSync(path).mtimeMs).toBe(mtime);
 		expect(Bun.file(path).size).toBe(before);
 	});
@@ -60,7 +60,7 @@ describe("CodexManager routingPreview", () => {
 		const { manager, dir } = createManager([{ id: "a", priority: 0 }]);
 		tempHomes.push(join(dir, ".."));
 		manager.setLoadBalancingMode("balanced");
-		expect(manager.routingPreview.rotating).toBe(true);
+		expect(manager.routingPreview().rotating).toBe(true);
 	});
 
 	test("when every account is resting, the earliest reset is reported", () => {
@@ -71,7 +71,7 @@ describe("CodexManager routingPreview", () => {
 			{ id: "b", priority: 1, disabled: true, quotaResetsAt: soon },
 		]);
 		tempHomes.push(join(dir, ".."));
-		expect(manager.routingPreview.resetsAt).toBe(soon);
-		expect(manager.routingPreview.label).toBeUndefined();
+		expect(manager.routingPreview().resetsAt).toBe(soon);
+		expect(manager.routingPreview().label).toBeUndefined();
 	});
 });

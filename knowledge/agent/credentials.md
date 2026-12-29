@@ -85,9 +85,10 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
   - 403：冷却 10 分钟（forbidden）。
   - 429 且文本是硬性额度：冷却 30 分钟（quota）。
   - 其他 429：取 Retry-After（上限 60 分钟），没有则 60 秒（rate_limited）。
-  - 冷却只在内存，仅 invalid 落盘；`keyCooldown` 还会合并额度快照的耗尽时刻（`provider-key-quota.ts` 的探针，由额度仓库注册），取较晚者。
+  - 冷却只在内存，仅 invalid 落盘；`keyCooldown` 还会合并额度快照给出的时刻（`provider-key-quota.ts` 的探针，由额度仓库注册）：窗口用完到重置，套餐到期或账户被报告不可用则跳过到那次查询后 10 分钟；取较晚者。
 - 会话粘性：同一会话沿用上次的密钥（`SessionAffinity`，密钥池最多 5000 条），除非它冷却或被禁用；Codex 账号池另有自己的实例（最多 2000 条，TTL 6 小时，`codex-manager.ts`），账号被停用或额度耗尽时淘汰其会话。
 - 顺便提问借主会话的账号：`ChatParams.stickySessionSeed`（orchestrator 取 `narrator-utils.ts:askInPassingStickySessionSeed`，即顺便提问的 `askInPassingGroupId`）。会话自己还没有粘性条目时，`selectProviderKey` 与 `CodexManager.acquireContext` 改用种子会话的条目作为优先项，选中后只绑定到自己；种子会话的条目只读不写，所以顺便提问换号或失败重试不会挪动主会话。优先级模式本就不看粘性，不受影响；主会话的账号冷却或被禁用时照常另选。TokenDance 给种子加同样的凭证作用域后缀。
+- Codex 账号可分成几组，各有自己的模型前缀；`CodexManager` 的选择、换号与自愈只看传入的 `CodexAccountScope`，见 [Codex](providers/codex.md)。
 - Codex 账号状态：停用原因 `manual` / `too_many_failures` / `quota_exhausted` / `banned`；系统阻断（`too_many_failures`、`quota_exhausted`）与最近的用量快照、历史、请求计数一起存在 `credential-state.json`，写入防抖 2 秒，不进加密凭证文件，文件不可读则从空开始（`credential-state.ts`）。`useCreditQuota` 为真且还有可花的点数时，窗口用尽不会把账号标为额度耗尽（`codex-manager.ts:applyCachedQuotaStates`）；前端从关到开要先确认（`frontend/lib/codex-use-credit-quota.ts`）。
 - Codex 额度故障转移：上游在已有输出后才报 `usage_limit_reached` 时，`CodexRebuildHistoryRetryError`（`codex_quota_failover_rebuild`）让外层先落盘部分回合、用新历史换下一个账号重试（`agent/codex-errors.ts`）。
 - Codex 凭证种类（`credential-store.ts:CredentialAuth`）：`oauth`（浏览器 PKCE 或设备码，`codex-auth.ts`）、`pat`（`at-` 前缀静态令牌，经 whoami 校验，`codex-pat.ts`）、`agent_identity`（Ed25519 签名的 `AgentAssertion`，`codex-agent-identity.ts`）、`api_key`、`opaque`。出站网络身份（代理、UA、设备 id）逐凭证解析，缺省取 `settings.codex`；刷新令牌、读用量、发模型请求用同一身份（`codex-network.ts`）。

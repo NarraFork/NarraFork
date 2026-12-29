@@ -227,6 +227,156 @@ browserTests("isolated Canvas actions", () => {
 			},
 		]);
 	}, 20000);
+	test("live data follows its query, survives a reconnect and is unavailable in a saved copy", async () => {
+		const app = {
+			runtimeCss: "",
+			runtimeJs: source.runtimeJs + ";globalThis.__nfKit=globalThis.__nfPluginRuntime;",
+			js: `const {createElement:h, useState} = __nfKit.React;
+			globalThis.__nfGenUiApp = () => {
+				const [id, setId] = useState("a");
+				const [once, setOnce] = useState("");
+				const {status, data, error} = canvas.useData("narrators.graph", {id});
+				const waiting = canvas.useData(null);
+				const invalid = canvas.useData("narrators.graph", {text: "x".repeat(5000)});
+				return h("main", null,
+					h("output", null, [id, status, data, error, waiting.status, invalid.error, typeof RTCPeerConnection].join("|")),
+					h("button", {id:"switch", onClick: () => setId("b")}, "Switch"),
+					h("button", {id:"read", onClick: () => canvas.read("projects.list").then(setOnce, error => setOnce("refused: " + error.message))}, "Read"),
+					h("p", null, once));
+			};`,
+		};
+		const push = (frame: object) =>
+			page.evaluate(
+				(message) => document.querySelector("iframe")?.contentWindow?.postMessage(message, "*"),
+				{ type: "narrafork:canvas-data", ...frame },
+			);
+		const shell = await mount(page, app, { kit: true });
+		const shows = (text: string) =>
+			shell.waitForFunction(
+				(expected) => document.querySelector("output")?.textContent === expected,
+				{},
+				text,
+			);
+		await shows("a|loading|||loading|invalid|undefined");
+		await page.waitForSelector("output div");
+		const open = { type: "narrafork:canvas-data", op: "open" };
+		expect(await messages(page)).toEqual([
+			{ ...open, id: 1, query: "narrators.graph", input: { id: "a" }, live: true },
+		]);
+		await push({ id: 1, status: "live", data: "first" });
+		await shows("a|live|first||loading|invalid|undefined");
+		await push({ id: 1, status: "reconnecting" });
+		await shows("a|reconnecting|first||loading|invalid|undefined");
+		await shell.click("#switch");
+		await shows("b|loading|||loading|invalid|undefined");
+		await push({ id: 1, status: "live", data: "late" });
+		await push({ id: 2, status: "error", code: "denied" });
+		await shows("b|error||denied|loading|invalid|undefined");
+		await shell.click("#read");
+		await page.waitForSelector("output div:nth-child(4)");
+		expect((await messages(page)).slice(1)).toEqual([
+			{ type: "narrafork:canvas-data", op: "close", id: 1 },
+			{ ...open, id: 2, query: "narrators.graph", input: { id: "b" }, live: true },
+			{ ...open, id: 3, query: "projects.list", input: {}, live: false },
+		]);
+		await push({ id: 3, status: "error", code: "failed" });
+		await shell.waitForFunction(
+			() => document.querySelector("p")?.textContent === "refused: failed",
+		);
+
+		const saved = await mount(page, app, { kit: true, interactive: false });
+		await saved.waitForFunction(
+			() => document.querySelector("output")?.textContent?.startsWith("a|unavailable") === true,
+		);
+		expect(await messages(page)).toEqual([]);
+	}, 20000);
+	test("session rows share one query, look like the tasks panel and act on a click", async () => {
+		await page.setViewport({ width: 900, height: 600 });
+		const app = {
+			...source,
+			js: `const {createElement:h, useState} = __nfPluginRuntime.React;
+			globalThis.__nfGenUiApp = () => {
+				const [ids, setIds] = useState(["a", "b"]);
+				return h("main", null, ids.map(id => h(canvas.Agent, {key:id, id, title:"Session " + id})),
+					h("button", {id:"fewer", onClick: () => setIds(["a"])}, "Fewer"));
+			};`,
+		};
+		const push = (frame: object) =>
+			page.evaluate(
+				(message) => document.querySelector("iframe")?.contentWindow?.postMessage(message, "*"),
+				{ type: "narrafork:canvas-data", ...frame },
+			);
+		const shell = await mount(page, app, { locale: "en" });
+		await page.waitForSelector("output div");
+		const open = {
+			type: "narrafork:canvas-data",
+			op: "open",
+			query: "narrators.get",
+			live: true,
+		};
+		expect(await messages(page)).toEqual([
+			{ ...open, id: 1, input: { ids: ["a", "b"], recentTools: true } },
+		]);
+		const rows = () =>
+			shell.$$eval("main > .mantine-Paper-root", (nodes) =>
+				nodes.map((node) => (node as HTMLElement).innerText.split(/\s*\n\s*/).filter(Boolean)),
+			);
+		expect(await rows()).toEqual([
+			["Agent", "Session a"],
+			["Agent", "Session b"],
+		]);
+		const tool = { toolUseId: "1", toolName: "Bash", status: "running" };
+		const items = [
+			{
+				id: "a",
+				title: "Fix the terminal",
+				status: "working",
+				substatus: [],
+				recentTools: [{ ...tool, inputSummary: { command: "bun test" } }],
+			},
+		];
+		await push({ id: 1, status: "live", data: { items } });
+		await shell.waitForSelector("[data-agent-recent-tools]");
+		expect(await rows()).toEqual([
+			["Agent", "Fix the terminal", "RUNNING", "Bashbun test"],
+			["Agent", "Session b", "CANNOT READ THIS SESSION"],
+		]);
+		// A failed read is retried by the host. What was last known stays on screen.
+		await push({ id: 1, status: "error", code: "failed" });
+		await shell.click("[data-canvas-agent=a] [role=button] > p");
+		await shell.click('[data-canvas-agent=a] [title="Stop this turn"]');
+		await shell.click("#fewer");
+		await page.waitForSelector("output div:nth-child(5)");
+		expect((await messages(page)).slice(1)).toEqual([
+			{ type: "narrafork:canvas-action", action: "openNarrator", value: "a" },
+			{
+				type: "narrafork:canvas-action",
+				action: "run",
+				value: "narrators.interrupt",
+				input: { id: "a" },
+			},
+			{ type: "narrafork:canvas-data", op: "close", id: 1 },
+			{ ...open, id: 2, input: { ids: ["a"], recentTools: true } },
+		]);
+
+		const saved = await mount(page, app, { interactive: false });
+		await saved.waitForSelector("main");
+		expect(await saved.$eval("main", (node) => node.textContent)).toContain("Session a");
+		expect(await saved.$$("main [role=button]")).toEqual([]);
+		expect(await messages(page)).toEqual([]);
+
+		const kit = {
+			runtimeCss: "",
+			runtimeJs: `${source.runtimeJs};globalThis.__nfKit=globalThis.__nfPluginRuntime;`,
+			js: app.js,
+		};
+		const plain = await mount(page, kit, { kit: true });
+		await page.waitForSelector("output div");
+		await push({ id: 1, status: "live", data: { items } });
+		await plain.waitForFunction(() =>
+			document.querySelector("main")?.innerText.includes("Bash bun test"),
+		);
+	}, 20000);
 	test("public and inspection shells keep local interactions but not session controls", async () => {
 		for (const options of [{ interactive: false }, { inspection: true }]) {
 			const app = await mount(page, source, options);

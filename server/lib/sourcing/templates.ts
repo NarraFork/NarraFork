@@ -16,6 +16,7 @@ import {
 } from "../../services/tokendance-service";
 import { isNugRelayEligible } from "../agent/nug-delegate-config";
 import { getCodexCredentialDedupeKeys } from "../codex-credential-dedupe";
+import { codexAccountScope } from "../codex-groups";
 import { getCodexManager, peekCodexManager } from "../codex-manager";
 import { projectCodexUsageSnapshot } from "../codex-usage";
 import {
@@ -103,14 +104,12 @@ type ProbeQuota = NonNullable<ServiceTemplate["probeQuota"]>;
 
 /**
  * Sources own credential-specific probes and retain their legacy first-key views.
- * Relay balances still follow their selected credential. Relays are probed on every
- * endpoint that is not a dedicated service, official APIs included, as before.
+ * Relays are probed on every endpoint that is not a dedicated service, official APIs
+ * included, as before.
  */
 const relay: ProbeQuota = async (group, credentialId) => {
-	if (credentialId !== providerBalanceCache.quotaSnapshot(group.id)?.credentialId) return;
-	await providerBalanceCache.request(group.id, "refresh");
-	const quota = providerBalanceCache.quotaSnapshot(group.id);
-	return quota?.credentialId === credentialId ? quota.snapshot : undefined;
+	await providerBalanceCache.request(group.id, "refresh", credentialId);
+	return providerBalanceCache.quotaSnapshot(group.id, credentialId)?.snapshot;
 };
 const QUOTA_PROBES: Partial<Record<ServiceTemplateId, ProbeQuota>> = {
 	"kimi-code": async (_group, credentialId) => {
@@ -160,8 +159,10 @@ const relayRouting = keyRouting(
 const ROUTING: Partial<Record<ServiceTemplateId, RoutingBehavior>> = {
 	// Codex's manager owns credits continuation and window policy, not the generic quota filter.
 	codex: {
-		hasAvailableCredentials: () => (peekCodexManager()?.availableCount ?? 0) > 0,
-		routingPreview: () => peekCodexManager()?.routingPreview ?? null,
+		hasAvailableCredentials: (group) =>
+			(peekCodexManager()?.countAvailable(codexAccountScope(settings, group.prefix)) ?? 0) > 0,
+		routingPreview: (group) =>
+			peekCodexManager()?.routingPreview(codexAccountScope(settings, group.prefix)) ?? null,
 	},
 	"kimi-code": keyRouting(customConfig, kimiQuotaIdentity, {
 		streamIdentity: customApiStreamQuotaIdentity,

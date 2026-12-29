@@ -532,6 +532,8 @@ function toolSummary(tc: AdapterToolItem["tc"], ctx: AdapterContext): string {
 			case "kit_build":
 			case "kit_status":
 				return sysLabel(ctx, "genUiKit");
+			case "data_reference":
+				return sysLabel(ctx, "genUiReference");
 			default:
 				return sysLabel(ctx, "genUiPreview");
 		}
@@ -2653,6 +2655,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	genUiInspect: "Inspect preview",
 	genUiCreate: "Create preview",
 	genUiKit: "Component kit",
+	genUiReference: "Read live data reference",
 	specProtectedBadge: "Protected",
 	specGoalAddedBadge: "Goal added",
 	specGoalExistsBadge: "Already tracked",

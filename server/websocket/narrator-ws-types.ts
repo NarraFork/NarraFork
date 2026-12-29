@@ -31,12 +31,15 @@ import type { BufferMessageSummary } from "../services/narrator-buffer";
 export interface CodexQuotaOverviewWsMessage extends Record<string, unknown> {
 	type: "codex_quota_overview_updated";
 	overview: PublicCodexQuotaOverview;
+	/** Overviews of the extra account groups, by model prefix. */
+	groups?: Record<string, PublicCodexQuotaOverview>;
 }
 
 export function createCodexQuotaOverviewWsMessage(
 	overview: PublicCodexQuotaOverview,
+	groups?: Record<string, PublicCodexQuotaOverview>,
 ): CodexQuotaOverviewWsMessage {
-	return { type: "codex_quota_overview_updated", overview };
+	return { type: "codex_quota_overview_updated", overview, ...(groups ? { groups } : {}) };
 }
 
 export interface NarratorListStateSnapshotItem {

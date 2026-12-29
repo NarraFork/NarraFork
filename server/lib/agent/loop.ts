@@ -33,6 +33,7 @@ import {
 	inheritCheckpointGateActor,
 } from "../../services/update-coordinator";
 import { type ApiRequestHandle, finishApiRequest, startApiRequest } from "../api-request-tracker";
+import { decodeBase64 } from "../base64";
 import {
 	type BooleanOverride,
 	type DangerReflectionLevel,
@@ -3175,7 +3176,7 @@ export function createDurableMediaReferences(config: Pick<AgentConfig, "narrator
 					const filename = item.filename ?? `attachment${MEDIA_MIME_TO_EXT[item.mediaType] ?? ""}`;
 					saved = saveUploadedMedia(
 						config.narratorId,
-						new File([new Uint8Array(Buffer.from(item.base64, "base64"))], filename, {
+						new File([decodeBase64(item.base64)], filename, {
 							type: item.mediaType,
 						}),
 					).then((ref) => {

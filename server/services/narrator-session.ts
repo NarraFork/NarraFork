@@ -10302,8 +10302,18 @@ export function updateNarratorModel(narratorId: string, model: string): void {
 			status: active._loopRunning ? "pending" : "updated",
 			applyAt: active._loopRunning ? "next_model_request" : "next_request",
 		});
-	}
+	} else announceStoredModelSettings(narratorId);
 	inheritedModelRuntime.sourceChanged(narratorId);
+}
+
+/** A session that is not loaded has no runtime model to name; whoever shows it reads it again. */
+function announceStoredModelSettings(narratorId: string): void {
+	broadcastToNarrator(narratorId, {
+		type: "model_settings_changed",
+		narratorId,
+		status: "updated",
+		applyAt: "next_request",
+	});
 }
 
 export function updateNarratorReasoningEffort(
@@ -10322,7 +10332,7 @@ export function updateNarratorReasoningEffort(
 			status: active._loopRunning ? "pending" : "updated",
 			applyAt: active._loopRunning ? "next_model_request" : "next_request",
 		});
-	}
+	} else announceStoredModelSettings(narratorId);
 	// Followers with no override of their own follow this narrator's tier.
 	inheritedModelRuntime.sourceChanged(narratorId);
 }

@@ -342,6 +342,7 @@ describe("C1/C2 reference plugin lifecycle acceptance", () => {
 				state: "active",
 				inFlight: 0,
 				lateMessages: 0,
+				restartCount: 0,
 			});
 			expect(active.pid).toBeGreaterThan(0);
 

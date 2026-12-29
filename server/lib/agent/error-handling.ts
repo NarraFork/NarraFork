@@ -10,6 +10,7 @@ import {
 } from "../net/tls-transport-error";
 import { settings } from "../settings";
 import { StreamStaleError } from "../stream-timeout";
+import type { UsageData } from "../usage-tracking";
 import { diagnosticsFromError } from "./error-diagnostics";
 import type { ApiRequestDiagnostics } from "./types";
 
@@ -273,6 +274,8 @@ export interface InvalidStateClassification {
 export interface ProviderInvalidStateErrorOptions {
 	diagnostics?: ApiRequestDiagnostics;
 	providerRetryable?: boolean;
+	/** What a served response cost before its result was rejected. */
+	usage?: UsageData | null;
 }
 
 /** Extract a human-readable message from any thrown value, including ErrorEvent objects. */
@@ -704,6 +707,7 @@ export class ProviderInvalidStateError extends Error {
 	/** See {@link InvalidStateClassification.resumable}. */
 	readonly resumable: boolean;
 	readonly diagnostics?: ApiRequestDiagnostics;
+	readonly usage?: UsageData | null;
 	readonly status?: number;
 	readonly code: string;
 
@@ -712,6 +716,7 @@ export class ProviderInvalidStateError extends Error {
 		this.name = "ProviderInvalidStateError";
 		this.reason = reason;
 		this.diagnostics = options.diagnostics;
+		this.usage = options.usage;
 		const classification = classifyInvalidState(
 			reason,
 			message,

@@ -55,6 +55,8 @@ export interface TokenDancePublicConnection {
 	generation: number;
 	/** Process identity for billing retries; not an account credential. */
 	billingInstance?: string;
+	/** Local checkout prerequisite, independent of whether inference keys are connected. */
+	billingLoginAvailable?: boolean;
 	models: TokenDanceCatalogModel[];
 	recoveryAction?: TokenDanceRecoveryAction;
 	/** No trusted login provenance: an administrator must choose before authorizing. */

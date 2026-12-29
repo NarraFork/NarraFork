@@ -35,14 +35,12 @@ import {
 import {
 	IconChevronDown,
 	IconChevronRight,
-	IconExternalLink,
 	IconEye,
 	IconInfoCircle,
 	IconRobot,
 	IconSearch,
 	IconTerminal2,
 	IconTransfer,
-	IconX,
 } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -83,6 +81,13 @@ import {
 	MessageTaskDetails,
 	OtherMessageTasksSection,
 } from "./MessageTasksSection";
+import {
+	AgentKindIcon,
+	OpenAgentButton,
+	RecentToolRows,
+	StopTaskButton,
+	TaskRowHeader,
+} from "./TaskRowParts";
 import { useAgentMessageTasks } from "./useAgentMessageTasks";
 import { useAgentSteps } from "./useAgentSteps";
 import { useAskInPassingSessions } from "./useAskInPassingSessions";
@@ -99,14 +104,14 @@ const OTHER_MESSAGE_TASKS_COLLAPSED_STORAGE_KEY =
 	"narrafork.backgroundTasks.otherMessageTasksCollapsed";
 
 const ROW_KIND = {
-	agent: [IconRobot, "backgroundTasks.agentTask"],
+	agent: [AgentKindIcon, "backgroundTasks.agentTask"],
 	transfer: [IconTransfer, "backgroundTasks.transferTask"],
 	service: [IconTerminal2, "backgroundTasks.kindService"],
 	task: [IconTerminal2, "backgroundTasks.kindTask"],
 } as const;
 
-const KIND_FILTER_ICONS: Record<BackgroundTaskKindFilter, typeof IconRobot> = {
-	agent: IconRobot,
+const KIND_FILTER_ICONS: Record<BackgroundTaskKindFilter, typeof AgentKindIcon> = {
+	agent: AgentKindIcon,
 	bash: IconTerminal2,
 	watch: IconEye,
 };
@@ -689,90 +694,70 @@ export function BackgroundTasksPanel({
 			<Box key={task.id} data-background-task={task.id} p="xs">
 				{/* Only the header row is clickable, so interacting with the
 					    expanded output (select, scroll, copy) can't collapse it. */}
-				<Box
-					className={classes.header}
-					onClick={() => {
-						if (canOpenSubagent && task.subagentNarratorId) {
-							handleOpenSubagent(task.subagentNarratorId);
-							return;
-						}
-						if (canExpand) handleToggleExpanded(task.id);
+				<TaskRowHeader
+					icon={Icon}
+					kind={t(kindLabel)}
+					disclosure={
+						canExpand && (expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />)
+					}
+					summary={
+						commandLine && !bashDescription ? (
+							<code className={`${classes.summary} ${classes.commandLine}`} data-bash-command-line>
+								{commandLine}
+							</code>
+						) : (
+							(bashDescription ?? task.label)
+						)
+					}
+					status={{
+						color: statusColor(task.status),
+						label: statusLabel(task.status, task.activeChildTaskCount, t),
 					}}
-					style={{ cursor: canOpenSubagent || canExpand ? "pointer" : "default" }}
-				>
-					<Group gap={6} wrap="nowrap" className={classes.identity}>
-						{canExpand &&
-							(expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />)}
-						<Icon size={14} />
-						<Text size="xs">{t(kindLabel)}</Text>
-					</Group>
-					{commandLine && !bashDescription ? (
-						<code className={`${classes.summary} ${classes.commandLine}`} data-bash-command-line>
-							{commandLine}
-						</code>
-					) : (
-						<Text size="sm" fw="var(--mantine-font-weight-medium)" className={classes.summary}>
-							{bashDescription ?? task.label}
-						</Text>
-					)}
-					<Group gap={4} className={classes.status}>
-						<Badge size="sm" variant="dot" color={statusColor(task.status)}>
-							{statusLabel(task.status, task.activeChildTaskCount, t)}
-						</Badge>
-					</Group>
-					<Group gap={4} justify="flex-end" className={classes.actions}>
-						{canInspect && (
-							<Tooltip label={t("toolCallInspector.inspect")}>
-								<ActionIcon
-									size="xs"
-									variant="subtle"
-									color="gray"
-									onClick={(event) => {
-										event.stopPropagation();
-										setInspectedToolUseId(task.toolUseId);
-									}}
-								>
-									<IconInfoCircle size={12} />
-								</ActionIcon>
-							</Tooltip>
-						)}
-						{canOpenSubagent && task.subagentNarratorId && (
-							<Tooltip label={t("backgroundTasks.openAgent")}>
-								<ActionIcon
-									size="xs"
-									variant="subtle"
-									color="indigo"
-									onClick={(event) => {
-										event.stopPropagation();
-										handleOpenSubagent(task.subagentNarratorId as string);
-									}}
-								>
-									<IconExternalLink size={12} />
-								</ActionIcon>
-							</Tooltip>
-						)}
-						{task.canCancelActiveWork && (
-							<ActionIcon
-								size="xs"
-								variant="subtle"
-								color="red"
-								onClick={(event) => {
-									event.stopPropagation();
-									handleCancel(task.id);
-								}}
-								title={
-									task.status === "continued"
-										? t("backgroundTasks.cancelContinuation")
-										: task.status === "child_running"
-											? t("backgroundTasks.cancelChildren")
-											: t("backgroundTasks.cancel")
-								}
-							>
-								<IconX size={12} />
-							</ActionIcon>
-						)}
-					</Group>
-				</Box>
+					onClick={
+						canOpenSubagent && task.subagentNarratorId
+							? () => handleOpenSubagent(task.subagentNarratorId as string)
+							: canExpand
+								? () => handleToggleExpanded(task.id)
+								: undefined
+					}
+					actions={
+						<>
+							{canInspect && (
+								<Tooltip label={t("toolCallInspector.inspect")}>
+									<ActionIcon
+										size="xs"
+										variant="subtle"
+										color="gray"
+										onClick={(event) => {
+											event.stopPropagation();
+											setInspectedToolUseId(task.toolUseId);
+										}}
+									>
+										<IconInfoCircle size={12} />
+									</ActionIcon>
+								</Tooltip>
+							)}
+							{canOpenSubagent && task.subagentNarratorId && (
+								<OpenAgentButton
+									label={t("backgroundTasks.openAgent")}
+									onOpen={() => handleOpenSubagent(task.subagentNarratorId as string)}
+								/>
+							)}
+							{task.canCancelActiveWork && (
+								<StopTaskButton
+									label={
+										task.status === "continued"
+											? t("backgroundTasks.cancelContinuation")
+											: task.status === "child_running"
+												? t("backgroundTasks.cancelChildren")
+												: t("backgroundTasks.cancel")
+									}
+									onStop={() => handleCancel(task.id)}
+								/>
+							)}
+						</>
+					}
+				/>
 				{/* Same place and type as a subagent row's tool lines. Expanding the row
 					    shows the whole command, so the one-line version steps aside. */}
 				{commandLine && bashDescription && !expanded && (
@@ -790,11 +775,11 @@ export function BackgroundTasksPanel({
 					</Text>
 				)}
 				{recentTools.length > 0 && (
-					<Stack gap={2} mt={4} data-agent-recent-tools>
+					<RecentToolRows>
 						{recentTools.map((tool) => (
 							<ActivityToolCallRow key={tool.toolUseId} tool={tool} />
 						))}
-					</Stack>
+					</RecentToolRows>
 				)}
 				{rowMessageTasks.length > 0 && (
 					<Box mt={4} data-agent-message-tasks>

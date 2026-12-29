@@ -607,6 +607,16 @@ export interface TokenDanceSettings {
 	modelCollectionInitialized?: boolean;
 }
 
+/** Some of the Codex accounts, served under their own model prefix. */
+export interface CodexAccountGroup {
+	id: string;
+	/** Fixed once created, like every source prefix. */
+	prefix: string;
+	name: string;
+	/** Accounts moved out of the built-in `codex` group. */
+	credentialIds: string[];
+}
+
 export interface NarraForkSettings {
 	/** Independent ASR/TTS providers; absent legacy configurations remain disabled. */
 	speech?: SpeechSettings;
@@ -1165,6 +1175,8 @@ export interface NarraForkSettings {
 		customUserAgent?: string;
 		/** Additional request headers injected on Codex requests. */
 		extraHeaders?: Record<string, string>;
+		/** Extra account groups with their own model prefix; see `lib/codex-groups.ts`. */
+		groups?: CodexAccountGroup[];
 	};
 	/**
 	 * Reference prices an older settings.json carried, in USD per 1M tokens, keyed by bare
