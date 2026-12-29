@@ -59,7 +59,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: 816b6f59b
+verified_at: 44248a4fa
 ---
 # Agent Loop
 
@@ -69,7 +69,7 @@ verified_at: 816b6f59b
 - `tool-executor.ts` 构造通用工具钩子参数时在截断之前保护 Canvas 的 `request`：前后钩子收到动作名而不见表单，后钩子不传该动作的创建回执。`Question` 的前后钩子入参只给路由字段，后钩子收到的结果先按结构移除表单记录、答案与备注，再截取前 2000 个字符。既有审批、前钩子的阻断权和模型实际收到的工具结果不变。
 - 轮数上限取 `min(config.maxTurns ?? settings.agent.maxTurns, 搜索执行域剩余轮数)`，默认设置为 1000（`loop.ts:agentLoopInMetadataSnapshot`、`settings/defaults.ts`）。外层 `turnLoop` 每轮先检查 abort 和 guidance 信号。
 - 运行中改的模型、思考强度、速度和模型参数都从下一个请求起生效，不打断当前请求：模型与强度经 `config.getRuntimeSettingsOverride`，速度经 `resolveServiceTier`，窗口等模型参数经[请求快照](model-catalog/catalog.md)刷新。快照在首次尝试前变了，这次尝试会重建历史再发。
-- 上下文占用：实测 promptTokens（除以本地生效窗口）优先于网关的 `contextUsagePercentage`；网关百分比只在没有实测时于 `finishRequest` 发出一次（细节见[上下文与压缩](../narrator/context.md)）。
+- 上下文占用：实测 `promptTokens` 除以请求窗口，优先于网关的 `contextUsagePercentage`。没有实测时，`finishRequest` 才发网关百分比。上游自报窗口也用于字符估算。纯推理重试前按当前有效窗口判断是否压缩，不改写刚结束的请求快照。见[上下文与压缩](../narrator/context.md)。
 - 每个请求的历史都由 `history-build.ts:buildAdapterHistory` 构造：先对行做仅供模型的投影（AskUserQuestion、计划正文替换为路径引用、剥离引用标记、文件引用展开、原生媒体投影、发送者标注、tool_use id 去重、工具加载投影），都在内存副本上，数据库行不变；再交给适配器的 `buildHistory`。投影之间会按约 8ms 让出事件循环。
 - 没有宿主的循环（反思、搜索探测）用 `loop-transcript.ts:LoopTranscript` 在内存里维护同样形状的行，请求同样走 `buildAdapterHistory`，没有第二套构造方式。
 - 工具调用分组：同一轮内的 tool_use 按提供商顺序分组，连续的并行安全工具并发，其余各自成组形成串行屏障（`shared/tool-parallel-groups.ts:groupToolExecutions`）。Bash 默认串行，仅 `parallel: true` 且无 `strict_serial` 才可并行；Agent 之后的 Watch/Send、Send 之后的 Watch 开新组。流式过程中可以提前启动已成形的调用（`tool-execution-groups.ts:selectStreamingToolExecutions`），参数流没有形成合法输入的调用不会被执行（`loop.ts:shouldEagerExecuteTool`）。
