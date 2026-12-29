@@ -2,6 +2,7 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
@@ -9,6 +10,7 @@ import {
 import {
 	arrayMove,
 	SortableContext,
+	sortableKeyboardCoordinates,
 	useSortable,
 	verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
@@ -151,7 +153,10 @@ export function NavOverflowMenu({
 	const resolveBadge = useNavBadges();
 	// Distance constraint: a press must move ≥6px to become a drag, so plain
 	// clicks still work (navigation) and never accidentally start a drag.
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+	);
 
 	const flatIds = useMemo(() => entries.map(entryId), [entries]);
 

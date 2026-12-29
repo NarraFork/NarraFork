@@ -35,6 +35,7 @@ import {
 	IconRefresh,
 } from "@tabler/icons-react";
 import {
+	type KeyboardEvent as ReactKeyboardEvent,
 	type MouseEvent as ReactMouseEvent,
 	useCallback,
 	useEffect,
@@ -217,6 +218,65 @@ export function FileTreeContent({
 
 	const data = useMemo(() => buildNodes(state, TREE_ROOT_KEY, errors), [state, errors]);
 
+	const entryByPath = useMemo(() => {
+		const map = new Map<string, TreeEntry>();
+		for (const dirState of state.values()) {
+			for (const entry of dirState.entries) {
+				map.set(entry.path, entry);
+			}
+		}
+		return map;
+	}, [state]);
+
+	// Mantine's Tree handles WAI-ARIA arrow/Home/End roving focus and ArrowRight/Left
+	// expand/collapse on each `<li role="treeitem">`. Intercept Enter, Space, and
+	// Shift+F10/ContextMenu in the capture phase before Mantine's bubble-phase handler
+	// stops propagation on Enter/Space (which otherwise ignores `expandOnClick={false}`
+	// directories and never opens files or the file context menu).
+	const handleTreeKeyDownCapture = useCallback(
+		(event: ReactKeyboardEvent<HTMLUListElement>) => {
+			const target = event.target as HTMLElement | null;
+			if (!target || target.getAttribute("role") !== "treeitem") return;
+			const value = target.dataset.value;
+			if (!value || value.startsWith(TRUNCATED_PREFIX)) return;
+			const entry = entryByPath.get(value);
+			if (!entry) return;
+
+			if (
+				(event.key === "Enter" || event.key === " ") &&
+				!event.altKey &&
+				!event.ctrlKey &&
+				!event.metaKey
+			) {
+				event.preventDefault();
+				event.stopPropagation();
+				if (entry.isDirectory) {
+					tree.toggleExpanded(entry.path);
+				} else {
+					onOpenFile(`${root}/${entry.path}`, entry.name);
+				}
+				return;
+			}
+
+			if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+				if (entry.isDirectory) return;
+				event.preventDefault();
+				event.stopPropagation();
+				const rect = target.getBoundingClientRect();
+				setMenu({
+					x: Math.round(rect.left + Math.min(rect.width / 2, 120)),
+					y: Math.round(rect.bottom),
+					target: {
+						absolutePath: `${root}/${entry.path}`,
+						relativePath: entry.path,
+						name: entry.name,
+					},
+				});
+			}
+		},
+		[entryByPath, onOpenFile, root, tree],
+	);
+
 	const rootLoaded = state.has(TREE_ROOT_KEY);
 	const rootError = errors.get(TREE_ROOT_KEY);
 	const rootLoading = loading.has(TREE_ROOT_KEY);
@@ -328,8 +388,11 @@ export function FileTreeContent({
 					store={tree}
 					levelOffset="md"
 					expandOnClick={false}
+					expandOnSpace={false}
 					selectOnClick={false}
 					withLines
+					aria-label={t("fileTree.title")}
+					onKeyDownCapture={handleTreeKeyDownCapture}
 					renderNode={renderNode}
 				/>
 			)}
@@ -407,7 +470,8 @@ function FileTreeRow({
 	const hasStats = !!stats && (stats.added > 0 || stats.removed > 0);
 	const statsAreLowerBound = entry.isDirectory && lineStatsTruncated;
 
-	const handleClick = () => {
+	const handleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+		elementProps.onClick?.(event);
 		if (entry.isDirectory) {
 			tree.toggleExpanded(entry.path);
 			return;

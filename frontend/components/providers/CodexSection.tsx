@@ -2,11 +2,18 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
 } from "@dnd-kit/core";
-import { arrayMove, rectSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
+import {
+	arrayMove,
+	rectSortingStrategy,
+	SortableContext,
+	sortableKeyboardCoordinates,
+	useSortable,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
@@ -520,6 +527,7 @@ export const CodexSection = React.memo(function CodexSection({
 	const PAGE_SIZE = 20;
 	const tierOrderSensors = useSensors(
 		useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
 	);
 	const deviceAuthIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 	const browserAuthIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);

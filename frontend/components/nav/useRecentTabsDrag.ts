@@ -2,6 +2,7 @@ import {
 	type DragEndEvent,
 	type DragMoveEvent,
 	type DragStartEvent,
+	KeyboardSensor,
 	MouseSensor,
 	TouchSensor,
 	useSensor,
@@ -160,6 +161,7 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 	const sensors = useSensors(
 		useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
 		useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
+		useSensor(KeyboardSensor),
 	);
 
 	const measureRows = useCallback((): RecentTabDropRow[] => {
