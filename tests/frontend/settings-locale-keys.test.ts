@@ -58,6 +58,7 @@ const TEMPLATE_PREFIXES = [
 	"oauthAppsPolicyMessageDetail",
 	"providerKeys.cooldownReason.",
 	"providerNames.",
+	"relayImport.error.",
 	"remoteAccess.state.",
 	"requestEvidenceAutoPin_",
 	"routineCategory.",

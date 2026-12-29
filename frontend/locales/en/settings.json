@@ -1621,9 +1621,11 @@
 		"codeDesc": "Copy it from the relay's site. Nothing is saved or contacted until you confirm.",
 		"trust": "Your conversations, code and key are sent to the addresses below when you use these providers. Make sure you trust them.",
 		"backup": "Backup:",
-		"unrecognized": "No import code found. Check what you copied.",
-		"damaged": "The import code is incomplete or damaged. Copy it again.",
-		"invalid": "The import code has a problem: {{detail}}",
+		"error": {
+			"unrecognized": "No import code found. Check what you copied.",
+			"damaged": "The import code is incomplete or damaged. Copy it again.",
+			"invalid": "The import code has a problem: {{detail}}"
+		},
 		"linksDesc": "A relay site's \"Import to NarraFork\" button works once the browser lets NarraFork open these links.",
 		"claimLinks": "Allow import links",
 		"linksRequested": "Choose Allow in the browser's prompt. After that, a relay's import button opens this page."

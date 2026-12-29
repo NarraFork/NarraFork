@@ -125,7 +125,7 @@ export function RelayImport({
 				autoCapitalize="none"
 				error={
 					result && !result.ok
-						? t(`relayImport.${result.error}`, {
+						? t(`relayImport.error.${result.error}`, {
 								detail: result.error === "invalid" ? result.detail : undefined,
 							})
 						: undefined
