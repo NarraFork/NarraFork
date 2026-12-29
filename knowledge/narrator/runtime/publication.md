@@ -45,7 +45,7 @@ verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 - 原子写：SQLite 段必须同步，返回 Promise 会回滚并抛错；唯一约束冲突统一成 `WriteConflictError`，PG 的 40001/40P01/55P03 原样抛出由整段重试处理（`runtime-write.ts`）。
 SQLite 段以 `BEGIN IMMEDIATE` 开启：段内先读再写，DEFERRED 时首次写要升级读快照，若 Worker 连接（前缀快照、token 重算）恰在其间提交，SQLite 立刻报 `database is locked`（`SQLITE_BUSY_SNAPSHOT`，不走 busy 等待）；IMMEDIATE 在 BEGIN 就拿写锁、按连接的短 busy_timeout 等待。嵌套在外层事务里时是 savepoint。
 - 门面：`getRuntimePublicationService()` 按绑定的后端返回 PG 门面或 SQLite 异步包装；PG 未绑定队列时抛错，不回退 SQLite。`isRuntimePublicationUnavailableError` 仅把"未接线"视为可忽略。
-- 读冲突：运行时注册、属主、策略来源任一变了抛 409 `RUNTIME_READ_CONFLICT`（`read-conflict.ts`）。
+- 读冲突：运行时注册、属主、策略来源任一变了抛 409 `RUNTIME_READ_CONFLICT`（`read-conflict.ts`）；同一文件的 `retryReadConflict` 供创建子代理和登记别名有限重试，并记录变化的字段。
 - 重启回收的身份校验：`recoverStaleTask` 可带 `expected`（重启扫描时看到的行）；PostgreSQL 的终态 CAS 此时还要求 type、父叙述者、子代理、逻辑运行、工具调用、执行尝试号（及给出时的 backgroundKind、command）与扫描时一致，否则不动该行（`postgres-runtime-publication.ts:staleTaskIdentityMatches`，对应 SQLite 的 `assertRestartTask`）。不带 `expected` 时只校验 `status=running`。
 - 旧版兼容：legacy 准入用 SQLite `rowid`（PG 用 `insert_seq`）与启动时捕获的边界判断"先于协议"的任务。
 
