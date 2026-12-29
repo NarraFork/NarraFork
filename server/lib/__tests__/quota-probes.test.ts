@@ -417,7 +417,13 @@ describe("DeepSeek quota probe", () => {
 		const snapshot = quotaStore.peek(config.id);
 		expect(snapshot?.scope).toBe("wallet");
 		expect(snapshot?.windows).toEqual([]);
-		expect(snapshot?.balances).toEqual([{ unit: "CNY", remaining: 12.5 }]);
+		expect(snapshot?.balances).toEqual([
+			{ unit: "CNY", remaining: 12.5, granted: 2.5, toppedUp: 10 },
+		]);
+		const entry = readQuotaSnapshots(false, false).entries.find((e) => e.groupId === config.id);
+		expect(entry?.snapshot?.balances).toEqual(snapshot?.balances);
+		expect(entry?.snapshot).not.toHaveProperty("available");
+		expect(entry?.snapshot).not.toHaveProperty("detail");
 		expect(cache).toEqual({
 			isAvailable: true,
 			balanceInfos: body.balance_infos.map((info) => ({
@@ -511,6 +517,29 @@ describe("DeepSeek quota probe", () => {
 		}
 	});
 
+	test("requests skip a key DeepSeek reports as unavailable, until every key is", async () => {
+		const config = useProvider(provider("ds-unavailable", "https://api.deepseek.com/v1"));
+		const second = getProviderKeyStore().add(config.id, { apiKey: "sk-two" });
+		let unavailable = ["Bearer sk-one"];
+		// The balance itself is not zero: only the reported availability rules the key out.
+		respond = async (_url, init) =>
+			Response.json({
+				...body,
+				is_available: !unavailable.includes(new Headers(init.headers).get("Authorization") ?? ""),
+			});
+		await refreshQuotaSnapshots({ groupId: config.id });
+		expect(selectProviderKey(config.id)?.id).toBe(second.id);
+		expect(keyCooldown(config.id)?.reason).toBe("quota");
+		unavailable = ["Bearer sk-one", "Bearer sk-two"];
+		await refreshQuotaSnapshots({ groupId: config.id });
+		// As with used-up windows, a request still goes out so the upstream error is reported.
+		expect(selectProviderKey(config.id)).toBeDefined();
+		respond = async () => new Response(null, { status: 500 });
+		await refreshQuotaSnapshots({ groupId: config.id });
+		expect(selectProviderKey(config.id)?.id).toBe(config.id);
+		expect(keyCooldown(config.id)).toBeUndefined();
+	});
+
 	test("the balance request uses the first key's own proxy", async () => {
 		const config = useProvider(provider("ds-proxy", "https://api.deepseek.com/v1"));
 		getProviderKeyStore().update(config.id, {
@@ -567,6 +596,35 @@ describe("relay balance after the endpoint changed families", () => {
 });
 
 describe("relay / site quota probe", () => {
+	test("requests skip a relay key whose subscription has expired", async () => {
+		const { providerBalanceCache } = await import("../provider-balance-cache");
+		const config = useProvider(
+			provider("relay-expired", "https://relay.example/v1", "sk-one", "completions-compatible"),
+		);
+		const second = getProviderKeyStore().add(config.id, { apiKey: "sk-two" });
+		const expiry = { "Bearer sk-one": -60_000, "Bearer sk-two": 60_000 };
+		respond = async (_url, init) =>
+			Response.json({
+				mode: "unrestricted",
+				isValid: true,
+				unit: "USD",
+				planName: "Plan",
+				subscription: {
+					monthly_limit_usd: 10,
+					monthly_usage_usd: 1,
+					expires_at: new Date(
+						Date.now() +
+							expiry[new Headers(init.headers).get("Authorization") as keyof typeof expiry],
+					).toISOString(),
+				},
+			});
+		expect(selectProviderKey(config.id)?.id).toBe(config.id);
+		await providerBalanceCache.request(config.id);
+		expect(selectProviderKey(config.id)?.id).toBe(second.id);
+		// The summary follows the key requests now use.
+		expect(providerBalanceCache.quotaSnapshot(config.id)?.credentialId).toBe(second.id);
+	});
+
 	test("key balance: amounts become balances, the endpoint stays in detail", async () => {
 		respond = async () =>
 			Response.json({ mode: "unrestricted", isValid: true, balance: 12, unit: "USD" });

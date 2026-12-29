@@ -12,7 +12,11 @@
  */
 import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
-import { quotaExhaustedUntil, type QuotaSnapshot } from "@shared/quota-snapshot";
+import {
+	quotaExhaustedUntil,
+	type QuotaSnapshot,
+	quotaUnusableUntil,
+} from "@shared/quota-snapshot";
 import { getNarraforkPath } from "../narrafork-home";
 import {
 	createPersistedCredentialCache,
@@ -73,6 +77,7 @@ export function parseQuotaSnapshot(raw: unknown): QuotaSnapshot | null {
 		...(typeof value.expiresAt === "number" && Number.isFinite(value.expiresAt)
 			? { expiresAt: value.expiresAt }
 			: {}),
+		...(typeof value.available === "boolean" ? { available: value.available } : {}),
 		...(value.detail !== undefined ? { detail: value.detail } : {}),
 	};
 }
@@ -206,3 +211,5 @@ export function importLegacyQuotaCache<T>(
 
 // The key pool skips a credential whose window a snapshot shows used up, until it refills.
 registerKeyQuotaProbe((keyId, now) => quotaExhaustedUntil(quotaStore.peek(keyId), now));
+// The same for an expired plan or an unavailable account, for as long as that is recent.
+registerKeyQuotaProbe((keyId, now) => quotaUnusableUntil(quotaStore.peek(keyId), now));

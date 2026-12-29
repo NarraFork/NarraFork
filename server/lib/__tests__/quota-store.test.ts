@@ -261,6 +261,26 @@ describe("quota store", () => {
 		expect(keyQuotaBlockedUntil("pool-never-probed")).toBeUndefined();
 	});
 
+	test("an expired plan or an account reported unavailable blocks the key only while recent", () => {
+		const now = Date.now();
+		const recent = now - 60_000;
+		const cases = {
+			"pool-plan-over": [{ fetchedAt: recent, expiresAt: now - 1 }, true],
+			"pool-unavailable": [{ fetchedAt: recent, available: false }, true],
+			"pool-plan-running": [{ fetchedAt: recent, expiresAt: now + 60_000 }, false],
+			"pool-available": [{ fetchedAt: recent, available: true }, false],
+			"pool-unknown": [{ fetchedAt: recent }, false],
+			"pool-failed": [{ fetchedAt: recent, available: false, error: "failed" }, false],
+			"pool-old-unavailable": [{ fetchedAt: now - 11 * 60_000, available: false }, false],
+			"pool-old-plan-over": [{ fetchedAt: now - 11 * 60_000, expiresAt: now - 1 }, false],
+		} as const;
+		for (const [id, [extra, blocked]] of Object.entries(cases)) {
+			quotaStore.set(id, "id", { scope: "key", windows: [], balances: [], ...extra }, false);
+			expect([id, keyQuotaBlockedUntil(id, now) !== undefined]).toEqual([id, blocked]);
+			quotaStore.forget(id);
+		}
+	});
+
 	test("imports a legacy cache under the new ids and deletes the old file", async () => {
 		const file = `legacy-usage-${crypto.randomUUID()}.json`;
 		const legacy = createPersistedCredentialCache(file, (raw) => raw as { value: number });

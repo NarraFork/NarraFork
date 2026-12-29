@@ -85,6 +85,7 @@ verified_at: 7476b143f
 
 ## 关键规则
 - 统一形状见 [shared/quota-snapshot.ts](../../shared/quota-snapshot.ts)：`scope` 为 key / account / wallet / subscription；`windows` 含周期、`usedRatio`、毫秒 `resetsAt` 及可选绝对用量；另有 `balances`、`plan`、额度有效期 `expiresAt` 和服务端私有 `detail`。未知不是零，uncapped 不制造 0 限额；有效期不是窗口补充时间。`quotaExhaustedUntil` 只取已用尽且重置时间在未来的窗口中的最晚时刻。
+- 选 Key 与自动选源会跳过套餐已到期（`expiresAt`）或上游报告账户不可用（`available === false`，目前只有 DeepSeek 的 `is_available`）的 Key：`quotaUnusableUntil` 只认查询后 10 分钟内的结果，查询失败、过旧、未知一律放行；全部 Key 都不可用时与窗口用完一致，仍选最早恢复的一把去请求。`available` 只在服务端用，不进公开投影；流内快照的 `expiresAt` 只表示数字的有效期，不参与。
 - [QuotaStore](../../server/lib/sourcing/quota-store.ts) 按凭证 id 与来源名存放，读取必须匹配当前密钥、端点、网络等身份；换身份不继承旧数字。`quota-snapshots.json` 只存带盐 HMAC 身份指纹；[持久缓存](../../server/lib/persisted-credential-cache.ts) 限 1 MiB / 256 条、防抖 250ms 异步写，恢复值由来源校验。probe 与 `STREAM_QUOTA_SOURCE = "quota_balance"` 独立保存、失效和恢复，流内余额不能覆盖独立窗口；来源自己管 TTL / 退避，仓库不调度探测。
 - [NUG owner](../../server/lib/nug-quota-cache.ts) 的全局 `fetchedAt` 仍是最后尝试，carry 数字保留宿主真实观察时间；私有 `detail._remainingObservedAt` / `_totalObservedAt` 经[公开白名单](../../server/lib/sourcing/quota-snapshots.ts) 映射到 balance 的 `remainingObservedAt` / `totalObservedAt`。观察时间三态为 number（真实 epoch-ms）、null（从未观察）、undefined（按旧 snapshot 合同回退 `fetchedAt`）；非法观察时间省略、不造 null，不信任上游时间。legacy / Unified 仅比较同 CID、同单位单 wallet 的各字段时间，同毫秒 probe 优先，partial `total=111` 不遮较新 STREAM `remaining=0`，旧 STREAM total 不盖新 total。metadata-only 不等于显式 unknown / error / expiry；legacy 可比视图明细缺席才只读回退另一槽，非空 latest 优先、`extra: null` 不变，Unified 保留 probe 元数据，两个原槽不互写。
 - 普通入口是 [GET /api/quota-snapshots](../../server/routes/quota-snapshots.ts)：登录后返回按组 / 凭据 / source 区分的公开投影，不输出 `detail`、私密身份或原始上游错误；非管理员不拿凭据 id，Codex 只给匿名概览。`quota_unavailable` 是安全码，不是直接展示的错误全文。
@@ -93,8 +94,8 @@ verified_at: 7476b143f
 - root GET 沿用各 owner 的 SWR / 并发 / TTL 预算，不等上游；`cachedOnly` scoped 读只取已有快照。[useQuotaSnapshots](../../frontend/hooks/useQuotaSnapshots.ts) 用 React Query 管共享缓存、取消、失效与 GC：staleTime 30s，普通读取在 refreshing 时 3s、否则 30s 重取，后台不轮询，cachedOnly 不周期轮询；[API 包装](../../frontend/lib/api/quota-snapshots.ts) 不加第二请求缓存。
 - root / scoped Query 都按认证 `authGeneration` 隔离并在异步返回前复核，旧会话响应不能写入新会话；scoped 读取还以 `expectedGeneration` 核对模型运行时设置代际。
 - [QuotaSnapshotIndicator](../../frontend/components/narrator/model/QuotaSnapshotIndicator.tsx) 与 [quota-snapshot-view](../../frontend/components/narrator/model/quota-snapshot-view.ts) 统一徽标、窗口绝对用量、未知 / 过期 / 无限额和错误展示；[quota-panel-view](../../frontend/components/narrator/model/quota-panel-view.ts) 负责额度条与文本格式。不显示原始 error。
-- 中转站 [ProviderBalanceCache](../../server/lib/provider-balance-cache.ts) 只处理启用、有 Key / baseUrl 且非 Kimi / OpenCode / DeepSeek 的来源；查询源 owner 实际选中的凭据。适配器顺序为 sub2api（`/v1/usage`）、new-api（`/api/usage/token/`）、new-api-user（`/api/user/self`，500000 单位折 1 美元）；站点账号任一字段已配置就走 new-api-user，失败不回退推理 Key 端点。
-- 中转 owner 预算保留：新鲜期 60s、手动间隔 10s（`PROVIDER_BALANCE_THROTTLED` / `Retry-After`）、单轮 20s、并发 4、排队 ≤128；[传输层](../../server/lib/provider-balance-transport.ts) 单次 8s / 64 KiB，保留代理、UA、额外头，不把上游文本或异常原文放进公开快照。
+- 中转站 [ProviderBalanceCache](../../server/lib/provider-balance-cache.ts) 只处理启用、有 Key / baseUrl 且非 Kimi / OpenCode / DeepSeek 的来源；逐把查询可用的 Key，条目按凭据 id 存；供应商级读取（摘要、generation）仍取新请求会用的那把（`selected`），`read()` 也只返回它。端点发现只由选中的 Key 做一次，其余 Key 沿用它找到的端点，端点未知时不查。站点账号是整站一份额度，只查一次，不逐 Key。适配器顺序为 sub2api（`/v1/usage`）、new-api（`/api/usage/token/`）、new-api-user（`/api/user/self`，500000 单位折 1 美元）；站点账号任一字段已配置就走 new-api-user，失败不回退推理 Key 端点。
+- 中转 owner 预算保留：新鲜期 60s（未选中的 Key 5 分钟，`PROVIDER_BALANCE_SPARE_STALE_MS`）、每把 Key 手动间隔 10s（`PROVIDER_BALANCE_THROTTLED` / `Retry-After`）、单轮 20s、并发 4、排队 ≤128（先排选中的 Key）；[传输层](../../server/lib/provider-balance-transport.ts) 单次 8s / 64 KiB，保留代理、UA、额外头，不把上游文本或异常原文放进公开快照。
 - 中转 `request_failed` 是瞬时失败，最近成功值可保留 10 分钟，之后撤回。
 - 中转 `invalid_configuration` / `auth_failed` / `invalid_response` 是确定性错误，立即暴露并撤回旧值。
 - 中转额度由宿主内置引擎（[provider-balance-engine](../../server/lib/provider-balance-engine.ts)）直接查询，不再经插件进程。
@@ -102,7 +103,7 @@ verified_at: 7476b143f
   - [Kimi Code](../../server/lib/kimi-usage-cache.ts)：上游 `/coding/v1/usages`，新鲜期 60s、请求超时 15s，按 kimi-code 模板识别，按 Key 探测。
   展示、选 Key 和额度墙等待只看 5 小时与月限额。优先读取 `usages.limit_5h`、`usages.limit_month_total` 的 `used_ratio`（比例）和 `reset_time`；月总量缺失时才用 `limit_month_code`，不累加。旧 `limits[]` / `data[]` 只补明确的这两种窗口，不再使用 `usage`、`all` 或周窗口。
   - [OpenCode Go](../../server/lib/opencode-usage-cache.ts)：新鲜期 60s，失败退避 60s 起翻倍至 10 分钟，请求后刷新最短 20s，15s / 64 KiB；家族端点映射到 `/inference/go/v1/usage`。
-  - [DeepSeek](../../server/lib/deepseek-balance-cache.ts)：上游 `api.deepseek.com/user/balance`，新鲜期 60s，15s / 64 KiB，结果与具体凭据身份绑定。
+  - [DeepSeek](../../server/lib/deepseek-balance-cache.ts)：上游 `api.deepseek.com/user/balance`，新鲜期 60s，15s / 64 KiB，结果与具体凭据身份绑定；赠送与充值两部分写在 balance 的 `granted` / `toppedUp`，经公开白名单后在额度面板逐币种列出。
   - [NUG](../../server/lib/nug-quota-cache.ts) 与 [自定义 API STREAM](../../server/lib/custom-api-quota-cache.ts)：流内 `quota_balance` 事件和主动 probe 分槽；NUG owner 可按 CID 主动取网关额度，晚到响应不能改写新身份。
   - [TokenDance](../../server/services/tokendance-service.ts)：余额 TTL 30s，CNY 钱包；逐 Key 额度 owner 与门户登录身份分开，门户不随池排序切换。能查询余额不代表能充值，充值需要唯一、已启用的登录凭证，见[网关类提供商](providers/gateways.md)。
   - [Command Code](../../server/lib/commandcode-usage.ts)：上游 `/alpha/billing/credits`，5 小时 / 每周窗口与月度点数，已接逐 Key owner；CLI 额度没有统一凭据，只共用运行中的请求、不保留结果。

@@ -27,6 +27,9 @@ export interface QuotaBalance {
 	remaining: number | null;
 	total?: number;
 	unlimited?: boolean;
+	/** What `remaining` consists of, when upstream tells free credit from paid credit. */
+	granted?: number;
+	toppedUp?: number;
 	/**
 	 * Epoch ms of the remaining observation, not a later partial update.
 	 * Null = never observed; omitted = legacy snapshot.fetchedAt.
@@ -48,12 +51,16 @@ export interface QuotaSnapshot {
 	plan?: string;
 	/** Epoch ms when the allowance expires; distinct from a window's refill time. */
 	expiresAt?: number;
+	/** The upstream's own verdict on whether the account can serve requests; omitted when unknown. */
+	available?: boolean;
 	/** Template-private original data. */
 	detail?: unknown;
 }
 
 /** Public API boundary: template-private upstream payloads never leave the server. */
-export type PublicQuotaSnapshot = Omit<QuotaSnapshot, "detail"> & { hasError?: boolean };
+export type PublicQuotaSnapshot = Omit<QuotaSnapshot, "detail" | "available"> & {
+	hasError?: boolean;
+};
 
 export interface QuotaSnapshotEntry {
 	groupId: string;
@@ -103,4 +110,25 @@ export function quotaExhaustedUntil(
 		if (until === undefined || window.resetsAt > until) until = window.resetsAt;
 	}
 	return until;
+}
+
+/**
+ * How long an expired plan or an unavailable account is taken as current. The user may renew
+ * or top up at any time, so an older observation no longer rules the credential out.
+ */
+const UNUSABLE_TRUST_MS = 10 * 60_000;
+
+/**
+ * When a credential whose plan has expired, or whose account the upstream reports as
+ * unavailable, may be tried again. Failed, old or unknown observations never rule it out.
+ */
+export function quotaUnusableUntil(
+	snapshot: QuotaSnapshot | undefined,
+	now: number,
+): number | undefined {
+	if (!snapshot || snapshot.error) return undefined;
+	const expired = snapshot.expiresAt !== undefined && snapshot.expiresAt <= now;
+	if (!expired && snapshot.available !== false) return undefined;
+	const until = snapshot.fetchedAt + UNUSABLE_TRUST_MS;
+	return until > now ? until : undefined;
 }
