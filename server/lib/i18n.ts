@@ -311,6 +311,10 @@ You have completed {count} tool call(s) since your last visible text reply. Befo
 		"zh-CN":
 			"叙述者分叉成功。\n\n叙述者 ID：{narratorId}\n标题：{title}\n\n新叙述者正在独立运行你的消息。",
 	},
+	"tool.forkNarratorSummaryFailed": {
+		en: "The summary of the history could not be generated, so the new narrator inherited the full history instead.",
+		"zh-CN": "历史摘要没有生成出来，新叙述者改为继承完整历史。",
+	},
 	"tool.forkNarratorError": {
 		en: "Failed to fork narrator: {error}",
 		"zh-CN": "分叉叙述者失败：{error}",
@@ -920,6 +924,7 @@ export type ToolMessageKey =
 	| "toolsLoaded"
 	| "toolsUnloaded"
 	| "forkNarratorSuccess"
+	| "forkNarratorSummaryFailed"
 	| "forkNarratorError"
 	| "forkNarratorDepthExceeded";
 

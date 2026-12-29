@@ -8,6 +8,7 @@ import {
 } from "../lib/agent/cached-prefix-fork";
 import {
 	auxiliaryRetryDelayMs,
+	getAuxiliaryMaxRetries,
 	isContextOverflowMessage,
 	isContextWindowExceededError,
 	isRetryableError,
@@ -15,7 +16,7 @@ import {
 import { estimateTokens } from "../lib/agent/estimate-tokens";
 import { projectAskUserQuestionMessagesForModel } from "../lib/agent/question-model-input";
 import { projectMessageSenderText, type SenderMessage } from "../lib/agent/sender-projection";
-import { ValidationError } from "../lib/errors";
+import { AppError, ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { getPrompt, getToolMessage, type Locale } from "../lib/prompt-i18n";
 import { getCompactMaxRetries } from "../lib/settings";
@@ -372,11 +373,14 @@ export const narratorContext = {
 	 * If the narrator already has a contextSummary (from a previous compact), it is
 	 * prepended to the conversation text so the summary model can incorporate it.
 	 * This prevents losing context that was compacted before the recent messages.
+	 *
+	 * Throws `CONTEXT_SUMMARY_FAILED`: a session started from a stand-in text would look
+	 * complete while knowing nothing of the conversation.
 	 */
 	async generateContextSummary(
 		narratorId: string,
 		locale: Locale = "en",
-		options?: { throwOnFailure?: boolean; userId?: string | null },
+		options?: { userId?: string | null },
 	): Promise<string> {
 		const narrator = await narratorService.getById(narratorId);
 		const messages = projectAskUserQuestionMessagesForModel(
@@ -417,19 +421,31 @@ export const narratorContext = {
 		try {
 			const summarySuffix = getPrompt("compactSuffix", locale);
 			const summaryUserText = `<conversation>\n${conversationText}\n</conversation>\n\n${summarySuffix}`;
-			const result = await summaryGenerate(summaryUserText, summaryPrompt, {
-				narratorId,
-				kind: "fork_summary",
-				userId: options?.userId,
-			});
+			const result = await summaryGenerate(
+				summaryUserText,
+				summaryPrompt,
+				{ narratorId, kind: "fork_summary", userId: options?.userId },
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				// Someone is waiting for this session: give up in about 20 seconds, not two minutes.
+				{ maxRetries: Math.min(3, getAuxiliaryMaxRetries()) },
+			);
 
-			return result.text || "Failed to generate summary.";
+			if (!result.text.trim()) throw new Error("The summary model returned no text");
+			return result.text;
 		} catch (err) {
 			logger.error("Context summary generation failed", { narratorId, error: String(err) });
-			if (options?.throwOnFailure) {
-				throw err;
-			}
-			return "Context summary generation failed. Starting fresh.";
+			throw new AppError(
+				err instanceof Error ? err.message : String(err),
+				502,
+				"CONTEXT_SUMMARY_FAILED",
+			);
 		}
 	},
 

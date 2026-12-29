@@ -1605,6 +1605,7 @@
 	"extractToPrimaryHint": "Copy this exploration into a primary narrator with full tools (AskUserQuestion, Agent, …). The subagent itself is not changed. Permission allow/deny rules are not inherited.",
 	"extractToPrimarySuccess": "Saved as a primary narrator",
 	"extractToPrimaryFailed": "Failed to extract subagent",
+	"extractToPrimarySummaryFailed": "Not saved: the summary of the earlier conversation could not be generated",
 	"selectedBlocks": "{{count}} block(s) selected",
 	"batchCopy": "Copy",
 	"batchCopySuccess": "Copied {{count}} block(s) to clipboard",

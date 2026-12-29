@@ -3,7 +3,7 @@
  * calls it is still streaming. Full forks now snapshot that response, but the tool
  * deliberately forks at the previous step rather than inherit its own calling card.
  */
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessageRefs, narratorMessages, narratorToolCalls } from "../../db/schema";
@@ -16,6 +16,7 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
 const { narratorService } = await import("../narrator-service");
+const { narratorContext } = await import("../narrator-context");
 
 const now = "2026-10-23T10:00:00.000Z";
 
@@ -147,5 +148,28 @@ describe("ForkNarrator fork point", () => {
 			where: eq(narratorToolCalls.messageId, lastId as string),
 		});
 		expect(call?.executionOriginToolCallId).toBe("parent-fork-call");
+	});
+});
+
+describe("ForkNarrator without a summary", () => {
+	test("a failed summary inherits the full history instead of forking empty", async () => {
+		const { callingToolCallId } = await seedParent();
+		const summary = spyOn(narratorContext, "generateContextSummary").mockRejectedValue(
+			new Error("model down"),
+		);
+		try {
+			const child = await narratorService.forkStandaloneFromTool("parent", "fork", {
+				inheritMode: "compressed",
+				callingToolCallId,
+			});
+			expect(child.inheritMode).toBe("full");
+			expect(await inheritedMessageIds(child.id)).toEqual([
+				"parent-input",
+				"parent-step-1",
+				"parent-results-1",
+			]);
+		} finally {
+			summary.mockRestore();
+		}
 	});
 });

@@ -696,6 +696,8 @@ export function usePromoteNarrator() {
 export function useExtractSubagentToPrimary() {
 	const qc = useQueryClient();
 	return useMutation({
+		// The panel says what failed and offers a retry.
+		meta: { suppressErrorToast: true },
 		mutationFn: (vars: {
 			narratorId: string;
 			title?: string;

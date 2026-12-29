@@ -90,7 +90,7 @@ import type {
 	WhitelistCmd,
 	WhitelistDir,
 } from "../../../lib/api";
-import { api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_PARENT_MODEL,
@@ -809,32 +809,56 @@ function NarratorDetailsContent({
 		});
 	};
 
-	const handleExtractToPrimary = () => {
-		extractPrimaryMutation.mutate(
-			{
+	// Async rather than per-call callbacks: the retry button outlives this panel.
+	const handleExtractToPrimary = async () => {
+		try {
+			const data = await extractPrimaryMutation.mutateAsync({
 				narratorId,
 				locale: i18n.language === "zh-CN" ? "zh-CN" : "en",
-			},
-			{
-				onSuccess: (data) => {
-					const newId = (data as { narrator?: { id?: string } })?.narrator?.id;
-					notifications.show({
-						message: t("extractToPrimarySuccess"),
-						color: "teal",
-					});
-					if (newId) {
-						navigate({ to: "/narrators/$narratorId", params: { narratorId: newId } });
-					}
-				},
-				onError: (error: Error) => {
-					notifications.show({
-						message: error.message || t("extractToPrimaryFailed"),
-						color: "red",
-						autoClose: 5000,
-					});
-				},
-			},
-		);
+			});
+			const newId = (data as { narrator?: { id?: string } })?.narrator?.id;
+			notifications.show({
+				message: t("extractToPrimarySuccess"),
+				color: "teal",
+			});
+			if (newId) {
+				navigate({ to: "/narrators/$narratorId", params: { narratorId: newId } });
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : "";
+			if (error instanceof ApiError && error.data?.code === "CONTEXT_SUMMARY_FAILED") {
+				const id = `extract-summary-failed-${narratorId}`;
+				notifications.show({
+					id,
+					title: t("extractToPrimarySummaryFailed"),
+					message: (
+						<Stack gap="xs" align="flex-start">
+							<Text size="sm" style={{ overflowWrap: "anywhere" }}>
+								{message}
+							</Text>
+							<Button
+								size="xs"
+								variant="light"
+								onClick={() => {
+									notifications.hide(id);
+									void handleExtractToPrimary();
+								}}
+							>
+								{tc("retry")}
+							</Button>
+						</Stack>
+					),
+					color: "red",
+					autoClose: false,
+				});
+				return;
+			}
+			notifications.show({
+				message: message || t("extractToPrimaryFailed"),
+				color: "red",
+				autoClose: 5000,
+			});
+		}
 	};
 
 	const handleSaveDisabledTools = async () => {
@@ -1683,7 +1707,7 @@ function NarratorDetailsContent({
 											variant="light"
 											color="indigo"
 											loading={extractPrimaryMutation.isPending}
-											onClick={handleExtractToPrimary}
+											onClick={() => void handleExtractToPrimary()}
 										>
 											{t("extractToPrimary")}
 										</Button>
