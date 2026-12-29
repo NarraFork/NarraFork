@@ -80,7 +80,7 @@ import {
 } from "../measure/measure-system-text";
 import type { MeasuredElement, PreparedCodeBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
-import { swallowSelectionClick } from "./key-activate";
+import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { SoftHyphen } from "./line-fragments";
 
 /** Matches the original SYSTEM_MESSAGE_BG in MessageBubble.tsx (copied, not imported). */
@@ -961,6 +961,9 @@ function TaskNoticeCard({
 			{/* the chevron button is the accessible control */}
 			<div
 				data-task-notice-head=""
+				role={toggle ? "button" : undefined}
+				tabIndex={toggle ? 0 : undefined}
+				aria-expanded={toggle ? expanded : undefined}
 				onClick={
 					toggle
 						? (event: MouseEvent<HTMLDivElement>) => {
@@ -968,6 +971,7 @@ function TaskNoticeCard({
 							}
 						: undefined
 				}
+				onKeyDown={toggle ? activateOnKey(toggle) : undefined}
 				style={{
 					display: "flex",
 					alignItems: "center",
@@ -1134,6 +1138,9 @@ function TeamStatusCard({
 			{/* the chevron button is the accessible control */}
 			<div
 				data-team-status-head=""
+				role={toggle ? "button" : undefined}
+				tabIndex={toggle ? 0 : undefined}
+				aria-expanded={toggle ? expanded : undefined}
 				onClick={
 					toggle
 						? (event: MouseEvent<HTMLDivElement>) => {
@@ -1141,6 +1148,7 @@ function TeamStatusCard({
 							}
 						: undefined
 				}
+				onKeyDown={toggle ? activateOnKey(toggle) : undefined}
 				style={{
 					display: "flex",
 					alignItems: "center",

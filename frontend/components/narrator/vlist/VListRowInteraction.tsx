@@ -243,6 +243,70 @@ export function VListRowInteraction({
 		],
 	);
 
+	// Keyboard: Shift+F10 / ContextMenu opens the row's action menu anchored to
+	// the row's bounding rect; Space toggles selection when selectionMode is active.
+	const handleKeyDown = useCallback(
+		(e: React.KeyboardEvent<HTMLDivElement>) => {
+			if (!interactive) return;
+			const isContextMenuKey =
+				e.key === "ContextMenu" ||
+				(e.key === "F10" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey);
+			if (isContextMenuKey) {
+				if (
+					e.target instanceof HTMLElement &&
+					(e.target.isContentEditable ||
+						e.target.tagName === "INPUT" ||
+						e.target.tagName === "TEXTAREA")
+				) {
+					return;
+				}
+				e.preventDefault();
+				e.stopPropagation();
+				const rect = e.currentTarget.getBoundingClientRect();
+				const x = Math.max(0, Math.min(rect.left + 16, window.innerWidth - 200));
+				const y = Math.max(
+					0,
+					Math.min(rect.top + Math.min(rect.height / 2, 24), window.innerHeight - 16),
+				);
+				const flipY = y > window.innerHeight - 300;
+				ensure();
+				setFileLinkTarget(fileLinkTargetFromEvent(e.target));
+				swipe.setCtxMenuPos({ x, y, flipY });
+				swipe.setCtxMenuOpened(true);
+				return;
+			}
+			if (
+				e.target === e.currentTarget &&
+				(e.key === " " || e.key === "Spacebar") &&
+				!e.ctrlKey &&
+				!e.metaKey &&
+				!e.altKey &&
+				selection.selectionMode
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (onToggleSelect) {
+					onToggleSelect({ shiftKey: e.shiftKey });
+				} else if (e.shiftKey) {
+					selection.rangeSelectTo(blockId);
+				} else {
+					selection.toggleBlock(blockId);
+				}
+			}
+		},
+		[
+			interactive,
+			ensure,
+			swipe.setCtxMenuPos,
+			swipe.setCtxMenuOpened,
+			selection.selectionMode,
+			selection.rangeSelectTo,
+			selection.toggleBlock,
+			onToggleSelect,
+			blockId,
+		],
+	);
+
 	// Selected visual offset (mobile only) so a selected row matches the anchor's
 	// swipe, mirroring ContentViewer's selectionOffset behaviour.
 	const showSelectedVisual = isSelected;
@@ -267,8 +331,10 @@ export function VListRowInteraction({
 				{...(blockIndices && blockIndices.length > 1
 					? { [BLOCK_INDICES_ATTR]: blockIndices.join(",") }
 					: {})}
+				tabIndex={0}
 				onContextMenu={handleContextMenu}
 				onClick={handleBlockClick}
+				onKeyDown={handleKeyDown}
 				style={{
 					height: "100%",
 					transform: effectiveOffset > 0 ? `translateX(-${effectiveOffset}px)` : undefined,

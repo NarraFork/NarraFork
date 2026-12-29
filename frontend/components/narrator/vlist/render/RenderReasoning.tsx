@@ -24,6 +24,7 @@ import type { ReasoningTranslationEvidence } from "@shared/pretext-layout/reason
 import type { ReasoningTranslationVisibilityTarget } from "@shared/reasoning-translation";
 import { TRACE_SHIMMER_CLASS } from "@shared/tool-shimmer";
 import { IconBrain, IconChevronDown, IconChevronRight, IconLanguage } from "@tabler/icons-react";
+import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import {
 	type MeasuredReasoning,
 	REASONING_BODY_BORDER_LEFT,
@@ -40,7 +41,7 @@ import {
 	ReasoningTranslationIndicator,
 	useVisibleReasoningSource,
 } from "../reasoning-translation-visibility";
-import { swallowSelectionClick } from "./key-activate";
+import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
 /**
@@ -181,9 +182,14 @@ function CountLine({
 			gap={6}
 			py={REASONING_ROW_PADDING_Y}
 			wrap="nowrap"
+			{...{ [TOOL_HEADER_SELECT_ATTR]: "" }}
+			role={onExpand ? "button" : undefined}
+			tabIndex={onExpand ? 0 : undefined}
+			aria-expanded={onExpand ? false : undefined}
 			style={{ height: reasoningHeaderRowHeight(), cursor: onExpand ? "pointer" : undefined }}
 			// A modified click selects the block; only a plain click expands.
 			onClick={onExpand ? swallowSelectionClick(onExpand) : undefined}
+			onKeyDown={onExpand ? activateOnKey(onExpand) : undefined}
 		>
 			<BrainBadge />
 			<Text size="xs" c="dimmed" style={{ lineHeight: `${typographyMetrics().line.xs}px` }}>
@@ -236,12 +242,17 @@ function ReasoningHeaderRow({
 			gap={6}
 			py={REASONING_ROW_PADDING_Y}
 			wrap="nowrap"
+			{...{ [TOOL_HEADER_SELECT_ATTR]: "" }}
+			role={onToggle ? "button" : undefined}
+			tabIndex={onToggle ? 0 : undefined}
+			aria-expanded={onToggle ? expanded : undefined}
 			style={{
 				height: reasoningHeaderRowHeight(),
 				cursor: onToggle ? "pointer" : undefined,
 			}}
 			// A modified click selects the block; only a plain click toggles.
 			onClick={onToggle ? swallowSelectionClick(onToggle) : undefined}
+			onKeyDown={onToggle ? activateOnKey(onToggle) : undefined}
 		>
 			{onToggle ? (
 				<Chevron size={REASONING_CHEVRON_SIZE} style={{ flexShrink: 0, opacity: 0.7 }} />
