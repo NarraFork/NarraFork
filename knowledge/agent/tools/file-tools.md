@@ -43,7 +43,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: 1e49935ceef95567c9aea5fc6f8c4f90f104eaca
+verified_at: 99902b2c6aa73f37b89ec5d4fe4903803ab3973f
 ---
 # 文件工具
 
