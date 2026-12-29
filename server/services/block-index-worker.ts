@@ -56,7 +56,7 @@ const stopping = new AbortController();
 function closeConnections(): void {
 	for (const connection of [app, file])
 		try {
-			connection?.close();
+			connection?.close(true);
 		} catch {
 			// The thread ends next; nothing else can be done with it here.
 		}
