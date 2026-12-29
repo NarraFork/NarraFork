@@ -566,6 +566,7 @@ interface SourceGroupOptions {   // 由现在 CustomApiProviderConfig / NUGProvi
 - 模型值写法不变：`前缀:模型` 指定来源组，`auto:模型` 自动选组。前缀全局唯一，`auto` 保留。用户在选择器和设置页看到的是组的显示名，不需要知道前缀。
 - “参与自动”、隐藏模型、自定义模型、逐模型协议这些现有偏好继续按前缀存在 `agent.*` 里，在设置页挂在对应的组上显示。
 - Codex 的全局偏好（`settings.codex` 里的 WebSocket、原生搜索、生图开关）是 `codex` 组的选项，位置不变。
+- `settings.codex.groups` 可以再建几个 Codex 账号组：各有自己的 `prefix` 和名字，模板同为 `codex`，上述偏好共用，只有账号分开；一个账号只在一个组里，没列入的留在 `codex` 组。
 
 搜索供应商不属于模型来源，不纳入本体系（已决 4）：其 Key 继续存在 `provider-keys.json` 的 `search:<id>` 条目，敏感头仍在 `search-provider-secrets.json`。统一模式下该文件只保存搜索 Key，但 `ProviderKeyStore` 仍是模型 Key 的兼容视图；文件内容收窄不等于 S1 / S2 已删除这个 API，外观清理留到 S5。
 

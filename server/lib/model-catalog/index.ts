@@ -48,6 +48,7 @@ import { parseModelId } from "@shared/model-id";
 import { parseModelSelection } from "@shared/model-selection";
 import { bareModelForEffort, resolveRouteReasoning } from "@shared/reasoning-effort-support";
 import { TOKENDANCE_PREFIX } from "@shared/tokendance";
+import { extraCodexGroups } from "../codex-groups";
 import { getCachedCommandCodeModels } from "../commandcode-models";
 import { COMMAND_CODE_PREFIX } from "../commandcode-protocol";
 import { logger } from "../logger";
@@ -667,11 +668,16 @@ export function queryForModel(model: string): {
 } {
 	const value = model.trim();
 	const config = providerConfigs().find((c) => c.prefix && value.startsWith(`${c.prefix}:`));
+	// An extra Codex account group serves the same catalog channel under its own prefix.
+	const codexGroup = settingsRef
+		? extraCodexGroups(settingsRef).find((group) => value.startsWith(`${group.prefix}:`))
+		: undefined;
 	// Unlike the public API prefixes, these services need a configured connection.
 	// CLI-only Command Code can also identify a model its owner already published;
 	// never probe auth.json or refresh a directory from metadata/routing reads.
 	const prefix =
 		config?.prefix ??
+		codexGroup?.prefix ??
 		PUBLIC_PROVIDER_KEYS.find(
 			(p) =>
 				value.startsWith(`${p}:`) &&
@@ -684,7 +690,11 @@ export function queryForModel(model: string): {
 		);
 	const query: CatalogQuery = {
 		upstreamModelId: prefix ? value.slice(prefix.length + 1) : value,
-		...(prefix && PUBLIC_PROVIDER_KEYS.includes(prefix) ? { providerKey: prefix } : {}),
+		...(codexGroup && prefix === codexGroup.prefix
+			? { providerKey: "codex" }
+			: prefix && PUBLIC_PROVIDER_KEYS.includes(prefix)
+				? { providerKey: prefix }
+				: {}),
 	};
 	if (prefix === ANTIGRAVITY_PROVIDER) {
 		if (!identifyModel(active, query).modelId) {

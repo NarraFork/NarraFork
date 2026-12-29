@@ -145,6 +145,7 @@ function anthropicModelSupportsXhigh(model?: string): boolean {
 /** Minimal settings surface this hook reads. */
 export interface ModelSelectionSettings {
 	codexAvailable?: boolean;
+	codexGroups?: Array<{ prefix: string }>;
 	openaiProviders?: Array<{ prefix?: string; apiMode?: string }>;
 	anthropicProviders?: Array<{ prefix?: string }>;
 	geminiProviders?: Array<{ prefix?: string }>;
@@ -172,6 +173,7 @@ export function resolveCodexCapableProviders(
 ): Set<string> {
 	const providers = new Set<string>();
 	if (settingsData?.codexAvailable) providers.add("codex");
+	for (const group of settingsData?.codexGroups ?? []) providers.add(group.prefix);
 	for (const provider of settingsData?.openaiProviders ?? []) {
 		if (provider?.prefix && (provider.apiMode ?? "responses") === "codex") {
 			providers.add(provider.prefix);
@@ -420,7 +422,8 @@ export interface UseModelSelectionResult {
 	codexCapableProviders: Set<string>;
 	isCodexChannelModel: boolean;
 	fastModeTiers: readonly FastModeTier[];
-	isBuiltInCodexModel: boolean;
+	/** Prefix of the Codex account group serving the model; undefined for other providers. */
+	codexAccountPrefix: string | undefined;
 	supportsReasoningEffort: boolean;
 	reasoningEffortOptions: readonly ReasoningEffortValue[];
 	globalDefaultReasoningEffort: ReasoningEffort;
@@ -474,7 +477,12 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 		: isCodexChannelModel
 			? (["priority"] as const)
 			: [];
-	const isBuiltInCodexModel = resolvedModel?.split(":")[0] === "codex";
+	const resolvedPrefix = resolvedModel?.split(":")[0];
+	const codexAccountPrefix =
+		resolvedPrefix === "codex" ||
+		settingsData?.codexGroups?.some((group) => group.prefix === resolvedPrefix)
+			? resolvedPrefix
+			: undefined;
 
 	const { supportsReasoningEffort, reasoningEffortOptions } = useMemo(
 		() =>
@@ -545,7 +553,7 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 		codexCapableProviders,
 		isCodexChannelModel,
 		fastModeTiers,
-		isBuiltInCodexModel,
+		codexAccountPrefix,
 		supportsReasoningEffort,
 		reasoningEffortOptions,
 		globalDefaultReasoningEffort,

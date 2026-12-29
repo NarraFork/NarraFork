@@ -87,6 +87,7 @@ describe("GET /settings by role", () => {
 			"antigravityAvailable",
 			"antigravityModels",
 			"codexAvailable",
+			"codexGroups",
 			"codexModels",
 			"commandCode",
 			"commandcodeAvailable",

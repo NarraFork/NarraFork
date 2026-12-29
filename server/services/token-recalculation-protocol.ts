@@ -4,12 +4,14 @@ import type {
 } from "@shared/token-recalculation";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
 import { openAIFamilyProtocol } from "../lib/agent/protocol-override";
+import { isCodexPrefix } from "../lib/codex-groups";
 import {
 	bareCommandCodeModelId,
 	COMMAND_CODE_PREFIX,
 	type CommandCodeEndpoint,
 	selectCommandCodeEndpoint,
 } from "../lib/commandcode-protocol";
+import type { NarraForkSettings } from "../lib/settings/types";
 
 interface Connection {
 	id: string;
@@ -17,7 +19,7 @@ interface Connection {
 	disabled?: boolean;
 }
 
-interface ProtocolSettings {
+interface ProtocolSettings extends Pick<NarraForkSettings, "codex"> {
 	customApiProviders?: (Connection & { protocol: string })[];
 	anthropicProviders?: Connection[];
 	openaiProviders?: (Connection & { apiMode?: string; responsesApi?: boolean })[];
@@ -113,7 +115,7 @@ export function createTokenRecalculationProtocolResolver(
 		// Codex is registered before configurable API families and never applies model protocol
 		// overrides. A same-prefix API config must not shadow that fixed builtin route. A
 		// credential matched to a different prefix still identifies that historical connection.
-		if (prefix === "codex") return "openai";
+		if (isCodexPrefix(settings, prefix)) return "openai";
 		const supportsOverride =
 			!!connection ||
 			[COMMAND_CODE_PREFIX, "tokendance", "anthropic", "gemini", "openai"].includes(prefix);

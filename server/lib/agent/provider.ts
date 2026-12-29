@@ -15,6 +15,7 @@ import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import type { ContextInputCharacters } from "@shared/context-usage";
 import type { NativeMediaInput } from "@shared/media-attachments";
 import type { ProviderReadiness } from "@shared/provider-readiness";
+import { codexAccountScope, extraCodexGroups, isCodexPrefix } from "../codex-groups";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
 import { catalogError } from "../errors";
@@ -467,21 +468,21 @@ builtinProviderSources.register("tokendance", {
 
 builtinProviderSources.register("codex", {
 	resolve: (provider) =>
-		provider === "codex"
+		isCodexPrefix(settings, provider)
 			? new CodexProvider({
+					prefix: provider,
 					useWebSocket: settings.codex?.useWebSocket ?? true,
 					useWebSearch: settings.codex?.useWebSearch ?? true,
 					useImageGeneration: settings.codex?.useImageGeneration ?? true,
 				})
 			: null,
-	listReadiness: () => [
-		{
-			id: "builtin:codex",
-			prefix: "codex",
-			name: "Codex",
-			ready: getCodexManager().hasAvailableCredentials,
-		},
-	],
+	listReadiness: () =>
+		[{ prefix: "codex", name: "Codex" }, ...extraCodexGroups(settings)].map(({ prefix, name }) => ({
+			id: `builtin:${prefix}`,
+			prefix,
+			name,
+			ready: getCodexManager().hasAvailableCredentials(codexAccountScope(settings, prefix)),
+		})),
 });
 
 builtinProviderSources.register("CommandCode", {
@@ -719,11 +720,11 @@ function defaultModelForProvider(provider: string): string | null {
 		const model = getTokenDanceCatalogModels()[0];
 		return model ? `tokendance:${model.id}` : null;
 	}
-	if (provider === "codex") {
+	if (isCodexPrefix(settings, provider)) {
 		const custom = settings.agent.customModels ?? [];
-		const codexCustom = custom.find((m) => m.provider === "codex")?.value;
-		const normalized = prefixProviderModel("codex", codexCustom);
-		return normalized ?? "codex:gpt-5.5";
+		const codexCustom = custom.find((m) => m.provider === provider)?.value;
+		const normalized = prefixProviderModel(provider, codexCustom);
+		return normalized ?? `${provider}:gpt-5.5`;
 	}
 	if (provider === ANTIGRAVITY_PROVIDER && isAgyEnabled(settings.antigravity)) {
 		const configured = prefixProviderModel(

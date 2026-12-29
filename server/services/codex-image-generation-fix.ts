@@ -25,6 +25,7 @@
  * harmless.
  */
 
+import { isCodexPrefix } from "../lib/codex-groups";
 import { logger } from "../lib/logger";
 import {
 	customApiProvidersToAnthropic,
@@ -36,9 +37,6 @@ import {
 	saveSettings,
 	settings,
 } from "../lib/settings";
-
-/** The built-in Codex adapter's reserved provider prefix. */
-const BUILTIN_CODEX_PREFIX = "codex";
 
 export type CodexImageGenerationTarget = "builtin-codex" | "custom-api-provider";
 
@@ -94,7 +92,8 @@ export function planDisableCodexImageGeneration(
 		throw new CodexImageGenerationFixError("A provider prefix is required.", "unknown_provider");
 	}
 
-	if (prefix === BUILTIN_CODEX_PREFIX) {
+	// The switch is shared by every Codex account group.
+	if (isCodexPrefix(current, prefix)) {
 		const already = current.codex?.useImageGeneration === false;
 		const result: CodexImageGenerationFixResult = {
 			target: "builtin-codex",

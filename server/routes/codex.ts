@@ -5,6 +5,7 @@ import {
 } from "@shared/credential-network";
 import { Hono } from "hono";
 import { CodexOAuthError } from "../lib/codex-auth";
+import { CODEX_PREFIX, codexAccountScope } from "../lib/codex-groups";
 import {
 	type CodexImportCredentialInput,
 	getCodexManager,
@@ -19,7 +20,10 @@ import { getNormalizedSearchChannels, SEARCH_NATIVE_CHANNEL_ID } from "../lib/se
 import { normalizeProxyUrl, saveSettings, settings } from "../lib/settings";
 import {
 	codexBrowserCallbackSchema,
+	codexCreateGroupSchema,
 	codexFingerprintSchema,
+	codexMoveAccountsSchema,
+	codexRenameGroupSchema,
 	codexTierOrderSchema,
 	codexUpdateCredentialSchema,
 	codexUseImageGenerationSchema,
@@ -27,6 +31,14 @@ import {
 	codexUseWebSocketSchema,
 } from "../lib/validators";
 import { requireAdmin, requireAuth } from "../middleware/auth";
+import {
+	createCodexAccountGroup,
+	deleteCodexAccountGroup,
+	forgetCodexGroupAccounts,
+	listCodexAccountGroups,
+	moveCodexAccounts,
+	renameCodexAccountGroup,
+} from "../services/codex-account-groups";
 import {
 	deleteCredentialUsageTotals,
 	getCredentialUsageTotals,
@@ -42,12 +54,13 @@ function isCodexLoadBalancingMode(mode: unknown): mode is LoadBalancingMode {
 }
 
 /**
- * Drop the lifetime usage rollup for deleted credentials.
+ * Drop the lifetime usage rollup and the group membership of deleted credentials.
  *
  * Only on real deletion: archiving keeps the totals, which is the point of
  * having an archive state at all.
  */
-function dropCodexUsageTotals(ids: string[]): void {
+function forgetCodexAccounts(ids: string[]): void {
+	forgetCodexGroupAccounts(ids);
 	for (const id of ids) {
 		deleteCredentialUsageTotals("codex", id);
 	}
@@ -168,11 +181,12 @@ function codexCredentialsFromParsedImport(value: unknown): CodexImportCredential
 
 /**
  * GET /api/codex/quota-overview
- * Public-safe Codex quota overview for all authenticated users.
+ * Public-safe quota overview of one account group (`?prefix=`, the built-in group when
+ * absent) for all authenticated users.
  */
 codexRoutes.get("/quota-overview", requireAuth, (c) => {
-	const manager = getCodexManager();
-	return c.json(manager.getPublicQuotaOverview());
+	const prefix = c.req.query("prefix") || CODEX_PREFIX;
+	return c.json(getCodexManager().getPublicQuotaOverview(codexAccountScope(settings, prefix)));
 });
 
 // All remaining Codex routes require admin privileges
@@ -214,6 +228,39 @@ codexRoutes.get("/status", (c) => {
 		useWebSearch: settings.codex?.useWebSearch ?? true,
 		useImageGeneration: settings.codex?.useImageGeneration ?? true,
 	});
+});
+
+/**
+ * GET /api/codex/groups
+ * Account groups and which account is in which.
+ */
+codexRoutes.get("/groups", (c) => c.json(listCodexAccountGroups()));
+
+codexRoutes.post("/groups", async (c) => {
+	const parsed = codexCreateGroupSchema.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) throw new ValidationError("Invalid Codex account group");
+	return c.json(createCodexAccountGroup(parsed.data));
+});
+
+/** POST /api/codex/groups/move — move accounts into a group, or back to the built-in one. */
+codexRoutes.post("/groups/move", async (c) => {
+	const parsed = codexMoveAccountsSchema.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) throw new ValidationError("Invalid Codex account move");
+	moveCodexAccounts(parsed.data.credentialIds, parsed.data.groupId);
+	return c.json(listCodexAccountGroups());
+});
+
+codexRoutes.patch("/groups/:id", async (c) => {
+	const parsed = codexRenameGroupSchema.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) throw new ValidationError("Invalid Codex account group name");
+	renameCodexAccountGroup(c.req.param("id"), parsed.data.name);
+	return c.json(listCodexAccountGroups());
+});
+
+/** DELETE /api/codex/groups/:id — its accounts return to the built-in group. */
+codexRoutes.delete("/groups/:id", (c) => {
+	deleteCodexAccountGroup(c.req.param("id"));
+	return c.json(listCodexAccountGroups());
 });
 
 /**
@@ -445,7 +492,7 @@ codexRoutes.post("/credentials/:id/unarchive", (c) => {
 codexRoutes.delete("/credentials/unhealthy", (c) => {
 	const manager = getCodexManager();
 	const result = manager.removeUnhealthyCredentials();
-	dropCodexUsageTotals(result.removed);
+	forgetCodexAccounts(result.removed);
 	return c.json(result);
 });
 
@@ -461,7 +508,7 @@ codexRoutes.delete("/credentials/batch", async (c) => {
 	}
 	const manager = getCodexManager();
 	const result = manager.removeCredentials(ids);
-	dropCodexUsageTotals(result.removed);
+	forgetCodexAccounts(result.removed);
 	return c.json(result);
 });
 
@@ -474,7 +521,7 @@ codexRoutes.delete("/credentials/:id", (c) => {
 	const manager = getCodexManager();
 	try {
 		manager.removeCredential(id);
-		dropCodexUsageTotals([id]);
+		forgetCodexAccounts([id]);
 		return c.json({ ok: true });
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);

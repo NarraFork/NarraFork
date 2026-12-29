@@ -246,8 +246,10 @@ export function optionInput(group: SourceGroupView, id: string, label = id): Mod
 		label,
 		provider: group.prefix,
 		upstreamModelId: id,
-		...(["codex", "anthropic", "openai", "gemini", "antigravity"].includes(group.prefix) && {
-			providerKey: group.prefix,
-		}),
+		...(group.templateId === "codex"
+			? { providerKey: "codex" }
+			: ["anthropic", "openai", "gemini", "antigravity"].includes(group.prefix) && {
+					providerKey: group.prefix,
+				}),
 	};
 }

@@ -3,6 +3,7 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-selection";
 import { pluginProviderRegistry } from "../../services/plugin-provider-registry";
 import { cachedAgyModels } from "../agent/agy/agy-models";
 import { isAgyEnabled } from "../agent/agy/agy-settings";
+import { codexAccountScope, isCodexPrefix } from "../codex-groups";
 import { getCodexManager } from "../codex-manager";
 import { canonicalCatalogModelId } from "../model-catalog";
 import { configuredModelSelection } from "./provider";
@@ -18,7 +19,8 @@ export function runtimeModelReadiness(source: NarraForkSettings, value: string):
 	if (selection.kind === "legacy") return null;
 	const prefix = selection.provider;
 	if (source.agent.disabledProviders?.includes(prefix)) return false;
-	if (prefix === "codex") return getCodexManager().hasConfiguredCredentials;
+	if (isCodexPrefix(source, prefix))
+		return getCodexManager().hasConfiguredCredentials(codexAccountScope(source, prefix));
 	if (prefix === "tokendance") return !source.tokendance?.disabled && !!source.tokendance?.apiKey;
 	if (prefix === "CommandCode" || prefix === "commandcode" || prefix === "command-code")
 		return source.commandCode?.disabled ? false : source.commandCode?.apiKey ? true : null;

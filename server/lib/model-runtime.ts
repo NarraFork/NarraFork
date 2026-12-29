@@ -4,6 +4,7 @@ import type { RoutingReason } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
+import { codexRouteName } from "./codex-groups";
 import { getCustomApiCachedQuota } from "./custom-api-quota-cache";
 import {
 	isDeepSeekCustomApiProvider,
@@ -196,7 +197,7 @@ export function buildRuntimeModelSummary(input: {
 				(entry) => !entry.disabled && entry.prefix === provider && entry.apiMode === "codex",
 			);
 			const codex = isCodexReasoningRoute(
-				provider ?? "",
+				codexRouteName(settings, provider ?? ""),
 				!!connectionIsCodex,
 				gateway?.channelType,
 				protocol,

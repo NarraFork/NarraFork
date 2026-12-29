@@ -16,7 +16,12 @@ function providersByPrefix(state: SavedSnapshot) {
 }
 
 /** Which providers `next` deletes or turns off compared with what is stored. */
-export function affectedProviders(saved: SavedSnapshot, next: SavedSnapshot): AffectedProvider[] {
+export function affectedProviders(
+	saved: SavedSnapshot,
+	next: SavedSnapshot,
+	/** Display names of providers without an entry of their own. */
+	labels: Record<string, string> = {},
+): AffectedProvider[] {
 	const nextById = new Map(providersByPrefix(next).map((provider) => [provider.id, provider]));
 	const affected: AffectedProvider[] = [];
 	const configured = new Set<string>();
@@ -33,12 +38,12 @@ export function affectedProviders(saved: SavedSnapshot, next: SavedSnapshot): Af
 	}
 	const turnedOff = (prefix: string, name = prefix) =>
 		affected.push({ prefix, name, change: "disabled" });
-	// Codex and plugin providers have no entry of their own, only the list of switched-off
+	// Codex account groups and plugin providers have no entry of their own, only the list of switched-off
 	// prefixes. A prefix that a configured provider was just renamed to is not one of them.
 	for (const provider of nextById.values()) configured.add(provider.prefix);
 	for (const prefix of next.disabledProviders)
 		if (!configured.has(prefix) && !saved.disabledProviders.includes(prefix))
-			turnedOff(prefix, prefix === "codex" ? "Codex" : prefix);
+			turnedOff(prefix, prefix === "codex" ? "Codex" : labels[prefix] || prefix);
 	if (next.commandCode.disabled && !saved.commandCode.disabled)
 		turnedOff("CommandCode", "Command Code");
 	if (next.tokenDanceDisabled && !saved.tokenDanceDisabled) turnedOff("tokendance", "TokenDance");

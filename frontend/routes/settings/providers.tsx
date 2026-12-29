@@ -12,6 +12,7 @@ import {
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
+import type { CodexGroupOption } from "@shared/codex-groups";
 import type { TokenDanceLoginChoice, TokenDancePublicConnection } from "@shared/tokendance";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -37,6 +38,7 @@ import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { AntigravitySection } from "../../components/providers/AntigravitySection";
 import { AutoParticipationSwitch } from "../../components/providers/AutoParticipationSwitch";
+import { CodexGroupSection } from "../../components/providers/CodexGroupSection";
 import { CodexSection } from "../../components/providers/CodexSection";
 import { CommandCodeSection } from "../../components/providers/CommandCodeSection";
 import { CredentialMigrationAlert } from "../../components/providers/CredentialMigrationAlert";
@@ -377,7 +379,17 @@ function SettingsProvidersPage() {
 	);
 
 	// ── Prefix conflict detection ──
-	const RESERVED_PREFIXES = useMemo(() => new Set(["codex", "CommandCode", "antigravity"]), []);
+	const codexGroups = settings?.codexGroups as CodexGroupOption[] | undefined;
+	const RESERVED_PREFIXES = useMemo(
+		() =>
+			new Set([
+				"codex",
+				"CommandCode",
+				"antigravity",
+				...(codexGroups ?? []).map((group) => group.prefix),
+			]),
+		[codexGroups],
+	);
 	const allPrefixToId = useMemo(() => {
 		const map = new Map<string, string>();
 		for (const p of [...state.customApiProviders, ...state.nugProviders]) {
@@ -455,7 +467,11 @@ function SettingsProvidersPage() {
 				throw new Error(t("settingsPatchUnsupportedWarningDesc"));
 			}
 			// Every way to save passes here, so deleting or turning off a provider always asks first.
-			const affected = affectedProviders(savedSnapshot.current, createSnapshot(stateToSave));
+			const affected = affectedProviders(
+				savedSnapshot.current,
+				createSnapshot(stateToSave),
+				Object.fromEntries((codexGroups ?? []).map((group) => [group.prefix, group.name])),
+			);
 			if (affected.length > 0) {
 				const deleting = affected.some((provider) => provider.change === "removed");
 				const accepted = await confirm({
@@ -608,6 +624,25 @@ function SettingsProvidersPage() {
 		}
 	}, [providerSettingsDirty]);
 
+	/** Adopt settings the server changed by itself, keeping the unsaved edits of this page. */
+	const applyServerSettings = useCallback(
+		(response: Record<string, unknown>) => {
+			if (providerPageMountedRef.current) {
+				const next = rebaseProviderState(stateRef.current, savedSnapshot.current, response);
+				savedSnapshot.current = createSnapshot(providersStateFromSettings(response));
+				stateRef.current = next;
+				dispatch({ type: "RESTORE_FROM_SNAPSHOT", snapshot: createSnapshot(next) });
+			}
+			qc.setQueryData(["admin", "settings"], response);
+			qc.setQueryData(["settings"], response);
+		},
+		[qc],
+	);
+	const refreshCodexGroups = useCallback(async () => {
+		applyServerSettings(await api.getSettings());
+		await qc.invalidateQueries({ queryKey: ["codex"] });
+	}, [applyServerSettings, qc]);
+
 	// ── Add provider ──
 	/** Save one provider under `id`, then refresh its models (shared by add and import). */
 	const createProvider = useCallback(
@@ -627,16 +662,6 @@ function SettingsProvidersPage() {
 				} finally {
 					clearTimeout(timer);
 				}
-			};
-			const applyServerSettings = (response: Record<string, unknown>) => {
-				if (providerPageMountedRef.current) {
-					const next = rebaseProviderState(stateRef.current, savedSnapshot.current, response);
-					savedSnapshot.current = createSnapshot(providersStateFromSettings(response));
-					stateRef.current = next;
-					dispatch({ type: "RESTORE_FROM_SNAPSHOT", snapshot: createSnapshot(next) });
-				}
-				qc.setQueryData(["admin", "settings"], response);
-				qc.setQueryData(["settings"], response);
 			};
 			return createProviderAndRefresh(id, draft, stateRef.current, {
 				getSettings: () => bounded((options) => api.getSettings(options)),
@@ -667,7 +692,7 @@ function SettingsProvidersPage() {
 				},
 			});
 		},
-		[settingsFeatureCapability.patchSupported, qc, t],
+		[settingsFeatureCapability.patchSupported, applyServerSettings, t],
 	);
 
 	const handleAddProvider = useCallback(
@@ -852,6 +877,7 @@ function SettingsProvidersPage() {
 	const {
 		providerLabels,
 		codexModels,
+		codexGroupModels,
 		commandcodeModels,
 		antigravityModels,
 		openaiByProvider,
@@ -958,6 +984,7 @@ function SettingsProvidersPage() {
 		const byName = new Intl.Collator(providerSortLocale, { numeric: true, sensitivity: "base" });
 		const byPrefix = new Map<string, ModelOption[]>();
 		const platformPrefixes = new Set(["codex", "CommandCode"]);
+		for (const group of codexGroups ?? []) platformPrefixes.add(group.prefix);
 		// An older connection may already use this prefix; then its own card is the one to show.
 		const agyPrefixTaken = [...state.customApiProviders, ...state.nugProviders].some(
 			(provider) => provider.prefix === "antigravity",
@@ -1015,6 +1042,7 @@ function SettingsProvidersPage() {
 					provider: "tokendance",
 				});
 		for (const m of codexModels) addModel("codex", m);
+		for (const g of codexGroupModels ?? []) for (const m of g.models) addModel(g.prefix, m);
 		for (const m of commandcodeModels) addModel("CommandCode", m);
 		for (const m of antigravityModels) addModel("antigravity", m);
 		for (const g of openaiByProvider) for (const m of g.models) addModel(g.prefix, m);
@@ -1130,7 +1158,9 @@ function SettingsProvidersPage() {
 					a.prefix.localeCompare(b.prefix, providerSortLocale),
 			);
 	}, [
+		codexGroups,
 		codexModels,
+		codexGroupModels,
 		commandcodeModels,
 		antigravityModels,
 		openaiByProvider,
@@ -1163,6 +1193,7 @@ function SettingsProvidersPage() {
 		if (!target) return null;
 		if (target === "tokendance") return tokenDance?.connected ? "tokendance" : null;
 		if (target === "codex" || target === "CommandCode") return target;
+		if (codexGroups?.some((group) => group.prefix === target)) return target;
 		const configured = [...state.customApiProviders, ...state.nugProviders];
 		if (
 			target === "antigravity" &&
@@ -1179,6 +1210,7 @@ function SettingsProvidersPage() {
 		return pluginProviderGroups?.some((group) => group.prefix === target) ? target : null;
 	}, [
 		search.provider,
+		codexGroups,
 		tokenDance?.connected,
 		user?.role,
 		state.antigravityEnabled,
@@ -1239,6 +1271,7 @@ function SettingsProvidersPage() {
 		if (!providerId) return;
 		// Platform providers (codex / commandcode) manage their own model lists.
 		if (["codex", "CommandCode"].includes(providerId)) return;
+		if (codexGroups?.some((group) => group.prefix === providerId)) return;
 
 		const customApi = state.customApiProviders.find((p) => p.id === providerId);
 		const nug = state.nugProviders.find((p) => p.id === providerId);
@@ -1357,6 +1390,10 @@ function SettingsProvidersPage() {
 		if (selectedProvider) {
 			return (
 				<ProviderConfigView
+					// The Codex page links straight to a group: start that page at the top.
+					key={
+						codexGroups?.some((g) => g.prefix === selectedProvider) ? selectedProvider : undefined
+					}
 					providerLabel={selectedProviderLabel}
 					initialSection={
 						providerGroups.some((group) => group.providerId === selectedProvider)
@@ -1404,6 +1441,10 @@ function SettingsProvidersPage() {
 						<ProviderSectionContent
 							providerKey={selectedProvider}
 							pluginProvider={selectedPluginProvider}
+							codexGroups={codexGroups}
+							codexModelIds={settings?.codexModels ?? []}
+							onCodexGroupsChanged={refreshCodexGroups}
+							onOpenProvider={setSelectedProvider}
 							state={state}
 							dispatchers={dispatchers}
 							onPersistedKeyChanged={syncPersistedProviderKey}
@@ -1600,6 +1641,11 @@ interface ProviderSectionContentProps {
 	 * providers are single-instance, like the builtins).
 	 */
 	pluginProvider?: { pluginId: string; contributionId: string };
+	codexGroups?: CodexGroupOption[];
+	codexModelIds: string[];
+	/** Codex groups are saved at once, outside this page's draft. */
+	onCodexGroupsChanged: () => Promise<void>;
+	onOpenProvider: (key: string | null) => void;
 	state: ProvidersState;
 	dispatchers: ReturnType<typeof useProvidersDispatch>;
 	onPersistedKeyChanged: (target: ProviderKeyTarget, apiKey: string) => void;
@@ -1626,6 +1672,10 @@ interface ProviderSectionContentProps {
 function ProviderSectionContent({
 	providerKey,
 	pluginProvider,
+	codexGroups,
+	codexModelIds,
+	onCodexGroupsChanged,
+	onOpenProvider,
 	state,
 	dispatchers,
 	onPersistedKeyChanged,
@@ -1667,9 +1717,30 @@ function ProviderSectionContent({
 		);
 	}
 
+	const codexGroup = codexGroups?.find((group) => group.prefix === providerKey);
+	if (codexGroup) {
+		return (
+			<CodexGroupSection
+				key={codexGroup.id}
+				group={codexGroup}
+				modelIds={codexModelIds}
+				onChanged={onCodexGroupsChanged}
+				onDeleted={() => onOpenProvider(null)}
+				hiddenModels={state.hiddenModels}
+				onToggleHidden={dispatchers.toggleHidden}
+				onBatchToggleHidden={dispatchers.batchToggleHidden}
+				customModels={state.customModels}
+				onCustomModelsChange={dispatchers.setCustomModels}
+				onModelAction={onModelAction}
+			/>
+		);
+	}
+
 	if (providerKey === "codex") {
 		return (
 			<CodexSection
+				onGroupsChanged={onCodexGroupsChanged}
+				onOpenGroup={onOpenProvider}
 				hiddenModels={state.hiddenModels}
 				onToggleHidden={dispatchers.toggleHidden}
 				customModels={state.customModels}

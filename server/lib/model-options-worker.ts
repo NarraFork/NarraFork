@@ -70,7 +70,7 @@ port.on("message", async (message: Request | { ping: boolean }) => {
 			);
 		} else if (message.type === "filters" && message.filterKind)
 			index.appendFilters(message.filterKind, message.values ?? []);
-		else if (message.type === "seed-codex") index.seedCodex();
+		else if (message.type === "seed-codex") index.seedCodex(message.values ?? []);
 		else if (message.type === "batch") index.append(message.rows ?? []);
 		else if (message.type === "publish") index.publish();
 		else if (message.type === "discard") index.discard();
