@@ -46,6 +46,7 @@ export interface AutoModelInfo {
 		provider: string;
 		available: boolean;
 		subscription: boolean;
+		unreachable?: boolean;
 		inputLimited?: boolean;
 		/** Reference input + output USD per million tokens, when the catalog knows it. */
 		referencePrice?: number;

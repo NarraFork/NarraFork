@@ -26,7 +26,8 @@ export function inputLimitedValues(inputs: ReadonlyMap<string, readonly string[]
 	}
 	return limited;
 }
-const canServe = (s: AutoRouteSignals) => s.available && !s.inputLimited;
+const answers = (s: AutoRouteSignals) => s.available && !s.unreachable;
+export const canServe = (s: AutoRouteSignals) => answers(s) && !s.inputLimited;
 type Matcher = (s: AutoRouteSignals) => boolean;
 /** `sticky` is the binding in use (`provider:model`). Its caches belong to that binding, so a
  * sibling channel of the same gateway does not count. A bare provider, or a binding that is
@@ -45,6 +46,7 @@ function comparator(rule: RoutingRule, matches: Matcher = () => false) {
 	return (a: AutoRouteSignals, b: AutoRouteSignals): [number, RoutingReason] => {
 		if (canServe(a) !== canServe(b)) return [canServe(a) ? -1 : 1, "availability"];
 		// Neither serves every input, but a limited source still answers where an offline one fails.
+		if (answers(a) !== answers(b)) return [answers(a) ? -1 : 1, "availability"];
 		if (a.available !== b.available) return [a.available ? -1 : 1, "availability"];
 		if (rule.mode === "smart") {
 			for (const factor of rule.factors) {

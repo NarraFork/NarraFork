@@ -2,6 +2,11 @@ import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod/v4";
 import { startApiRequest } from "../../api-request-tracker";
 import { RequestRecorderClient } from "../../request-recorder";
+import {
+	__resetSourceOutagesForTests,
+	isSourceOut,
+	noteSourceFailure,
+} from "../../sourcing/source-outage";
 import { agentLoop } from "../loop";
 import {
 	type ChatParams,
@@ -10,7 +15,12 @@ import {
 	registerExternalProviderResolver,
 } from "../provider";
 import { resolveToolJsonSchema, toolRegistry } from "../tool-registry";
-import type { AgentConfig, AgentEvent, RuntimeSettingsOverride } from "../types";
+import {
+	type AgentConfig,
+	type AgentEvent,
+	ApiError,
+	type RuntimeSettingsOverride,
+} from "../types";
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -347,5 +357,61 @@ describe("asynchronous runtime settings at real provider request boundaries", ()
 		);
 		expect(requests).toHaveLength(1);
 		expect(events.at(-1)?.type).toBe("retryable_error");
+	});
+});
+
+describe("a source that keeps failing to connect", () => {
+	const gatewayDown = new ApiError(504, "Gateway timeout");
+	beforeEach(() => {
+		__resetSourceOutagesForTests();
+		for (const ago of [15_000, 10_000])
+			noteSourceFailure("asyncfixture", A, gatewayDown, Date.now() - ago);
+		chat = async function* (params) {
+			if (requests.length === 1) throw gatewayDown;
+			yield { text: `done by ${params.model}` };
+		};
+	});
+	afterAll(() => __resetSourceOutagesForTests());
+	const delays = (events: AgentEvent[]) =>
+		events.flatMap((event) => (event.type === "retrying" ? [event.delayMs] : []));
+
+	test("is left at once when there is another one", async () => {
+		const events = await drain(
+			config({
+				retryBackoffCeilMs: 20,
+				getRuntimeSettingsOverride: () => (isSourceOut("asyncfixture", A) ? { model: B } : null),
+			}),
+		);
+		expect(requests.map((request) => request.model)).toEqual([A, B]);
+		expect(delays(events)).toEqual([0]);
+		expect(isSourceOut("asyncfixture", A)).toBe(true);
+	});
+
+	test("is left at the first failure when its address does not exist", async () => {
+		__resetSourceOutagesForTests();
+		chat = async function* (params) {
+			if (requests.length === 1)
+				throw Object.assign(new Error("no such host"), {
+					name: "NetworkRequestError",
+					category: "dns",
+					code: "ENOTFOUND",
+				});
+			yield { text: `done by ${params.model}` };
+		};
+		await drain(
+			config({
+				getRuntimeSettingsOverride: () => (isSourceOut("asyncfixture") ? { model: B } : null),
+			}),
+		);
+		expect(requests.map((request) => request.model)).toEqual([A, B]);
+	});
+
+	test("is waited for when the session names it, and an answer clears it", async () => {
+		const events = await drain(
+			config({ retryBackoffCeilMs: 20, getRuntimeSettingsOverride: () => null }),
+		);
+		expect(requests.map((request) => request.model)).toEqual([A, A]);
+		expect(delays(events)).toEqual([20]);
+		expect(isSourceOut("asyncfixture", A)).toBe(false);
 	});
 });

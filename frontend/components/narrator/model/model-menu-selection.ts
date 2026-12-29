@@ -241,7 +241,7 @@ export function modelMenuOptions(options: ModelOption[]) {
 		if (!model.autoSources) continue;
 		const sources = model.autoSources.map((source) => {
 			const item = byValue.get(source.value);
-			// `inputLimited` only sorts a source last for automatic routing; it can still serve.
+			// `inputLimited` and `unreachable` only sort a source last; choosing it still works.
 			const available = source.available && item?.available !== false && !item?.catalogMissing;
 			if (!item || !available) {
 				byValue.set(source.value, {

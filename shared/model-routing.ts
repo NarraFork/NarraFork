@@ -17,6 +17,9 @@ export interface RoutingSource {
 	value: string;
 	provider: string;
 	available: boolean;
+	/** Recent requests could not connect. Automatic routing goes elsewhere if it can; a session
+	 * that names this source still uses it. */
+	unreachable?: boolean;
 	/** Blocked until this published reset (epoch ms), and its refusal is waited out until then. */
 	recoversAt?: number;
 	subscription: boolean;
