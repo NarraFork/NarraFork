@@ -22,6 +22,8 @@ export interface RuntimeRecoveryState {
 	 * so two sources that each fail cannot hand a turn back and forth forever.
 	 */
 	autoSwitches: number;
+	/** Oversized requests answered by leaving out media the model had not received yet. */
+	undeliveredMediaOmissions: number;
 }
 
 export function createRuntimeRecoveryState(): RuntimeRecoveryState {
@@ -31,6 +33,7 @@ export function createRuntimeRecoveryState(): RuntimeRecoveryState {
 		interruptionRetries: 0,
 		quotaWaits: 0,
 		autoSwitches: 0,
+		undeliveredMediaOmissions: 0,
 	};
 }
 
@@ -48,6 +51,7 @@ export type RuntimeRecoveryTransition =
 	| { kind: "payment"; payment: NonNullable<ExecuteLoopResult["paymentRequired"]> }
 	| { kind: "model-unavailable"; model: NonNullable<ExecuteLoopResult["modelUnavailable"]> }
 	| { kind: "overflow"; retryCount: number }
+	| { kind: "request-too-large"; refusal: NonNullable<ExecuteLoopResult["requestTooLarge"]> }
 	| {
 			kind: "backoff";
 			source: "transient-error" | "silent-disconnect";
@@ -79,6 +83,8 @@ export function selectRuntimeRecovery(
 			kind: "overflow",
 			retryCount: result.completedAssistantTurn ? 0 : state.overflowRetries,
 		};
+	if (source === "request-too-large" && result.requestTooLarge)
+		return { kind: "request-too-large", refusal: result.requestTooLarge };
 	if (result.retryableError && !observation.stateful)
 		return { kind: "retry-exhausted", error: result.retryableError };
 	if (result.retryableError || result.silentDisconnect)

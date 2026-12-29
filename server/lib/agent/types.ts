@@ -760,6 +760,8 @@ export type AgentEvent =
 			diagnostics?: ApiRequestDiagnostics;
 	  }
 	| { type: "context_length_exceeded"; message: string }
+	/** The upstream refused the request for its size in bytes, before reading it. */
+	| { type: "request_too_large"; message: string; diagnostics?: ApiRequestDiagnostics }
 	| {
 			type: "payment_required";
 			message: string;

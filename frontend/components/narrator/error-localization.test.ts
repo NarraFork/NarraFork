@@ -25,6 +25,11 @@ const t = ((key: string, params?: Record<string, unknown>) => {
 }) as unknown as TFunction;
 
 describe("localizeNarratorError 结构化归因", () => {
+	test("请求体过大：刷新页面后仍能从 errorMessage 认出，并保留上游原文", () => {
+		const payload = JSON.stringify({ type: "request_body_too_large", message: "413 from nginx" });
+		expect(localizeNarratorError(payload, t)).toBe("requestBodyTooLarge(message=413 from nginx)");
+	});
+
 	test("按 diagnostics.reason 选择细分文案，而非回退到通用空响应文案", () => {
 		const result = localizeNarratorError(
 			"nug2: Provider streamed only bookkeeping events (usage/queue/quota) and no content.",

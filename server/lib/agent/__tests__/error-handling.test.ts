@@ -8,6 +8,7 @@ import {
 	getAuxiliaryMaxRetries,
 	isContextWindowExceededError,
 	isModelUnavailableError,
+	isRequestTooLargeError,
 	isResumableError,
 	isRetryableError,
 	isRetryableInvalidStateReason,
@@ -824,6 +825,40 @@ describe("plugin provider retryable classification", () => {
 			isRetryableInvalidStateReason("stream_read_error", undefined, undefined, undefined),
 		).toBe(true);
 		expect(isRetryableInvalidStateReason("unknown_reason", "ok", undefined, undefined)).toBe(false);
+	});
+});
+
+describe("request body too large", () => {
+	const http = (status: number, message: string, extra = {}) =>
+		Object.assign(new Error(message), { status, ...extra });
+
+	test.each([
+		["nginx page", http(413, "API error 413: <title>413 Request Entity Too Large</title>")],
+		["bare 413", http(413, "")],
+		["Anthropic", http(413, "Request exceeds the maximum size", { type: "request_too_large" })],
+		["Gemini 400", http(400, "Request payload size exceeds the limit: 20971520 bytes.")],
+		["OpenCode 400", http(400, "decoded body exceeds 50331648 bytes")],
+		["Go relay 500", http(500, "http: request body too large")],
+		["relay in Chinese", http(400, "请求体过大")],
+		["stream event", { reason: "request_too_large", message: "too big" }],
+		["nested diagnostics", { message: "failed", diagnostics: { statusCode: 413 } }],
+	])("%s", (_name, error) => {
+		expect(isRequestTooLargeError(error)).toBe(true);
+		expect(isContextWindowExceededError(error)).toBe(false);
+	});
+
+	test.each([
+		["context overflow", http(413, "prompt is too long: 250000 tokens > 200000 maximum")],
+		[
+			"token budget (Groq)",
+			http(413, "Request too large for model `x` on tokens per minute (TPM): Limit 6000"),
+		],
+		["one oversized image", http(400, "image exceeds 5 MB maximum: 6291456 bytes")],
+		["bare 400", http(400, "")],
+		["quota", http(429, "You exceeded your current quota")],
+		["request content", { message: "failed", request: { body: "request body too large" } }],
+	])("not %s", (_name, error) => {
+		expect(isRequestTooLargeError(error)).toBe(false);
 	});
 });
 

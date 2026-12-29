@@ -13,6 +13,7 @@ anchors:
   - server/lib/agent/native-media.ts
   - server/lib/agent/attachment-projection.ts
   - server/lib/agent/projection/
+  - server/lib/agent/__tests__/omitted-media.test.ts
   - shared/agent-protocol/
   - shared/tool-result-images.ts
   - server/lib/agent/protocol-override.ts
@@ -66,7 +67,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
+verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
 ---
 # 适配器与历史构造
 
@@ -86,6 +87,8 @@ verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 - `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。
 - 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。历史里的工具名在投影阶段按提供商共享字母表规范化：存储行可能持有当前声明之外的名称（集成自带的 `agy:update_steps`、旧提供商遗留的名称），原样重放会让提供商拒绝整个请求且无法靠重试恢复，重写只作用于模型侧，调用与结果按 id 配对不受影响（`projection/turns.ts`）。
+- 请求体过大后不再发送的图片和音视频：`projection/omitted-media.ts` 只从宿主写的 `media_omitted` 行读出 id，投影时不读这些字节，并在原位置附上说明（怎么再看一眼、模型是否收到过）；用户图片仍占编号。决定只存在对话里，重启、分叉、换模型后的请求都沿用，且每次字节相同，不会反复打断缓存。存储的历史和界面里的图片不变。新增会重放媒体的位置时，要同时在投影和 `listProjectedMedia` 里处理。测试见 `omitted-media.test.ts`。
+- Anthropic 的 `/v1` 路径回退不处理 400 和 413：两者拒绝的是请求本身，不是路径。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。
 - Responses 工具结果统一经 `expandResponsesToolResults` 展开：先连续输出本批全部 `function_call_output`，再追加图片和原生媒体 user 项；并行图片附带来源 `call_id`，避免兼容上游把被 user 图片消息打断的调用判为缺失输出（`openai-provider.ts`）。
 - `openai-provider.ts:buildResponsesInput` 会把常规 system / developer 指令提到前缀。危险反思例外：仅当宿主传入 `ChatParams.dangerReflection`，在历史转换完成后用受限字符集的请求号和本地化固定模板追加一条 developer 消息。不能从正文推断反思，也不能将待审参数或补充背景加入该消息。Chat Completions 不追加。

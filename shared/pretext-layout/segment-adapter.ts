@@ -2990,6 +2990,7 @@ const INJECTION_SOURCE_LABEL_KEYS: Record<string, string> = {
 	broken_call: "sidecarSourceBrokenCall",
 	continue_prompt: "sidecarSourceContinuePrompt",
 	workspace_changed: "sidecarSourceWorkspaceChanged",
+	media_omitted: "sidecarSourceMediaOmitted",
 	// The interactive tutorial's lesson boundary. Named because a reused tutorial
 	// narrator shows one of these per lesson, and the generic "System" heading would
 	// make the row that separates lessons the least legible thing in the transcript.
@@ -3751,6 +3752,7 @@ export const PLATFORM_INJECTION_SOURCES = new Set([
 	"broken_call",
 	"continue_prompt",
 	"workspace_changed",
+	"media_omitted",
 ]);
 
 /**
