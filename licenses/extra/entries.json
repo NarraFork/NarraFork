@@ -102,7 +102,7 @@
 	},
 	{
 		"name": "chardet (executor)",
-		"version": "2.2.0",
+		"version": "2.2.2",
 		"license": "MIT",
 		"author": "Dmitry Shirokov",
 		"repository": "https://github.com/runk/node-chardet",

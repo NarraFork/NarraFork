@@ -64,7 +64,7 @@ export function encodeFileBytes(content: string, encoding = "utf-8"): Uint8Array
 	return encodeWholeFile(content, encoding);
 }
 
-/** UTF-16 is recognized by its byte order mark, which decoding took off. */
+/** Without its byte order mark, which decoding took off, UTF-16 is recognized only in Latin text. */
 function encodeWholeFile(content: string, encoding: string): Buffer {
 	return iconv.encode(content, encoding, { addBOM: encoding.startsWith("utf-16") });
 }

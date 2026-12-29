@@ -64,14 +64,14 @@ export function detectEncoding(bytes: Uint8Array, cut = false): string {
 		? bytes
 		: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	// Text in another encoding is practically never valid UTF-8. chardet alone takes English
-	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-32
-	// can be both; it is full of zeros.
+	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-16
+	// and UTF-32 can be both; English in them is full of zeros.
 	const valid = isValidUtf8(cut ? trimIncompleteUtf8(buffer) : buffer);
 	if (valid && !buffer.includes(0)) return "utf-8";
 	// iconv-lite cannot decode the ISO-2022 encodings.
 	const best = chardet
 		.analyse(buffer)
-		.find(({ name }) => (valid ? name.startsWith("UTF-32") : !name.startsWith("ISO-2022")));
+		.find(({ name }) => (valid ? /^UTF-(16|32)/.test(name) : !name.startsWith("ISO-2022")));
 	return best && best.confidence >= CONFIDENCE_THRESHOLD ? normalizeEncoding(best.name) : "utf-8";
 }
 

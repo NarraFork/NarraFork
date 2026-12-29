@@ -35,22 +35,20 @@ func Detect(text []byte, cut bool) string {
 		valid = trimIncomplete(text)
 	}
 	// Text in another encoding is practically never valid UTF-8. chardet alone takes English
-	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-32
-	// can be both; it is full of zeros.
+	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-16
+	// and UTF-32 can be both; English in them is full of zeros.
 	if utf8.Valid(valid) {
 		if bytes.IndexByte(text, 0) >= 0 {
+			consider("utf-16be", utf16Confidence(text, true))
+			consider("utf-16le", utf16Confidence(text, false))
 			consider("utf-32be", utf32Confidence(text, true))
 			consider("utf-32le", utf32Confidence(text, false))
 		}
 		return best
 	}
 	consider(UTF8, utf8Confidence(text))
-	switch {
-	case bytes.HasPrefix(text, []byte{0xfe, 0xff}):
-		consider("utf-16be", 100)
-	case bytes.HasPrefix(text, []byte{0xff, 0xfe}) && !bytes.HasPrefix(text, []byte{0xff, 0xfe, 0, 0}):
-		consider("utf-16le", 100)
-	}
+	consider("utf-16be", utf16Confidence(text, true))
+	consider("utf-16le", utf16Confidence(text, false))
 	consider("utf-32be", utf32Confidence(text, true))
 	consider("utf-32le", utf32Confidence(text, false))
 	for i := 0; i < len(multiByteCharsets) && confidence < 100; i++ {
@@ -138,6 +136,40 @@ func utf8Confidence(text []byte) int {
 		}
 	}
 	return unicodeConfidence(bytes.HasPrefix(text, []byte{0xef, 0xbb, 0xbf}), valid, invalid)
+}
+
+// utf16Confidence is 100 for a byte order mark. Without one it looks for Latin text at the start.
+func utf16Confidence(text []byte, bigEndian bool) int {
+	mark, high := []byte{0xff, 0xfe}, 1
+	if bigEndian {
+		mark, high = []byte{0xfe, 0xff}, 0
+	}
+	if bytes.HasPrefix(text, mark) {
+		if !bigEndian && bytes.HasPrefix(text, []byte{0xff, 0xfe, 0, 0}) {
+			return 0 // UTF-32
+		}
+		return 100
+	}
+	start := text[:min(30, len(text))]
+	if len(start) < 4 {
+		return 0
+	}
+	confidence := 10
+	for i := 0; i < len(start)-1; i += 2 {
+		unit := int(start[i+high])<<8 | int(start[i+1-high])
+		if unit == 0 {
+			confidence -= 10
+		} else if (unit >= 0x20 && unit <= 0xff) || unit == '\n' {
+			confidence += 10
+		}
+		if confidence == 0 || confidence == 100 {
+			break
+		}
+	}
+	if confidence <= 10 {
+		return 0
+	}
+	return confidence
 }
 
 func utf32Confidence(text []byte, bigEndian bool) int {

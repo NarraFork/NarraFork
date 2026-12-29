@@ -181,5 +181,30 @@
 		"sample": "Latin letters with ISO-2022-CN shifts",
 		"dataB64": "G04bThtOG04bTukg6A==",
 		"want": "windows-1258"
+	},
+	{
+		"sample": "English in utf-16le without a mark",
+		"dataB64": "VABoAGkAcwAgAGkAcwAgAGEAIABmAGkAbABlACAAdABoAGEAdAAgAGMAbwBuAHQAYQBpAG4AcwAgAHAAbABhAGkAbgAgAHQAZQB4AHQAIABmAG8AcgAgAHQAaABlACAAdABlAHMAdAAgAG8AZgAgAHQAaABlACAAcgBlAGEAZABlAHIALgAKAFQAaABlACAAcQB1AGkAYwBrACAAYgByAG8AdwBuACAAZgBvAHgAIABqAHUAbQBwAHMAIABvAHYAZQByACAAdABoAGUAIABsAGEAegB5ACAAZABvAGcALgAKAA==",
+		"want": "utf-16le"
+	},
+	{
+		"sample": "English in utf-16be without a mark",
+		"dataB64": "AFQAaABpAHMAIABpAHMAIABhACAAZgBpAGwAZQAgAHQAaABhAHQAIABjAG8AbgB0AGEAaQBuAHMAIABwAGwAYQBpAG4AIAB0AGUAeAB0ACAAZgBvAHIAIAB0AGgAZQAgAHQAZQBzAHQAIABvAGYAIAB0AGgAZQAgAHIAZQBhAGQAZQByAC4ACgBUAGgAZQAgAHEAdQBpAGMAawAgAGIAcgBvAHcAbgAgAGYAbwB4ACAAagB1AG0AcABzACAAbwB2AGUAcgAgAHQAaABlACAAbABhAHoAeQAgAGQAbwBnAC4ACg==",
+		"want": "utf-16be"
+	},
+	{
+		"sample": "accented Latin in utf-16le without a mark",
+		"dataB64": "YwBhAGYA6QAgAGMAcgDoAG0AZQAgAGIAcgD7AGwA6QBlAAoAYwBhAGYA6QAgAGMAcgDoAG0AZQAgAGIAcgD7AGwA6QBlAAoAYwBhAGYA6QAgAGMAcgDoAG0AZQAgAGIAcgD7AGwA6QBlAAoAYwBhAGYA6QAgAGMAcgDoAG0AZQAgAGIAcgD7AGwA6QBlAAoA",
+		"want": "utf-16le"
+	},
+	{
+		"sample": "Chinese in utf-16le without a mark",
+		"dataB64": "2Y8vZih1ZWckUq1lFn8BeIR2LU6HZYdlLGcM/8yRYpcJZzheKHWEdldbjFQHaLlwAjAKAIdl9k6EdhZ/AXgNTi9mmVEoV4dl9k7MkYR2DP/qU/2Azk6FUblbZWckUq1lDP9AYuVOAJeBiQBOmluEdn+Vpl4CMAoA",
+		"want": "utf-8"
+	},
+	{
+		"sample": "a short word in utf-16le without a mark",
+		"dataB64": "YQBiAGMA",
+		"want": "utf-8"
 	}
 ]
