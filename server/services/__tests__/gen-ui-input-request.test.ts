@@ -689,6 +689,46 @@ test("PostgreSQL admission uses its own transaction for both identities and neve
 	}
 });
 
+test("a message may leave the canvas's tree for a session its sender can drive; views may not", async () => {
+	showCanvas();
+	const { assertCanvasAccessPg, assertCanvasAccessTx, assertCanvasMessageTx } =
+		await import("../gen-ui/input-request");
+	const { PgDialect } = await import("drizzle-orm/pg-core");
+	const tx = {
+		async execute(statement: import("drizzle-orm").SQL) {
+			const query = new PgDialect().sqlToQuery(statement);
+			return sqlite
+				.query(query.sql.replace(/\$\d+/g, "?").replaceAll("::text", ""))
+				.all(...(query.params as string[]));
+		},
+	} as unknown as Parameters<typeof assertCanvasAccessPg>[1];
+	const expected = { origin: "canvas", canvasId, sourceNarratorId: canvas.narratorId } as const;
+	for (const locator of [canvas, { canvasId }]) {
+		const args = { ...actor, narratorId: "other", canvas: locator };
+		expect(() => assertCanvasAccessTx(args, db)).toThrow("interactive canvas");
+		expect(assertCanvasMessageTx(args, db)).toEqual(expected);
+		expect(await assertCanvasAccessPg(args, tx, true)).toEqual(expected);
+	}
+	const refused = async (args: typeof actor) => {
+		const message = { ...args, canvas: { canvasId } };
+		expect(() => assertCanvasMessageTx(message, db)).toThrow();
+		await expect(assertCanvasAccessPg(message, tx, true)).rejects.toThrow();
+	};
+	const now = new Date().toISOString();
+	db.insert(users)
+		.values({ id: "guest", username: "guest", passwordHash: "x", createdAt: now, role: "user" })
+		.run();
+	const guests = { ownerUserId: "guest", visibility: "private", writeAudience: "owner" } as const;
+	db.insert(narrators)
+		.values({ id: "guests", ...guests, createdAt: now, updatedAt: now })
+		.run();
+	// Neither end may be someone else's: not the destination, not the session of the canvas.
+	await refused({ ...actor, narratorId: "guests" });
+	await refused({ narratorId: "guests", userId: "guest" });
+	db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, "other")).run();
+	await refused({ ...actor, narratorId: "other" });
+});
+
 test("canvas discovery uses the original asker's identity, not the display session or message target", async () => {
 	showCanvas();
 	expect(await (await lookup()).json()).toEqual({ request: null });

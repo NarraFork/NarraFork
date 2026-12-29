@@ -32,6 +32,9 @@ type Key =
 	// Buttons offered for selected text: the floating 引用/顺便提问 toolbar with its Tab
 	// shortcut, and the file editor's gutter quote button. Default ON.
 	| "narrafork_selection_buttons"
+	// Buttons in a canvas act on sessions (send, switch model, stop...) without asking each
+	// time, and a canvas may read other sessions' messages. Default OFF.
+	| "narrafork_canvas_actions"
 	// Unified morph driver (visual-state + single rAF loop) instead of the keyframe
 	// planners. Now DEFAULT ON, after the browser comparison this gate existed for: the
 	// keyframe path loses a whole activity group's animation whenever the two levels'

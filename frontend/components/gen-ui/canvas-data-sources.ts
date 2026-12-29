@@ -9,10 +9,18 @@ import { isCanvasNarratorId } from "@shared/canvas";
 import {
 	CANVAS_DATA_LIMITS,
 	type CanvasDataUpdate,
+	type CanvasMessage,
 	type CanvasNarrator,
 	type CanvasNarratorGraph,
+	type CanvasTask,
 } from "@shared/canvas-data";
 import type { CommunicationTopology } from "@shared/narrator-communication";
+import type { OutlineTaskBoardResponse } from "@shared/outline-task-board";
+import {
+	ACTIVITY_EVENT_TYPES,
+	type ActivityState,
+	applyActivityEvent,
+} from "../dashboard/dashboard-activity";
 import type { CanvasDataSource, CanvasDataSources } from "./canvas-data";
 
 type Emit = (update: CanvasDataUpdate) => void;
@@ -32,6 +40,17 @@ export interface CanvasDataDependencies {
 			signal?: AbortSignal,
 		): Promise<{ branch: string | null } | null>;
 		listProjects(): Promise<Row[]>;
+		listModels(options: { q?: string; limit: number }): Promise<{
+			items: { value: string; label: string; provider?: string }[];
+			hasMore: boolean;
+		}>;
+		getRecentMessages(
+			id: string,
+			limit: number,
+			signal?: AbortSignal,
+		): Promise<{ items: CanvasMessage[] }>;
+		getSessionTaskBoard(id: string): Promise<OutlineTaskBoardResponse>;
+		readSpecTasks(id: string): Promise<{ document: { tasks: { text: string; status: string }[] } }>;
 	};
 	ws: Pick<
 		typeof narratorWSManager,
@@ -44,11 +63,17 @@ export interface CanvasDataDependencies {
 		| "isStatusVersionStale"
 	>;
 	communication: Pick<CommunicationTopologySubscriptions, "watch" | "getSnapshot">;
+	/** Whether this canvas may show the messages of this session to its viewer. */
+	mayReadMessages(row: Row): Promise<boolean>;
+	/** The same for the short input of a tool call (a path, a command). */
+	mayReadToolInputs(row: Row): Promise<boolean>;
 }
 
 /** Several changes to one session (a model switch sends three frames) cost one read. */
 const REFRESH_MS = 400;
 const CONCURRENCY = 4;
+/** Status and title come with the row, so only the tool part of the dashboard's activity is new. */
+const TOOL_EVENT_TYPES = ACTIVITY_EVENT_TYPES.filter((type) => /^(activity|tool)_/.test(type));
 const STATUSES = ["idle", "working", "waiting", "archived"];
 
 const text = (value: unknown) => (typeof value === "string" ? value : null);
@@ -81,7 +106,8 @@ export function toCanvasNarrator(row: Row): CanvasNarrator {
 }
 
 /** 404 as well as 403: the server answers either for a session the viewer cannot see. */
-const isDenied = (error: unknown) => error instanceof ApiError && [403, 404].includes(error.status);
+export const isDenied = (error: unknown) =>
+	error instanceof ApiError && [403, 404].includes(error.status);
 const failure = (error: unknown): CanvasDataUpdate => ({
 	status: "error",
 	code: isDenied(error) ? "denied" : "failed",
@@ -97,10 +123,14 @@ async function eachLimited<T>(items: readonly T[], run: (item: T) => Promise<voi
 
 /** Rows read once, then followed over the socket the page already has. Never polls. */
 function watchNarrators(
-	{ api, ws }: CanvasDataDependencies,
+	{ api, ws, mayReadToolInputs }: CanvasDataDependencies,
 	options: {
-		load: (signal: AbortSignal) => Promise<{ items: CanvasNarrator[]; nextCursor?: string | null }>;
+		load: (
+			signal: AbortSignal,
+			admit: (row: Row) => Promise<void>,
+		) => Promise<{ items: CanvasNarrator[]; nextCursor?: string | null }>;
 		branch?: boolean;
+		recentTools?: boolean;
 		/** The set of rows can change (a list), not only their contents. */
 		openEnded?: boolean;
 	},
@@ -113,11 +143,21 @@ function watchNarrators(
 	/** Changes seen while a read is in flight, which may have read the older value. */
 	let during = new Map<string, Partial<CanvasNarrator>>();
 	const branches = new Map<string, string | null>();
+	let activity: ActivityState = new Map();
+	/** Sessions whose tool inputs may be shown, decided anew with every read of the row. */
+	const readable = new Map<string, boolean>();
 	const stale = new Set<string>();
 	let reloadDue = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const subscription = ws.subscribe([], { kind: "list" });
+	const subscription = ws.subscribe([], { kind: "activity" });
 
+	const admit = async (row: Row) => {
+		if (options.recentTools) readable.set(String(row.id), await mayReadToolInputs(row));
+	};
+	const recentTools = (id: string) =>
+		(activity.get(id)?.tools ?? []).map(({ inputSummary, ...tool }) =>
+			inputSummary && readable.get(id) ? { ...tool, inputSummary } : tool,
+		);
 	const publish = () => {
 		if (signal.aborted || !page) return;
 		const { nextCursor } = page;
@@ -126,7 +166,11 @@ function watchNarrators(
 			data: {
 				items: page.items.map((row) => {
 					const branch = branches.get(row.id);
-					return branch === undefined ? row : { ...row, branch };
+					return {
+						...row,
+						...(branch === undefined ? {} : { branch }),
+						...(options.recentTools ? { recentTools: recentTools(row.id) } : {}),
+					};
 				}),
 				...(nextCursor === undefined ? {} : { nextCursor }),
 			},
@@ -156,7 +200,7 @@ function watchNarrators(
 		during = new Map();
 		stale.clear();
 		try {
-			const next = await options.load(AbortSignal.any([signal, current.signal]));
+			const next = await options.load(AbortSignal.any([signal, current.signal]), admit);
 			if (signal.aborted || loading !== current) return;
 			loading = undefined;
 			page = { ...next, items: next.items.map((row) => ({ ...row, ...during.get(row.id) })) };
@@ -185,8 +229,9 @@ function watchNarrators(
 			stale.clear();
 			void eachLimited(ids, async (id) => {
 				try {
-					const row = toCanvasNarrator((await api.getNarrator(id, signal)) as Row);
-					if (!signal.aborted) patch(id, row);
+					const row = (await api.getNarrator(id, signal)) as Row;
+					await admit(row);
+					if (!signal.aborted) patch(id, toCanvasNarrator(row));
 				} catch (error) {
 					// Access can end at any time. A session that cannot be read any more leaves.
 					if (signal.aborted || !page || !isDenied(error)) return;
@@ -254,6 +299,19 @@ function watchNarrators(
 			}
 		},
 	);
+	const tools = options.recentTools
+		? ws.addListener(
+				{ narratorIds: "*", types: TOOL_EVENT_TYPES, subscriptionId: subscription._id },
+				(frame) => {
+					const id = text(frame.narratorId);
+					if (!id || !page?.items.some((row) => row.id === id)) return;
+					const next = applyActivityEvent(activity, frame);
+					if (next === activity) return;
+					activity = next;
+					publish();
+				},
+			)
+		: undefined;
 	// No broadcast says that a session was created. The viewer's own tabs do change then.
 	const tabs = options.openEnded
 		? ws.addListener({ typePrefixes: ["user:recent_tabs"] }, () => refresh())
@@ -269,8 +327,84 @@ function watchNarrators(
 		clearTimeout(timer);
 		offConnection();
 		ws.removeListener(listener);
+		if (tools) ws.removeListener(tools);
 		if (tabs) ws.removeListener(tabs);
 		ws.unsubscribe(subscription);
+	};
+}
+
+const stopped = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
+
+/** One session's detail, read again whenever one of these frames says that it changed. */
+function watchSession(
+	{ ws }: CanvasDataDependencies,
+	id: string,
+	types: string[],
+	load: (signal: AbortSignal) => Promise<CanvasDataUpdate>,
+	emit: Emit,
+): () => void {
+	let reading: AbortController | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const read = async () => {
+		reading?.abort();
+		const controller = new AbortController();
+		reading = controller;
+		try {
+			const update = await load(controller.signal);
+			if (!controller.signal.aborted) emit(update);
+		} catch (error) {
+			if (!controller.signal.aborted && !stopped(error)) emit(failure(error));
+		}
+	};
+	const subscription = ws.subscribe([id], { kind: "activity" });
+	const listener = ws.addListener({ narratorIds: [id], types }, () => {
+		timer ??= setTimeout(() => {
+			timer = undefined;
+			void read();
+		}, REFRESH_MS);
+	});
+	const offConnection = ws.onConnectionChange((connected) => {
+		if (connected) void read();
+		else emit({ status: "reconnecting" });
+	});
+	void read();
+	return () => {
+		reading?.abort();
+		clearTimeout(timer);
+		offConnection();
+		ws.removeListener(listener);
+		ws.unsubscribe(subscription);
+	};
+}
+
+/** Changes rarely and nothing announces it: read when opened and when shown again. */
+function readOnce(load: () => Promise<unknown>, emit: Emit): () => void {
+	let ended = false;
+	load().then(
+		(data) => {
+			if (!ended) emit({ status: "live", data });
+		},
+		(error: unknown) => {
+			if (!ended) emit(failure(error));
+		},
+	);
+	return () => {
+		ended = true;
+	};
+}
+
+function boardTasks({ sections, canAdd }: OutlineTaskBoardResponse) {
+	const items: CanvasTask[] = sections.flatMap(({ open, finished, canWrite }) =>
+		[...open, ...finished].map(({ id, title, status }) => ({
+			id: canWrite ? id : null,
+			title,
+			status,
+		})),
+	);
+	return {
+		items,
+		canAdd,
+		truncated: sections.some((section) => section.openTruncated || section.finishedCursor !== null),
 	};
 }
 
@@ -358,28 +492,31 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 		),
 		"narrators.get": source(
 			(input) => {
-				const { ids, branch = false } = input;
+				const { ids, branch = false, recentTools = false } = input;
 				if (
-					!only(input, "ids", "branch") ||
+					!only(input, "ids", "branch", "recentTools") ||
 					!Array.isArray(ids) ||
 					!ids.length ||
 					ids.length > CANVAS_DATA_LIMITS.ids ||
 					!ids.every(isCanvasNarratorId) ||
-					typeof branch !== "boolean"
+					typeof branch !== "boolean" ||
+					typeof recentTools !== "boolean"
 				)
 					return null;
-				return { ids: [...new Set(ids as string[])], branch };
+				return { ids: [...new Set(ids as string[])], branch, recentTools };
 			},
-			({ ids, branch }, emit) =>
+			({ ids, branch, recentTools }, emit) =>
 				watchNarrators(
 					deps,
 					{
-						load: async (signal) => {
+						load: async (signal, admit) => {
 							const rows = new Map<string, CanvasNarrator>();
 							await eachLimited(ids, async (id) => {
 								signal.throwIfAborted();
 								try {
-									rows.set(id, toCanvasNarrator((await api.getNarrator(id, signal)) as Row));
+									const row = (await api.getNarrator(id, signal)) as Row;
+									await admit(row);
+									rows.set(id, toCanvasNarrator(row));
 								} catch (error) {
 									if (!isDenied(error)) throw error;
 								}
@@ -387,6 +524,7 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 							return { items: ids.flatMap((id) => rows.get(id) ?? []) };
 						},
 						branch,
+						recentTools,
 					},
 					emit,
 				),
@@ -410,34 +548,92 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 				return stop;
 			},
 		),
+		"narrators.tasks": source(
+			(input) => (only(input, "id") && isCanvasNarratorId(input.id) ? input.id : null),
+			(id, emit) =>
+				watchSession(
+					deps,
+					id,
+					["outline_tasks_changed", "spec_changed", "status_change"],
+					async (signal) => {
+						const row = (await api.getNarrator(id, signal)) as Row;
+						if (row.taskBackend === "outline")
+							return { status: "live", data: boardTasks(await api.getSessionTaskBoard(id)) };
+						const { tasks } = (await api.readSpecTasks(id)).document;
+						const items: CanvasTask[] = tasks.map((task) => ({
+							id: null,
+							title: task.text,
+							status: task.status,
+						}));
+						return { status: "live", data: { items, canAdd: false, truncated: false } };
+					},
+					emit,
+				),
+		),
+		"narrators.messages": source(
+			(input) => {
+				const { id, limit = 20 } = input;
+				if (
+					!only(input, "id", "limit") ||
+					!isCanvasNarratorId(id) ||
+					!Number.isSafeInteger(limit) ||
+					(limit as number) < 1 ||
+					(limit as number) > CANVAS_DATA_LIMITS.messages
+				)
+					return null;
+				return { id, limit: limit as number };
+			},
+			({ id, limit }, emit) =>
+				watchSession(
+					deps,
+					id,
+					["status_change"],
+					async (signal) => {
+						const row = (await api.getNarrator(id, signal)) as Row;
+						if (!(await deps.mayReadMessages(row)))
+							return { status: "error", code: "switched_off" };
+						return { status: "live", data: await api.getRecentMessages(id, limit, signal) };
+					},
+					emit,
+				),
+		),
 		"projects.list": source(
 			(input) => (only(input) ? {} : null),
-			(_input, emit) => {
-				let stopped = false;
-				api
-					.listProjects()
-					.then((rows) => {
-						if (stopped) return;
-						emit({
-							status: "live",
-							data: {
-								items: rows.map((row) => ({
-									id: String(row.id),
-									name: text(row.name),
-									status: text(row.status),
-									createdAt: text(row.createdAt),
-									updatedAt: text(row.updatedAt),
-								})),
-							},
-						});
-					})
-					.catch((error: unknown) => {
-						if (!stopped) emit(failure(error));
-					});
-				return () => {
-					stopped = true;
-				};
+			(_input, emit) =>
+				readOnce(
+					async () => ({
+						items: (await api.listProjects()).map((row) => ({
+							id: String(row.id),
+							name: text(row.name),
+							status: text(row.status),
+							createdAt: text(row.createdAt),
+							updatedAt: text(row.updatedAt),
+						})),
+					}),
+					emit,
+				),
+		),
+		"models.list": source(
+			(input) => {
+				const { query, limit = 50 } = input;
+				if (
+					!only(input, "query", "limit") ||
+					(query !== undefined && (typeof query !== "string" || query.length > 200)) ||
+					!Number.isSafeInteger(limit) ||
+					(limit as number) < 1 ||
+					(limit as number) > CANVAS_DATA_LIMITS.models
+				)
+					return null;
+				return { q: query as string | undefined, limit: limit as number };
 			},
+			(input, emit) =>
+				readOnce(async () => {
+					const { items, hasMore } = await api.listModels(input);
+					return {
+						items: items.map(({ value, label, provider = null }) => ({ value, label, provider })),
+						hasMore,
+					};
+				}, emit),
 		),
 	};
 }

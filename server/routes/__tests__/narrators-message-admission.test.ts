@@ -125,7 +125,7 @@ function fixture(
 		partial: true,
 	}));
 	const routes = new Hono();
-	const assertCanvasAccess = mock(async (_actor: unknown) => {
+	const assertCanvasAccess = mock(async (_actor: unknown, _use?: string) => {
 		if (options.canvasError) throw options.canvasError;
 	});
 	const bindings = {
@@ -344,7 +344,7 @@ test("only the canvas locator, not a decision or target hint, reaches ordinary a
 		expect((await f.postCanvas(link)).status).toBe(202);
 		const signal = f.readMessageLanguagePreferences.mock.calls[0][1];
 		expect(f.assertCanvasAccess.mock.calls).toEqual([
-			[{ narratorId: "session", userId: "owner", canvas, signal }],
+			[{ narratorId: "session", userId: "owner", canvas, signal }, "message"],
 		]);
 		expect(f.accept.mock.calls[0]?.[2]?.canvasAdmission).toEqual({ canvas, signal });
 		expect(f.saveRecording).not.toHaveBeenCalled();

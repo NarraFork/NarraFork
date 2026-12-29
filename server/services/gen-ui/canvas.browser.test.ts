@@ -290,6 +290,93 @@ browserTests("isolated Canvas actions", () => {
 		);
 		expect(await messages(page)).toEqual([]);
 	}, 20000);
+	test("session rows share one query, look like the tasks panel and act on a click", async () => {
+		await page.setViewport({ width: 900, height: 600 });
+		const app = {
+			...source,
+			js: `const {createElement:h, useState} = __nfPluginRuntime.React;
+			globalThis.__nfGenUiApp = () => {
+				const [ids, setIds] = useState(["a", "b"]);
+				return h("main", null, ids.map(id => h(canvas.Agent, {key:id, id, title:"Session " + id})),
+					h("button", {id:"fewer", onClick: () => setIds(["a"])}, "Fewer"));
+			};`,
+		};
+		const push = (frame: object) =>
+			page.evaluate(
+				(message) => document.querySelector("iframe")?.contentWindow?.postMessage(message, "*"),
+				{ type: "narrafork:canvas-data", ...frame },
+			);
+		const shell = await mount(page, app, { locale: "en" });
+		await page.waitForSelector("output div");
+		const open = {
+			type: "narrafork:canvas-data",
+			op: "open",
+			query: "narrators.get",
+			live: true,
+		};
+		expect(await messages(page)).toEqual([
+			{ ...open, id: 1, input: { ids: ["a", "b"], recentTools: true } },
+		]);
+		const rows = () =>
+			shell.$$eval("main > .mantine-Paper-root", (nodes) =>
+				nodes.map((node) => (node as HTMLElement).innerText.split(/\s*\n\s*/).filter(Boolean)),
+			);
+		expect(await rows()).toEqual([
+			["Agent", "Session a"],
+			["Agent", "Session b"],
+		]);
+		const tool = { toolUseId: "1", toolName: "Bash", status: "running" };
+		const items = [
+			{
+				id: "a",
+				title: "Fix the terminal",
+				status: "working",
+				substatus: [],
+				recentTools: [{ ...tool, inputSummary: { command: "bun test" } }],
+			},
+		];
+		await push({ id: 1, status: "live", data: { items } });
+		await shell.waitForSelector("[data-agent-recent-tools]");
+		expect(await rows()).toEqual([
+			["Agent", "Fix the terminal", "RUNNING", "Bashbun test"],
+			["Agent", "Session b", "CANNOT READ THIS SESSION"],
+		]);
+		// A failed read is retried by the host. What was last known stays on screen.
+		await push({ id: 1, status: "error", code: "failed" });
+		await shell.click("[data-canvas-agent=a] [role=button] > p");
+		await shell.click('[data-canvas-agent=a] [title="Stop this turn"]');
+		await shell.click("#fewer");
+		await page.waitForSelector("output div:nth-child(5)");
+		expect((await messages(page)).slice(1)).toEqual([
+			{ type: "narrafork:canvas-action", action: "openNarrator", value: "a" },
+			{
+				type: "narrafork:canvas-action",
+				action: "run",
+				value: "narrators.interrupt",
+				input: { id: "a" },
+			},
+			{ type: "narrafork:canvas-data", op: "close", id: 1 },
+			{ ...open, id: 2, input: { ids: ["a"], recentTools: true } },
+		]);
+
+		const saved = await mount(page, app, { interactive: false });
+		await saved.waitForSelector("main");
+		expect(await saved.$eval("main", (node) => node.textContent)).toContain("Session a");
+		expect(await saved.$$("main [role=button]")).toEqual([]);
+		expect(await messages(page)).toEqual([]);
+
+		const kit = {
+			runtimeCss: "",
+			runtimeJs: `${source.runtimeJs};globalThis.__nfKit=globalThis.__nfPluginRuntime;`,
+			js: app.js,
+		};
+		const plain = await mount(page, kit, { kit: true });
+		await page.waitForSelector("output div");
+		await push({ id: 1, status: "live", data: { items } });
+		await plain.waitForFunction(() =>
+			document.querySelector("main")?.innerText.includes("Bash bun test"),
+		);
+	}, 20000);
 	test("public and inspection shells keep local interactions but not session controls", async () => {
 		for (const options of [{ interactive: false }, { inspection: true }]) {
 			const app = await mount(page, source, options);

@@ -285,13 +285,27 @@ function checkedCanvas(tx: Reader, args: CanvasActor, owner = assertActor(tx, ar
 	return checked;
 }
 
+const messageOrigin = (canvas: CanvasRef): CanvasMessageOrigin => ({
+	origin: "canvas",
+	canvasId: canvas.canvasId ?? null,
+	sourceNarratorId: canvas.narratorId,
+});
+
 export function assertCanvasAccessTx(args: CanvasActor, tx: Reader): CanvasMessageOrigin {
-	const { canvas } = authorizedResource(tx, args);
-	return {
-		origin: "canvas",
-		canvasId: canvas.canvasId ?? null,
-		sourceNarratorId: canvas.narratorId,
-	};
+	return messageOrigin(authorizedResource(tx, args).canvas);
+}
+
+/** A message may leave the canvas's agent tree: the sender must be able to drive both ends, as
+ * they could by typing it there. Views, forms and decisions stay inside the tree. */
+export function assertCanvasMessageTx(args: CanvasActor, tx: Reader): CanvasMessageOrigin {
+	assertActor(tx, args);
+	const { canvas } = args;
+	if (!validLocator(canvas)) throw unavailable();
+	const narratorId = isCanvasRef(canvas)
+		? canvas.narratorId
+		: getCanvasById(canvas.canvasId, tx)?.narratorId;
+	if (!narratorId) throw unavailable();
+	return messageOrigin(authorizedResource(tx, { ...args, narratorId }).canvas);
 }
 
 /** PG can display canvases and send ordinary messages. Validate the current source
@@ -300,6 +314,8 @@ export function assertCanvasAccessTx(args: CanvasActor, tx: Reader): CanvasMessa
 export async function assertCanvasAccessPg(
 	{ userId, narratorId, signal, canvas }: CanvasActor,
 	tx: Pick<PgRuntimeTx, "execute">,
+	/** See {@link assertCanvasMessageTx}. */
+	anyTree = false,
 ): Promise<CanvasMessageOrigin> {
 	signal?.throwIfAborted();
 	if (!validLocator(canvas)) throw unavailable();
@@ -318,7 +334,8 @@ export async function assertCanvasAccessPg(
 		)
 		select selected.*, source.root_id as live_root, o.output_json
 		from selected join actors source on source.id = selected.narrator_id
-		join actors destination on destination.id = ${narratorId} and destination.root_id = source.root_id
+		join actors destination on destination.id = ${narratorId}
+			${anyTree ? sql`` : sql`and destination.root_id = source.root_id`}
 		join narrator_tool_calls on narrator_tool_calls.id = selected.tool_call_id
 			and narrator_tool_calls.narrator_id = selected.narrator_id and narrator_tool_calls.tool_use_id = selected.tool_use_id
 		join narrator_tool_outputs o on o.tool_call_id = selected.tool_call_id
@@ -363,6 +380,7 @@ export async function assertCanvasAccessPg(
 			return assertCanvasAccessPg(
 				{ userId, narratorId, signal, canvas: { canvasId: publication.id } },
 				tx,
+				anyTree,
 			);
 		}
 		if (ref?.canvasId) throw unavailable();
@@ -372,21 +390,26 @@ export async function assertCanvasAccessPg(
 		row.resource_key !== resourceKey
 	)
 		throw unavailable();
-	return {
-		origin: "canvas",
-		canvasId: current.canvasId ?? null,
-		sourceNarratorId: current.narratorId,
-	};
+	return messageOrigin(current);
 }
 
 /** Return the authorized publication identity so legacy links can reuse its open panel. */
-export async function assertCanvasAccess(args: CanvasActor): Promise<string | undefined> {
+export async function assertCanvasAccess(
+	args: CanvasActor,
+	use: "view" | "message" = "view",
+): Promise<string | undefined> {
 	if (activeDatabaseBackend === "postgres") {
 		if (!postgresRuntime || postgresRuntime.closed)
 			throw new AppError("Canvas database is unavailable", 503, "UI_REFERENCE_UNAVAILABLE");
-		return (await assertCanvasAccessPg(args, postgresRuntime.client.db)).canvasId ?? undefined;
+		const { canvasId } = await assertCanvasAccessPg(
+			args,
+			postgresRuntime.client.db,
+			use === "message",
+		);
+		return canvasId ?? undefined;
 	}
-	return assertCanvasAccessTx(args, db).canvasId ?? undefined;
+	const check = use === "message" ? assertCanvasMessageTx : assertCanvasAccessTx;
+	return check(args, db).canvasId ?? undefined;
 }
 
 /** Build as the actual user in the *source* workspace. Never accept an earlier

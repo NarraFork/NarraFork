@@ -43,7 +43,10 @@ function setup() {
 			"narrators.list": source,
 			"narrators.get": source,
 			"narrators.graph": source,
+			"narrators.messages": source,
+			"narrators.tasks": source,
 			"projects.list": source,
+			"models.list": source,
 		},
 		(frame) => frames.push(frame),
 	);
@@ -184,6 +187,7 @@ function sources(overrides: Partial<CanvasDataDependencies["api"]> = {}) {
 			watch: () => () => {},
 			getSnapshot: () => ({ topology: null, status: "live" }),
 		},
+		mayReadToolInputs: async ({ id }: { id: string }) => id !== "hidden",
 	} as unknown as CanvasDataDependencies;
 	const updates: CanvasDataUpdate[] = [];
 	return {
@@ -224,6 +228,7 @@ test("input is checked field by field, and an unknown field is refused", () => {
 			"narrators.get",
 			{ ids: Array.from({ length: CANVAS_DATA_LIMITS.ids + 1 }, (_, i) => `n${i}`) },
 		],
+		["narrators.get", { ids: ["a"], recentTools: "yes" }],
 		["narrators.graph", { id: "a?b" }],
 		["narrators.graph", { id: "a", team: "x" }],
 		["projects.list", { q: "x" }],
@@ -232,6 +237,7 @@ test("input is checked field by field, and an unknown field is refused", () => {
 	expect(parse("narrators.get", { ids: ["a", "a", "b"] })).toEqual({
 		ids: ["a", "b"],
 		branch: false,
+		recentTools: false,
 	});
 	expect(parse("narrators.list", {})).toMatchObject({ limit: 50 });
 });
@@ -347,4 +353,43 @@ test("a graph holds parent and peer links, but no parent that is not a node", ()
 		{ id: "p", from: "b", to: "c", kind: "peer" },
 	]);
 	expect(graph.nodes[0]).toMatchObject({ parentId: "gone", team: null, substatus: [] });
+});
+
+test("recent tool calls are live and never carry more than a short input", async () => {
+	const fixture = sources();
+	fixture.watch("narrators.get", { ids: ["a", "hidden"], recentTools: true });
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	const call = { toolUseId: "1", toolName: "Bash", inputSummary: { command: "ls" } };
+	for (const narratorId of ["a", "hidden"])
+		fixture.send({
+			type: "activity_snapshot",
+			narratorId,
+			toolCalls: [{ ...call, status: "running", output: "private" }],
+		});
+	fixture.send({ type: "tool_completed", narratorId: "a", toolUseId: "1", status: "success" });
+	fixture.send({
+		type: "tool_started",
+		narratorId: "a",
+		toolUseId: "2",
+		toolName: "Write",
+		input: { file_path: "/x/a.ts", content: "the whole file" },
+	});
+	fixture.send({ type: "tool_started", narratorId: "other", toolUseId: "3", toolName: "Read" });
+	expect(fixture.items().map(({ recentTools }) => recentTools)).toEqual([
+		[
+			{ ...call, status: "success" },
+			{
+				toolUseId: "2",
+				toolName: "Write",
+				status: "initializing",
+				inputSummary: { file_path: "/x/a.ts" },
+			},
+		],
+		[{ toolUseId: "1", toolName: "Bash", status: "running" }],
+	]);
+
+	const plain = sources();
+	plain.watch("narrators.get", { ids: ["a"] });
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(plain.items()[0]).not.toHaveProperty("recentTools");
 });

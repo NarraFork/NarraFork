@@ -5,8 +5,11 @@ import { communicationSubscriptions } from "@frontend/hooks/useCommunicationTopo
 import { useGenUI } from "@frontend/hooks/useGenUI";
 import { useMobileDrawerHistory } from "@frontend/hooks/useMobileDrawerHistory";
 import { getAuthSnapshot } from "@frontend/lib/api/client";
+import { modelCatalogApi } from "@frontend/lib/api/model-catalog";
 import { narratorsApi } from "@frontend/lib/api/narrators";
+import { outlineApi } from "@frontend/lib/api/outline";
 import { projectsApi } from "@frontend/lib/api/projects";
+import { specApi } from "@frontend/lib/api/spec";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
@@ -59,11 +62,17 @@ const FilePanelContent = REMOTE_BUILD
 			})),
 		);
 
-const dataSources = createCanvasDataSources({
-	api: { ...narratorsApi, listProjects: projectsApi.listProjects },
+const dataAccess = {
+	api: {
+		...narratorsApi,
+		listProjects: projectsApi.listProjects,
+		listModels: modelCatalogApi.options,
+		getSessionTaskBoard: outlineApi.getSessionTaskBoard,
+		readSpecTasks: specApi.readSpecTasks,
+	},
 	ws: narratorWSManager,
 	communication: communicationSubscriptions,
-});
+};
 
 /** The ordinary file viewer keeps its router, query and file-authority contexts in this drawer. */
 function CanvasFileDrawer({
@@ -143,7 +152,7 @@ export function FilePreview(props: FilePreviewProps) {
 		props.stateKey,
 		props.formToolUseId,
 	);
-	const { status, viewer } = actions;
+	const { status, detail, viewer } = actions;
 	useImperativeHandle(props.reloadRef, () => reload, [reload]);
 	useLayoutEffect(() => {
 		if (props.height === undefined && !props.formToolUseId)
@@ -191,14 +200,24 @@ export function FilePreview(props: FilePreviewProps) {
 			{status &&
 				(status === "sending" ||
 				status === "sent" ||
+				status === "sentTo" ||
+				status === "commandDone" ||
 				status === "filled" ||
 				status === "request.answered" ? (
-					<Text role="status" aria-live="polite" size="xs" px="sm" py="xs">
-						{t(`genUi.${status}`)}
+					<Text
+						role="status"
+						aria-live="polite"
+						size="xs"
+						px="sm"
+						py="xs"
+						lineClamp={3}
+						style={{ overflowWrap: "anywhere" }}
+					>
+						{t(`genUi.${status}`, { detail })}
 					</Text>
 				) : (
 					<Input.Error role="alert" px="sm" py="xs">
-						{t(`genUi.${status}`)}
+						{t(`genUi.${status}`, { detail })}
 					</Input.Error>
 				))}
 			{viewer.internalFileViewerTarget && (
@@ -217,11 +236,29 @@ function PreviewFrame({
 	onSubmitted,
 	stateKey,
 	onScreen,
-	actions: { dispatch, busy, decision, owner, conversationId, targetNarratorId, messageRoute },
+	actions: {
+		dispatch,
+		prepare,
+		runCommand,
+		recipient,
+		mayReadMessages,
+		mayReadToolInputs,
+		actDirectly,
+		busy,
+		decision,
+		owner,
+		conversationId,
+		targetNarratorId,
+		messageRoute,
+	},
 }: FilePreviewProps & { bundle: PreviewBundle; actions: Actions; onScreen: boolean }) {
 	const { t, i18n } = useTranslation("narrator");
-	const [request, setRequest] = useState<(PreviewAction & { recipient?: string }) | null>(null);
+	const [request, setRequest] = useState<
+		(PreviewAction & { recipient?: string; recipientName?: string }) | null
+	>(null);
 	const pending = useRef(false);
+	/** Outdates a lookup whose answer must not show in a view that has moved on. */
+	const lookup = useRef(0);
 	const frame = useRef<HTMLIFrameElement>(null);
 	const loads = useRef(0);
 	const loadProbe = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -237,9 +274,16 @@ function PreviewFrame({
 	);
 	// One per frame: a rebuilt app starts with no open queries.
 	const liveData = useRef<CanvasDataHost | null>(null);
+	const access = useRef({ mayReadMessages, mayReadToolInputs });
+	access.current = { mayReadMessages, mayReadToolInputs };
 	useLayoutEffect(() => {
 		if (previewOnly || navigated) return;
-		const host = new CanvasDataHost(dataSources, (message) => {
+		const sources = createCanvasDataSources({
+			...dataAccess,
+			mayReadMessages: (row) => access.current.mayReadMessages(row),
+			mayReadToolInputs: (row) => access.current.mayReadToolInputs(row),
+		});
+		const host = new CanvasDataHost(sources, (message) => {
 			if (getAuthSnapshot() === owner) frame.current?.contentWindow?.postMessage(message, "*");
 		});
 		liveData.current = host;
@@ -261,6 +305,7 @@ function PreviewFrame({
 	});
 	// A delayed legacy confirmation must never follow a retargeted view.
 	useLayoutEffect(() => {
+		lookup.current++;
 		pending.current = false;
 		setRequest(null);
 	}, [narratorId, formToolUseId, toolCallId, stateKey, conversationId, targetNarratorId]);
@@ -318,6 +363,23 @@ function PreviewFrame({
 					setRequest({ kind: "form", ...answer });
 					return;
 				}
+				if (direct && data.action === "run") {
+					pending.current = true;
+					const current = ++lookup.current;
+					void prepare(data).then((found) => {
+						if (current !== lookup.current) return;
+						if (!found || found.confirmed) pending.current = false;
+						if (!found) return;
+						const { prepared, confirmed, remember } = found;
+						const text = prepared.steps
+							.map(({ key, values }) => t(`genUi.command.${key}`, values))
+							.join(t("genUi.command.and"));
+						const run = () => void runCommand(prepared, text);
+						if (confirmed) run();
+						else setRequest({ kind: "command", text, remember, run });
+					});
+					return;
+				}
 				if (direct && data.action !== "openLink" && data.action !== "sendPrompt") {
 					void dispatch(data);
 					return;
@@ -340,7 +402,26 @@ function PreviewFrame({
 						return;
 					}
 					pending.current = true;
-					setRequest({ kind: "prompt", text, recipient: route.target });
+					if (!direct) {
+						setRequest({ kind: "prompt", text, recipient: route.target });
+						return;
+					}
+					const current = ++lookup.current;
+					void recipient(route.target).then(({ name, remember, confirmed }) => {
+						if (current !== lookup.current) return;
+						if (confirmed) {
+							pending.current = false;
+							void dispatch(data, route.target, name);
+							return;
+						}
+						setRequest({
+							kind: "prompt",
+							text,
+							recipient: route.target,
+							recipientName: name,
+							remember,
+						});
+					});
 				}
 			}
 			if (data?.type === "narrafork:ui-persist") {
@@ -366,12 +447,17 @@ function PreviewFrame({
 		busy,
 		dispatch,
 		messageRoute,
+		prepare,
+		runCommand,
+		recipient,
+		t,
 	]);
 	const send = (text: string) => {
 		if (getAuthSnapshot() !== owner || busy.current || !request?.recipient) return false;
 		void dispatch(
 			{ action: "sendPrompt", value: text, targetNarratorId: request.recipient },
 			request.recipient,
+			request.recipientName,
 		);
 		return true;
 	};
@@ -408,17 +494,19 @@ function PreviewFrame({
 			</PreviewViewport>
 			{request?.recipient && (
 				<Text size="xs" px="xs" pt="xs" style={{ overflowWrap: "anywhere" }}>
-					{t("genUi.promptTarget")}{" "}
+					{t("genUi.promptTarget")} {request.recipientName}{" "}
 					<bdi dir="ltr" data-preview-recipient>
 						{request.recipient}
 					</bdi>
 				</Text>
 			)}
 			<PreviewActionBar
+				key={request ? "ask" : "idle"}
 				action={request}
 				formFailed={formFailed}
 				sendFailed={false}
 				onSend={send}
+				onRemember={() => actDirectly(true)}
 				onDone={() => {
 					pending.current = false;
 					setRequest(null);
