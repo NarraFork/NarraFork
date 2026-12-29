@@ -556,6 +556,10 @@ function queryPlan(query: string, params: SQLQueryBindings[]) {
 }
 
 describe("pending and child catch-up query equivalence", () => {
+	// The scope check before it reads the same two tables, without an order.
+	const isChildCatchUp = (query: string) =>
+		query.includes('cross join "narrator_message_refs"') && query.includes("order by");
+
 	test("pending-first matches historical caller IDs, including shared/hidden refs and direct children only", async () => {
 		for (const id of ["caller", "source", "child", "grandchild", "foreign"]) {
 			await seedNarrator(id);
@@ -761,9 +765,7 @@ describe("pending and child catch-up query equivalence", () => {
 						const { result, queries } = await traceReads(() =>
 							narratorService.getMessagesAfter("owner-0", { childAnchors: anchors }, 1),
 						);
-						const childQuery = queries.find((row) =>
-							row.query.includes('cross join "narrator_message_refs"'),
-						);
+						const childQuery = queries.find((row) => isChildCatchUp(row.query));
 						if (!childQuery) throw new Error("missing child query");
 						const oldRows = sqlite
 							.query(
@@ -786,6 +788,20 @@ describe("pending and child catch-up query equivalence", () => {
 						);
 						expect(plan).toContain("idx_narrator_refs_unique");
 						expect(plan).not.toContain("SCAN narrator_messages");
+						// The scope check must not depend on the statistics either.
+						const scopeQueries = queries.filter(
+							(row) =>
+								row.query.includes('"narrator_messages"') &&
+								row.query.includes("narrator_message_refs") &&
+								!row.query.includes("order by") &&
+								row.params.includes("anchor-0"),
+						);
+						expect(scopeQueries.length).toBeGreaterThan(0);
+						for (const scope of scopeQueries) {
+							const scopePlan = queryPlan(scope.query, scope.params);
+							expect(scopePlan).toContain("idx_messages_parent_tool_use_lookup");
+							expect(scopePlan).not.toContain("SCAN");
+						}
 					}
 				} finally {
 					// Do not leak fixture statistics into other tests using this connection.
@@ -818,9 +834,7 @@ describe("pending and child catch-up query equivalence", () => {
 					childAnchors: [{ parentToolUseId: "anchor" }],
 				}),
 			);
-			const childQuery = queries.find((row) =>
-				row.query.includes('cross join "narrator_message_refs"'),
-			);
+			const childQuery = queries.find((row) => isChildCatchUp(row.query));
 			if (!childQuery) throw new Error("missing child query");
 			expect(childQuery.query).not.toContain("INDEXED BY");
 			expect(childQuery.query).not.toContain('"parent_tool_use_id" in');
@@ -887,9 +901,7 @@ describe("pending and child catch-up query equivalence", () => {
 		const { result, queries } = await traceReads(() =>
 			narratorService.getMessagesAfter("caller", input, 2),
 		);
-		const childQuery = queries.find((row) =>
-			row.query.includes('cross join "narrator_message_refs"'),
-		);
+		const childQuery = queries.find((row) => isChildCatchUp(row.query));
 		expect(childQuery).toBeDefined();
 		if (!childQuery) throw new Error("missing child query");
 		const oldRows = sqlite

@@ -2903,16 +2903,12 @@ function resolveAggregateScopeTx(tx: MessageTx, narratorId: string, toolUseIds: 
 		: [];
 	assertAggregateBudget(parentRows.length + originRows.length);
 	const originals = new Map([...parentRows, ...originRows].map((row) => [row.id, row]));
-	const callerChildRef = sql<boolean>`EXISTS (SELECT 1 FROM narrator_message_refs aggregate_ref
-		WHERE aggregate_ref.narrator_id = ${narratorId}
-		AND aggregate_ref.message_id = narrator_messages.id
-		AND aggregate_ref.segment_compact_id IS NULL)`;
-	const childScopes: Array<SQL | undefined> = [];
+	const inlineToolUseIds: string[] = [];
 	const ownerScopes: Array<SQL | undefined> = [];
 	const parentByOrigin = new Map<string, string | null>();
 	for (const parent of parents.values()) {
 		if (!SUBAGENT_TOOL_NAMES.has(parent.toolName)) {
-			childScopes.push(and(eq(narratorMessages.parentToolUseId, parent.toolUseId), callerChildRef));
+			inlineToolUseIds.push(parent.toolUseId);
 			continue;
 		}
 		const originId = parent.executionOriginToolCallId ?? parent.id;
@@ -2969,26 +2965,37 @@ function resolveAggregateScopeTx(tx: MessageTx, narratorId: string, toolUseIds: 
 				.all()
 		: [];
 	assertAggregateBudget(ownerRows.length);
-	const childRows =
-		childScopes.length > 0
-			? tx
-					.select({
-						id: narratorMessages.id,
-						narratorId: narratorMessages.narratorId,
-						parentToolUseId: narratorMessages.parentToolUseId,
-						callerSeq: sql<
-							number | null
-						>`(SELECT aggregate_ref.seq FROM narrator_message_refs aggregate_ref
-			WHERE aggregate_ref.narrator_id = ${narratorId}
-			AND aggregate_ref.message_id = narrator_messages.id
-			AND aggregate_ref.segment_compact_id IS NULL)`,
-					})
-					.from(narratorMessages)
-					.innerJoin(narrators, eq(narrators.id, narratorMessages.narratorId))
-					.where(or(...childScopes))
-					.limit(AGGREGATE_METADATA_LIMIT + 1)
-					.all()
-			: [];
+	// One `IN` list, not one `OR` branch per tool call: a page holds hundreds of calls, and
+	// SQLite compiled each branch's subqueries again on every read. The join order and index are
+	// fixed for the reason given in `getMessagesAfter`: when most messages have no parent,
+	// planner statistics can turn this into a scan of every message in the library.
+	const sqliteChildLookup = modelHistoryDatabase.activeDatabaseBackend === "sqlite";
+	const childRows = inlineToolUseIds.length
+		? tx
+				.select({
+					// Drizzle cannot tie plain columns to a table written with an index hint.
+					id: sql<string>`${narratorMessages.id}`,
+					narratorId: sql<string>`${narratorMessages.narratorId}`,
+					parentToolUseId: sql<string>`${narratorMessages.parentToolUseId}`,
+					callerSeq: narratorMessageRefs.seq,
+				})
+				.from(
+					sqliteChildLookup
+						? sql`${narratorMessages} INDEXED BY idx_messages_parent_tool_use_lookup`
+						: narratorMessages,
+				)
+				.crossJoin(narratorMessageRefs)
+				.where(
+					and(
+						inArray(narratorMessages.parentToolUseId, inlineToolUseIds),
+						eq(narratorMessageRefs.messageId, narratorMessages.id),
+						eq(narratorMessageRefs.narratorId, narratorId),
+						isNull(narratorMessageRefs.segmentCompactId),
+					),
+				)
+				.limit(AGGREGATE_METADATA_LIMIT + 1)
+				.all()
+		: [];
 	assertAggregateBudget(childRows.length);
 	const inlineRows: Array<{
 		id: string;
@@ -2998,11 +3005,10 @@ function resolveAggregateScopeTx(tx: MessageTx, narratorId: string, toolUseIds: 
 	}> = [];
 	const ownerGroups = new Map<string, Map<string, SubagentActivityOwner>>();
 	for (const row of childRows) {
-		if (!row.parentToolUseId) continue;
 		const parent = parents.get(row.parentToolUseId);
 		if (!parent) continue;
 		// Legacy inline responses remain readable only with an actual caller ref.
-		if (!SUBAGENT_TOOL_NAMES.has(parent.toolName) && row.callerSeq !== null)
+		if (!SUBAGENT_TOOL_NAMES.has(parent.toolName))
 			inlineRows.push({
 				id: row.id,
 				narratorId: row.narratorId,
