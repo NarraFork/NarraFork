@@ -150,7 +150,7 @@ describe("subagent creation while its parent changes", () => {
 		});
 		duringCreation(() => {
 			db.update(narratorToolCalls)
-				.set({ status: "cancelled" })
+				.set({ status: "fail" })
 				.where(eq(narratorToolCalls.id, callId))
 				.run();
 		});
