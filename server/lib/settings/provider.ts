@@ -5,6 +5,7 @@
 import { ANTIGRAVITY_PROVIDER } from "@shared/antigravity";
 import { type AutoCandidateInput, autoCandidates, autoModelValue } from "@shared/auto-model";
 import {
+	canServe,
 	decideAutoRoute,
 	inputLimitedValues,
 	orderAutoCandidates,
@@ -372,7 +373,7 @@ export function listAutoModelCandidates(modelId: string): string[] {
 export type AutoSourceProbe = (
 	provider: string,
 	value?: string,
-) => Pick<RoutingSource, "available" | "subscription" | "recoversAt">;
+) => Pick<RoutingSource, "available" | "unreachable" | "subscription" | "recoversAt">;
 let autoSourceProbe: AutoSourceProbe | null = null;
 export function registerAutoSourceProbe(probe: AutoSourceProbe | null): void {
 	autoSourceProbe = probe;
@@ -389,7 +390,8 @@ function autoSourceFactsFor(value: string): ReturnType<AutoSourceProbe> {
 
 /** Whether a concrete binding can serve a request right now. */
 export function isAutoSourceAvailable(value: string): boolean {
-	return autoSourceFactsFor(value).available;
+	const { available, unreachable } = autoSourceFactsFor(value);
+	return available && !unreachable;
 }
 
 /** Read each profile once: ordering and the picker must see the same capability and price data. */
@@ -425,6 +427,7 @@ export function autoRoutingSources(
 			value,
 			provider,
 			available: facts.available,
+			...(facts.unreachable && { unreachable: true }),
 			subscription: facts.subscription,
 			...(facts.recoversAt !== undefined && { recoversAt: facts.recoversAt }),
 			...(price !== undefined && { referencePrice: price }),
@@ -499,8 +502,8 @@ export function autoModelDecision(modelId: string, stickyProvider?: string): Rou
 
 /**
  * Where an `auto:` selection goes after `failed` (a full binding) refused a request: `failed`
- * itself while it still counts as able to serve (an ordinary error never switches), or when
- * nothing else can. A short recovery does not hold it: the caller has already ruled out waiting.
+ * itself while it still counts as able to serve (an ordinary error never switches; repeated
+ * failures to connect do, see sourcing/source-outage.ts), or when nothing else can. A short recovery does not hold it: the caller has already ruled out waiting.
  */
 export function resolveAutoSourceAfterFailure(modelRef: string, failed: string): string {
 	const autoId = autoModelIdOf(modelRef);
@@ -510,7 +513,7 @@ export function resolveAutoSourceAfterFailure(modelRef: string, failed: string):
 		...source,
 		recoversAt: undefined,
 	}));
-	if (sources.some((it) => it.value === failed && it.available && !it.inputLimited)) return failed;
+	if (sources.some((it) => it.value === failed && canServe(it))) return failed;
 	const rule = routingRule(s().agent.modelRouting, modelId);
 	return decideAutoRoute(sources, rule, failed).value ?? failed;
 }

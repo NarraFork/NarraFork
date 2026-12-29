@@ -67,6 +67,7 @@ import {
 import { shouldUseNativeSearch } from "../search/native";
 import { getModelContextWindow, settings, usesStatefulModel } from "../settings";
 import { sideCarBodyWithText } from "../sidecar-templates";
+import { isSourceOut, noteSourceFailure, noteSourceReached } from "../sourcing/source-outage";
 import { StreamStaleError } from "../stream-timeout";
 import { buildUsageDataFromSnapshot } from "../usage-tracking";
 import { abortableSleep } from "./abortable-sleep";
@@ -5913,6 +5914,7 @@ async function* agentLoopInMetadataSnapshot(
 						}
 						// Record TTFT (time to first meaningful output) for this request.
 						if (requestTtftMs === undefined && hasMeaningfulEvent) {
+							noteSourceReached(effectiveProvider, effectiveModel);
 							requestTtftMs = Date.now() - requestStartTime;
 						}
 
@@ -7128,6 +7130,7 @@ async function* agentLoopInMetadataSnapshot(
 						};
 						return;
 					}
+					noteSourceFailure(effectiveProvider, effectiveModel, err);
 					const msg = extractErrorMessage(err);
 					// An upstream that goes quiet mid-stream used to leave no trace at all:
 					// the turn simply stalled until some hop on the path dropped the
@@ -7322,9 +7325,14 @@ async function* agentLoopInMetadataSnapshot(
 						yield { type: "resumable_error", message: msg, diagnostics: requestDiagnostics };
 						return;
 					}
+					// An unknown host is not worth asking again, but auto routing may have another source.
+					const leavingSource =
+						!config.signal.aborted &&
+						isSourceOut(effectiveProvider, effectiveModel) &&
+						(await hasPendingRuntimeSettingsOverride());
 					// Detect transient/retryable API errors (e.g. MODEL_TEMPORARILY_UNAVAILABLE,
 					// throttling, 429/529 overloaded)
-					if (!malformed && isRetryableError(err)) {
+					if (!malformed && (leavingSource || isRetryableError(err))) {
 						// A transient fault can land AFTER the model already produced complete
 						// tool calls (a 429/529 on the tail of the stream, a mid-turn socket
 						// reset). Replaying then destroys those calls and their results while
@@ -7358,10 +7366,10 @@ async function* agentLoopInMetadataSnapshot(
 							chatRetryCount++;
 							lastRetryErrorMessage = msg;
 							lastRetryDiagnostics = requestDiagnostics;
-							const delayMs = Math.min(
-								TRANSIENT_RETRY_BASE_MS * 2 ** (chatRetryCount - 1),
-								backoffCeil,
-							);
+							// Waiting is for this source to recover; another one can be asked at once.
+							const delayMs = leavingSource
+								? 0
+								: Math.min(TRANSIENT_RETRY_BASE_MS * 2 ** (chatRetryCount - 1), backoffCeil);
 							yield {
 								type: "retrying",
 								message: msg,

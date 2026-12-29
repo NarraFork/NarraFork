@@ -1244,6 +1244,7 @@
 	"autoReasonPrevious": "Expected to use {{provider}} again",
 	"autoSourceCredential": "Expected credential: {{label}}",
 	"autoSourceResetsIn": "Available again in {{time}}",
+	"autoSourceUnreachable": "Can't connect right now",
 	"autoSourceInputLimited": "Limited input types",
 	"autoSourceLastUsed": "Last used",
 	"autoReasonNoneAvailable": "No available sources",

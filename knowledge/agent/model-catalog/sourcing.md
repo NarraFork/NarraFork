@@ -8,6 +8,7 @@ anchors:
   - server/lib/sourcing/model-list-readers.ts
   - server/lib/sourcing/presets.ts
   - server/lib/sourcing/quota-store.ts
+  - server/lib/sourcing/source-outage.ts
   - server/lib/sourcing/templates.ts
   - server/lib/model-sourcing/
   - server/lib/model-options.ts
@@ -158,6 +159,7 @@ verified_at: c0169812699377b89bea4924a5f117a0785e1999
   - 未入选的同款别名、关闭自动或供应商被排除的绑定仍可手动固定。没有自动候选不创建 `auto:` 入口；手动固定不受排序偏好影响。
 - `shared/model-routing.ts:routingRule` 按模型例外 → 实例默认 → 内置智能顺序查找，命中即整条采用。`orderAutoCandidates` 排列表，`decideAutoRoute` 返回来源和原因；前端 `previewModelSource` 用同一算法预测，不是[实际请求记录](catalog.md)。
   - 可用且未受输入限制的来源始终优先。`autoRoutingSources` 比较同一模型各来源已声明的输入模态，缺少并集中某种模态则标 `inputLimited`；未声明不当作受限。受限只影响自动排序：菜单里该来源仍可手选并提示输入类型较少，自动项只在没有任何可用来源时禁用。`autoSourceFacts` 只读内存，结合来源开关和模板的模型、凭证可用性；订阅标记取自模板（Codex、Kimi Code、OpenCode Go）。
+  - 连不上的来源标 `unreachable`，与受限一样只影响自动排序，菜单里仍可手选。`source-outage.ts` 按供应商（没有 HTTP 响应）或完整绑定（网关回 502、504、521 至 523、530）在内存里计数，连续 3 次且跨度不少于 5 秒，或域名不存在，才算连不上；10 分钟后可再试，收到任何响应即清除。由 `loop.ts` 上报每次请求的结果，标题、摘要等辅助请求不上报。
   - 智能 `smart` 依启用顺序逐项比较；内置为沿用上次来源 `sticky` → 订阅 `subscription` → 参考价 `price`（每百万输入与输出之和，未知价排后）。因素可重排或全关，相同优先级保持原序。
   - 沿用按完整 `供应商:模型` 比较，同一网关的两个渠道不混为一个；只有供应商，或该绑定已不在候选里时，才按供应商匹配。
   - Kimi Code、OpenCode Go 的额度在 15 分钟内重置（`recoversAt`，模板 `waitsForReset`）时，正在用它的会话把它当作可用来排序，由[运行调度](../../narrator/runtime/orchestrator.md)的额度等待接手；其他来源没有等待路径，不能服务就换。

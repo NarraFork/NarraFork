@@ -81,7 +81,7 @@ verified_at: 567af687c
 - 常规选源：`resolveSessionModel` 从 `resolveEffectiveModel` 同一次解析拿到具体值和[自动选路决策](../../agent/model-catalog/sourcing.md)。激活时 `lastServedProvider` 只取最近压缩点之后本会话自己的 assistant 回复，返回完整 `供应商:模型`（消息没存模型时只有供应商）；预选结果不作为沿用依据，强制切换的目标除外。
   - `getRuntimeSettingsOverride` 在请求边界先等待继承解析。普通选择遇设置修订变化，或上次 auto 请求已经发出、历史已重置时，`applyRuntimeModel` 重算来源与实际思考强度；重试也在此列。当前来源（`_lastRequestBinding`）不能服务而换走时，计入本次运行的 `auto:` 切换次数；到上限后不再换，照常发出请求，由等待或报错处理。规则或设置修订引起的换源不计。
   - `prepareRuntimeModelObservation` 冻结本次选择、模型、提供商、设置修订和决策。只有所有权仍有效、会话存活且历史代际与实际请求匹配时，`onProviderRequestStart` 才更新沿用依据与[运行摘要](../../agent/model-catalog/catalog.md)；未发出请求不算观测。
-- 配额耗尽后的强制切换另见 `auto-forced-switch.ts`：等待不超过 15 分钟则等，否则尝试另一个能服务同模型的来源；`<前缀>:<模型>` 不切换。判断对象是实际失败的完整绑定（`config.model`，同一轮里可能已换过源），同一网关的另一渠道也算别的来源；它仍能服务时普通错误不切换。
+- 配额耗尽后的强制切换另见 `auto-forced-switch.ts`：等待不超过 15 分钟则等，否则尝试另一个能服务同模型的来源；`<前缀>:<模型>` 不切换。判断对象是实际失败的完整绑定（`config.model`，同一轮里可能已换过源），同一网关的另一渠道也算别的来源；它仍能服务时普通错误不切换。连续连不上的来源不算能服务（见[自动选源](../../agent/model-catalog/sourcing.md)）：循环内重试发现有别的来源可去时不再等退避，直接换源重试。
 - 计划批准：响应仍在流式时只标记，等响应落定再压缩并中止；响应落定前结束则丢弃批准（`plan-approval-restart.ts`）。
 - 检查点停止：`CheckpointStop` 是进程内释放，不是取消也不是终态；orchestrator 遇到时不写终态，保留待重启接手（`checkpoint-stop.ts`、`orchestrator.ts` 收尾分支）。
 - 跟随父会话模型：每次更新用代际作废旧解析，请求边界 `settle` 一次后清除错误（`inherited-model.ts`）。

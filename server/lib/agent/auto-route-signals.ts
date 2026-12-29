@@ -4,6 +4,7 @@ import { getCodexManager } from "../codex-manager";
 import { getProviderKeyStore } from "../provider-keys";
 import { registerAutoSourceProbe } from "../settings";
 import { getSourceGroupByPrefix } from "../sourcing/source-groups";
+import { isSourceOut } from "../sourcing/source-outage";
 import { getServiceTemplate } from "../sourcing/templates";
 
 /** NUG's value can be a full prefix:model or an upstream channel:model. */
@@ -11,7 +12,7 @@ export function autoSourceFacts(
 	provider: string,
 	now = Date.now(),
 	value?: string,
-): Pick<RoutingSource, "available" | "subscription" | "recoversAt"> {
+): Pick<RoutingSource, "available" | "unreachable" | "subscription" | "recoversAt"> {
 	const group = getSourceGroupByPrefix(provider);
 	// Unknown prefixes still reach the lower-level resolver's configuration error.
 	if (!group) return { available: true, subscription: false };
@@ -27,6 +28,7 @@ export function autoSourceFacts(
 			: undefined;
 	return {
 		available,
+		...(isSourceOut(provider, value, now) && { unreachable: true }),
 		subscription: template.subscription,
 		...(recoversAt !== undefined && { recoversAt }),
 	};

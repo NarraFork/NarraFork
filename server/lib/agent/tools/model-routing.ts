@@ -115,10 +115,19 @@ function publicView(view: RoutingView) {
 		canUndo,
 		undoTarget: undoTarget && { scope: undoTarget.scope, modelId: undoTarget.modelId },
 		sources: sources.map(
-			({ value, provider, available, subscription, inputLimited, referencePrice }) => ({
+			({
 				value,
 				provider,
 				available,
+				unreachable,
+				subscription,
+				inputLimited,
+				referencePrice,
+			}) => ({
+				value,
+				provider,
+				available,
+				unreachable,
 				subscription,
 				inputLimited,
 				referencePrice,
