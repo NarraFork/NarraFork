@@ -3,7 +3,7 @@
  * built from these sources. Needs Go, so it is not a *.test.ts: the executor workflow runs it.
  */
 import { afterAll, afterEach, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -232,8 +232,25 @@ test("a script can start a subagent and a background command, and gets their res
 	// The subagent asks the model too, so the last request can be its own.
 	const output = JSON.stringify(sentWithScript.at(-1)?.outputJson);
 	expect(output).toContain("<subagent_id>");
-	expect(output).toContain("<background_task_id>");
+	expect(output).toContain(String.raw`\"backgroundTask\":\"echo-later\"`);
 	expect(output).toContain(String.raw`{\"notes\":[\"two\",\"three\"],\"names\":[\"notes.txt\"]}`);
+});
+
+test("a command that outlives its timeout goes on, and the model hears when it ends", async () => {
+	scripts = [
+		`return await tools.Bash({ command: "sleep 2; echo late > late.txt", timeout: 500 });`,
+	];
+	const id = await session("on");
+	await (
+		await turn(id)
+	)();
+	const script = await scriptRow(id);
+	expect(script.status).toBe("success");
+	expect(JSON.stringify(sentWithScript.at(-1)?.outputJson)).toContain('\\"exitCode\\":null');
+	expect(existsSync(join(dir, "late.txt"))).toBe(false);
+	const answered = requests;
+	await until(async () => requests > answered, "the notification");
+	expect(readFileSync(join(dir, "late.txt"), "utf8")).toBe("late\n");
 });
 
 test("the tool is there only when the session or the default turns it on", async () => {

@@ -209,11 +209,37 @@ describe("TokenDance billing", () => {
 			false,
 		);
 		expect(service.getTokenDanceConnection().recoveryAction).toBeUndefined();
+		expect(service.getTokenDanceConnection().billingLoginAvailable).toBe(false);
 		await expect(
 			createPayment("manual", { amount: 10, generation, requestId: "t".repeat(43) }),
 		).rejects.toThrow("sign in again");
 	});
 
+	test("checkout requires exactly one enabled login and reports how to recover", async () => {
+		const generation = connectBilling();
+		const store = getProviderKeyStore();
+		const login = bindLogin("billing-secret-key");
+		const manual = store.add(TOKENDANCE_KEY_OWNER, { apiKey: "manual-key" });
+		fetchMock(() => {
+			throw new Error("Must not create a payment");
+		});
+		expect(service.getTokenDanceConnection().billingLoginAvailable).toBe(true);
+		store.update(login.id, { disabled: true });
+		for (const ambiguous of [false, true]) {
+			if (ambiguous) store.update(manual.id, { account: tokenDanceLoginAccount(manual.apiKey) });
+			expect(service.getTokenDanceConnection()).toMatchObject({
+				connected: true,
+				billingLoginAvailable: false,
+			});
+			await expect(
+				createPayment("owner", { amount: 10, generation, requestId: "a".repeat(32) }),
+			).rejects.toMatchObject({
+				statusCode: 409,
+				extra: { recoveryAction: "reauthorize_api_key" },
+			});
+		}
+		expect(globalThis.fetch).not.toHaveBeenCalled();
+	});
 	test("a manual second key refreshes its own balance, TTL and task without changing portal state", async () => {
 		const generation = connectBilling();
 		const store = getProviderKeyStore();

@@ -25,6 +25,11 @@ export const FEATURE_FS_READ_BOUNDED_V1 = "fs.read.bounded.v1";
 /** Bounded positional reads (`offset`); older executors must never silently return the prefix. */
 export const FEATURE_FS_READ_OFFSET_V1 = "fs.read.offset.v1";
 /**
+ * fs.readLines: a line range as raw bytes, found by streaming the file. Without it a
+ * line range needs fs.read of everything before it.
+ */
+export const FEATURE_FS_READ_LINES_V1 = "fs.read.lines.v1";
+/**
  * fs.writeConditional: an executor-serialized content check and replacement. It does
  * not exclude writers outside the executor.
  */
@@ -44,6 +49,7 @@ export const FS_FEATURES = {
 	FeatureFsWriteAtomicResolvedPathV1: FEATURE_FS_WRITE_ATOMIC_RESOLVED_PATH_V1,
 	FeatureFsReadBoundedV1: FEATURE_FS_READ_BOUNDED_V1,
 	FeatureFsReadOffsetV1: FEATURE_FS_READ_OFFSET_V1,
+	FeatureFsReadLinesV1: FEATURE_FS_READ_LINES_V1,
 	FeatureFsConditionalWriteV1: FEATURE_FS_CONDITIONAL_WRITE_V1,
 	FeatureFsMkdirExclusiveV1: FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FeatureFsCreateBoundParentV1: FEATURE_FS_CREATE_BOUND_PARENT_V1,
@@ -141,6 +147,79 @@ export const FsReadResult = protocolType(
 	}),
 );
 
+export const FsReadLinesParams = protocolType(
+	"FsReadLinesParams",
+	z.object({
+		path,
+		startLine: z
+			.number()
+			.int()
+			.optional()
+			.describe("First line to return, from 1; absent means 1."),
+		maxLines: z
+			.number()
+			.int()
+			.optional()
+			.describe("Lines to return, at least 1; absent means to the end of the file."),
+		maxBytes: z
+			.number()
+			.int()
+			.optional()
+			.describe("Upper bound on returned bytes; absent or out of range means the RPC limit."),
+		maxLineBytes: z
+			.number()
+			.int()
+			.optional()
+			.describe("Bytes to keep of each line, at least 1024; absent means whole lines."),
+		timeoutMs: timeoutMs.optional().describe("1 to 120000; absent means 120000."),
+		expectedResolvedPath: expectedResolvedPath
+			.optional()
+			.describe(
+				"Canonical identity from an earlier fs.stat; the opened file must still have it (fs.read.atomic-resolved-path.v1).",
+			),
+	}),
+);
+
+export const FsCutLine = protocolType(
+	"FsCutLine",
+	z.object({
+		line: z.number().int().describe("Line number, from 1."),
+		bytes: z.number().int().describe("The whole line's length in bytes."),
+	}),
+);
+
+export const FsReadLinesResult = protocolType(
+	"FsReadLinesResult",
+	z.object({
+		dataB64: z
+			.string()
+			.describe(
+				"The lines' bytes, undecoded and joined by \\n, without the newline after the last one. Lines are what splitting the file on \\n gives: a final newline is followed by one empty line.",
+			),
+		lineCount: z
+			.number()
+			.int()
+			.describe("Lines in dataB64; 0 when the file ends before startLine."),
+		totalLines: z
+			.number()
+			.int()
+			.optional()
+			.describe("Lines in the file; absent when the scan stopped early because more follow."),
+		truncated: z
+			.boolean()
+			.describe("maxBytes ended the range before its last line; that line may be incomplete."),
+		cutLines: z
+			.array(FsCutLine)
+			.optional()
+			.describe("Returned lines that maxLineBytes shortened, in order; absent when none were."),
+		totalSize: z.number().int().describe("The file's full size in bytes."),
+		resolvedPath: z
+			.string()
+			.optional()
+			.describe("Canonical identity verified for the opened file."),
+	}),
+);
+
 export const FsWriteParams = protocolType(
 	"FsWriteParams",
 	z.object({
@@ -209,6 +288,11 @@ export const FS_METHODS = {
 	"fs.stat": { goName: "MethodFsStat", params: FsStatParams, result: FsStatResult },
 	"fs.exists": { goName: "MethodFsExists", params: FsPathParams, result: FsExistsResult },
 	"fs.read": { goName: "MethodFsRead", params: FsReadParams, result: FsReadResult },
+	"fs.readLines": {
+		goName: "MethodFsReadLines",
+		params: FsReadLinesParams,
+		result: FsReadLinesResult,
+	},
 	"fs.write": { goName: "MethodFsWrite", params: FsWriteParams },
 	"fs.writeConditional": {
 		goName: "MethodFsWriteConditional",
@@ -232,6 +316,9 @@ export const FS_TYPES = [
 	FsExistsResult,
 	FsReadParams,
 	FsReadResult,
+	FsReadLinesParams,
+	FsCutLine,
+	FsReadLinesResult,
 	FsWriteParams,
 	FsConditionalWriteParams,
 	FsConditionalWriteResult,
@@ -247,6 +334,8 @@ export type FsStatResult = z.infer<typeof FsStatResult>;
 export type FsExistsResult = z.infer<typeof FsExistsResult>;
 export type FsReadParams = z.infer<typeof FsReadParams>;
 export type FsReadResult = z.infer<typeof FsReadResult>;
+export type FsReadLinesParams = z.infer<typeof FsReadLinesParams>;
+export type FsReadLinesResult = z.infer<typeof FsReadLinesResult>;
 export type FsWriteParams = z.infer<typeof FsWriteParams>;
 export type FsConditionalWriteParams = z.infer<typeof FsConditionalWriteParams>;
 export type FsConditionalWriteResult = z.infer<typeof FsConditionalWriteResult>;

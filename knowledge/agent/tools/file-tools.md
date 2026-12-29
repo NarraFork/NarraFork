@@ -43,7 +43,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
+verified_at: 16519beca7acb84604425d4e98a00952752d1dc3
 ---
 # 文件工具
 
@@ -51,7 +51,7 @@ verified_at: a91cc4d88e56a0d810d7bdfcd97945f3e323c682
 
 ## 关键规则
 - 所有文件工具的参数 schema 都经 `withDeviceParam` 增加可选的 `device` 字段，由 `getToolBackend(ctx, device)` 选出后端；相对路径按后端基准目录解析（`read.ts`、`glob.ts`）。
-- Read：`offset` 从 1 开始，`limit` 为 -1 表示读到文件尾，此时输出上限约 100000 字符；长于 2000 字符的行被截断；超过 5MB 的文本文件不整文件读入，改走流式；未给范围的大文件默认只显示 2000 行。支持图片（上限 5MB）、音视频原生媒体（上限 `MAX_MEDIA_FILE_SIZE`）（`read.ts` 顶部常量）。没有 PDF 和 notebook 解析：PDF 会当文本返回原始字节，ipynb 返回原始 JSON；`pages` 只为旧调用保留，不再告诉模型。路径是目录时返回目录列表。
+- Read：`offset` 从 1 开始，`limit` 为 -1 表示读到文件尾，此时输出上限约 100000 字符；长于 2000 字符的行被截断；超过 5MB 的文本文件不整文件读入，只取一个窗口，未给范围时默认 2000 行，也受约 100000 字符的上限约束；窗口没到文件末尾时，结尾写明从哪个 `offset` 接着读（`capWindow`、`windowSuffix`）。本机和远程设备走同一段代码：都用后端的 `readLines` 只取要的那几行（见 [执行后端](../execution.md)），在这里解码。开了 `agent.legacyEncoding` 时，5MB 以内的文件仍整个读入再判断编码（UTF-16 的换行不是单个字节）；更大的文件按 UTF-8 解码，取到的内容不是合法 UTF-8 时才判断编码。脚本里的 Read 要么拿到完整内容，要么报错让它分段读。支持图片（上限 5MB）、音视频原生媒体（上限 `MAX_MEDIA_FILE_SIZE`）（`read.ts` 顶部常量）。没有 PDF 和 notebook 解析：PDF 会当文本返回原始字节，ipynb 返回原始 JSON；`pages` 只为旧调用保留，不再告诉模型。路径是目录时返回目录列表。
 - Write：整文件覆盖；换行风格和文本编码沿用原文件（`detectLineEnding`、`decodeFileBytes`），二进制文件不计行统计；`spec://` 路径走 `specVfsService.writeSpecFile`，`spec://behavior_fence` 需要一次性授权。Write 和 Edit 的工具描述只建议先 Read，代码不检查。
 - Edit：按“替换器链”依次尝试匹配：精确、按行去空白、块首尾锚点、空白归一、缩进宽松、转义归一、边界去空白、上下文感知、多次出现（`edit.ts:REPLACERS`）。非 `replace_all` 时，某个替换器给出的匹配不唯一就换下一个；所有替换器都不唯一则报“找到多个匹配”，都找不到报“old_string not found”；`old_string` 与 `new_string` 相同直接拒绝。统计行数用实际被替换的文本，而非模型给的 `old_string`（`ReplaceResult.matchedText`）。
 - 写入落盘由 `file-change-runtime.ts:executeLocalFileChange` 统一处理（构造前后字节、行统计、历史证据），同一文件的写入经 `file-write-queue.ts` 排队：等待默认 30s，每文件最多 64 个等待者，总共 1024；超出分别报 `file_busy` / `queue_full`。Write/Edit/StructSed 之后调用 `trackFileChange` 记录归因，并可附带与其他会话任务重叠的提示。

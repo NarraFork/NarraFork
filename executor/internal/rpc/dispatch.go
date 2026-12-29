@@ -114,6 +114,8 @@ func (d *Dispatcher) Dispatch(
 		return d.h.FsExists(params)
 	case protocol.MethodFsRead:
 		return d.h.FsReadContext(ctx, params)
+	case protocol.MethodFsReadLines:
+		return d.h.FsReadLines(ctx, params)
 	case protocol.MethodFsWrite:
 		return d.h.FsWriteContext(ctx, params)
 	case protocol.MethodFsWriteConditional:

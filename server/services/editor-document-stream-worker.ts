@@ -258,7 +258,7 @@ export async function runStreamWorker(request: StreamWorkerRequest): Promise<Str
 				throw new Error("EDITOR_SOURCE_CHANGED");
 			await close(stream);
 		}
-		return { bytes: Uint8Array.from(buffer.subarray(0, bytesRead)), eof };
+		return { bytes: new Uint8Array(buffer.subarray(0, bytesRead)), eof };
 	} catch (error) {
 		// open owns its FD until its inner catch has closed it. A concurrent close
 		// waits for this acknowledgement before returning the stream permit.

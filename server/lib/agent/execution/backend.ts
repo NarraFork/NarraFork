@@ -18,6 +18,7 @@
  */
 
 import type { GitWorkspaceRequest, GitWorkspaceResult } from "./git-workspace-rpc";
+import type { LineRange, LineRangeOptions } from "./line-range";
 import type { PathFlavor, TargetPathSemantics } from "./path-semantics";
 
 export type { PathFlavor, TargetPathSemantics } from "./path-semantics";
@@ -160,6 +161,18 @@ export interface ReadBytesResult {
 	/** True when the read was cut off at maxBytes. */
 	truncated: boolean;
 	/** Total file size in bytes (may exceed bytes.length when truncated). */
+	totalSize: number;
+	/** Canonical path identity verified for the opened file, when available. */
+	resolvedPath?: string;
+}
+
+export interface ReadLinesOptions extends LineRangeOptions {
+	/** Canonical path identity the opened file must still have. */
+	expectedResolvedPath?: string;
+	signal?: AbortSignal;
+}
+
+export interface ReadLinesResult extends LineRange {
 	totalSize: number;
 	/** Canonical path identity verified for the opened file, when available. */
 	resolvedPath?: string;
@@ -407,6 +420,8 @@ export interface ExecutionBackend {
 	// ── File primitives ──────────────────────────────────────────────
 	statFile(path: string, opts?: FileMetadataOptions): Promise<FileStat | null>;
 	readFileBytes(path: string, opts?: ReadBytesOptions): Promise<ReadBytesResult>;
+	/** Whole lines of a file, undecoded, without reading what precedes or follows into memory. */
+	readLines(path: string, opts: ReadLinesOptions): Promise<ReadLinesResult>;
 	writeFileBytes(path: string, bytes: Uint8Array, opts?: WriteBytesOptions): Promise<void>;
 	/** Executor-serialized check-and-replace, not an OS-level CAS against external writers. */
 	conditionalWriteFileBytes?(

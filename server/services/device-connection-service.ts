@@ -36,6 +36,7 @@ import {
 	FS_STAT_RESOLVED_PATH_FEATURE,
 	FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE,
 } from "../lib/agent/execution/rpc-types";
+import { decodeBase64 } from "../lib/base64";
 import { markRpcNotSent } from "../lib/device-rpc-not-sent";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -1065,7 +1066,7 @@ function handleRpcStream(conn: DeviceConnection, frame: RpcStreamFrame): void {
 	const pending = conn.pending.get(frame.id);
 	if (!pending?.onStream) return;
 	try {
-		const bytes = Uint8Array.from(Buffer.from(frame.chunkB64, "base64"));
+		const bytes = decodeBase64(frame.chunkB64);
 		pending.onStream(frame.channel ?? "stdout", bytes);
 	} catch (err) {
 		logger.warn("Failed to decode rpc_stream chunk", {

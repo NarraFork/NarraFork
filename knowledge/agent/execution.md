@@ -29,11 +29,11 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: 16519beca7acb84604425d4e98a00952752d1dc3
 ---
 # 执行后端
 
-文件与命令类工具（Read/Write/Edit/Glob/Grep/Bash/StructView 等）不直接调用 `fs`，而是经 `ExecutionBackend` 接口：一组原子原语（文件字节读写、stat、mkdirp、listDir、glob、grep、`execCommand`、git status/diff）。复杂逻辑（Edit 的替换器链、Read 的分页和上限、Bash 的看门狗）留在 TypeScript 工具层，后端只做 IO 与执行（`backend.ts` 头注释与接口）。
+文件与命令类工具（Read/Write/Edit/Glob/Grep/Bash/StructView 等）不直接调用 `fs`，而是经 `ExecutionBackend` 接口：一组原子原语（文件字节读写、按行取原始字节 `readLines`、stat、mkdirp、listDir、glob、grep、`execCommand`、git status/diff）。复杂逻辑（Edit 的替换器链、Read 的分页和上限、Bash 的看门狗）留在 TypeScript 工具层，后端只做 IO 与执行（`backend.ts` 头注释与接口）。
 
 ## 关键规则
 - 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setExecutorBackendResolver` 注入。
@@ -42,6 +42,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
 - 执行器还从宿主 `AgentConfig` 把 `turnId` / `rootTurnId` 复制到 `ToolContext`，不读取模型工具入参；`Agent` 将它们作为 `parentTurnId` / `rootTurnId` 交给 `runSubagent`，用于持久化委派血缘，见[子代理](subagents.md)。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
+- 按行读取（`ExecutionBackend.readLines`）：边读边数行，只留下要的几行，内存取决于结果而不是文件大小或起始行；返回未解码的字节，行就是按 `\n` 切开的结果（文件以换行结尾时，最后还有一个空行）。`maxBytes` 截断时 `truncated` 为真，最后一行可能不完整；`maxLineBytes` 只留每行开头，被截短的行和它们的原长在 `cutLines` 里。取够之后，5MB 以内的文件会继续数到末尾并给出 `totalLines`；更大的文件提前停下，`totalLines` 缺失表示后面还有内容。旧执行器没有 `fs.read.lines.v1`：`executor-backend.ts:readLinesFromPrefix` 用一次 `fs.read` 取文件开头最多 5MB 再切行，要的行在这之后就报错并提示升级执行器。
 - 远程目标的路径身份：路由时读一次，权限判定与同一输入的再解析复用它，省往返；等人批准、钩子和更新准入都可能拖很久，所以主体开始前由 `tool-executor.ts:lookUpRemoteTarget` 再读一次，最终复核用这次的结果和已批准的目标比对，漂移就拒绝。等待之前读到的身份不能传给最终复核：远程 Grep、Glob 和列目录在设备上没有别的路径核对。这次读到的元数据经 `ctx.executionStat` 给 Read、StructView 复用；Write、Edit、StructSed 必须在写队列里自己再 stat，否则会漏掉等待期间出现的文件，历史也会记成新建。
 - `Team cleanup` 不通过设备参数路由。权限服务用工作项的实际登记路径构建本机 `ExecutionTargetContext`，与 `RemoveWorktree` 一样按本机作用域的规则校验；两者只从最终票据获得 `worktreeRemovalAuthorization`，见[审批流程](../security/tool-permissions/flow.md)。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
@@ -60,7 +61,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - `local-backend.ts`：本机实现。
 - `subagent-directory.ts`：远程会话里 Agent 子代理在设备上的目录（设备语法，不用宿主 `node:path`），以及审批比较用的同一对目录（`subagentDecisionDirectory`）。
 - 测试：`execution/__tests__/registry.test.ts`、`path-semantics.test.ts`、`device-auth.test.ts`、`durable-service.test.ts`、`subagent-directory.test.ts`
-- 一致性用例（设计 §7.1）：`execution/__tests__/backend-consistency.cases.ts` 里的 fs、搜索、命令用例不认实现，`backend-consistency.local.test.ts` 在主 CI 里对 `LocalBackend` 跑，`backend-consistency.executor.integration.ts` 在 executor 工作流里对源码构建的本机执行器（经 `executorBackendFor(LOCAL_EXECUTOR_ENDPOINT_ID)` 拿到的 `ExecutorBackend`）跑。已知差异写在用例里：杀掉命令后 `ExecutorBackend` 的 `exited` 以 RPC aborted 拒绝、`LocalBackend` 正常返回；`conditionalWriteFileBytes` 只有 `ExecutorBackend` 有，暂无用例。Windows 上执行器的前台命令一律用 PowerShell，`LocalBackend` 会自己挑 shell（找得到 Git Bash 就用它），所以用例按 `shell` 选 POSIX 或 PowerShell 写法。新增能力或改动后端行为时，先往这里加用例。
+- 一致性用例（设计 §7.1）：`execution/__tests__/backend-consistency.cases.ts` 里的 fs、搜索、命令用例不认实现，`backend-consistency.local.test.ts` 在主 CI 里对 `LocalBackend` 跑，`backend-consistency.executor.integration.ts` 在 executor 工作流里对源码构建的本机执行器（经 `executorBackendFor(LOCAL_EXECUTOR_ENDPOINT_ID)` 拿到的 `ExecutorBackend`）跑。已知差异写在用例里：杀掉命令后 `ExecutorBackend` 的 `exited` 以 RPC aborted 拒绝、`LocalBackend` 正常返回；`conditionalWriteFileBytes` 只有 `ExecutorBackend` 有，暂无用例。`readLines` 的扫描有两份实现，TS 的 `line-range.ts:scanLineRange` 和 Go 的 `fs_read_lines.go:scanLineRange`，由这组用例保证结果相同。Windows 上执行器的前台命令一律用 PowerShell，`LocalBackend` 会自己挑 shell（找得到 Git Bash 就用它），所以用例按 `shell` 选 POSIX 或 PowerShell 写法。新增能力或改动后端行为时，先往这里加用例。
 - `server/lib/tool-execution-target-projection.ts`：工具调用记录的执行目标有两份（结构化的 `executionTargetsJson` 计划，和更早的平铺列 `executionDeviceId`/`executionCwd`…），`toolCallWithExecutionTargets` 是把它们还原成 API 形状（`ApiExecutionTarget`）的唯一入口，按叙述者的消息视图与全局执行日志都走它，`selectionSource` 取 `explicit` / `session_default` / `local_default`。
 - `server/lib/tool-execution-plan-storage.ts`：`execution_targets_json` 里平铺列能原样描述的目标（主目标）存成标记字符串 `"row"`，计划的 kind、primaryKey、各端点的 key 和 operation 照存，写入方（`updateToolCallExecutionTarget` / `updateToolCallExecutionPlan`）用 `compactStoredExecutionTargets` 与同一次写入的平铺列比较，只有值里每个目标都和平铺列完全相同时才整体换成标记，只要还有一个别的目标（多端点计划的副目标）就整值原样存；读取方先用同一行的平铺列 `expandStoredExecutionTargets` 还原再解析（`toolCallWithExecutionTargets`、`reconstructToolExecutionTargets`、冻结比较都已这样做）。所以读这一列时必须同时读平铺列。没有这个模块的旧版本把标记当成“没有目标”，而且只在一个目标对象都不剩时才回落到平铺列，所以必须整值压缩：压缩后的值里没有目标对象，旧版本（降级或导入归档）读到的就是平铺列描述的同一个主目标。早于这一格式的行由 `server/services/execution-plan-compaction.ts` 在后台按 rowid 分片改写成精简格式（仅 SQLite，进度存在 `maintenance_jobs`，每行只在存的文本没被并发改过时才写；导入旧归档后从头再走一遍）。这一列不在任何触发器的监视列里，改写不会推进模型历史 revision，也不会排块同步。
 - 设备侧：`server/services/device-connection-service.ts` 把远程设备注册成后端并注入解析器；设备令牌互证见 `device-auth.ts`。

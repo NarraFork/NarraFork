@@ -270,7 +270,7 @@ export function backgroundTaskPatch(opts: {
 			return { messages, changed: false };
 		return patchToolCallFields(messages, opts.toolUseId, {
 			status: opts.status,
-			outputJson: [{ type: "text", text: opts.text }],
+			outputJson: opts.text,
 			...(opts.status === "fail" ? { errorMessage: opts.text } : {}),
 		});
 	};

@@ -377,8 +377,10 @@ export function setTokenDanceRecoveryAction(
 }
 export function getTokenDanceConnection(): TokenDancePublicConnection {
 	const keys = getProviderKeyStore().list(TOKENDANCE_KEY_OWNER);
+	const logins = keys.filter(isTokenDanceLoginKey);
+	const login = loginConfig(logins);
 	const unboundKeys =
-		keys.length && !keys.some(isTokenDanceLoginKey)
+		keys.length && !logins.length
 			? keys.map((key) => ({ id: key.id, label: key.label || key.id }))
 			: undefined;
 	return {
@@ -386,10 +388,11 @@ export function getTokenDanceConnection(): TokenDancePublicConnection {
 		toolResultImages: settings.tokendance?.toolResultImages,
 		name: "TokenDance",
 		billingInstance,
+		billingLoginAvailable: !!login && !login.disabled,
 		disabled: settings.tokendance?.disabled ?? false,
 		generation: generation(),
 		models: getTokenDanceCatalogModels(),
-		...(recoveryAction && loginConfig() ? { recoveryAction } : {}),
+		...(recoveryAction && login ? { recoveryAction } : {}),
 		...(unboundKeys ? { unboundKeys } : {}),
 	};
 }
@@ -923,12 +926,15 @@ export function restoreTokenDanceLoginAccount(
 	}
 }
 
-function loginConfig() {
+function loginConfig(
+	logins = getProviderKeyStore().list(TOKENDANCE_KEY_OWNER).filter(isTokenDanceLoginKey),
+) {
 	const config = getTokenDanceRuntimeConfig();
 	if (!config) return undefined;
-	const logins = getProviderKeyStore().list(TOKENDANCE_KEY_OWNER).filter(isTokenDanceLoginKey);
-	// Ambiguous or unmarked credentials must never choose a payment account by pool order.
-	return logins.length === 1 && logins[0] ? withProviderKey(config, logins[0]) : undefined;
+	// Check uniqueness before enablement: disabling one login cannot select another account.
+	const login = logins.length === 1 ? logins[0] : undefined;
+	if (!login) return undefined;
+	return withProviderKey({ ...config, disabled: config.disabled || !!login.disabled }, login);
 }
 function balanceConfig() {
 	return loginConfig() ?? getTokenDanceRuntimeConfig();
@@ -936,7 +942,11 @@ function balanceConfig() {
 function billingConfig() {
 	const config = loginConfig();
 	if (!config || config.disabled)
-		throw fail("TokenDance login is unavailable; sign in again before portal operations", 409);
+		throw fail(
+			"TokenDance login is unavailable; sign in again before portal operations",
+			409,
+			"reauthorize_api_key",
+		);
 	assertTokenDanceConnection(config.generation, config.apiKey);
 	return config;
 }

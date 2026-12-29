@@ -63,7 +63,7 @@ beforeEach(async () => {
 	parentMessageId = parent.messageId;
 	await approve("Script", "script", {}, parentBinding);
 	await persistence.claimToolCallExecution("n", "script", parentBinding, Date.now());
-	readSpy = spyOn(localBackend, "readFileBytes");
+	readSpy = spyOn(localBackend, "readLines");
 	bodySpy = spyOn(readTool, "execute");
 });
 afterEach(async () => {

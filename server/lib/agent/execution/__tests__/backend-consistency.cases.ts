@@ -113,6 +113,135 @@ export function describeBackendConsistency(
 			);
 
 			test(
+				"a line range is what splitting the whole file gives, undecoded",
+				async () => {
+					const b = backend();
+					const contents: Record<string, Uint8Array> = {
+						empty: bytes(""),
+						newline: bytes("\n"),
+						unterminated: bytes("a\nb"),
+						crlf: bytes("a\r\nb\r\n"),
+						bom: bytes("\uFEFFa\n\uFEFFb\n"),
+						binary: new Uint8Array([0, 0xff, 10, 0xc4, 0xe3, 10, 10, 0]),
+						// Longer than one read chunk, so ranges cross chunk boundaries.
+						long: bytes(Array.from({ length: 9000 }, (_, i) => `line ${i} 中文 <&>`).join("\n")),
+					};
+					for (const [file, content] of Object.entries(contents)) {
+						await b.writeFileBytes(at(`${file}.lines`), content);
+						const all = Buffer.from(content).toString("latin1").split("\n");
+						for (const startLine of [1, 2, 3, 4321, 9000, 9001])
+							for (const maxLines of [undefined, 1, 2, 5000]) {
+								const want = all.slice(startLine - 1, maxLines && startLine - 1 + maxLines);
+								const read = await b.readLines(at(`${file}.lines`), {
+									startLine,
+									maxLines,
+									maxBytes: 1024 * 1024,
+								});
+								expect({
+									lines: read.lineCount && Buffer.from(read.bytes).toString("latin1").split("\n"),
+									lineCount: read.lineCount,
+									totalLines: read.totalLines,
+									truncated: read.truncated,
+									totalSize: read.totalSize,
+								}).toEqual({
+									lines: want.length && want,
+									lineCount: want.length,
+									totalLines: all.length,
+									truncated: false,
+									totalSize: content.byteLength,
+								});
+							}
+					}
+				},
+				timeout,
+			);
+
+			test(
+				"a line range stops at its byte limit",
+				async () => {
+					const b = backend();
+					await b.writeFileBytes(at("limit.lines"), bytes("aaaa\nbbbb\ncccc\n"));
+					const read = (startLine: number, maxBytes: number) =>
+						b
+							.readLines(at("limit.lines"), { startLine, maxBytes })
+							.then((r) => [text(r.bytes), r.lineCount, r.totalLines, r.truncated]);
+					expect(await read(1, 7)).toEqual(["aaaa\nbb", 2, 4, true]);
+					expect(await read(1, 5)).toEqual(["aaaa\n", 2, 4, true]);
+					expect(await read(1, 4)).toEqual(["aaaa", 1, 4, true]);
+					expect(await read(3, 5)).toEqual(["cccc\n", 2, 4, false]);
+				},
+				timeout,
+			);
+
+			test(
+				"long lines are shortened on request and reported with their whole length",
+				async () => {
+					const b = backend();
+					const long = "x".repeat(200_000);
+					await b.writeFileBytes(at("long.lines"), bytes(`short\n${long}\nabcd\n${long}`));
+					const read = await b.readLines(at("long.lines"), {
+						startLine: 1,
+						maxBytes: 4096,
+						maxLineBytes: 1024,
+					});
+					const kept = "x".repeat(1024);
+					expect(text(read.bytes)).toBe(`short\n${kept}\nabcd\n${kept}`);
+					expect(read).toMatchObject({ lineCount: 4, totalLines: 4, truncated: false });
+					expect(read.cutLines).toEqual([
+						{ line: 2, bytes: 200_000 },
+						{ line: 4, bytes: 200_000 },
+					]);
+				},
+				timeout,
+			);
+
+			test(
+				"lines far into a large file are found, and the scan stops early only when more follow",
+				async () => {
+					const b = backend();
+					// 100 bytes per line, 8 MB.
+					const lines = 80_000;
+					const row = (n: number) => `${n}`.padEnd(99, ".");
+					await b.writeFileBytes(
+						at("large.lines"),
+						bytes(Array.from({ length: lines }, (_, i) => `${row(i + 1)}\n`).join("")),
+					);
+					const read = (startLine: number, maxLines: number) =>
+						b.readLines(at("large.lines"), { startLine, maxLines, maxBytes: 1024 * 1024 });
+					const head = await read(1, 2);
+					expect(text(head.bytes)).toBe(`${row(1)}\n${row(2)}`);
+					expect(head.totalLines).toBeUndefined();
+					const deep = await read(79_999, 100);
+					expect(text(deep.bytes)).toBe(`${row(79_999)}\n${row(80_000)}\n`);
+					expect(deep).toMatchObject({ lineCount: 3, totalLines: lines + 1, truncated: false });
+					expect(await read(lines + 2, 1)).toMatchObject({
+						lineCount: 0,
+						totalLines: lines + 1,
+						truncated: false,
+					});
+				},
+				timeout,
+			);
+
+			test(
+				"a line range of a missing file, a directory or another file than expected is an error",
+				async () => {
+					const b = backend();
+					await b.writeFileBytes(at("one.lines"), bytes("1"));
+					await b.writeFileBytes(at("two.lines"), bytes("2"));
+					const read = (name: string, expectedResolvedPath?: string) =>
+						b.readLines(at(name), { startLine: 1, maxBytes: 10, expectedResolvedPath });
+					const { canonicalPath: one } = await b.resolvePathIdentity(at("one.lines"));
+					const { canonicalPath: two } = await b.resolvePathIdentity(at("two.lines"));
+					expect(text((await read("one.lines", one)).bytes)).toBe("1");
+					await expect(read("one.lines", two)).rejects.toThrow();
+					await expect(read("absent.lines")).rejects.toThrow();
+					await expect(read(".")).rejects.toThrow();
+				},
+				timeout,
+			);
+
+			test(
 				"a missing path has no stat and does not exist",
 				async () => {
 					const b = backend();

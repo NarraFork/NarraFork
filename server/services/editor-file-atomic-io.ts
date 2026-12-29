@@ -9,6 +9,7 @@ import {
 	type EditorStageHandle,
 } from "../../shared/editor-provider-contracts";
 import type { EditorRpc, FsStatResult } from "../lib/agent/execution/rpc-types";
+import { encodeBase64 } from "../lib/base64";
 import { AppError } from "../lib/errors";
 import type { FileChangeLocalIo, LocalFileApplyResult } from "./file-change-local-io";
 import { readOrInitializeFileChangeSourceInstanceId } from "./file-change-runtime";
@@ -184,7 +185,7 @@ export function createEditorFileAtomicIo(options: EditorAtomicIoOptions): FileCh
 							offset,
 							bytes: chunk.length,
 							digest: createHash("sha256").update(chunk).digest("hex"),
-							dataB64: Buffer.from(chunk).toString("base64"),
+							dataB64: encodeBase64(chunk),
 						},
 						input.signal,
 					);
