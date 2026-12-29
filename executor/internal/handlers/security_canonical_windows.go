@@ -97,9 +97,19 @@ func windowsGuardReservedName(name string) bool {
 	return false
 }
 
-// lexicalPathIsCanonical reports whether normalizeWindowsGuardPath accepts path
-// unchanged, so its lexical spelling names the same object the guard resolves.
+// lexicalPathIsCanonical reports whether path is already in the normalized spelling
+// normalizeWindowsGuardPath gives it, so no Win32 alias can resolve it elsewhere.
 func lexicalPathIsCanonical(path string) bool {
-	normalized, err := normalizeWindowsGuardPath(path)
+	volume := filepath.VolumeName(path)
+	extended := ""
+	switch {
+	case len(volume) == 2 && volume[1] == ':':
+		extended = `\\?\` + path
+	case strings.HasPrefix(path, `\\`):
+		extended = `\\?\UNC\` + path[2:]
+	default:
+		return false
+	}
+	normalized, err := normalizeWindowsGuardPath(extended)
 	return err == nil && normalized == path
 }

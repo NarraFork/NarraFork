@@ -174,8 +174,10 @@ func TestWindowsJunctionNotTraversedOrListedByGlob(t *testing.T) {
 }
 
 func TestWindowsLexicalPathCanonicality(t *testing.T) {
-	if !lexicalPathIsCanonical(`C:\allowed\file.txt`) {
-		t.Fatal("regular path rejected for lexical check")
+	for _, path := range []string{`C:\allowed\file.txt`, `C:\allowed\dir\file.txt`, `\\server\share\file.txt`} {
+		if !lexicalPathIsCanonical(path) {
+			t.Fatalf("regular path %q rejected for lexical check", path)
+		}
 	}
 	for _, path := range []string{
 		`C:\allowed\secret.txt.`,
