@@ -533,4 +533,23 @@ describe("extractSubagentToPrimary", () => {
 			spy.mockRestore();
 		}
 	});
+
+	test("a failed summary creates no session", async () => {
+		seedPrimary();
+		seedSubagent("sub");
+		seedSourceMessage("m0", "sub", 0, "note");
+		const { narratorContext } = await import("../narrator-context");
+		const spy = spyOn(narratorContext, "generateContextSummary").mockRejectedValue(
+			new Error("model down"),
+		);
+		try {
+			const before = await db.select({ id: narrators.id }).from(narrators);
+			await expect(extractSubagentToPrimary("sub", { inheritMode: "compressed" })).rejects.toThrow(
+				"model down",
+			);
+			expect(await db.select({ id: narrators.id }).from(narrators)).toEqual(before);
+		} finally {
+			spy.mockRestore();
+		}
+	});
 });

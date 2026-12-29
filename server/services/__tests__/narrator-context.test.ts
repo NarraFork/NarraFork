@@ -405,9 +405,7 @@ describe("question inputs in actual summary provider requests", () => {
 				if (kind === "compact") {
 					await narratorContext.generateCompactSummary("n-question-summary", "en", rows);
 				} else {
-					await narratorContext.generateContextSummary("n-question-summary", "en", {
-						throwOnFailure: true,
-					});
+					await narratorContext.generateContextSummary("n-question-summary", "en");
 				}
 
 				expect(generateText).toHaveBeenCalledTimes(1);
@@ -451,9 +449,7 @@ describe("question inputs in actual summary provider requests", () => {
 			if (kind === "compact") {
 				await narratorContext.generateCompactSummary("n-question-summary", "en", rows);
 			} else {
-				await narratorContext.generateContextSummary("n-question-summary", "en", {
-					throwOnFailure: true,
-				});
+				await narratorContext.generateContextSummary("n-question-summary", "en");
 			}
 			const inputText = generateText.mock.calls[0][0].match(
 				/AskUserQuestion: input=(.*?) → output=/,
@@ -463,14 +459,21 @@ describe("question inputs in actual summary provider requests", () => {
 		});
 	}
 
+	test.each(["error", "blank"] as const)("fork reports a failed summary (%s)", async (kind) => {
+		history.mockResolvedValue(sourceRows(true) as never);
+		if (kind === "error") generateText.mockRejectedValueOnce(new Error("model down"));
+		else generateText.mockResolvedValueOnce({ text: " " } as never);
+		await expect(
+			narratorContext.generateContextSummary("n-question-summary"),
+		).rejects.toMatchObject({ code: "CONTEXT_SUMMARY_FAILED", statusCode: 502 });
+	});
+
 	test("fork with assistant prose still includes the synchronous question answer", async () => {
 		const rows = sourceRows(true);
 		rows[0].contentText = "The assistant asked a question.";
 		const before = structuredClone(rows);
 		history.mockResolvedValue(rows as never);
-		await narratorContext.generateContextSummary("n-question-summary", "en", {
-			throwOnFailure: true,
-		});
+		await narratorContext.generateContextSummary("n-question-summary", "en");
 		const text = generateText.mock.calls[0][0];
 		expect(text).toContain("[Assistant]: The assistant asked a question.");
 		expect(text).toContain(`input=${JSON.stringify(originalInput)} → output=`);

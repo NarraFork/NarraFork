@@ -1604,6 +1604,7 @@
 	"extractToPrimaryHint": "把这次探索上下文复制成主叙述者，可用 AskUserQuestion、Agent 等完整能力；原子代理本身不受影响。权限白/黑名单规则不会继承。",
 	"extractToPrimarySuccess": "已另存为主叙述者",
 	"extractToPrimaryFailed": "另存为主叙述者失败",
+	"extractToPrimarySummaryFailed": "前文摘要没有生成出来，还没有另存",
 	"selectedBlocks": "已选中 {{count}} 个块",
 	"batchCopy": "复制",
 	"batchCopySuccess": "已复制 {{count}} 个块到剪贴板",

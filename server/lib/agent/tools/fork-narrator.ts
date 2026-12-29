@@ -70,7 +70,7 @@ export const forkNarratorTool: ToolDefinition = {
 		try {
 			const { narratorService } = await import("@server/services/narrator-service");
 			const { sendMessage } = await import("@server/services/narrator-session");
-			const { getToolMessageWithParams } = await import("@server/lib/prompt-i18n");
+			const { getToolMessage, getToolMessageWithParams } = await import("@server/lib/prompt-i18n");
 			const locale = (ctx.locale ?? "en") as import("@server/lib/prompt-i18n").Locale;
 
 			const parent = await narratorService.getById(ctx.narratorId);
@@ -124,11 +124,16 @@ export const forkNarratorTool: ToolDefinition = {
 				});
 			});
 
+			const summaryFailed =
+				mode === "fork" && inheritMode === "compressed" && newNarrator.inheritMode === "full";
+			const success = getToolMessageWithParams("forkNarratorSuccess", locale, {
+				narratorId: newNarratorId,
+				title: newTitle,
+			});
 			return {
-				output: getToolMessageWithParams("forkNarratorSuccess", locale, {
-					narratorId: newNarratorId,
-					title: newTitle,
-				}),
+				output: summaryFailed
+					? `${success}\n\n${getToolMessage("forkNarratorSummaryFailed", locale)}`
+					: success,
 			};
 		} catch (err) {
 			const { getToolMessageWithParams } = await import("@server/lib/prompt-i18n");

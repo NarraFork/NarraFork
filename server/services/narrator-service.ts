@@ -3501,7 +3501,7 @@ export const narratorService = {
 			const origin = await resolveForkOrigin(source);
 			const parent = origin.settings;
 
-			const inheritMode = opts?.inheritMode ?? "fresh";
+			let inheritMode = opts?.inheritMode ?? "fresh";
 			const now = new Date().toISOString();
 			const id = generateId();
 
@@ -3515,13 +3515,23 @@ export const narratorService = {
 			if (inheritMode === "compressed") {
 				const { narratorContext } = await import("./narrator-context");
 				const locale = (opts?.locale ?? "en") as import("../lib/prompt-i18n").Locale;
-				contextSummary = await narratorContext.generateContextSummary(parentNarratorId, locale, {
-					userId: opts?.userId,
-				});
+				try {
+					contextSummary = await narratorContext.generateContextSummary(parentNarratorId, locale, {
+						userId: opts?.userId,
+					});
+				} catch (error) {
+					// The history itself needs no model: inherit it rather than fork without context.
+					logger.warn("Fork summary failed; inheriting the full history instead", {
+						narratorId: parentNarratorId,
+						error: String(error),
+					});
+					inheritMode = "full";
+				}
 				if (contextSummary && parent.systemPrompt) {
 					systemPrompt = `${parent.systemPrompt}\n\n## Previous Context Summary\n\nThis session continues from a previous conversation. Here is a summary of the prior context:\n\n${contextSummary}`;
 				}
-			} else if (inheritMode === "full") {
+			}
+			if (inheritMode === "full") {
 				// Do NOT inherit apiConversationId: forked narrators must use their
 				// own upstream session to avoid sharing a sticky routing slot in NUG
 				// (which causes queue contention and unintended co-migration on
