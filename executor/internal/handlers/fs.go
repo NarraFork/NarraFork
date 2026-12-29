@@ -159,7 +159,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	var buf []byte
 	var probeTruncated bool
 	opened, err := h.guardedRead(parent, guardedReadRequest{p.Path, p.ExpectedResolvedPath, p.TimeoutMs},
-		func(ctx context.Context, f *os.File, check func() error) (err error) {
+		func(ctx context.Context, f *os.File, size int64, check func() error) (err error) {
 			if raw, exists := params["offset"]; exists {
 				n, ok := raw.(float64)
 				if !ok || n < 0 || n > 9007199254740991 || float64(offset) != n {
@@ -169,7 +169,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 			if _, err := f.Seek(offset, io.SeekStart); err != nil {
 				return err
 			}
-			buf, probeTruncated, err = readFileChunks(ctx, f, maxBytes, check)
+			buf, probeTruncated, err = readFileChunks(ctx, f, maxBytes, max(size-offset, 0), check)
 			return err
 		})
 	if err != nil {
@@ -215,7 +215,7 @@ type guardedReadFile struct {
 func (h *Handlers) guardedRead(
 	parent context.Context,
 	req guardedReadRequest,
-	read func(ctx context.Context, f *os.File, check func() error) error,
+	read func(ctx context.Context, f *os.File, size int64, check func() error) error,
 ) (*guardedReadFile, error) {
 	timeoutMs := intOr(req.timeoutMs, 120000)
 	if timeoutMs <= 0 || timeoutMs > 120000 {
@@ -265,7 +265,7 @@ func (h *Handlers) guardedRead(
 		}
 		return ctx.Err()
 	}
-	if err := read(ctx, f, check); err != nil {
+	if err := read(ctx, f, info.Size(), check); err != nil {
 		return nil, err
 	}
 	finalInfo, err := f.Stat()
@@ -297,17 +297,33 @@ func (h *Handlers) guardedRead(
 	}, nil
 }
 
-func readFileChunks(ctx context.Context, reader io.Reader, maxBytes int64, check func() error) ([]byte, bool, error) {
-	buf := make([]byte, maxBytes+1)
+// readFileChunks reads at most maxBytes; sizeHint sizes the first buffer from the
+// file's reported length, and the buffer grows if the file turns out longer.
+func readFileChunks(ctx context.Context, reader io.Reader, maxBytes, sizeHint int64, check func() error) ([]byte, bool, error) {
+	limit := maxBytes + 1
+	capacity := sizeHint
+	if capacity < 0 {
+		capacity = 0
+	}
+	if capacity < limit {
+		capacity++
+	}
+	if capacity > limit {
+		capacity = limit
+	}
+	buf := make([]byte, capacity)
 	n := 0
-	for n < len(buf) {
+	for n < int(limit) {
 		if err := check(); err != nil {
 			return nil, false, err
 		}
-		end := n + 64*1024
-		if end > len(buf) {
-			end = len(buf)
+		if n == len(buf) {
+			next := min(max(int64(len(buf))*2, int64(len(buf))+64*1024), limit)
+			grown := make([]byte, next)
+			copy(grown, buf[:n])
+			buf = grown
 		}
+		end := min(n+64*1024, len(buf))
 		count, err := reader.Read(buf[n:end])
 		n += count
 		if err != nil {

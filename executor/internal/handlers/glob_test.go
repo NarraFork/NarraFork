@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -324,4 +325,78 @@ func TestGlobFixedPrefixDoesNotFollowDirectorySymlinks(t *testing.T) {
 		}
 		assertGlobMatches(t, result, want)
 	}
+}
+
+func TestGlobGuardRulesApplyToNonLinkEntries(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	writeGlobFixture(t, root, "a.go", "secret/hidden.go", "secret/ok.txt", "visible/keep.go")
+	writeGlobFixture(t, outside, "outside.go")
+	requireSymlink(t, filepath.Join(outside, "outside.go"), filepath.Join(root, "escape.go"))
+	requireSymlink(t, outside, filepath.Join(root, "escapedir"))
+	requireSymlink(t, filepath.Join(root, "a.go"), filepath.Join(root, "alias.go"))
+	rules := []PathRule{
+		{Action: RuleAllow, Path: root},
+		{Action: RuleDeny, Path: filepath.Join(root, "secret")},
+	}
+	h := New(NewPathGuardWithRules(rules), 64*1024)
+	result, err := h.GlobContext(context.Background(), map[string]any{"cwd": root, "pattern": "**/*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertGlobMatches(t, result, []string{"a.go", "alias.go", "visible/keep.go"})
+}
+
+func TestGlobConcurrentLimitsAndMatches(t *testing.T) {
+	root := t.TempDir()
+	var paths []string
+	for dir := 0; dir < 24; dir++ {
+		for file := 0; file < 4; file++ {
+			paths = append(paths, fmt.Sprintf("d%02d/f%d.txt", dir, file))
+		}
+	}
+	writeGlobFixture(t, root, paths...)
+	h := New(NewPathGuard([]string{root}), 64*1024)
+	all, err := h.GlobContext(context.Background(), map[string]any{
+		"cwd": root, "pattern": "**/*.txt", "maxResults": 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertGlobMatches(t, all, paths)
+	for i := 0; i < 5; i++ {
+		limited, err := h.GlobContext(context.Background(), map[string]any{
+			"cwd": root, "pattern": "**/*.txt", "maxResults": 7,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := limited.(map[string]any)
+		if got := len(payload["matches"].([]string)); got != 7 || payload["truncated"] != true {
+			t.Fatalf("limit under concurrency: got %d truncated=%v", got, payload["truncated"])
+		}
+	}
+	budget, err := h.GlobContext(context.Background(), map[string]any{
+		"cwd": root, "pattern": "**/*.txt", "maxBytes": 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := budget.(map[string]any)
+	if got := len(payload["matches"].([]string)); got != 2 || payload["truncated"] != true {
+		t.Fatalf("byte budget under concurrency: got %d truncated=%v", got, payload["truncated"])
+	}
+}
+
+func TestGlobSkipsPrivateRoots(t *testing.T) {
+	root := t.TempDir()
+	writeGlobFixture(t, root, "visible/keep.go", "private/secret.go", ".narrafork/state.json")
+	h := New(NewPathGuard([]string{root}), 64*1024)
+	h.guard.protectPrivateRoot(filepath.Join(root, "private"))
+	h.guard.protectPrivateRoot(filepath.Join(root, ".narrafork"))
+	result, err := h.GlobContext(context.Background(), map[string]any{"cwd": root, "pattern": "**/*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertGlobMatches(t, result, []string{"visible/keep.go"})
 }

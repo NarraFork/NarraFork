@@ -9,17 +9,26 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type checkingContext struct {
 	context.Context
+	mu     sync.Mutex
 	checks int
 	check  func(int) error
 }
 
-func (c *checkingContext) Err() error { c.checks++; return c.check(c.checks) }
+func (c *checkingContext) Err() error {
+	c.mu.Lock()
+	c.checks++
+	n := c.checks
+	c.mu.Unlock()
+	return c.check(n)
+}
 
 func TestGlobBoundedFiltersAndDirectoryNavigation(t *testing.T) {
 	root := t.TempDir()
@@ -131,13 +140,41 @@ func (r *cancelAfterRead) Read(buffer []byte) (int, error) {
 func TestBoundedReadCancelsBetweenChunksAndDetectsProbeByte(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	reader := &cancelAfterRead{cancel: cancel}
-	_, _, err := readFileChunks(ctx, reader, 1024*1024, ctx.Err)
+	_, _, err := readFileChunks(ctx, reader, 1024*1024, 0, ctx.Err)
 	if !errors.Is(err, context.Canceled) || reader.calls != 1 {
 		t.Fatalf("read did not stop between chunks: calls=%d err=%v", reader.calls, err)
 	}
-	data, truncated, err := readFileChunks(context.Background(), bytes.NewReader(bytes.Repeat([]byte{'x'}, 100)), 20, func() error { return nil })
+	data, truncated, err := readFileChunks(context.Background(), bytes.NewReader(bytes.Repeat([]byte{'x'}, 100)), 20, 0, func() error { return nil })
 	if err != nil || !truncated || len(data) != 20 {
 		t.Fatalf("missing overflow probe: n=%d truncated=%v err=%v", len(data), truncated, err)
+	}
+}
+
+func TestReadFileChunksSizesFromHintAndGrows(t *testing.T) {
+	read := func(content string, maxBytes, hint int64) (int, int, bool, error) {
+		data, truncated, err := readFileChunks(context.Background(), bytes.NewReader([]byte(content)), maxBytes, hint, func() error { return nil })
+		return len(data), cap(data), truncated, err
+	}
+	if n, capacity, truncated, err := read("", 100, 0); err != nil || n != 0 || truncated || capacity > 1 {
+		t.Fatalf("empty read: n=%d cap=%d truncated=%v err=%v", n, capacity, truncated, err)
+	}
+	if n, capacity, truncated, err := read(strings.Repeat("x", 20), 100, 20); err != nil || n != 20 || truncated || capacity > 21 {
+		t.Fatalf("hinted read: n=%d cap=%d truncated=%v err=%v", n, capacity, truncated, err)
+	}
+	if n, _, truncated, err := read(strings.Repeat("x", 200), 1000, 10); err != nil || n != 200 || truncated {
+		t.Fatalf("grown read: n=%d truncated=%v err=%v", n, truncated, err)
+	}
+	if n, _, truncated, err := read("short", 100, 90); err != nil || n != 5 || truncated {
+		t.Fatalf("oversized hint read: n=%d truncated=%v err=%v", n, truncated, err)
+	}
+	if n, _, truncated, err := read(strings.Repeat("x", 50), 20, 5); err != nil || n != 20 || !truncated {
+		t.Fatalf("grown truncation: n=%d truncated=%v err=%v", n, truncated, err)
+	}
+	if n, _, truncated, err := read(strings.Repeat("x", 10), 100, -5); err != nil || n != 10 || truncated {
+		t.Fatalf("negative hint read: n=%d truncated=%v err=%v", n, truncated, err)
+	}
+	if n, _, truncated, err := read(strings.Repeat("x", 50), 20, 20); err != nil || n != 20 || !truncated {
+		t.Fatalf("hint at maxBytes read: n=%d truncated=%v err=%v", n, truncated, err)
 	}
 }
 

@@ -96,3 +96,10 @@ func windowsGuardReservedName(name string) bool {
 	}
 	return false
 }
+
+// lexicalPathIsCanonical reports whether normalizeWindowsGuardPath accepts path
+// unchanged, so its lexical spelling names the same object the guard resolves.
+func lexicalPathIsCanonical(path string) bool {
+	normalized, err := normalizeWindowsGuardPath(path)
+	return err == nil && normalized == path
+}

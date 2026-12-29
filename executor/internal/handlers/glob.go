@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -67,95 +71,221 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 	dot := p.Dot
 	includeDirs := p.IncludeDirectories
 	query := strings.ToLower(p.Query)
-	type match struct {
-		path    string
-		modTime int64
+	w := &globWalk{
+		guard:       h.guard,
+		parent:      parent,
+		ctx:         ctx,
+		pattern:     pattern,
+		dot:         dot,
+		includeDirs: includeDirs,
+		query:       query,
+		canDescend:  globDirectoryMatcher(pattern),
+		maxResults:  maxResults,
+		maxBytes:    maxBytes,
+		usedBytes:   2,
 	}
-	matches := make([]match, 0)
-	var usedBytes int64 = 2
-	check := func() error {
-		if err := parent.Err(); err != nil {
-			return err
-		}
-		return ctx.Err()
+	if err := w.run(cwd); err != nil && !errors.Is(err, errGlobLimit) {
+		return nil, err
 	}
-	canDescend := globDirectoryMatcher(pattern)
-	var walk func(string, string, int) error
-	walk = func(dir, relative string, depth int) error {
-		if err := check(); err != nil {
-			return err
-		}
-		f, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		for {
-			if err := check(); err != nil {
-				return err
-			}
-			entries, readErr := f.ReadDir(128)
-			for _, entry := range entries {
-				if err := check(); err != nil {
-					return err
-				}
-				if !dot && strings.HasPrefix(entry.Name(), ".") {
-					continue
-				}
-				rel := entry.Name()
-				if relative != "" {
-					rel = relative + "/" + rel
-				}
-				abs := filepath.Join(dir, entry.Name())
-				// Executor-side deny rules also prune subtrees and candidate metadata.
-				if _, err := h.guard.CheckExisting(abs); err != nil {
-					continue
-				}
-				matched, err := doublestar.Match(pattern, rel)
-				if err != nil {
-					return err
-				}
-				if matched && (includeDirs || !entry.IsDir()) && (query == "" || strings.Contains(strings.ToLower(rel), query)) {
-					encoded, _ := json.Marshal(rel)
-					size := int64(len(encoded) + 1)
-					if int64(len(matches)) >= maxResults || usedBytes+size > maxBytes {
-						return errGlobLimit
-					}
-					var mt int64
-					if info, err := entry.Info(); err == nil {
-						mt = info.ModTime().UnixNano()
-					}
-					matches = append(matches, match{rel, mt})
-					usedBytes += size
-				}
-				if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && canDescend(entry.Name(), depth) {
-					if err := walk(abs, rel, depth+1); err != nil {
-						return err
-					}
-				}
-			}
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
-					return nil
-				}
-				return readErr
-			}
-		}
-	}
-	walkErr := walk(cwd, "", 0)
-	if walkErr != nil && !errors.Is(walkErr, errGlobLimit) {
-		return nil, walkErr
-	}
-	if err := check(); err != nil {
+	if err := w.check(); err != nil {
 		return nil, err
 	}
 	// Only sort the already-bounded subset, never collect the whole tree first.
-	sort.SliceStable(matches, func(i, j int) bool { return matches[i].modTime > matches[j].modTime })
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
+	sort.SliceStable(w.matches, func(i, j int) bool { return w.matches[i].modTime > w.matches[j].modTime })
+	out := make([]string, 0, len(w.matches))
+	for _, m := range w.matches {
 		out = append(out, m.path)
 	}
-	return map[string]any{"matches": out, "truncated": errors.Is(walkErr, errGlobLimit)}, nil
+	return map[string]any{"matches": out, "truncated": errors.Is(w.failure, errGlobLimit)}, nil
+}
+
+type globMatch struct {
+	path    string
+	modTime int64
+}
+
+type globDirTask struct {
+	dir      string
+	relative string
+	depth    int
+}
+
+// globWalk visits directories from a shared queue on a few workers. Matches,
+// limits and the first failure stay under one lock.
+type globWalk struct {
+	guard       *PathGuard
+	parent      context.Context
+	ctx         context.Context
+	pattern     string
+	dot         bool
+	includeDirs bool
+	query       string
+	canDescend  func(string, int) bool
+	maxResults  int64
+	maxBytes    int64
+	mu          sync.Mutex
+	cond        *sync.Cond
+	queue       []globDirTask
+	active      int
+	matches     []globMatch
+	usedBytes   int64
+	failure     error
+	stopped     atomic.Bool
+}
+
+func (w *globWalk) run(cwd string) error {
+	w.cond = sync.NewCond(&w.mu)
+	w.queue = []globDirTask{{dir: cwd}}
+	workers := min(runtime.GOMAXPROCS(0), 8)
+	var group sync.WaitGroup
+	for range workers {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			w.worker()
+		}()
+	}
+	group.Wait()
+	return w.failure
+}
+
+func (w *globWalk) check() error {
+	if err := w.parent.Err(); err != nil {
+		return err
+	}
+	return w.ctx.Err()
+}
+
+func (w *globWalk) fail(err error) {
+	w.mu.Lock()
+	if w.failure == nil || (errors.Is(w.failure, errGlobLimit) && !errors.Is(err, errGlobLimit)) {
+		w.failure = err
+	}
+	w.stopped.Store(true)
+	w.cond.Broadcast()
+	w.mu.Unlock()
+}
+
+func (w *globWalk) worker() {
+	for {
+		w.mu.Lock()
+		for len(w.queue) == 0 && !w.stopped.Load() && w.active > 0 {
+			w.cond.Wait()
+		}
+		if w.stopped.Load() || len(w.queue) == 0 {
+			w.mu.Unlock()
+			return
+		}
+		task := w.queue[len(w.queue)-1]
+		w.queue = w.queue[:len(w.queue)-1]
+		w.active++
+		w.mu.Unlock()
+		if err := w.process(task); err != nil {
+			w.fail(err)
+		}
+		w.mu.Lock()
+		w.active--
+		if len(w.queue) == 0 && w.active == 0 {
+			w.cond.Broadcast()
+		}
+		w.mu.Unlock()
+	}
+}
+
+func (w *globWalk) process(task globDirTask) error {
+	if err := w.check(); err != nil {
+		return err
+	}
+	if w.stopped.Load() {
+		return nil
+	}
+	f, err := os.Open(task.dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// Directory contents are only treated as canonical children of task.dir while
+	// it still resolves to the path this walk authorized.
+	canonical, err := canonicalGuardPath(task.dir)
+	if err != nil || !samePath(canonical, task.dir) {
+		return nil
+	}
+	if _, err := w.guard.checkResolved(canonical); err != nil {
+		return nil
+	}
+	for {
+		if err := w.check(); err != nil {
+			return err
+		}
+		entries, readErr := f.ReadDir(128)
+		for _, entry := range entries {
+			if err := w.check(); err != nil {
+				return err
+			}
+			if w.stopped.Load() {
+				return nil
+			}
+			if !w.dot && strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			rel := entry.Name()
+			if task.relative != "" {
+				rel = task.relative + "/" + rel
+			}
+			abs := filepath.Join(task.dir, entry.Name())
+			// Deny rules also prune subtrees and candidate metadata. A non-link entry
+			// under an already canonical directory resolves to its lexical path; links
+			// and other special entries are resolved before the guard check.
+			entryType := entry.Type()
+			if (entryType == 0 || entryType == os.ModeDir) && lexicalPathIsCanonical(abs) {
+				if _, err := w.guard.checkResolved(abs); err != nil {
+					continue
+				}
+			} else if _, err := w.guard.CheckExisting(abs); err != nil {
+				continue
+			}
+			matched, err := doublestar.Match(w.pattern, rel)
+			if err != nil {
+				return err
+			}
+			if matched && (w.includeDirs || !entry.IsDir()) && (w.query == "" || strings.Contains(strings.ToLower(rel), w.query)) {
+				encoded, _ := json.Marshal(rel)
+				if err := w.addMatch(rel, entry, int64(len(encoded)+1)); err != nil {
+					return err
+				}
+			}
+			if entry.IsDir() && entryType&os.ModeSymlink == 0 && !w.stopped.Load() && w.canDescend(entry.Name(), task.depth) {
+				w.mu.Lock()
+				w.queue = append(w.queue, globDirTask{dir: abs, relative: rel, depth: task.depth + 1})
+				w.cond.Signal()
+				w.mu.Unlock()
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return readErr
+		}
+	}
+}
+
+func (w *globWalk) addMatch(rel string, entry fs.DirEntry, size int64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped.Load() {
+		return nil
+	}
+	if int64(len(w.matches)) >= w.maxResults || w.usedBytes+size > w.maxBytes {
+		return errGlobLimit
+	}
+	var modTime int64
+	if info, err := entry.Info(); err == nil {
+		modTime = info.ModTime().UnixNano()
+	}
+	w.matches = append(w.matches, globMatch{rel, modTime})
+	w.usedBytes += size
+	return nil
 }
 
 // globDirectoryMatcher only descends through directory segments that can still
