@@ -44,6 +44,13 @@ function HiddenStatus({ members, t }: { members: RecentTab[]; t: T }) {
 	);
 }
 
+export interface RecentTabContextMenuEvent {
+	preventDefault: () => void;
+	stopPropagation: () => void;
+	clientX: number;
+	clientY: number;
+}
+
 export interface RecentTabFolderHeaderProps {
 	folder: RecentTab;
 	members: RecentTab[];
@@ -53,7 +60,7 @@ export interface RecentTabFolderHeaderProps {
 	/** A hidden member is the page currently open. */
 	active: boolean;
 	onToggle: () => void;
-	onContextMenu: (e: React.MouseEvent, tab: RecentTab) => void;
+	onContextMenu: (e: RecentTabContextMenuEvent, tab: RecentTab) => void;
 	/** Touch: a left swipe opens the context menu (there is no right-click). */
 	onSwipeMenu?: (tab: RecentTab, x: number, y: number) => void;
 	isDragging?: boolean;
@@ -89,10 +96,29 @@ export function RecentTabFolderHeader({
 		[onSwipeMenu, folder],
 	);
 	const swipe = useRowSwipe({ isDragging: !!isDragging, onMenu });
+	const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+		dragProps?.onKeyDown?.(e);
+		if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+		if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+			e.preventDefault();
+			e.stopPropagation();
+			const rect = e.currentTarget.getBoundingClientRect();
+			onContextMenu(
+				{
+					preventDefault: () => e.preventDefault(),
+					stopPropagation: () => e.stopPropagation(),
+					clientX: rect.left + rect.width / 2,
+					clientY: rect.bottom,
+				},
+				folder,
+			);
+		}
+	};
 	return (
 		<div
 			ref={outerRef}
 			{...dragProps}
+			onKeyDown={handleKeyDown}
 			data-tab-sort-id={`folder:${folder.id}`}
 			style={{ overflow: "hidden", touchAction: "pan-y", position: "relative" }}
 		>
@@ -117,6 +143,7 @@ export function RecentTabFolderHeader({
 						onContextMenu(e, folder);
 					}}
 					aria-expanded={!collapsed}
+					aria-keyshortcuts="Shift+F10"
 					aria-label={t(collapsed ? "expandFolder" : "collapseFolder", { name: folder.title })}
 					label={
 						<Text className="nf-nav-title" size="sm" truncate>

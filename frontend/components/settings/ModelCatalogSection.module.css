@@ -57,8 +57,12 @@
 }
 
 .row:hover,
+.row:focus-within,
 .source:hover,
-.pick:hover {
+.source:focus-within,
+.pick:hover,
+.pick:focus-visible,
+.pick:focus-within {
 	background: var(--mantine-color-default-hover);
 }
 
@@ -107,6 +111,7 @@
 }
 
 .grid button:hover,
+.grid button:focus-visible,
 .grid .accent,
 .grid .merge {
 	color: var(--accent);

@@ -111,6 +111,7 @@ import {
 import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
 import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
 import {
+	type RecentTabContextMenuEvent,
 	recentTabFolderCardStyle,
 	RecentTabFolderHeader,
 	type RecentTabFolderHeaderProps,
@@ -774,7 +775,7 @@ function ScopedRecentTabList({
 	);
 
 	const handleContextMenu = useCallback(
-		(e: React.MouseEvent, tab: RecentTab) => {
+		(e: RecentTabContextMenuEvent, tab: RecentTab) => {
 			e.preventDefault();
 			e.stopPropagation();
 			setCtxMenu({ x: e.clientX, y: e.clientY, key: recentTabMenuKey(tab) });
@@ -1769,7 +1770,7 @@ interface TabItemBodyProps {
 	 */
 	onSwipeMenu?: (tab: RecentTab, x: number, y: number) => void;
 	onNavigate?: () => void;
-	onContextMenu: (e: React.MouseEvent, tab: RecentTab) => void;
+	onContextMenu: (e: RecentTabContextMenuEvent, tab: RecentTab) => void;
 	onPrefetch?: (tab: RecentTab) => void;
 	/** True while dnd-kit is dragging this row — suppresses the swipe-to-close gesture. */
 	isDragging?: boolean;
@@ -1883,12 +1884,36 @@ function TabItemBody({
 		[onContextMenu, tab, swipe.touching, hover],
 	);
 
+	const handleKeyDown = useCallback(
+		(e: React.KeyboardEvent<HTMLElement>) => {
+			dragProps?.onKeyDown?.(e);
+			if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+			if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+				e.preventDefault();
+				e.stopPropagation();
+				hover?.hide();
+				const rect = e.currentTarget.getBoundingClientRect();
+				onContextMenu(
+					{
+						preventDefault: () => e.preventDefault(),
+						stopPropagation: () => e.stopPropagation(),
+						clientX: rect.left + rect.width / 2,
+						clientY: rect.bottom,
+					},
+					tab,
+				);
+			}
+		},
+		[dragProps, hover, onContextMenu, tab],
+	);
+
 	// Icon and body use the same sensors and cross-surface drag bridge.
 	const dragNarratorId = recentTabLiveNarratorId(tab);
 	return (
 		<div
 			ref={outerRef}
 			{...dragProps}
+			onKeyDown={handleKeyDown}
 			style={{
 				...outerStyle,
 				overflow: "hidden",
@@ -1906,6 +1931,7 @@ function TabItemBody({
 					className="nf-nav-recent"
 					py={6}
 					active={active}
+					aria-keyshortcuts="Shift+F10"
 					onClick={handleClick}
 					onPointerEnter={handlePointerEnter}
 					onPointerLeave={handlePointerLeave}

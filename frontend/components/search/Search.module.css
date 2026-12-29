@@ -37,12 +37,16 @@
 	transition: border-color 120ms ease;
 }
 
-.result:hover {
+.result:hover,
+.result:focus-within {
 	border-color: var(--mantine-color-default-border-hover, var(--mantine-color-gray-4));
 }
 
 .resultLink:hover .resultTitle,
-.resultTitle:hover {
+.resultLink:focus-visible .resultTitle,
+.resultLink:focus-within .resultTitle,
+.resultTitle:hover,
+.resultTitle:focus-visible {
 	color: var(--mantine-primary-color-filled);
 }
 
@@ -58,6 +62,8 @@
 	color: inherit;
 }
 
-.hit:hover {
+.hit:hover,
+.hit:focus-visible,
+.hit:focus-within {
 	background: var(--mantine-color-default-hover);
 }

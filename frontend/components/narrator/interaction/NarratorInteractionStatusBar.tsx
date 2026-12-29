@@ -6,7 +6,6 @@ import {
 	Group,
 	Loader,
 	Menu,
-	NativeSelect,
 	Popover,
 	Text,
 	Tooltip,
@@ -77,7 +76,7 @@ import { QuotaSnapshotIndicator } from "../model/QuotaSnapshotIndicator";
 import { useModelMenuCatalog } from "../model/use-model-menu-catalog";
 import type { useModelMenuProviderBadges } from "../model/use-model-menu-provider-badges";
 import type { ProviderHeaderActions } from "../model/use-model-menu-refresh-props";
-import { PERM_MODE_ICONS, PERM_MODES } from "../narrator-panel-types";
+import { PERM_MODE_ICONS } from "../narrator-panel-types";
 import type { RetryInfo } from "../useNarratorPanelWS";
 import { InlineOverrideActions } from "./InlineOverrideActions";
 import type { Mutate, PendingMutate } from "./mutate";
@@ -95,9 +94,19 @@ type ReasoningEffortValue = "none" | "low" | "medium" | "high" | "xhigh" | "max"
 type StatusBarDisplay = ReturnType<typeof getNarratorStatusBarDisplay>;
 type WorkIndicatorPlan = ReturnType<typeof planNarratorWorkIndicator>;
 
-// Options for the permission-mode NativeSelect trigger. Derived from the shared
-// PERM_MODES so the label keys stay in lockstep with the menu items.
-const PERM_MODE_DATA = PERM_MODES.map((m) => ({ value: m, label: `perm_${m}` }));
+const DESKTOP_MENU_TRIGGER_STYLE: React.CSSProperties = {
+	display: "flex",
+	alignItems: "center",
+	gap: 6,
+	paddingInline: 8,
+	height: 30,
+	border: "1px solid var(--mantine-color-default-border)",
+	borderRadius: "var(--mantine-radius-sm)",
+	background: "var(--mantine-color-default)",
+	userSelect: "none",
+	WebkitTouchCallout: "none",
+	flexShrink: 0,
+};
 
 interface ViewerInfo {
 	userId: string;
@@ -340,6 +349,8 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 	);
 	type ModelMenu = "desktop" | "mobile" | "quickDesktop" | "quickMobile";
 	const [openMenu, setOpenMenu] = useState<ModelMenu>();
+	const [reasoningMenuOpen, setReasoningMenuOpen] = useState(false);
+	const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
 	const { dialog, closeDialog, showDetails, editLibrary } = useModelMenuDialogs(
 		() => setOpenMenu(undefined),
 		observedModel,
@@ -920,22 +931,34 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 
 												{/* Reasoning Effort (Codex + Anthropic providers) */}
 												{reasoning.supported && (
-													<Menu {...inputMenu.menuProps} position="top-end">
+													<Menu
+														{...inputMenu.menuProps}
+														position="top-end"
+														opened={reasoningMenuOpen}
+														onChange={setReasoningMenuOpen}
+													>
 														<Menu.Target>
-															<NativeSelect
+															<UnstyledButton
 																{...inputMenu.targetProps}
-																size="xs"
-																data={[
-																	{
-																		value: reasoning.displayed,
-																		label: t(`reasoning_${reasoning.displayed}`),
-																	},
-																]}
-																value={reasoning.displayed}
-																onChange={() => {}}
-																onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-																style={{ pointerEvents: "auto", flexShrink: 0 }}
-															/>
+																type="button"
+																data-reasoning-trigger="desktop"
+																aria-label={`${t("reasoningEffort")} · ${t(`reasoning_${reasoning.displayed}`)}`}
+																aria-haspopup="menu"
+																aria-expanded={reasoningMenuOpen}
+																onKeyDown={(event: React.KeyboardEvent) => {
+																	inputMenu.targetProps.onKeyDown();
+																	if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+																		event.preventDefault();
+																		setReasoningMenuOpen(true);
+																	}
+																}}
+																style={DESKTOP_MENU_TRIGGER_STYLE}
+															>
+																<Text span size="xs">
+																	{t(`reasoning_${reasoning.displayed}`)}
+																</Text>
+																<IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />
+															</UnstyledButton>
 														</Menu.Target>
 														<Menu.Dropdown style={{ maxHeight: "60vh", overflowY: "auto" }}>
 															<ReasoningEffortMenuItems
@@ -965,124 +988,133 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 												{codexControls.supportsCodexControls &&
 													!isMobileViewport &&
 													codexControls.renderFastModeControl("top-end")}
-												<Tooltip
-													label={
-														narrator.isAskInPassing
-															? t("askInPassing_readOnlyHint")
-															: t("permissionMode")
-													}
-												>
-													{narrator.isAskInPassing ? (
-														<NativeSelect
-															{...inputMenu.targetProps}
-															size="xs"
-															leftSection={PERM_MODE_ICONS.readOnly ?? <IconShield size={14} />}
-															data={[{ value: "readOnly", label: t("perm_readOnly") }]}
-															value="readOnly"
-															onChange={() => {}}
+												{narrator.isAskInPassing ? (
+													<Tooltip label={t("askInPassing_readOnlyHint")}>
+														<UnstyledButton
+															type="button"
 															disabled
-															style={{ pointerEvents: "auto", opacity: 0.6, flexShrink: 0 }}
-														/>
-													) : (
-														<Menu {...inputMenu.menuProps} position="top-end">
-															<Menu.Target>
-																<NativeSelect
+															aria-label={`${t("askInPassing_readOnlyHint")} · ${t("perm_readOnly")}`}
+															style={{ ...DESKTOP_MENU_TRIGGER_STYLE, opacity: 0.6 }}
+														>
+															<span style={{ display: "flex", flexShrink: 0 }} aria-hidden>
+																{PERM_MODE_ICONS.readOnly ?? <IconShield size={14} />}
+															</span>
+															<Text span size="xs">
+																{t("perm_readOnly")}
+															</Text>
+															<IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />
+														</UnstyledButton>
+													</Tooltip>
+												) : (
+													<Menu
+														{...inputMenu.menuProps}
+														position="top-end"
+														opened={permissionMenuOpen}
+														onChange={setPermissionMenuOpen}
+													>
+														<Menu.Target>
+															<Tooltip label={t("permissionMode")} disabled={permissionMenuOpen}>
+																<UnstyledButton
 																	{...inputMenu.targetProps}
-																	size="xs"
-																	leftSection={
-																		PERM_MODE_ICONS[narrator.permissionMode ?? "default"] ?? (
+																	type="button"
+																	data-permission-trigger="desktop"
+																	aria-label={`${t("permissionMode")} · ${t(`perm_${narrator.permissionMode ?? "default"}`)}`}
+																	aria-haspopup="menu"
+																	aria-expanded={permissionMenuOpen}
+																	onKeyDown={(event: React.KeyboardEvent) => {
+																		inputMenu.targetProps.onKeyDown();
+																		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+																			event.preventDefault();
+																			setPermissionMenuOpen(true);
+																		}
+																	}}
+																	style={DESKTOP_MENU_TRIGGER_STYLE}
+																>
+																	<span style={{ display: "flex", flexShrink: 0 }} aria-hidden>
+																		{PERM_MODE_ICONS[narrator.permissionMode ?? "default"] ?? (
 																			<IconShield size={14} />
-																		)
-																	}
-																	data={PERM_MODE_DATA.map((d) => ({
-																		value: d.value,
-																		label: t(d.label),
-																	}))}
-																	value={narrator.permissionMode ?? "default"}
-																	onChange={() => {}}
-																	onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-																	style={{ pointerEvents: "auto", flexShrink: 0 }}
-																/>
-															</Menu.Target>
-															<Menu.Dropdown style={{ maxHeight: "60vh", overflowY: "auto" }}>
-																<PermissionMenuContent
-																	currentMode={narrator.permissionMode ?? "default"}
-																	availablePermissionModes={permission.availableModes}
-																	permissionModesUnavailableReason={permission.unavailableReason}
-																	onSelectPermissionMode={(m) =>
-																		permission.mutation.mutate({
-																			id: narratorId,
-																			permissionMode: m,
-																		})
-																	}
-																	t={t}
-																	hasPlanTrait={permission.hasPlanTrait}
-																	onTogglePlanMode={permission.togglePlanMode}
-																	planModePending={permission.planModePending}
-																	planModeSupported={permission.planModeSupported}
-																	planModeUnsupportedReason={permission.planModeUnsupportedReason}
-																	showPlanReflectionAutoApproveToggle={
-																		permission.planReflection.supported &&
-																		((narrator.permissionMode ?? "default") === "acceptEdits" ||
-																			(narrator.permissionMode ?? "default") ===
-																				"bypassPermissions")
-																	}
-																	planReflectionAutoApproveOverride={
-																		permission.planReflection.override
-																	}
-																	planReflectionAutoApproveEffective={
-																		permission.planReflection.effective
-																	}
-																	planReflectionAutoApproveGlobal={permission.planReflection.global}
-																	onPlanReflectionAutoApproveChange={
-																		permission.planReflection.onChange
-																	}
-																	onFollowDefaultPlanReflection={
-																		permission.planReflection.onFollowDefault
-																	}
-																	onSetPlanReflectionAsDefault={
-																		permission.planReflection.onSetAsDefault
-																	}
-																	showQuestionReflectionToggle={
-																		permission.questionReflection.supported
-																	}
-																	questionReflectionOverride={
-																		permission.questionReflection.override
-																	}
-																	questionReflectionEffective={
-																		permission.questionReflection.effective
-																	}
-																	questionReflectionGlobal={permission.questionReflection.global}
-																	onQuestionReflectionChange={
-																		permission.questionReflection.onChange
-																	}
-																	onFollowDefaultQuestionReflection={
-																		permission.questionReflection.onFollowDefault
-																	}
-																	onSetQuestionReflectionAsDefault={
-																		permission.questionReflection.onSetAsDefault
-																	}
-																	showDangerReflectionToggle={permission.dangerReflection.supported}
-																	dangerReflectionOverride={permission.dangerReflection.override}
-																	dangerReflectionEffectiveLevel={
-																		permission.dangerReflection.effectiveLevel
-																	}
-																	dangerReflectionGlobalLevel={
-																		permission.dangerReflection.globalLevel
-																	}
-																	onDangerReflectionChange={permission.dangerReflection.onChange}
-																	onFollowDefaultDangerReflection={
-																		permission.dangerReflection.onFollowDefault
-																	}
-																	onSetDangerReflectionAsDefault={
-																		permission.dangerReflection.onSetAsDefault
-																	}
-																	reflectionSettingsDisabled={permission.reflectionSettingsDisabled}
-																/>
-															</Menu.Dropdown>
-														</Menu>
-													)}
-												</Tooltip>
+																		)}
+																	</span>
+																	<Text span size="xs">
+																		{t(`perm_${narrator.permissionMode ?? "default"}`)}
+																	</Text>
+																	<IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />
+																</UnstyledButton>
+															</Tooltip>
+														</Menu.Target>
+														<Menu.Dropdown style={{ maxHeight: "60vh", overflowY: "auto" }}>
+															<PermissionMenuContent
+																currentMode={narrator.permissionMode ?? "default"}
+																availablePermissionModes={permission.availableModes}
+																permissionModesUnavailableReason={permission.unavailableReason}
+																onSelectPermissionMode={(m) =>
+																	permission.mutation.mutate({
+																		id: narratorId,
+																		permissionMode: m,
+																	})
+																}
+																t={t}
+																hasPlanTrait={permission.hasPlanTrait}
+																onTogglePlanMode={permission.togglePlanMode}
+																planModePending={permission.planModePending}
+																planModeSupported={permission.planModeSupported}
+																planModeUnsupportedReason={permission.planModeUnsupportedReason}
+																showPlanReflectionAutoApproveToggle={
+																	permission.planReflection.supported &&
+																	((narrator.permissionMode ?? "default") === "acceptEdits" ||
+																		(narrator.permissionMode ?? "default") === "bypassPermissions")
+																}
+																planReflectionAutoApproveOverride={
+																	permission.planReflection.override
+																}
+																planReflectionAutoApproveEffective={
+																	permission.planReflection.effective
+																}
+																planReflectionAutoApproveGlobal={permission.planReflection.global}
+																onPlanReflectionAutoApproveChange={
+																	permission.planReflection.onChange
+																}
+																onFollowDefaultPlanReflection={
+																	permission.planReflection.onFollowDefault
+																}
+																onSetPlanReflectionAsDefault={
+																	permission.planReflection.onSetAsDefault
+																}
+																showQuestionReflectionToggle={
+																	permission.questionReflection.supported
+																}
+																questionReflectionOverride={permission.questionReflection.override}
+																questionReflectionEffective={
+																	permission.questionReflection.effective
+																}
+																questionReflectionGlobal={permission.questionReflection.global}
+																onQuestionReflectionChange={permission.questionReflection.onChange}
+																onFollowDefaultQuestionReflection={
+																	permission.questionReflection.onFollowDefault
+																}
+																onSetQuestionReflectionAsDefault={
+																	permission.questionReflection.onSetAsDefault
+																}
+																showDangerReflectionToggle={permission.dangerReflection.supported}
+																dangerReflectionOverride={permission.dangerReflection.override}
+																dangerReflectionEffectiveLevel={
+																	permission.dangerReflection.effectiveLevel
+																}
+																dangerReflectionGlobalLevel={
+																	permission.dangerReflection.globalLevel
+																}
+																onDangerReflectionChange={permission.dangerReflection.onChange}
+																onFollowDefaultDangerReflection={
+																	permission.dangerReflection.onFollowDefault
+																}
+																onSetDangerReflectionAsDefault={
+																	permission.dangerReflection.onSetAsDefault
+																}
+																reflectionSettingsDisabled={permission.reflectionSettingsDisabled}
+															/>
+														</Menu.Dropdown>
+													</Menu>
+												)}
 												{promote.show && (
 													<Tooltip label={t("promote_standalone_hint")}>
 														<Button
