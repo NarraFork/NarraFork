@@ -207,17 +207,16 @@ test("registration cannot overwrite an alias published while sibling aliases wer
 		}
 		return rows;
 	}) as typeof reads.readQuery);
-	expect(
-		await captureWorkerRejection(
-			aliases.registerAndPersistSubagentAlias("parent", "child", "chosen"),
-		),
-	).toMatchObject({ code: "RUNTIME_READ_CONFLICT", statusCode: 409 });
+	// It reads again and reports the name that is in the database.
+	expect(await aliases.registerAndPersistSubagentAlias("parent", "child", "chosen")).toMatchObject({
+		alias: "newer",
+	});
 	expect(injected).toBe(true);
 	expect(
 		db.select({ traits: narrators.traits }).from(narrators).where(eq(narrators.id, "child")).get()
 			?.traits,
 	).toEqual(["original", "subagent-alias:newer"]);
-	expect(aliases.getTaskAlias("parent", "child")).toBeUndefined();
+	expect(aliases.getTaskAlias("parent", "child")).toBe("newer");
 });
 
 test("team observations wait for committed membership and never treat primary forks as subagents", async () => {

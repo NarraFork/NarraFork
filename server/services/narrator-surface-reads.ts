@@ -12,11 +12,11 @@ export function assertNarratorSurfaceObservation<T extends object>(
 	current: T | undefined,
 	fields: readonly (keyof T)[],
 ): void {
-	if (
-		!current ||
-		fields.some((key) => JSON.stringify(expected[key]) !== JSON.stringify(current[key]))
-	)
-		throw new RuntimeReadConflictError();
+	if (!current) throw new RuntimeReadConflictError(["row"]);
+	const changed = fields.filter(
+		(key) => JSON.stringify(expected[key]) !== JSON.stringify(current[key]),
+	);
+	if (changed.length) throw new RuntimeReadConflictError(changed.map(String));
 }
 
 export function narratorSurfaceReadOptions(options: NarratorSurfaceReadBudget = {}) {

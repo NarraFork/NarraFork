@@ -8,7 +8,7 @@ import {
 	teamMembersWhere,
 } from "../lib/runtime-source";
 import { escapeLikeNeedle } from "../lib/sql-like";
-import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
+import { retryReadConflict, RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 
 type AliasReadOptions = Pick<ReadQueryOptions, "signal" | "deadlineAt" | "timeoutMs">;
 
@@ -221,7 +221,7 @@ export async function persistSubagentAlias(
 					current.parentNarratorId !== row.parentNarratorId ||
 					JSON.stringify(current.traits) !== JSON.stringify(row.traits)
 				)
-					throw new RuntimeReadConflictError();
+					throw new RuntimeReadConflictError(["traits"]);
 				if (
 					aliasTakenInTransaction(
 						tx,
@@ -232,7 +232,7 @@ export async function persistSubagentAlias(
 						alias,
 					)
 				)
-					throw new RuntimeReadConflictError();
+					throw new RuntimeReadConflictError(["aliasTaken"]);
 				if (expected) {
 					let currentAlias: string | undefined = getPersistedSubagentAliases(current.traits)[0];
 					if (!currentAlias) {
@@ -254,7 +254,7 @@ export async function persistSubagentAlias(
 						)
 							currentAlias = task.alias || undefined;
 					}
-					if (currentAlias !== expected.alias) throw new RuntimeReadConflictError();
+					if (currentAlias !== expected.alias) throw new RuntimeReadConflictError(["alias"]);
 				}
 				const updatedAt = new Date().toISOString();
 				tx.update(narrators)
@@ -814,7 +814,8 @@ export async function registerAndPersistSubagentAlias(
 	desiredAlias?: string,
 	options: AliasReadOptions = {},
 ): Promise<{ alias: string; conflicted: boolean }> {
-	return subagentAliasRegistrationLock.acquire(parentNarratorId, async () => {
+	// A sibling with the same title can be inserted after the names were read: read them again.
+	const register = async () => {
 		const reg = getOrCreateRegistry(parentNarratorId);
 		// Recovery passes the (mutable) title, not necessarily the alias originally
 		// printed in Agent/Send results. Never overwrite that selector just because
@@ -856,7 +857,10 @@ export async function registerAndPersistSubagentAlias(
 		);
 		setRegistryAlias(reg, subagentId, alias);
 		return { alias, conflicted: conflicted || alias !== base };
-	});
+	};
+	return subagentAliasRegistrationLock.acquire(parentNarratorId, () =>
+		retryReadConflict("subagent.registerAlias", { parentNarratorId, subagentId }, register),
+	);
 }
 
 /**
