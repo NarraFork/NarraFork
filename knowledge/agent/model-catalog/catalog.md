@@ -80,7 +80,7 @@ keywords:
   - routeReason
   - runtime_model_changed
 status: draft
-verified_at: 47f79d7334e1fec5b84fb9219635c40606fa2280
+verified_at: 816b6f59b
 ---
 # 模型目录
 
@@ -105,11 +105,11 @@ verified_at: 47f79d7334e1fec5b84fb9219635c40606fa2280
   - 本地默认且仍有可识别的非关闭档位：只在当前卡上就近取值，距离相同取较高档，保留默认值来源，不改写已存覆盖。
   - 目录或上游默认，或没有可回落的档位：移除该默认值及其来源标记。
 - 会话请求的强度意图（`subagentRunReasoningEffort`、`narrator-session.ts`、`resolveDefaultReasoningEffort`）：子代理池固定值 → 会话显式值 → 继承值 → 当前连接默认 → 通用模型默认 → `agent.defaultReasoningEffort`（未设取 `max`）。只认 `local-connection` / `local-model` 的本地默认，目录与发现的默认不压过全局偏好。runtime 用 `provenance.reasoningDefault` 标默认值来源，`provenance.reasoning` 另标档位列表来源。
-- 请求快照：`withModelMetadataSnapshot(Iterator)` 冻结目录、本地模型库和覆盖，`agentLoop` 整个包在其中（`agent/loop.ts`），同一请求内每个模型只解析一次。
-- 当前模型轻摘要：已授权 narrator DTO 附 `modelSummary`，独立 `GET /api/model-catalog/runtime?model=&narratorId=` 用于刷新/草稿，带 narratorId 时先后复核读 ACL；只投影当前 selection、configured/observed/not-observed、concreteValue、必要 provider/quota generation、reasoning/能力与少量 provenance，≤4 KiB。优先使用 selection 匹配的真实运行 observation，其次无路由副作用的父模型/明确配置；未观察的 auto 保持未知，不借首个候选冒充来源。整个过程在 metadata snapshot 内，读路径不运行执行选路。
+- 请求快照：`withModelMetadataSnapshot(Iterator)` 冻结目录、本地模型库和覆盖，同一请求内每个模型只解析一次。`agentLoop` 整个包在其中，并在每次提供商请求前（下一步、重试、失败后的换设置探测）用 `refreshModelMetadataSnapshot` 换成当前版本，所以运行中保存的窗口、默认强度和来源从下一个请求起算，不影响正在进行的请求。嵌套的 `withModelMetadataSnapshot` 自持一份拷贝，不随外层循环前进。一次运行经 `withoutModelMetadataSnapshot` 启动（`agent-runtime/run.ts`），不沿用唤起它的那个会话的快照。测试 `loop-settings-next-request.test.ts`。
+- 当前模型轻摘要：已授权 narrator DTO 附 `modelSummary`，独立 `GET /api/model-catalog/runtime?model=&narratorId=` 用于刷新/草稿，带 narratorId 时先后复核读 ACL；只投影当前 selection、configured/observed/not-observed、concreteValue、必要 provider/quota generation、reasoning/能力与少量 provenance，≤4 KiB。优先使用 selection 匹配的真实运行 observation，其次无路由副作用的父模型/明确配置；未观察的 auto 保持未知，不借首个候选冒充来源。整个过程在 metadata snapshot 内，读路径不运行执行选路。`context` 是下一个请求的窗口（`agent/request-context-window.ts:requestContextWindow`，含提供商默认值和 Anthropic 官方 1M 下限）与对应的压缩阈值；观测已过期的 auto 会话按最近一条回复的来源取（`auto-sticky-source.ts:lastServedForSummary`），只用来算窗口，`concreteValue` 仍为空。
 - `fastModeTiers` 是可预选速度，不是渠道判定。固定 Codex 渠道按自身模型卡取值；Auto（含跟随默认/父模型等引用）若逻辑型号在 Codex 内置列表，始终按该型号的 Codex 目录元数据提供预选，不受上次渠道的档位子集或空列表限制，也不据此推断配额、具体来源或思考档位。发送时仍以实际适配器与模型卡为准。
 - `selection.target` 在能展开跟随引用且目标与选择不同、长度不超过 1024 时给出配置目标，保留 `auto:`，不是已选来源。摘要未配置或自指时沿默认模型展开。
-- [请求发起时](../../narrator/runtime/orchestrator.md)的记录保留 `requestedModel`、`provider`、上游裸 `model`、当次完整 `concreteValue` 与 `settingsRevision`。只有匹配选择、处于 `observed` 且提供商和模型相符时才投影已有的 `routeReason`，从不按新规则补算旧理由。`useRuntimeModel` 优先复用已授权 DTO，同 token/selection/settingsRevision 才写入独立 runtime key，更旧设置或 observation 不覆盖新选择；未加载 narrator 不先请求默认占位，context-thresholds 等待 concrete provider 就绪。网关 effortLevels 的缺省、`[]`、非空与显式 `null` 不互相替代，本地覆盖优先。
+- [请求发起时](../../narrator/runtime/orchestrator.md)的记录保留 `requestedModel`、`provider`、上游裸 `model`、当次完整 `concreteValue` 与 `settingsRevision`。只有匹配选择、处于 `observed` 且提供商和模型相符时才投影已有的 `routeReason`，从不按新规则补算旧理由。`useRuntimeModel` 优先复用已授权 DTO，同 token/selection/settingsRevision 才写入独立 runtime key，更旧设置或 observation 不覆盖新选择；未加载 narrator 不先请求默认占位。网关 effortLevels 的缺省、`[]`、非空与显式 `null` 不互相替代，本地覆盖优先。
 - runtime 摘要的观测只取内存里最近一次真实请求，不从[持久请求历史](../usage.md)回填，也不把[冷预览](sourcing.md)当成 `concreteValue`。缓存按会话存最近一条（最多 256 个会话，读取时淘汰超过 30 分钟的条目），选择不匹配则不返回。`recordNarratorRuntimeModel` 在首次记录、选择、提供商、裸模型、完整值或原因变化时经授权 `narrator:ws_broadcast` 桥发 `runtime_model_changed(narratorId)`；显式清除已有记录也通知，仅时间戳或设置修订变化不发。前端只刷新精确 token/narrator/selection/settingsRevision key，共用 WeakMap 在途 coalescer：一批先取消旧初读一次，刷新中再到的标记补尾读，不反复 cancel/restart，不影响其他会话或身份。
 - `agent/provider-model-metadata.ts:resolveMetadataReasoning` 在发送前按实际档位约束强度，开启的意图不会降为 `none`。显式 `[]` 表示没有可选强度，不等于缺省：
   - 允许关闭时仍可单独选择 `none`；保持开启时省略具体档位。

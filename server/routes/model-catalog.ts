@@ -37,7 +37,7 @@ import {
 } from "../lib/settings/model-routing-grants";
 import { getSourceGroupByPrefix } from "../lib/sourcing/source-groups";
 import { requireAdmin } from "../middleware/auth";
-import { lastServedProvider } from "../services/auto-sticky-source";
+import { lastServedForSummary, lastServedProvider } from "../services/auto-sticky-source";
 import { changeModelLibrary, discoverModels, getModelLibrary } from "../services/model-library";
 import {
 	getRoutingView,
@@ -151,13 +151,18 @@ modelCatalogRoutes.get("/runtime", async (c) => {
 					deadlineAt: Date.now() + 2_000,
 				}).then((value) => value.inheritance)
 			: undefined;
+	const observation =
+		narratorId && narrator
+			? getNarratorRuntimeModel(narratorId, narrator.model?.trim() || FOLLOW_DEFAULT_MODEL)
+			: null;
 	const summary = buildRuntimeModelSummary({
 		selection,
 		inheritance,
-		observation:
-			narratorId && narrator
-				? getNarratorRuntimeModel(narratorId, narrator.model?.trim() || FOLLOW_DEFAULT_MODEL)
-				: null,
+		observation,
+		...(narratorId &&
+			!observation && {
+				lastServed: await lastServedForSummary(narratorId, inheritance?.model ?? selection),
+			}),
 	});
 	if (narratorId) await requireNarratorAccess(c, narratorId, "read");
 	return c.json(summary);

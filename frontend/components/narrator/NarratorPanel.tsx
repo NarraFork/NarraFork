@@ -22,7 +22,6 @@ import {
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { parseProviderWaitInfo } from "@shared/agent-protocol/quota-exhausted";
-import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
 import { tailRoleAllowsContinue } from "@shared/continue-tail";
 import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import type {
@@ -43,7 +42,7 @@ import {
 	IconTrash,
 	IconX,
 } from "@tabler/icons-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
 	lazy,
@@ -161,6 +160,7 @@ import {
 	DEFAULT_AUTO_COMPACT_KEEP_PAIRS,
 	DEFAULT_CONTEXT_THRESHOLDS_DRAFT,
 } from "./context-management/types";
+import { useCurrentContextUsage } from "./context-management/use-current-context-usage";
 import { useNarratorDockContext } from "./dock/NarratorDockContext";
 import { DeviceDirectoryDialog } from "./header/DeviceDirectoryDialog";
 import { showHeaderLeadingChrome } from "./header/header-leading-chrome";
@@ -542,9 +542,6 @@ function NarratorPanelBody({
 			void qc.invalidateQueries({ queryKey: RUNTIME_SETTINGS_QUERY_KEY });
 			void qc.invalidateQueries({ queryKey: ["model-catalog", "runtime"] });
 			void qc.invalidateQueries({ queryKey: ["model-catalog", "options"] });
-			// Only invalidate contextThresholds — settings cache is already
-			// updated via setQueryData above, no need to trigger a refetch.
-			qc.invalidateQueries({ queryKey: ["contextThresholds"] });
 		},
 	});
 	// Mutation result objects are render snapshots; the mutation method is stable.
@@ -669,15 +666,6 @@ function NarratorPanelBody({
 	const showMobileNav = !REMOTE_BUILD && ownsHorizontalSafeArea && isMobileViewport;
 
 	// The authorized runtime summary above owns the concrete provider and capabilities.
-
-	// Fetch context thresholds for the current model (used as fallback when WS hasn't pushed yet)
-	const { data: modelThresholds } = useQuery({
-		queryKey: ["contextThresholds", resolvedBareModel, resolvedProvider],
-		queryFn: () => api.getContextThresholds(resolvedBareModel, resolvedProvider),
-		enabled: !!narrator && !!modelSummary?.concreteValue && !!resolvedProvider,
-		staleTime: 5 * 60 * 1000,
-		placeholderData: DEFAULT_CONTEXT_THRESHOLDS.standard,
-	});
 
 	// NUG uses one cached-only group read tied to the authorized runtime generation.
 	const currentRuntimeProvider = modelSummary?.provider;
@@ -1197,10 +1185,7 @@ function NarratorPanelBody({
 		setQueuedMessages,
 		reconcileBufferedMessages,
 		substatus,
-		contextSnapshot,
-		contextPercent,
-		promptTokens,
-		contextWindow,
+		contextSnapshot: reportedContextSnapshot,
 		contextStale,
 		activeCompactStart,
 		compactProgress,
@@ -1216,6 +1201,15 @@ function NarratorPanelBody({
 		viewers,
 	} = wsState;
 	setUnreadCountRef.current = setUnreadCount;
+	const { snapshot: contextSnapshot, compactStart } = useCurrentContextUsage(
+		narratorId,
+		reportedContextSnapshot,
+		modelSummary,
+		activeCompactStart,
+	);
+	const contextPercent = contextSnapshot?.percentage ?? null;
+	const promptTokens = contextSnapshot?.occupiedTokens ?? null;
+	const contextWindow = contextSnapshot?.contextWindow ?? null;
 	// NUG recharge derivations (flags, dialog disclosure, and the
 	// payment-required reconstruction / auto-open effects) live in useNarratorQuota.
 	const {
@@ -2814,7 +2808,7 @@ function NarratorPanelBody({
 		>
 			<Menu.Label c="dimmed" fz={10}>
 				{t("activeThresholds", {
-					compact: activeCompactStart ?? modelThresholds?.compactStart,
+					compact: compactStart,
 				})}
 			</Menu.Label>
 			<Menu.Item

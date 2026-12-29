@@ -35,6 +35,7 @@ anchors:
   - shared/context-usage.ts
   - server/services/narrator-conversation-identity.ts
   - server/services/narrator-history-token-estimate.ts
+  - server/lib/agent/request-context-window.ts
   - server/lib/agent/__tests__/loop-context-configured-window.test.ts
 keywords:
   - 压缩
@@ -61,7 +62,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 567af687c
+verified_at: 816b6f59b
 ---
 # 上下文与压缩
 
@@ -88,8 +89,8 @@ verified_at: 567af687c
   - 显式 `mode: primary_cached`：前缀不可用、权限不足或超出并发时报错，不回退；`mode: summary_model` 不碰前缀。
   - 摘要模型：对历史做分块 map/reduce，并发上限 4、输出上限 16000 字符、历史最多 `CONTEXT_ASK_HISTORY_MESSAGE_LIMIT`=400 条，`api_requests` 的 `kind` 也是 `context_brief`。
 
-- 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。
-- 占用的来源优先级（`loop.ts` 每次请求）：provider 报了正的 promptTokens 时，占用 = promptTokens ÷ 本地生效窗口（`usage.contextWindow` 优先，否则 `getModelContextWindow`，含用户对来源/模型的覆盖），`source: "usage"`；网关的 `contextUsageEvent` 百分比是按网关自己的窗口算的，只在这次请求没有实测 token 时才用，并且压到请求结束（`finishRequest`）才发出，避免先到的网关百分比立刻触发压缩；两者都没有才用字符估算（`chars × 0.3`）。网关百分比换算成 token 时乘的是本地窗口，只是估计（测试 `loop-context-configured-window.test.ts`、`loop-context-occupancy.test.ts`）。
+- 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；两者都按收到事件时已保存的窗口算（`narrator-event-handler.ts:inCurrentWindow`），请求进行中调大窗口不会再因旧百分比触发压缩，`api_requests` 里那次请求的记录仍留它自己的窗口；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。
+- 占用的来源优先级（`loop.ts` 每次请求）：provider 报了正的 promptTokens 时，占用 = promptTokens ÷ 本地生效窗口（`usage.contextWindow` 优先，否则 `getModelContextWindow`，含用户对来源/模型的覆盖），`source: "usage"`；网关的 `contextUsageEvent` 百分比是按网关自己的窗口算的，只在这次请求没有实测 token 时才用，并且压到请求结束（`finishRequest`）才发出，避免先到的网关百分比立刻触发压缩；两者都没有才用字符估算（`chars × 0.3`）。上游自己报窗口的（Antigravity、部分插件）用 `contextWindowReported` 标记，本地窗口设置对它不生效。网关百分比换算成 token 时乘的是本地窗口，只是估计（测试 `loop-context-configured-window.test.ts`、`loop-context-occupancy.test.ts`）。
 - 占用快照有硬上限：序列化超过 16 KiB（`CONTEXT_USAGE_SNAPSHOT_MAX_BYTES`）或输入构成与总量对不上就整体丢弃，读时同样校验（`context-usage-snapshot.ts:boundedContextSnapshot`）；构成分段最多 2048 段，各段字符数之和必须恰好等于总量，否则整组作废（`shared/context-usage.ts:readInputCompositionSegments`）；字符数一律是 UTF-16 `length`，不是 token 或字节（`lib/context-characters.ts`）。类别固定为 system / summary / toolDefinition / user / assistant / reasoning / toolCall / toolResult / attachment / other（`shared/context-composition.ts`）。`context-numeric-cache.ts` 只缓存数值（最多 32 个 actor、8 MiB），从不保留正文。
 - 工具明细：`input-characters.ts` 在计数最终请求时，按连续片段累计同名工具的字符数。定义包括中途加载的工具和 Gemini 分组声明；调用结果按协议工具名或请求内的调用 ID 配对，不按返回顺序猜测。共享包装字符、无法关联的结果仍计入所属类别。
 - 只有请求 pin 的 `segments_json` 携带可选 `tools: [{ name, chars }]`，不含参数、结果正文或调用 ID，不进用量快照与类别总计。`shared/context-usage.ts:readSegmentTools` 限制名称为最多 64 个标识符字符，明细合计不超过所属片段，整份明细预算 112 KiB；缺失或非法明细不影响原有分类。旧 pin 和没有明细的历史统计不补读正文。

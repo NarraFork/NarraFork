@@ -29,7 +29,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 816b6f59b
 ---
 # 一次上下文压缩
 
@@ -38,7 +38,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ## 路径
 1. 触发，四个来源：
    - 用户手动：`POST /api/narrators/:id/compact`（`routes/narrators.ts`），已有压缩在跑返回 409 `compact_in_progress`，否则 fire-and-forget 调 `runCustomCompact`；
-   - 轮内用量：`narrator-session.ts:buildContextManagementHooks` 的 `onContextUsage`，占用百分比 ≥ `getContextThresholds(model, provider).compactStart`（`lib/settings/provider.ts`，按上下文窗口分 large / standard 两档，可被 `settings.agent.contextThresholds` 覆盖）且没有压缩锁，则 `triggerMidTurnCompact`（background 模式）；
+   - 轮内用量：`narrator-session.ts:buildContextManagementHooks` 的 `onContextUsage`，占用百分比（按当前保存的窗口算）≥ `getContextThresholds(model, provider).compactStart`（`lib/settings/provider.ts`，按上下文窗口分 large / standard 两档，可被 `settings.agent.contextThresholds` 覆盖）且没有压缩锁，则 `triggerMidTurnCompact`（background 模式）；
    - 一轮结束后：`orchestrator.ts` 对 `_contextUsagePct` 做同样判断，直接 `runCustomCompact(..., { mode: "background" })`；
    - 错误恢复：上下文超长时 `narrator-recovery.ts:handleContextOverflow` 做紧急压缩（见 [中断与恢复](../narrator/recovery.md)）；只推理不出内容且占用高时 `onReasoningOnlyHighContext` 做阻塞压缩。
 2. 前一次压缩的结果还没被循环应用时（`hasPendingHistoryCompact` 或 `isCompactDone`），用量触发被跳过，避免对即将缩小的上下文再压一次。

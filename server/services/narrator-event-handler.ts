@@ -6,7 +6,7 @@ import {
 	toolOutputImagePreview,
 	type ToolOutputImageRef,
 } from "@shared/agent-protocol/tool-output";
-import type { ContextUsageSnapshot } from "@shared/context-usage";
+import { type ContextUsageSnapshot, withContextWindow } from "@shared/context-usage";
 import type { ErrorMessageCode, ErrorMessageParams } from "@shared/error-catalog";
 import type { FileReferenceContext } from "@shared/file-reference";
 import { isNugPaymentContext } from "@shared/nug-payment";
@@ -40,6 +40,7 @@ import {
 	cleanupPartialImageGenerationResults,
 	saveImageGenerationResult,
 } from "../lib/agent/image-generation";
+import { requestContextWindow } from "../lib/agent/request-context-window";
 import {
 	type ApiRequestHandle,
 	finishApiRequest,
@@ -56,9 +57,8 @@ import { logger } from "../lib/logger";
 import { registerMemoryHolder } from "../lib/memory/holders";
 import { pinRecordingRequest } from "../lib/request-recorder";
 import {
-	DEFAULT_CONTEXT_THRESHOLDS,
+	contextThresholdsForWindow,
 	DEFAULT_CONTEXT_WINDOW,
-	LARGE_CONTEXT_BOUNDARY,
 	resolveTranslationModelOverride,
 	settings,
 } from "../lib/settings";
@@ -1646,6 +1646,18 @@ function translateReasoningBlock(
 	})();
 }
 
+/**
+ * A request keeps the window it started with, but its occupancy is about the next one: what is
+ * shown and whether to compact follow the window saved now, not one replaced meanwhile.
+ */
+function inCurrentWindow(
+	ctx: EventHandlerContext,
+	snapshot: ContextUsageSnapshot,
+): ContextUsageSnapshot {
+	if (!ctx.model || !ctx.provider) return snapshot;
+	return withContextWindow(snapshot, requestContextWindow(ctx.model, ctx.provider));
+}
+
 // === Unified event processor ===
 
 /**
@@ -3205,9 +3217,13 @@ export async function processEvent(
 		}
 
 		case "context_usage": {
-			ctx.setContextUsagePct(event.percentage);
 			const previousUsage = ctx.getTokenUsage() ?? {};
-			const snapshot = boundedContextSnapshot(event.snapshot);
+			const requestSnapshot = boundedContextSnapshot(event.snapshot);
+			const snapshot = requestSnapshot && inCurrentWindow(ctx, requestSnapshot);
+			const percentage =
+				snapshot?.percentage != null ? Math.min(snapshot.percentage, 100) : event.percentage;
+			const contextWindow = snapshot?.contextWindow ?? event.contextWindow;
+			ctx.setContextUsagePct(percentage);
 			// Held until the request's end writes it (one usage write per request).
 			if (snapshot) await noteNarratorContextUsage(narratorId, snapshot);
 			ctx.setTokenUsage({
@@ -3229,14 +3245,10 @@ export async function processEvent(
 				...(event.cacheCreation1hTokens != null && {
 					cacheCreation1hTokens: event.cacheCreation1hTokens,
 				}),
-				...(event.contextWindow != null && { contextWindow: event.contextWindow }),
+				...(contextWindow != null && { contextWindow }),
 			});
 
-			// Resolve active thresholds based on context window size
-			const ctxWin = event.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-			const tier = ctxWin > LARGE_CONTEXT_BOUNDARY ? "large" : "standard";
-			const activeThresholds =
-				settings.agent.contextThresholds?.[tier] ?? DEFAULT_CONTEXT_THRESHOLDS[tier];
+			const { compactStart } = contextThresholdsForWindow(contextWindow ?? DEFAULT_CONTEXT_WINDOW);
 
 			const isSubagent = !!ctx.parentToolUseId;
 			dualBroadcast(ctx, {
@@ -3244,31 +3256,29 @@ export async function processEvent(
 				narratorId: broadcastTargetId,
 				source: event.source,
 				snapshot: snapshot ?? undefined,
-				percentage: event.percentage,
+				percentage,
 				...(event.promptTokens != null && { promptTokens: event.promptTokens }),
-				...(event.contextWindow != null && { contextWindow: event.contextWindow }),
+				...(contextWindow != null && { contextWindow }),
 				isEstimated: event.isEstimated === true,
 				...(isSubagent && { isSubagent: true }),
-				compactStart:
-					activeThresholds.compactStart ?? DEFAULT_CONTEXT_THRESHOLDS[tier].compactStart,
+				compactStart,
 			});
 			ctx.sseEmitter?.emit("event", {
 				type: "context_usage",
 				data: {
 					source: event.source,
 					snapshot: snapshot ?? undefined,
-					percentage: event.percentage,
+					percentage,
 					...(event.promptTokens != null && { promptTokens: event.promptTokens }),
-					...(event.contextWindow != null && { contextWindow: event.contextWindow }),
+					...(contextWindow != null && { contextWindow }),
 					isEstimated: event.isEstimated === true,
-					compactStart:
-						activeThresholds.compactStart ?? DEFAULT_CONTEXT_THRESHOLDS[tier].compactStart,
+					compactStart,
 				},
 			});
 
 			// Main narrator: compact trigger
 			if (hooks?.onContextUsage) {
-				hooks.onContextUsage(event.percentage);
+				hooks.onContextUsage(percentage);
 			}
 			return null;
 		}
@@ -3671,7 +3681,8 @@ export async function processEvent(
 			if (requestInfo && event.decodeMs != null) {
 				ctx.setTokenUsage({ ...ctx.getTokenUsage(), decodeMs: event.decodeMs });
 			}
-			const snapshot = boundedContextSnapshot(event.contextSnapshot);
+			const requestSnapshot = boundedContextSnapshot(event.contextSnapshot);
+			const snapshot = requestSnapshot && inCurrentWindow(ctx, requestSnapshot);
 			// The request's one usage write: its last snapshot, or what it held.
 			if (!snapshot) await flushNarratorContextUsage(narratorId);
 			if (snapshot) {
@@ -3723,7 +3734,7 @@ export async function processEvent(
 					durationMs: event.durationMs ?? null,
 					decodeMs: event.decodeMs ?? null,
 					contextPercent: event.contextPercent ?? null,
-					contextSnapshot: snapshot,
+					contextSnapshot: requestSnapshot,
 					meterUsage: event.meterUsage ?? null,
 					meterUnit: event.meterUnit ?? null,
 					errorMessage: event.errorMessage ?? null,

@@ -39,6 +39,8 @@ export interface RuntimeModelSummary {
 		inputModalities?: string[] | null;
 		toolLoadingModes?: string[] | null;
 	};
+	/** What the session's next request is measured against, provider defaults included. */
+	context?: { window: number; compactStart: number };
 	provenance?: { reasoning?: string; reasoningDefault?: string; contextWindow?: string };
 }
 

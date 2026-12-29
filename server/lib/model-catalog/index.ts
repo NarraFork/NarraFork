@@ -984,8 +984,33 @@ export function getModelOptionsCatalogSource(): {
 
 /** Freeze library ownership, recommendations, catalog and overrides for one request. */
 export function withModelMetadataSnapshot<T>(work: () => T): T {
-	if (requestSnapshots.getStore()) return work();
-	return requestSnapshots.run(current(), work);
+	const held = requestSnapshots.getStore();
+	// Its own copy: an agent loop moving on to its next request must not change this one.
+	return requestSnapshots.run(held ? { ...held } : current(), work);
+}
+
+/**
+ * Move the running agent loop on to what is saved now. Only for the boundary between two
+ * provider requests; within one request everything reads the same version. Returns whether
+ * anything changed.
+ */
+export function refreshModelMetadataSnapshot(): boolean {
+	const held = requestSnapshots.getStore();
+	if (!held) return false;
+	const next = current();
+	if (
+		held.catalog === next.catalog &&
+		held.library === next.library &&
+		held.overrides === next.overrides
+	)
+		return false;
+	Object.assign(held, next);
+	return true;
+}
+
+/** For work that outlives the request it was started from, like another session's run. */
+export function withoutModelMetadataSnapshot<T>(work: () => T): T {
+	return requestSnapshots.exit(work);
 }
 
 /** An async generator is lazy: bind every iterator operation, not just creation. */

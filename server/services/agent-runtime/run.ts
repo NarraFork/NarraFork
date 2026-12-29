@@ -9,6 +9,7 @@ import { AppError } from "../../lib/errors";
 import { eventBus } from "../../lib/event-bus";
 import { logger } from "../../lib/logger";
 import { runMainThreadEntry } from "../../lib/main-thread/entries";
+import { withoutModelMetadataSnapshot } from "../../lib/model-catalog";
 import { getSubagentType, parseSubstatus } from "../../lib/narrator-utils";
 import type { Locale } from "../../lib/prompt-i18n";
 import { executionPrincipalOf, RUNTIME_SOURCE_COLUMNS } from "../../lib/runtime-source";
@@ -279,7 +280,11 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 			"agent run",
 			() =>
 				withSqlTraceSpan("agent", "agent run", { narratorId: id }, () =>
-					withNarratorWorkAdmission(id, () => executeRun(req, owner, run)),
+					// Started from a tool of another session, it must not keep reading that request's
+					// version of the model settings.
+					withNarratorWorkAdmission(id, () =>
+						withoutModelMetadataSnapshot(() => executeRun(req, owner, run)),
+					),
 				),
 			{ narratorId: id },
 		).then(
