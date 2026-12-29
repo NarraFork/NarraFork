@@ -77,7 +77,8 @@ beforeEach(() => {
 		MouseEvent: window.MouseEvent,
 		Event: window.Event,
 		getComputedStyle: () => ({ getPropertyValue: () => "" }),
-		requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as unknown as number,
+		requestAnimationFrame: (cb: FrameRequestCallback) =>
+			setTimeout(() => cb(Date.now()), 0) as unknown as number,
 		cancelAnimationFrame: (id: number) => clearTimeout(id),
 		ResizeObserver: class {
 			observe() {}

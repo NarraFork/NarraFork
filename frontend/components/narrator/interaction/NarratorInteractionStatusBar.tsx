@@ -1038,7 +1038,11 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																	<Text span size="xs">
 																		{t(`perm_${narrator.permissionMode ?? "default"}`)}
 																	</Text>
-																	<IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />
+																	<IconChevronDown
+																		size={13}
+																		aria-hidden
+																		style={{ flexShrink: 0 }}
+																	/>
 																</UnstyledButton>
 															</Tooltip>
 														</Menu.Target>
