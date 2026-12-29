@@ -78,6 +78,7 @@ async function saveProvider(
 	const server = providersStateFromSettings(latest);
 	const usedPrefixes = new Set([
 		"codex",
+		...((latest.codexGroups ?? []) as Array<{ prefix: string }>).map((group) => group.prefix),
 		...[
 			...server.customApiProviders,
 			...server.nugProviders,

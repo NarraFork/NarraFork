@@ -311,7 +311,7 @@ test("credentialless Codex is excluded including explicit custom models and pins
 		},
 	});
 	const snapshot = captureModelOptionsSnapshot();
-	expect(snapshot.codex).toBe(false);
+	expect(snapshot.codex).toEqual([]);
 	expect((await client().query({ ...query, q: "codex" })).items).toEqual([]);
 });
 
@@ -417,7 +417,7 @@ test("enabled credential presence updates before paging; positive count fluctuat
 	expect(absent.hasMore).toBe(false);
 	codex.setDisabled("a", false);
 	const available = captureModelOptionsSnapshot();
-	expect(available.codex).toBe(true);
+	expect(available.codex).toEqual(["codex"]);
 	codex.setDisabled("b", false);
 	expect(captureModelOptionsSnapshot().revision).toBe(available.revision);
 	expect((await instance.query({ ...query, q: "codex", limit: 1 })).items).toHaveLength(1);

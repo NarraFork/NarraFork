@@ -1,6 +1,8 @@
 import { peekAgyAccountDisplayName } from "@server/lib/agent/agy/agy-accounts";
+import { isCodexPrefix } from "@server/lib/codex-groups";
 import { getCodexManager } from "@server/lib/codex-manager";
 import { requestSourceName } from "@server/lib/request-source";
+import { settings } from "@server/lib/settings";
 
 /**
  * Human-readable name for a credential id, or the id itself when no better name exists.
@@ -20,7 +22,7 @@ export function resolveCredentialDisplayName(
 	if (!provider || !credentialId) return null;
 
 	try {
-		if (provider === "codex") {
+		if (isCodexPrefix(settings, provider)) {
 			const snapshot = getCodexManager().snapshot();
 			const cred = snapshot.entries.find((c) => c.id === credentialId);
 			return cred?.displayName || cred?.email || cred?.accountId || credentialId;

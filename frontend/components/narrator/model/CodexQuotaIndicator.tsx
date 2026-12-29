@@ -351,11 +351,14 @@ export function CodexQuotaIndicatorContent({
 
 export function CodexQuotaIndicator({
 	enabled,
+	prefix = "codex",
 	isAdmin,
 	compact = false,
 	detailsOnly = false,
 }: {
 	enabled: boolean;
+	/** Account group shown, by model prefix. */
+	prefix?: string;
 	isAdmin: boolean;
 	compact?: boolean;
 	/** Generic allowances come from QuotaSnapshot; this only opens Codex forecasts. */
@@ -378,8 +381,8 @@ export function CodexQuotaIndicator({
 		isError,
 		error,
 	} = useQuery({
-		queryKey: CODEX_QUOTA_QUERY_KEY,
-		queryFn: api.codexQuotaOverview,
+		queryKey: [...CODEX_QUOTA_QUERY_KEY, prefix],
+		queryFn: () => api.codexQuotaOverview(prefix),
 		enabled: queryEnabled,
 		refetchOnMount: "always",
 		refetchOnReconnect: false,
@@ -392,13 +395,15 @@ export function CodexQuotaIndicator({
 		const handle = narratorWSManager.addListener(
 			{ types: ["codex_quota_overview_updated"] },
 			(data) => {
-				applyPublicCodexQuotaOverviewIfValid(data.overview, (nextOverview) => {
-					queryClient.setQueryData(CODEX_QUOTA_QUERY_KEY, nextOverview);
+				const pushed =
+					prefix === "codex" ? data.overview : (isRecord(data.groups) ? data.groups : {})[prefix];
+				applyPublicCodexQuotaOverviewIfValid(pushed, (nextOverview) => {
+					queryClient.setQueryData([...CODEX_QUOTA_QUERY_KEY, prefix], nextOverview);
 				});
 			},
 		);
 		return () => narratorWSManager.removeListener(handle);
-	}, [queryEnabled, queryClient]);
+	}, [prefix, queryEnabled, queryClient]);
 
 	useEffect(() => {
 		return () => {
@@ -464,7 +469,7 @@ export function CodexQuotaIndicator({
 			return;
 		}
 		setDetailsOpened(false);
-		navigate({ to: "/settings/providers", search: { provider: "codex" } });
+		navigate({ to: "/settings/providers", search: { provider: prefix } });
 	};
 
 	return (

@@ -3,6 +3,7 @@ import type {
 	CredentialUsageTotalsDetail,
 } from "@frontend/types/usage-history";
 import type { ResolvedBranding } from "@shared/branding";
+import type { CodexAccountGroups } from "@shared/codex-groups";
 import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/database-integrity";
 import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
 import type { GatewayStatusResponse } from "@shared/gateway-status";
@@ -628,7 +629,31 @@ export const miscApi = {
 		}),
 
 	// Codex credential pool management
-	codexQuotaOverview: () => request<PublicCodexQuotaOverview>("/codex/quota-overview"),
+	codexQuotaOverview: (prefix = "codex") =>
+		request<PublicCodexQuotaOverview>(
+			prefix === "codex"
+				? "/codex/quota-overview"
+				: `/codex/quota-overview?prefix=${encodeURIComponent(prefix)}`,
+		),
+	codexGroups: () => request<CodexAccountGroups>("/codex/groups"),
+	codexGroupCreate: (data: { name: string; prefix?: string; credentialIds: string[] }) =>
+		request<{ id: string; prefix: string }>("/codex/groups", {
+			method: "POST",
+			body: JSON.stringify(data),
+		}),
+	codexGroupRename: (id: string, name: string) =>
+		request<CodexAccountGroups>(`/codex/groups/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify({ name }),
+		}),
+	codexGroupDelete: (id: string) =>
+		request<CodexAccountGroups>(`/codex/groups/${id}`, { method: "DELETE" }),
+	/** `groupId: null` puts the accounts back into the built-in Codex group. */
+	codexGroupMove: (credentialIds: string[], groupId: string | null) =>
+		request<CodexAccountGroups>("/codex/groups/move", {
+			method: "POST",
+			body: JSON.stringify({ credentialIds, groupId }),
+		}),
 	codexStatus: (params?: {
 		availablePage?: number;
 		unavailablePage?: number;

@@ -185,6 +185,27 @@ export const codexUpdateCredentialSchema = z.object({
 	network: z.unknown().optional(),
 });
 
+const codexGroupNameSchema = z.string().trim().min(1).max(64);
+
+export const codexCreateGroupSchema = z.object({
+	name: codexGroupNameSchema,
+	/** Chosen for the caller when absent. */
+	prefix: z
+		.string()
+		.trim()
+		.regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
+		.optional(),
+	credentialIds: z.array(z.string()).max(1000).optional(),
+});
+
+export const codexRenameGroupSchema = z.object({ name: codexGroupNameSchema });
+
+/** `groupId: null` puts the accounts back into the built-in Codex group. */
+export const codexMoveAccountsSchema = z.object({
+	credentialIds: z.array(z.string()).min(1).max(1000),
+	groupId: z.string().nullable(),
+});
+
 export const codexUseWebSocketSchema = z.object({
 	useWebSocket: z.boolean().optional(),
 });

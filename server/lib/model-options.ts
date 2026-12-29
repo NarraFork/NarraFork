@@ -7,6 +7,7 @@ import { parseModelSelection } from "@shared/model-selection";
 import { pluginProviderRegistry } from "../services/plugin-provider-registry";
 import { isAgyEnabled } from "./agent/agy/agy-settings";
 import { autoSourceFacts } from "./agent/auto-route-signals";
+import { codexAccountScope } from "./codex-groups";
 import { getCodexManager } from "./codex-manager";
 import {
 	compiledWorkerSpecifiers,
@@ -46,7 +47,8 @@ export interface ModelOptionsSnapshot {
 	captures: ModelOptionsCapture[];
 	hidden: string[];
 	excluded: string[];
-	codex: boolean;
+	/** Model prefixes served by configured Codex account groups. */
+	codex: string[];
 }
 function boundedStrings(values: string[]): void {
 	if (
@@ -77,8 +79,13 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 	const disabled = new Set(settings.agent.disabledProviders ?? []);
 	for (const group of groups) if (group.disabled) disabled.add(group.prefix);
 	// Runtime quota/failure blocks do not remove a configured credential from the catalog.
-	const codexConfigured = getCodexManager().hasConfiguredCredentials;
-	if (!codexConfigured) disabled.add("codex");
+	const codexConfigured: string[] = [];
+	for (const { templateId, prefix } of groups) {
+		if (templateId !== "codex") continue;
+		if (getCodexManager().hasConfiguredCredentials(codexAccountScope(settings, prefix)))
+			codexConfigured.push(prefix);
+		else disabled.add(prefix);
+	}
 	const fallbackConfig = new Map<string, { defaultModel?: string }>();
 	let legacyAutoProvider = false;
 	for (const [providers, requireBaseUrl] of [
@@ -99,7 +106,7 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 			fallbackConfig.set(provider.prefix, { defaultModel: provider.defaultModel });
 		}
 	}
-	if (codexConfigured) fallbackConfig.set("codex", {});
+	for (const prefix of codexConfigured) fallbackConfig.set(prefix, {});
 	if (settings.tokendance?.apiKey?.trim() && !settings.tokendance.disabled)
 		fallbackConfig.set("tokendance", {});
 	if (settings.commandCode?.apiKey?.trim() && !settings.commandCode.disabled)
@@ -110,7 +117,7 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		});
 	const captures: ModelOptionsCapture[] = [];
 	const fallbackCaptures: ModelOptionsCapture[] = [];
-	let codex = false;
+	const codex: string[] = [];
 	const prefixes = new Set<string>();
 	for (const group of groups) {
 		if (
@@ -122,7 +129,7 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 			continue;
 		prefixes.add(group.prefix);
 		if (group.templateId === "codex") {
-			codex = true;
+			codex.push(group.prefix);
 			// Codex has no discovery endpoint. Keep admitted bindings even if a later
 			// catalog drops a variant; the Worker seeds only remaining catalog entries.
 			captures.push(
@@ -197,7 +204,7 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		pluginProviderRegistry.revision,
 		catalog.version,
 		library.revision,
-		codexConfigured,
+		codexConfigured.join(","),
 		...captures.map((capture) => `${capture.generation}:${capture.count}`),
 	].join("|");
 	return {
@@ -439,9 +446,9 @@ export class ModelOptionsClient {
 							);
 					}
 				}
-				if (snapshot.codex)
+				if (snapshot.codex.length)
 					await this.rpc(
-						{ type: "seed-codex", revision: snapshot.revision },
+						{ type: "seed-codex", revision: snapshot.revision, values: snapshot.codex },
 						buildDeadline,
 						signal,
 					);

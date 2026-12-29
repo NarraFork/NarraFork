@@ -83,6 +83,10 @@ export function singletonGroup(
 	return publicGroup({ id, prefix: id, name, ...(config ?? {}) });
 }
 
+function isExtraCodexGroup(view: SourceGroupView): boolean {
+	return view.templateId === "codex" && view.id !== "codex";
+}
+
 function viewGroup(view: SourceGroupView): TransferGroup {
 	if (view.templateId === "codex") return singletonGroup("codex");
 	if (view.templateId === "tokendance") {
@@ -195,7 +199,8 @@ async function allCredentialItems(): Promise<BundleItem[]> {
 	// Plugin bags use stable contribution identities and the Vault in either storage mode.
 	return [
 		...listSourceGroups()
-			.filter((view) => view.templateId !== "plugin")
+			// Codex accounts travel once: which group holds one is this installation's own choice.
+			.filter((view) => view.templateId !== "plugin" && !isExtraCodexGroup(view))
 			.flatMap((view) => groupItems(view, true, false)),
 		...(await pluginCredentialItems()),
 	];

@@ -72,27 +72,28 @@ export class ModelOptionsIndex {
 				"Model options input exceeds budget",
 			);
 	}
-	seedCodex(): void {
+	seedCodex(prefixes: readonly string[]): void {
 		if (!this.catalog || !this.building) throw new Error("No build in progress");
 		let batch: ModelOptionInput[] = [];
-		for (const variant of this.catalog.variants) {
-			if (variant.providerKey !== "codex" || variant.status === "deprecated") continue;
-			const id = variant.modelId;
-			const value = `codex:${id}`;
-			// Saved bindings were sent first. Never let a catalog update displace those.
-			if (this.seen.has(value)) continue;
-			batch.push({
-				value,
-				label: variant.name ?? id,
-				provider: "codex",
-				upstreamModelId: id,
-				providerKey: "codex",
-			});
-			if (batch.length === OPTIONS_BUDGET.batchRows) {
-				this.append(batch);
-				batch = [];
+		for (const prefix of prefixes)
+			for (const variant of this.catalog.variants) {
+				if (variant.providerKey !== "codex" || variant.status === "deprecated") continue;
+				const id = variant.modelId;
+				const value = `${prefix}:${id}`;
+				// Saved bindings were sent first. Never let a catalog update displace those.
+				if (this.seen.has(value)) continue;
+				batch.push({
+					value,
+					label: variant.name ?? id,
+					provider: prefix,
+					upstreamModelId: id,
+					providerKey: "codex",
+				});
+				if (batch.length === OPTIONS_BUDGET.batchRows) {
+					this.append(batch);
+					batch = [];
+				}
 			}
-		}
 		if (batch.length) this.append(batch);
 	}
 	appendFilters(kind: "hidden" | "excluded", values: string[]): void {

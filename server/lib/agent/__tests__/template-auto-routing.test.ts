@@ -452,8 +452,8 @@ describe("template auto routing", () => {
 			credits: { has_credits: true, unlimited: false, balance: "5" },
 		};
 		const manager = {
-			availableCount: 1,
-			routingPreview: { label: "credit account", rotating: true },
+			countAvailable: () => 1,
+			routingPreview: () => ({ label: "credit account", rotating: true }),
 			usageOf: spyOn({ read: (id: string) => (id === "codex-credit" ? usage : undefined) }, "read"),
 			dispose: () => {},
 		};
@@ -469,7 +469,7 @@ describe("template auto routing", () => {
 		});
 		expect(template.projectQuota?.("missing")).toBeUndefined();
 		expect(manager.usageOf).toHaveBeenCalledWith("codex-credit");
-		manager.availableCount = 0;
+		manager.countAvailable = () => 0;
 		expect(autoSourceFacts("codex", now).available).toBe(false);
 	});
 
@@ -572,8 +572,8 @@ describe("template auto routing", () => {
 		for (const entry of walletSources.filter((entry) => entry.id !== "CommandCode")) entry.add();
 		// Leave Command Code unconfigured: even CLI readiness must never inspect auth.json.
 		__setCodexManagerForTests({
-			availableCount: 1,
-			routingPreview: { rotating: true },
+			countAvailable: () => 1,
+			routingPreview: () => ({ rotating: true }),
 			dispose: () => {},
 		} as never);
 		installAutoRouteSignals();

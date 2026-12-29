@@ -1,3 +1,4 @@
+import { codexRouteName } from "@server/lib/codex-groups";
 import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";
 import { getEffectiveModelCard, withModelMetadataSnapshot } from "@server/lib/model-catalog";
@@ -18,6 +19,7 @@ import {
 } from "./model-route-snapshot";
 import { bindRecordingRequest } from "./request-recorder";
 import { defaultRequestSourceId } from "./request-source";
+import { settings } from "./settings";
 
 export type ApiRequestKind =
 	| "narrator"
@@ -193,7 +195,8 @@ export async function finishApiRequest(
 	// too rather than merged into a shared sentinel row.
 	if (credentialId && usage) {
 		recordCredentialUsage({
-			provider: handle.provider,
+			// An account keeps one lifetime total whichever Codex group serves it.
+			provider: codexRouteName(settings, handle.provider),
 			credentialId,
 			model: handle.model,
 			inputTokens: usage.inputTokens,

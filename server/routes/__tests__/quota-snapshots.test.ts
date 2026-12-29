@@ -671,7 +671,7 @@ describe("unified quota API", () => {
 		const manager = getCodexManager();
 		Object.defineProperty(manager, "quotaCredentialIds", {
 			configurable: true,
-			value: ["private-plus", "private-team"],
+			value: () => ["private-plus", "private-team"],
 		});
 		spyOn(manager, "usageOf").mockImplementation((id) => ({
 			plan_type: id === "private-plus" ? "plus" : "team",
@@ -717,7 +717,7 @@ describe("unified quota API", () => {
 			const manager = getCodexManager();
 			Object.defineProperty(manager, "quotaCredentialIds", {
 				configurable: true,
-				value: ["known-five-hour", "unknown-duration"],
+				value: () => ["known-five-hour", "unknown-duration"],
 			});
 			spyOn(manager, "usageOf").mockImplementation((id) => ({
 				plan_type: "team",
@@ -768,7 +768,10 @@ describe("unified quota API", () => {
 	);
 	test("Codex custom windows aggregate by label, with unnamed and null-ratio coverage kept unknown", () => {
 		const manager = getCodexManager();
-		Object.defineProperty(manager, "quotaCredentialIds", { configurable: true, value: ["a", "b"] });
+		Object.defineProperty(manager, "quotaCredentialIds", {
+			configurable: true,
+			value: () => ["a", "b"],
+		});
 		const data: Record<string, QuotaSnapshot> = {
 			a: {
 				...snap(),
@@ -811,7 +814,7 @@ describe("unified quota API", () => {
 			const manager = getCodexManager();
 			Object.defineProperty(manager, "quotaCredentialIds", {
 				configurable: true,
-				value: ["codex-private-a", "codex-private-b"],
+				value: () => ["codex-private-a", "codex-private-b"],
 			});
 			spyOn(manager, "usageOf").mockImplementation((id) =>
 				id === "codex-private-a"

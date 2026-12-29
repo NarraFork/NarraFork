@@ -96,9 +96,9 @@ describe("CodexManager runtime state", () => {
 				[credential("a", extra)],
 				blocked ? { state: { a: { blocked } } } : {},
 			);
-			expect(open(home).hasConfiguredCredentials).toBe(configured);
+			expect(open(home).hasConfiguredCredentials()).toBe(configured);
 		}
-		expect(open(setupHome([]).home).hasConfiguredCredentials).toBe(false);
+		expect(open(setupHome([]).home).hasConfiguredCredentials()).toBe(false);
 	});
 
 	test("configured presence reads never revive, route, fetch, or persist real quota state", async () => {
@@ -126,7 +126,7 @@ describe("CodexManager runtime state", () => {
 			spyOn(manager, "acquireContext"),
 		];
 		try {
-			for (let i = 0; i < 100; i++) expect(manager.hasConfiguredCredentials).toBe(true);
+			for (let i = 0; i < 100; i++) expect(manager.hasConfiguredCredentials()).toBe(true);
 			for (const spy of spies) expect(spy).not.toHaveBeenCalled();
 			expect(readFileSync(paths.credentials, "utf8")).toBe(beforeCredentials);
 			expect(readFileSync(paths.state, "utf8")).toBe(beforeState);

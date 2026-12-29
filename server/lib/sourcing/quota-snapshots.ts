@@ -19,6 +19,7 @@ import {
 	refreshAgyQuota,
 } from "../agent/agy/agy-quota";
 import { getAgySessionPool } from "../agent/agy/agy-session-pool";
+import { codexAccountScope } from "../codex-groups";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
 import {
@@ -111,8 +112,12 @@ export function publicQuotaSnapshot(
 	};
 }
 
+function codexCredentialIds(group: SourceGroupView): string[] {
+	return getCodexManager().quotaCredentialIds(codexAccountScope(settings, group.prefix));
+}
+
 function credentialIds(group: SourceGroupView): string[] {
-	if (group.templateId === "codex") return getCodexManager().quotaCredentialIds;
+	if (group.templateId === "codex") return codexCredentialIds(group);
 	if (group.templateId === "plugin") return [];
 	const owner =
 		group.templateId === "nug"
@@ -179,8 +184,8 @@ function sourceRefreshing(group: SourceGroupView, id: string | null): boolean {
 }
 
 /** Anonymous Codex allowance only; project state, never trigger the account usage queue. */
-function codexOverview(): PublicQuotaSnapshot | null {
-	const ids = getCodexManager().quotaCredentialIds;
+function codexOverview(group: SourceGroupView): PublicQuotaSnapshot | null {
+	const ids = codexCredentialIds(group);
 	const snapshots = ids
 		.map((id) => getServiceTemplate("codex").projectQuota?.(id))
 		.filter((snapshot): snapshot is QuotaSnapshot => !!snapshot);
@@ -283,7 +288,7 @@ export function readQuotaSnapshots(
 				credentialId: null,
 				source: "probe",
 				supported: true,
-				snapshot: codexOverview(),
+				snapshot: codexOverview(group),
 			});
 			continue;
 		}

@@ -50,7 +50,7 @@ function snapshot(input: ModelOptionInput[], revision = "r1"): ModelOptionsSnaps
 		captures: [captureModelOptionsArray(input, (row) => row)],
 		hidden: [],
 		excluded: [],
-		codex: false,
+		codex: [],
 	};
 }
 function fakeConnection(

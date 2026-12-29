@@ -16,6 +16,7 @@ import {
 } from "../../services/tokendance-service";
 import { isNugRelayEligible } from "../agent/nug-delegate-config";
 import { getCodexCredentialDedupeKeys } from "../codex-credential-dedupe";
+import { codexAccountScope } from "../codex-groups";
 import { getCodexManager, peekCodexManager } from "../codex-manager";
 import { projectCodexUsageSnapshot } from "../codex-usage";
 import {
@@ -158,8 +159,10 @@ const relayRouting = keyRouting(
 const ROUTING: Partial<Record<ServiceTemplateId, RoutingBehavior>> = {
 	// Codex's manager owns credits continuation and window policy, not the generic quota filter.
 	codex: {
-		hasAvailableCredentials: () => (peekCodexManager()?.availableCount ?? 0) > 0,
-		routingPreview: () => peekCodexManager()?.routingPreview ?? null,
+		hasAvailableCredentials: (group) =>
+			(peekCodexManager()?.countAvailable(codexAccountScope(settings, group.prefix)) ?? 0) > 0,
+		routingPreview: (group) =>
+			peekCodexManager()?.routingPreview(codexAccountScope(settings, group.prefix)) ?? null,
 	},
 	"kimi-code": keyRouting(customConfig, kimiQuotaIdentity, {
 		streamIdentity: customApiStreamQuotaIdentity,

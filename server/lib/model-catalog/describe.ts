@@ -19,10 +19,12 @@ import type { FieldSource } from "@shared/model-catalog/schema/catalog";
 import { parseModelId } from "@shared/model-id";
 import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
 import { switchableModelProtocols } from "../agent/switchable-protocols";
+import { codexRouteName } from "../codex-groups";
 import {
 	getOpenaiProviderConfig,
 	resolveModelContextWindow,
 	resolveModelProtocol,
+	settings,
 } from "../settings";
 import {
 	catalogModelName,
@@ -85,7 +87,7 @@ export function describeModel(model: string, editor = false): ModelDescription {
 		editor &&
 		!!provider &&
 		isCodexReasoningRoute(
-			provider,
+			codexRouteName(settings, provider),
 			getOpenaiProviderConfig(provider)?.apiMode === "codex",
 			queryForModel(value).query.providerKey === "codex" ? "codex" : undefined,
 			resolveModelProtocol(provider, value),
