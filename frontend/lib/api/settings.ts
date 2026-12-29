@@ -257,10 +257,6 @@ export const settingsApi = {
 		request<ExecutorRoutesResponse>("/settings/executor-routes", pickRequestOptions(options)),
 	getSystemProxy: (options?: object) =>
 		request<SystemProxyStatus>("/settings/system-proxy", pickRequestOptions(options)),
-	getContextThresholds: (model: string, provider: string) =>
-		request<{ compactStart: number }>(
-			`/settings/context-thresholds?model=${encodeURIComponent(model)}&provider=${encodeURIComponent(provider)}`,
-		),
 	updateRuntimeSettings: (data: Record<string, unknown>, options?: object) =>
 		request<RuntimeSettings>("/settings?view=runtime", {
 			method: "PATCH",

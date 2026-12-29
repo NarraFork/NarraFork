@@ -308,7 +308,7 @@ import {
 } from "../services/agent-runtime/user-submission";
 import { coerceAskQuestions } from "../services/ask-user-question-coerce";
 import { generateAskUserQuestionAnswers } from "../services/ask-user-question-reflection";
-import { lastServedProvider } from "../services/auto-sticky-source";
+import { lastServedForSummary, lastServedProvider } from "../services/auto-sticky-source";
 import {
 	countNarratorsByProvider,
 	hasBrokenModelMigrationUndo,
@@ -2474,6 +2474,12 @@ narratorRoutes.get("/:id", async (c) => {
 					.then((result) => result.inheritance)
 					.catch(() => undefined)
 			: undefined;
+	const lastServed = runtimeModel
+		? undefined
+		: await lastServedForSummary(
+				id,
+				modelInheritance?.model ?? (narrator.model?.trim() || FOLLOW_DEFAULT_MODEL),
+			);
 	await requireNarratorGateAccess(c, id, "read");
 	const elapsedMs = Math.round(performance.now() - started);
 	if (elapsedMs >= 250)
@@ -2490,6 +2496,7 @@ narratorRoutes.get("/:id", async (c) => {
 			selection: narrator.model?.trim() || FOLLOW_DEFAULT_MODEL,
 			inheritance: modelInheritance,
 			observation: runtimeModel,
+			lastServed,
 		}),
 		...(runtimeModel && {
 			runtimeModel: {

@@ -102,6 +102,8 @@ export interface ContextUsageSnapshot {
 	source: ContextUsageSource;
 	percentage: number | null;
 	contextWindow: number | null;
+	/** The upstream named this window itself; local window settings do not apply to it. */
+	contextWindowReported?: true;
 	occupiedTokens: number | null;
 	inputCharacters: ContextInputCharacters | null;
 	/** Frozen numeric classification, never a message body. */
@@ -267,8 +269,39 @@ export function parseContextUsageSnapshot(value: unknown): ContextUsageSnapshot 
 		source: input.source,
 		percentage,
 		contextWindow,
+		...(input.contextWindowReported === true && { contextWindowReported: true as const }),
 		occupiedTokens,
 		inputCharacters,
 		composition,
 	};
+}
+
+/** Rows older than snapshots: a bare percentage, which came from tokens over the window. */
+export const LEGACY_CONTEXT_USAGE_REQUEST_ID = "legacy";
+
+/**
+ * The same occupancy against the window in force now. The tokens in use are a fact of the
+ * request; the window is a setting that may have changed since.
+ */
+export function withContextWindow(
+	snapshot: ContextUsageSnapshot,
+	contextWindow: number | null | undefined,
+): ContextUsageSnapshot {
+	const { percentage, occupiedTokens } = snapshot;
+	if (
+		!contextWindow ||
+		snapshot.contextWindowReported ||
+		snapshot.contextWindow === contextWindow ||
+		occupiedTokens == null
+	)
+		return snapshot;
+	// A gateway percentage is measured against the gateway's own window. What follows the local
+	// one is the token count estimated from it.
+	if (
+		snapshot.source === "upstream" &&
+		percentage != null &&
+		snapshot.requestId !== LEGACY_CONTEXT_USAGE_REQUEST_ID
+	)
+		return { ...snapshot, contextWindow, occupiedTokens: (percentage * contextWindow) / 100 };
+	return { ...snapshot, contextWindow, percentage: (occupiedTokens / contextWindow) * 100 };
 }

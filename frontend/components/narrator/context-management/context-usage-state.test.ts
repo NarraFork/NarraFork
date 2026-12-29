@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { type ContextUsageSnapshot, parseContextUsageSnapshot } from "@shared/context-usage";
+import {
+	type ContextUsageSnapshot,
+	parseContextUsageSnapshot,
+	withContextWindow,
+} from "@shared/context-usage";
 import {
 	contextSnapshotFields,
 	contextSnapshotFromHistory,
@@ -235,4 +239,41 @@ test("刷新历史context_snapshot与实时相同，真实event清除估计标�
 		activeCompactStart: 85,
 	});
 	expect(machine.state().contextSnapshot).toEqual(newModel);
+});
+
+test("a saved window resizes the last occupancy without inventing tokens", () => {
+	const measured: ContextUsageSnapshot = {
+		...snapshot,
+		source: "usage",
+		percentage: 50,
+		contextWindow: 400_000,
+		occupiedTokens: 200_000,
+	};
+	expect(withContextWindow(measured, 1_000_000)).toEqual({
+		...measured,
+		percentage: 20,
+		contextWindow: 1_000_000,
+	});
+	// Smaller than what is already in use: say so rather than stopping at full.
+	expect(withContextWindow(measured, 100_000).percentage).toBe(200);
+	for (const unchanged of [measured.contextWindow, null, undefined])
+		expect(withContextWindow(measured, unchanged)).toBe(measured);
+	const unknown = { ...measured, occupiedTokens: null };
+	expect(withContextWindow(unknown, 1_000_000)).toBe(unknown);
+	// A gateway percentage is the gateway's; only the tokens estimated from it move.
+	expect(withContextWindow({ ...snapshot, percentage: 40 }, 500_000)).toMatchObject({
+		percentage: 40,
+		occupiedTokens: 200_000,
+	});
+	// Rows without a snapshot kept a percentage of the window they were measured with.
+	expect(withContextWindow(legacyContextSnapshot(50, null, 400_000), 1_000_000)).toMatchObject({
+		percentage: 20,
+		occupiedTokens: 200_000,
+	});
+	const reported = parseContextUsageSnapshot({ ...measured, contextWindowReported: true });
+	if (!reported) throw new Error("reported window must survive storage");
+	expect(withContextWindow(reported, 1_000_000)).toBe(reported);
+	expect(parseContextUsageSnapshot({ ...measured, contextWindowReported: "yes" })).toEqual(
+		measured,
+	);
 });

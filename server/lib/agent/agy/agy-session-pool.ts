@@ -1192,7 +1192,9 @@ export class AgySessionPool {
 						yield {
 							usage: {
 								...usageStep.usage,
-								...(session.contextWindow ? { contextWindow: session.contextWindow } : {}),
+								...(session.contextWindow
+									? { contextWindow: session.contextWindow, contextWindowReported: true }
+									: {}),
 							},
 						};
 					}
@@ -1245,7 +1247,9 @@ export class AgySessionPool {
 						yield {
 							usage: {
 								...finalUsage,
-								...(session.contextWindow ? { contextWindow: session.contextWindow } : {}),
+								...(session.contextWindow
+									? { contextWindow: session.contextWindow, contextWindowReported: true }
+									: {}),
 							},
 						};
 					}

@@ -310,6 +310,8 @@ export interface ParsedStreamEvent {
 		cacheReported?: boolean;
 		/** Provider-specific effective context window used for this usage snapshot. */
 		contextWindow?: number;
+		/** The upstream named `contextWindow` itself; it is not a copy of the local setting. */
+		contextWindowReported?: boolean;
 	};
 	/** Web search lifecycle event from Responses API (Codex native web_search tool) */
 	webSearch?: {

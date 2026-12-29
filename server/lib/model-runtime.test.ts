@@ -47,6 +47,39 @@ describe("bounded runtime projections", () => {
 		}
 	});
 
+	test("context follows the saved window, also for an auto session whose run is forgotten", () => {
+		const previous = libraryInventory();
+		const id = "local-context-model";
+		const value = "runtime-context:upstream";
+		const other = "runtime-context:unrelated";
+		const baseline = { catalogVersion: "fixture" };
+		try {
+			publishLibrary({
+				models: new Map([[id, { id, name: id, baseline }]]),
+				sources: new Map([
+					[value, { value, modelId: id, baseline, automatic: true, matchedVia: "alias" }],
+				]),
+			});
+			setModelOverride("connection", value, { contextWindow: 500_000 });
+			expect(buildRuntimeModelSummary({ selection: value }).context).toEqual({
+				window: 500_000,
+				compactStart: 95,
+			});
+			setModelOverride("connection", value, { contextWindow: 1_000_000 });
+			const auto = { selection: `auto:${id}` };
+			const served = buildRuntimeModelSummary({ ...auto, lastServed: value });
+			expect(served.context).toEqual({ window: 1_000_000, compactStart: 75 });
+			// Sizing the context must not claim a source for quota, effort or speed controls.
+			expect(served.concreteValue).toBeNull();
+			expect(served.state).toBe("not-observed");
+			for (const lastServed of [undefined, other, "runtime-context"])
+				expect(buildRuntimeModelSummary({ ...auto, lastServed }).context).toBeUndefined();
+		} finally {
+			setModelOverride("connection", value, null);
+			publishLibrary(previous);
+		}
+	});
+
 	test("local names label cold pins and automatic or following selections without changing their values", () => {
 		const previous = libraryInventory();
 		const { defaultModel, summaryModel } = settings.agent;

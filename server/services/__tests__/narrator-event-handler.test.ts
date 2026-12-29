@@ -58,6 +58,7 @@ const {
 	processEvent,
 } = await import("../narrator-event-handler");
 const { DbBusyError } = await import("../../lib/db-busy");
+const { setModelOverride } = await import("../../lib/model-catalog");
 
 type EventHandlerContext = import("../narrator-event-handler").EventHandlerContext;
 
@@ -717,6 +718,57 @@ describe("request occupancy is independent from billing and historical usage", (
 		expect(usage).toMatchObject({ promptTokens: 510800, inputTokens: 510800, isEstimated: false });
 		expect((broadcastMessages.at(-1) as { isEstimated?: boolean }).isEstimated).toBe(false);
 		expect(sseEvents.at(-1)?.data.isEstimated).toBe(false);
+	});
+	test("a window saved during a request decides what is shown and whether to compact", async () => {
+		const model = "openai:occupancy-fixture";
+		const percentages: number[] = [];
+		const ctx: EventHandlerContext = {
+			...makeMainContext(),
+			provider: "openai",
+			model,
+			getTokenUsage: () => undefined,
+			setTokenUsage: () => {},
+		};
+		const report = (reported: boolean) =>
+			processEvent(
+				{
+					type: "context_usage",
+					source: "usage",
+					percentage: 80,
+					promptTokens: 200_000,
+					contextWindow: 250_000,
+					isEstimated: false,
+					snapshot: {
+						requestId: "running",
+						startedAt: "2026-10-05T00:00:00Z",
+						source: "usage",
+						percentage: 80,
+						contextWindow: 250_000,
+						...(reported && { contextWindowReported: true as const }),
+						occupiedTokens: 200_000,
+						inputCharacters: null,
+						composition: null,
+					},
+				},
+				ctx,
+				{ onContextUsage: (percentage) => percentages.push(percentage) },
+			);
+		try {
+			// The request started on 250K; 80% of that would compact the 1M window it was given.
+			setModelOverride("connection", model, { contextWindow: 1_000_000 });
+			await report(false);
+			expect(broadcastMessages.at(-1)).toMatchObject({
+				percentage: 20,
+				contextWindow: 1_000_000,
+				compactStart: 75,
+				snapshot: { percentage: 20, contextWindow: 1_000_000, occupiedTokens: 200_000 },
+			});
+			await report(true);
+			expect(broadcastMessages.at(-1)).toMatchObject({ percentage: 80, contextWindow: 250_000 });
+			expect(percentages).toEqual([20, 80]);
+		} finally {
+			setModelOverride("connection", model, null);
+		}
 	});
 	test("request end stores one snapshot in narrator, API row and assistant turn metadata", async () => {
 		const id = "occupancy-history-narrator";

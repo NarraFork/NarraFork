@@ -4,6 +4,7 @@ import type { RoutingReason } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
+import { requestContextWindow } from "./agent/request-context-window";
 import { codexRouteName } from "./codex-groups";
 import { getCustomApiCachedQuota } from "./custom-api-quota-cache";
 import {
@@ -30,7 +31,11 @@ import {
 	resolveModelProtocol,
 	settings,
 } from "./settings";
-import { configuredModelSelection, parseRuntimeModelSelection } from "./settings/provider";
+import {
+	configuredModelSelection,
+	contextThresholdsForWindow,
+	parseRuntimeModelSelection,
+} from "./settings/provider";
 import { getTokenDanceRuntimeConfig } from "./tokendance-runtime";
 
 export interface RuntimeObservation {
@@ -127,6 +132,8 @@ export function buildRuntimeModelSummary(input: {
 	selection: string;
 	inheritance?: SubagentModelInheritance;
 	observation?: RuntimeObservation | null;
+	/** `provider:model` of the session's last reply, for an auto selection nobody observed. */
+	lastServed?: string;
 }): RuntimeModelSummary {
 	return withModelMetadataSnapshot(() => {
 		const { selection, inheritance } = input;
@@ -237,6 +244,18 @@ export function buildRuntimeModelSummary(input: {
 				contextWindow: profile.contextWindowSource?.layer,
 			};
 		}
+		// The source an auto session last used is where its next request goes, unless routing
+		// leaves it. Good enough to size the context by; not evidence of a concrete source.
+		const served = autoModelId ? parseRuntimeModelSelection(input.lastServed) : null;
+		const measured =
+			concrete ??
+			(served?.kind === "pin" &&
+			getEffectiveModelProfile(formatModelSelection(served)).card.modelId ===
+				(canonicalCatalogModelId(autoModelId ?? "") ?? autoModelId)
+				? served
+				: null);
+		const window = measured && requestContextWindow(measured.model, measured.provider);
+		if (window) summary.context = { window, ...contextThresholdsForWindow(window) };
 		// Auto's logical model determines the menu even if the last gateway supports
 		// only a subset. The actual adapter filters the selection on each request.
 		if (autoModelId) {

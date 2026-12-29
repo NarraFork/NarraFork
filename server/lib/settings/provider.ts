@@ -1353,8 +1353,13 @@ export function getSummaryModelContextWindowDetail(modelOverride?: string): {
 }
 
 export function getContextThresholds(model: string, provider: string): { compactStart: number } {
-	const ctxWin = getModelContextWindow(model, provider) ?? DEFAULT_CONTEXT_WINDOW;
-	const tier = ctxWin > LARGE_CONTEXT_BOUNDARY ? "large" : "standard";
+	return contextThresholdsForWindow(
+		getModelContextWindow(model, provider) ?? DEFAULT_CONTEXT_WINDOW,
+	);
+}
+
+export function contextThresholdsForWindow(contextWindow: number): { compactStart: number } {
+	const tier = contextWindow > LARGE_CONTEXT_BOUNDARY ? "large" : "standard";
 	const userThresholds = s().agent.contextThresholds;
 	const cfg = userThresholds?.[tier] ?? DEFAULT_CONTEXT_THRESHOLDS[tier];
 	return {

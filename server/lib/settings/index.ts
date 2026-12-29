@@ -120,6 +120,7 @@ export {
 	getBuiltinModelContextWindows,
 	getCompactMaxRetries,
 	getCompactUsePrimaryModel,
+	contextThresholdsForWindow,
 	getContextThresholds,
 	getFirstNugProvider,
 	getGeminiProviderConfig,

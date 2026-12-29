@@ -42,7 +42,7 @@ import {
 } from "../boolean-override";
 import { matchContextComposition, validInputCharacters } from "../context-usage-snapshot";
 import { logger } from "../logger";
-import { withModelMetadataSnapshotIterator } from "../model-catalog";
+import { refreshModelMetadataSnapshot, withModelMetadataSnapshotIterator } from "../model-catalog";
 import { historyPreparationFailure } from "../model-history-preparation";
 import { captureReferencePricingSnapshot } from "../model-pricing";
 import { redactSecretPatterns } from "../net/diagnostic-redaction";
@@ -3847,7 +3847,9 @@ async function* agentLoopInMetadataSnapshot(
 		// Probe only: a settle/resolve failure here must not escalate a retry path
 		// into a whole-turn exception. Treat "cannot tell" as "no pending switch"
 		// and keep the current model; real authorization failures still surface
-		// from applyPendingRuntimeSettings.
+		// from applyPendingRuntimeSettings. The failed attempt is over, so read what is saved now:
+		// resolving a route from the version it held would mark a newer edit as already applied.
+		refreshModelMetadataSnapshot();
 		try {
 			const runtimeSettings = await config.getRuntimeSettingsOverride?.();
 			return Boolean(
@@ -3989,6 +3991,9 @@ async function* agentLoopInMetadataSnapshot(
 				// The host's history described the previous request; the transcript has moved on.
 				hostHistory = null;
 				const replacementsBefore = historyReplacements;
+				// A window, default effort or source saved during the last request counts from here,
+				// like the model, effort and speed below.
+				refreshModelMetadataSnapshot();
 				const switchEvent = await applyPendingRuntimeSettings("turn");
 				if (switchEvent) {
 					yield switchEvent;
@@ -4622,6 +4627,7 @@ async function* agentLoopInMetadataSnapshot(
 			/** Set once the provider reports a positive prompt size for this attempt. */
 			let requestMeasuredOccupancy = false;
 			let requestRawContextWindow: number | undefined;
+			let requestWindowReported = false;
 			/** This attempt's cached-prefix anchor, annotated with the usage it reports. */
 			let requestCachedPrefixAnchor: CachedPrefixForkAnchor | undefined;
 			let inputCharacters: ContextInputCharacters | null = null;
@@ -4639,6 +4645,7 @@ async function* agentLoopInMetadataSnapshot(
 					source,
 					percentage,
 					contextWindow: window,
+					...(requestWindowReported && { contextWindowReported: true as const }),
 					occupiedTokens: occupied,
 					inputCharacters,
 					composition: matchContextComposition(inputComposition, inputCharacters),
@@ -5410,6 +5417,8 @@ async function* agentLoopInMetadataSnapshot(
 				// the attempt produces meaningful content.
 
 				const replacementsBeforeRetry = historyReplacements;
+				// Saved after this attempt was prepared: prepare it again from the same version.
+				if (refreshModelMetadataSnapshot()) prefixPreparedForAttempt = false;
 				const retrySwitchEvent = await applyPendingRuntimeSettings("retry");
 				if (retrySwitchEvent) {
 					yield retrySwitchEvent;
@@ -5466,6 +5475,7 @@ async function* agentLoopInMetadataSnapshot(
 				upstreamContextPercent = undefined;
 				requestMeasuredOccupancy = false;
 				requestRawContextWindow = undefined;
+				requestWindowReported = false;
 				requestContextPercent = undefined;
 				requestMeterUsage = undefined;
 				requestMeterUnit = undefined;
@@ -6396,8 +6406,10 @@ async function* agentLoopInMetadataSnapshot(
 							parsed.usage?.contextWindow != null &&
 							Number.isFinite(parsed.usage.contextWindow) &&
 							parsed.usage.contextWindow > 0
-						)
+						) {
 							requestRawContextWindow = parsed.usage.contextWindow;
+							requestWindowReported = parsed.usage.contextWindowReported === true;
+						}
 						if (
 							parsed.contextUsagePercentage != null &&
 							Number.isFinite(parsed.contextUsagePercentage)

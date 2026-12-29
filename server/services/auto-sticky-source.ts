@@ -13,7 +13,9 @@ import type { RoutingDecision } from "@shared/model-routing";
 import { and, desc, eq, gt, isNotNull } from "drizzle-orm";
 import { db as defaultDb } from "../db";
 import { narratorMessageRefs, narratorMessages } from "../db/schema";
+import { logger } from "../lib/logger";
 import { resolveEffectiveModel } from "../lib/settings";
+import { configuredModelSelection } from "../lib/settings/provider";
 import { servedBinding } from "./narrator-refs/port";
 import { getNarratorMessageRefsPort } from "./narrator-refs/store";
 
@@ -27,6 +29,26 @@ export function resolveSessionModel(
 		autoRoute = decision;
 	});
 	return { modelRef, model, ...(autoRoute && { autoRoute }) };
+}
+
+/**
+ * The same binding for a model summary, which without one cannot say what window an auto
+ * session is measured against once its last run is forgotten. Any other selection needs none.
+ */
+export async function lastServedForSummary(
+	narratorId: string,
+	selection: string,
+): Promise<string | undefined> {
+	if (configuredModelSelection(selection)?.kind !== "auto") return undefined;
+	try {
+		return await lastServedProvider(narratorId);
+	} catch (error) {
+		logger.warn("Could not read the session's last source for its model summary", {
+			narratorId,
+			error: String(error),
+		});
+		return undefined;
+	}
 }
 
 /** Two bounded projection reads. Read failures must not silently discard the channel lock. */

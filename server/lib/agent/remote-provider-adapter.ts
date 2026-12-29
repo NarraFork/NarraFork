@@ -1140,7 +1140,9 @@ function mapUsage(usage: ProviderUsage): ParsedStreamEvent {
 			...(usage.cacheCreation1hTokens === undefined
 				? {}
 				: { cacheCreation1hTokens: usage.cacheCreation1hTokens }),
-			...(usage.contextWindow === undefined ? {} : { contextWindow: usage.contextWindow }),
+			...(usage.contextWindow === undefined
+				? {}
+				: { contextWindow: usage.contextWindow, contextWindowReported: true }),
 		},
 		...(usage.contextUsagePercentage === undefined
 			? {}

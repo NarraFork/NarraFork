@@ -1,4 +1,8 @@
-import { type ContextUsageSnapshot, parseContextUsageSnapshot } from "@shared/context-usage";
+import {
+	type ContextUsageSnapshot,
+	LEGACY_CONTEXT_USAGE_REQUEST_ID,
+	parseContextUsageSnapshot,
+} from "@shared/context-usage";
 
 function nonnegative(value: unknown): number | null {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -16,7 +20,7 @@ export function legacyContextSnapshot(
 	const tokens =
 		pct != null && window != null && window > 0 ? (pct * window) / 100 : nonnegative(promptTokens);
 	return {
-		requestId: "legacy",
+		requestId: LEGACY_CONTEXT_USAGE_REQUEST_ID,
 		startedAt: "",
 		source: isEstimated ? "estimate" : pct != null ? "upstream" : "usage",
 		percentage:
