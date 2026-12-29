@@ -6,12 +6,17 @@
  * `fs.readLines` (executor/internal/handlers/fs_read_lines.go) is the same scan;
  * backend-consistency.cases.ts holds both to the same answers.
  */
+import iconv from "iconv-lite";
+import { detectEncoding } from "../tools/encoding-core";
 
 /**
  * A scan that already has its lines keeps going to the end of files up to this size, so
  * the caller learns the line count. `lineCountMaxBytes` in the executor is the same limit.
  */
 const LINE_COUNT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** How much of a file its encoding is judged from; `encodingSampleBytes` in the executor. */
+export const ENCODING_SAMPLE_BYTES = 5 * 1024 * 1024;
 
 const NEWLINE = 0x0a;
 
@@ -37,6 +42,47 @@ export interface LineRange {
 	truncated: boolean;
 	/** Returned lines that `maxLineBytes` shortened, with their whole length in bytes. */
 	cutLines?: { line: number; bytes: number }[];
+}
+
+/**
+ * {@link scanLineRange} for a file in any encoding, judged from its start. UTF-16 and UTF-32
+ * are converted to UTF-8, because their newlines are not single bytes; `encoding` is what the
+ * returned bytes are in.
+ */
+export async function scanEncodedLineRange(
+	nextChunk: () => Promise<Uint8Array>,
+	opts: LineRangeOptions,
+): Promise<LineRange & { encoding: string }> {
+	const start: Uint8Array[] = [];
+	for (let size = 0; size < ENCODING_SAMPLE_BYTES;) {
+		const chunk = await nextChunk();
+		if (chunk.byteLength === 0) break;
+		start.push(chunk.slice());
+		size += chunk.byteLength;
+	}
+	const sample = Buffer.concat(start);
+	const encoding = detectEncoding(
+		sample.subarray(0, ENCODING_SAMPLE_BYTES),
+		sample.byteLength >= ENCODING_SAMPLE_BYTES,
+	);
+	let pending: Uint8Array | undefined = sample;
+	const next = async () => {
+		const chunk = pending ?? (await nextChunk());
+		pending = undefined;
+		// An empty chunk means the end, which an empty file reaches at once.
+		return chunk;
+	};
+	if (!/^utf-(16|32)/.test(encoding)) return { ...(await scanLineRange(next, opts)), encoding };
+
+	const decoder = iconv.getDecoder(encoding);
+	const converted = async () => {
+		while (true) {
+			const chunk = await next();
+			const text = chunk.byteLength > 0 ? decoder.write(Buffer.from(chunk)) : decoder.end();
+			if (text || chunk.byteLength === 0) return Buffer.from(text ?? "");
+		}
+	};
+	return { ...(await scanLineRange(converted, opts)), encoding: "utf-8" };
 }
 
 /**

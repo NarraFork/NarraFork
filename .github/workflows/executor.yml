@@ -26,6 +26,7 @@ on:
       - "shared/executor.ts"
       - "shared/executor-manifest.ts"
       - "shared/executor-protocol/**"
+      - "scripts/generate-charset-tables.ts"
       - "scripts/generate-executor-protocol.ts"
       - "server/lib/local-executor/**"
       - "server/lib/agent/code-mode/**"
@@ -71,6 +72,7 @@ on:
       - "shared/executor.ts"
       - "shared/executor-manifest.ts"
       - "shared/executor-protocol/**"
+      - "scripts/generate-charset-tables.ts"
       - "scripts/generate-executor-protocol.ts"
       - "server/lib/local-executor/**"
       - "server/lib/agent/code-mode/**"
@@ -166,6 +168,9 @@ jobs:
 
       - name: Check generated executor protocol
         run: bun scripts/generate-executor-protocol.ts --check
+
+      - name: Check generated charset tables
+        run: bun scripts/generate-charset-tables.ts --check
 
       # The local executor end to end with the program built from these sources:
       # start, sessions, reuse by a restarted NarraFork, restart after it exits.

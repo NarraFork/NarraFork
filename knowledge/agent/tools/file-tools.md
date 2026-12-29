@@ -43,7 +43,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: 16519beca7acb84604425d4e98a00952752d1dc3
+verified_at: 99902b2c6aa73f37b89ec5d4fe4903803ab3973f
 ---
 # 文件工具
 
@@ -51,7 +51,7 @@ verified_at: 16519beca7acb84604425d4e98a00952752d1dc3
 
 ## 关键规则
 - 所有文件工具的参数 schema 都经 `withDeviceParam` 增加可选的 `device` 字段，由 `getToolBackend(ctx, device)` 选出后端；相对路径按后端基准目录解析（`read.ts`、`glob.ts`）。
-- Read：`offset` 从 1 开始，`limit` 为 -1 表示读到文件尾，此时输出上限约 100000 字符；长于 2000 字符的行被截断；超过 5MB 的文本文件不整文件读入，只取一个窗口，未给范围时默认 2000 行，也受约 100000 字符的上限约束；窗口没到文件末尾时，结尾写明从哪个 `offset` 接着读（`capWindow`、`windowSuffix`）。本机和远程设备走同一段代码：都用后端的 `readLines` 只取要的那几行（见 [执行后端](../execution.md)），在这里解码。开了 `agent.legacyEncoding` 时，5MB 以内的文件仍整个读入再判断编码（UTF-16 的换行不是单个字节）；更大的文件按 UTF-8 解码，取到的内容不是合法 UTF-8 时才判断编码。脚本里的 Read 要么拿到完整内容，要么报错让它分段读。支持图片（上限 5MB）、音视频原生媒体（上限 `MAX_MEDIA_FILE_SIZE`）（`read.ts` 顶部常量）。没有 PDF 和 notebook 解析：PDF 会当文本返回原始字节，ipynb 返回原始 JSON；`pages` 只为旧调用保留，不再告诉模型。路径是目录时返回目录列表。
+- Read：`offset` 从 1 开始，`limit` 为 -1 表示读到文件尾，此时输出上限约 100000 字符；长于 2000 字符的行被截断；超过 5MB 的文本文件不整文件读入，只取一个窗口，未给范围时默认 2000 行，也受约 100000 字符的上限约束；窗口没到文件末尾时，结尾写明从哪个 `offset` 接着读（`capWindow`、`windowSuffix`）。本机和远程设备走同一段代码：都用后端的 `readLines` 只取要的那几行（见 [执行后端](../execution.md)），在这里解码。开了 `agent.legacyEncoding` 时由后端判断编码并一起返回；超过 5MB 的文件开头被判为 UTF-8 时，再按取到的那几行判断一次，因为开头可能只有 ASCII。脚本里的 Read 要么拿到完整内容，要么报错让它分段读。支持图片（上限 5MB）、音视频原生媒体（上限 `MAX_MEDIA_FILE_SIZE`）（`read.ts` 顶部常量）。没有 PDF 和 notebook 解析：PDF 会当文本返回原始字节，ipynb 返回原始 JSON；`pages` 只为旧调用保留，不再告诉模型。路径是目录时返回目录列表。
 - Write：整文件覆盖；换行风格和文本编码沿用原文件（`detectLineEnding`、`decodeFileBytes`），二进制文件不计行统计；`spec://` 路径走 `specVfsService.writeSpecFile`，`spec://behavior_fence` 需要一次性授权。Write 和 Edit 的工具描述只建议先 Read，代码不检查。
 - Edit：按“替换器链”依次尝试匹配：精确、按行去空白、块首尾锚点、空白归一、缩进宽松、转义归一、边界去空白、上下文感知、多次出现（`edit.ts:REPLACERS`）。非 `replace_all` 时，某个替换器给出的匹配不唯一就换下一个；所有替换器都不唯一则报“找到多个匹配”，都找不到报“old_string not found”；`old_string` 与 `new_string` 相同直接拒绝。统计行数用实际被替换的文本，而非模型给的 `old_string`（`ReplaceResult.matchedText`）。
 - 写入落盘由 `file-change-runtime.ts:executeLocalFileChange` 统一处理（构造前后字节、行统计、历史证据），同一文件的写入经 `file-write-queue.ts` 排队：等待默认 30s，每文件最多 64 个等待者，总共 1024；超出分别报 `file_busy` / `queue_full`。Write/Edit/StructSed 之后调用 `trackFileChange` 记录归因，并可附带与其他会话任务重叠的提示。
@@ -66,7 +66,7 @@ verified_at: 16519beca7acb84604425d4e98a00952752d1dc3
 - `server/services/file-change-runtime.ts:executeLocalFileChange`
 - `server/lib/agent/tools/struct-sed/tool.ts`、`struct-view/tool.ts`
 - 测试：`tools/__tests__/struct-sed*.test.ts`、`struct-view-*.test.ts`、`line-endings.test.ts`、`encoding.test.ts`、`read-media.test.ts`；`structural/__tests__/`
-- 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。
+- 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。判断入口是 `encoding-core.ts:detectEncoding`：合法的 UTF-8 一律当 UTF-8（纯英文也是，否则会被 chardet 判成 ISO-8859-1，再写中文就变成 `?`），其余才交给 chardet。远程设备上的文件由执行器判断，Read、Edit、Write 直接用它给的结果；旧执行器不给，就由服务端按同样的规则判断。没有 BOM 的 UTF-16 只有开头是拉丁文字时才认得出来，所以写回 UTF-16 时总会带上 BOM。
 - 行数统计：Write/Edit（本机、远程、Spec）和 `POST /api/fs/write` 经 `tools/file-diff-stats-worker.ts` 向共用差异池提交 `file-stats`，由 `tools/file-diff-stats.ts` 计算。整文件重写前后归一化换行后合计最多 64,000 字符；新建和替换最多 240,000 字符，替换只传匹配段、替换段和次数。沿用原操作取消信号，最长 1 秒。超限、取消或故障时省略两个统计值，不重新计算，也不影响已成功的写入；`{added:0, removed:0}` 只表示确实没改任何行。
 - `server/lib/vfs-grep.ts`：对内存文件列表的极简 grep，供 `spec://` 虚拟路径用（JS 正则、三种输出模式、路径前缀与简单 glob、分页；不支持上下文行、文件类型过滤和编码检测，这些只在 ripgrep 路径）。
 - 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。「全部更新」只逐个重下已安装且大小不匹配的非内置语法。下载走「软件更新和辅助工具」的代理设置，由路由把 `fetch` 传进 `downloadGrammar`，因为结构分析 Worker 也加载 `grammar-store.ts`。`grammar-store.ts` 对 `tree-sitter-wasm` 的下载逐个核对大小与 SHA-256，经 Worker 试解析后原子替换，成功后路由使解析器缓存失效。

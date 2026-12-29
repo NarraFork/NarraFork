@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import iconv from "iconv-lite";
 import type { ExecHandle, ExecutionBackend } from "../backend";
 
 export interface BackendConsistencyOptions {
@@ -219,6 +220,50 @@ export function describeBackendConsistency(
 						totalLines: lines + 1,
 						truncated: false,
 					});
+				},
+				timeout,
+			);
+
+			test(
+				"the encoding is judged, and lines are found in every encoding",
+				async () => {
+					const b = backend();
+					const line = (n: number) => `第 ${n} 行：这是用来判断编码的中文文本😀。`;
+					const content = Array.from({ length: 5000 }, (_, i) => line(i + 1)).join("\n");
+					// UTF-16 and UTF-32 come back as UTF-8.
+					const encodings = {
+						"utf-8": "utf-8",
+						gb18030: "gb18030",
+						"utf-16le": "utf-8",
+						"utf-16be": "utf-8",
+						"utf-32le": "utf-8",
+						"utf-32be": "utf-8",
+					};
+					for (const [encoding, returned] of Object.entries(encodings)) {
+						const file = at(`${encoding}.encoded`);
+						await b.writeFileBytes(
+							file,
+							iconv.encode(content, encoding, { addBOM: encoding !== "gb18030" }),
+						);
+						for (const startLine of [1, 2, 4999]) {
+							const read = await b.readLines(file, {
+								startLine,
+								maxLines: 2,
+								maxBytes: 4096,
+								detectEncoding: true,
+							});
+							expect({ encoding, returned: read.encoding, totalLines: read.totalLines }).toEqual({
+								encoding,
+								returned,
+								totalLines: 5000,
+							});
+							expect(iconv.decode(Buffer.from(read.bytes), returned)).toBe(
+								`${line(startLine)}\n${line(startLine + 1)}`,
+							);
+						}
+						const whole = await b.readFileBytes(file, { detectEncoding: true });
+						expect(whole.encoding ?? encoding).toBe(encoding);
+					}
 				},
 				timeout,
 			);

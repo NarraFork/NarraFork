@@ -136,6 +136,8 @@ export interface ReadBytesOptions {
 	signal?: AbortSignal;
 	/** Require a bounded cancellable read on remote executors (fs.read.bounded.v1). */
 	timeoutMs?: number;
+	/** Also judge the file's encoding, where the backend can do it next to the file. */
+	detectEncoding?: boolean;
 }
 
 /** Options for writing raw file bytes. */
@@ -164,15 +166,24 @@ export interface ReadBytesResult {
 	totalSize: number;
 	/** Canonical path identity verified for the opened file, when available. */
 	resolvedPath?: string;
+	/** With `detectEncoding`; absent means that the caller has to judge it from the bytes. */
+	encoding?: string;
 }
 
 export interface ReadLinesOptions extends LineRangeOptions {
+	/**
+	 * Judge the file's encoding, so that its lines are found and can be decoded. The backend
+	 * converts UTF-16 and UTF-32 to UTF-8; every other encoding is returned as it is.
+	 */
+	detectEncoding?: boolean;
 	/** Canonical path identity the opened file must still have. */
 	expectedResolvedPath?: string;
 	signal?: AbortSignal;
 }
 
 export interface ReadLinesResult extends LineRange {
+	/** What `bytes` is encoded in; present whenever `detectEncoding` was asked for. */
+	encoding?: string;
 	totalSize: number;
 	/** Canonical path identity verified for the opened file, when available. */
 	resolvedPath?: string;

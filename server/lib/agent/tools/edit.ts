@@ -15,6 +15,7 @@ import { ensureFileSnapshot } from "../../../services/file-snapshot-service";
 import { withFileWrite } from "../../../services/file-write-queue";
 import { broadcastSpecChanged } from "../../../services/spec-broadcast";
 import { specVfsService } from "../../../services/spec-vfs-service";
+import { settings } from "../../settings";
 import { toolSpecPathError } from "../../spec-uri";
 import { rethrowConfirmedToolDiskError } from "../disk-safety";
 import { readCompleteFileBytes } from "../execution/backend";
@@ -714,15 +715,15 @@ export const editTool: ToolDefinition = {
 							isError: true,
 						};
 					}
-					const existingBytes = stat
-						? (
-								await readCompleteFileBytes(backend, ioPath, {
-									expectedResolvedPath: queuePath,
-								})
-							).bytes
+					const existing = stat
+						? await readCompleteFileBytes(backend, ioPath, {
+								expectedResolvedPath: queuePath,
+								detectEncoding: settings.agent.legacyEncoding,
+							})
 						: null;
+					const existingBytes = existing?.bytes ?? null;
 					const decoded = existingBytes
-						? decodeFileBytes(existingBytes)
+						? decodeFileBytes(existingBytes, existing?.encoding)
 						: { text: "", encoding: "utf-8" };
 					const existingIsBinary = existingBytes !== null && looksBinary(existingBytes);
 					const snapshot =

@@ -14,6 +14,7 @@ import { ensureFileSnapshot } from "../../../services/file-snapshot-service";
 import { withFileWrite } from "../../../services/file-write-queue";
 import { broadcastSpecChanged } from "../../../services/spec-broadcast";
 import { specVfsService } from "../../../services/spec-vfs-service";
+import { settings } from "../../settings";
 import { toolSpecPathError } from "../../spec-uri";
 import { rethrowConfirmedToolDiskError } from "../disk-safety";
 import { readCompleteFileBytes } from "../execution/backend";
@@ -218,10 +219,11 @@ export const writeTool: ToolDefinition = {
 					let existingEncoding = "utf-8";
 					let existingIsBinary = false;
 					if (stat) {
-						const { bytes } = await readCompleteFileBytes(backend, ioPath, {
+						const { bytes, encoding } = await readCompleteFileBytes(backend, ioPath, {
 							expectedResolvedPath: queuePath,
+							detectEncoding: settings.agent.legacyEncoding,
 						});
-						const decoded = decodeFileBytes(bytes);
+						const decoded = decodeFileBytes(bytes, encoding);
 						existingContent = decoded.text;
 						existingEncoding = decoded.encoding;
 						existingIsBinary = looksBinary(bytes);

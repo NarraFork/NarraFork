@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 
+	"github.com/narrafork/executor/internal/charset"
 	"github.com/narrafork/executor/internal/protocol"
 )
 
@@ -19,12 +20,15 @@ const (
 	// size, so the caller learns the line count. LINE_COUNT_MAX_BYTES on the server
 	// side is the same limit.
 	lineCountMaxBytes = 5 * 1024 * 1024
+	// How much of a file its encoding is judged from: ENCODING_SAMPLE_BYTES on the server side.
+	encodingSampleBytes = 5 * 1024 * 1024
 	// Every shortened line is reported, so a tiny limit could outgrow the frame.
 	minLineLimitBytes = 1024
 )
 
-// FsReadLines returns whole lines of a file as raw bytes. It never decodes them: the
-// caller owns the encoding, and base64 keeps the frame size proportional to maxBytes
+// FsReadLines returns whole lines of a file as raw bytes. Decoding is left to the caller,
+// who gets told the encoding when it asks (only UTF-16 and UTF-32 are converted, to find
+// their lines), and base64 keeps the frame size proportional to maxBytes
 // whatever the file holds.
 func (h *Handlers) FsReadLines(parent context.Context, params map[string]any) (any, error) {
 	if err := parent.Err(); err != nil {
@@ -50,9 +54,16 @@ func (h *Handlers) FsReadLines(parent context.Context, params map[string]any) (a
 		}
 	}
 	var lines lineRange
+	var encoding string
 	opened, err := h.guardedRead(parent, guardedReadRequest{p.Path, p.ExpectedResolvedPath, p.TimeoutMs},
 		func(_ context.Context, f *os.File, check func() error) (err error) {
-			lines, err = scanLineRange(f, want, check)
+			text := io.Reader(f)
+			if p.DetectEncoding {
+				if text, encoding, err = detectEncoding(f); err != nil {
+					return err
+				}
+			}
+			lines, err = scanLineRange(text, want, check)
 			return err
 		})
 	if err != nil {
@@ -65,6 +76,9 @@ func (h *Handlers) FsReadLines(parent context.Context, params map[string]any) (a
 		"totalSize":    opened.totalSize,
 		"resolvedPath": opened.resolvedPath,
 	}
+	if encoding != "" {
+		result["encoding"] = encoding
+	}
 	if lines.total > 0 {
 		result["totalLines"] = lines.total
 	}
@@ -72,6 +86,21 @@ func (h *Handlers) FsReadLines(parent context.Context, params map[string]any) (a
 		result["cutLines"] = lines.cut
 	}
 	return result, nil
+}
+
+// detectEncoding judges the encoding of f from its start. The reader gives the whole file
+// again, converted to UTF-8 when its lines could not be found otherwise.
+func detectEncoding(f io.Reader) (io.Reader, string, error) {
+	sample, err := io.ReadAll(io.LimitReader(f, encodingSampleBytes))
+	if err != nil {
+		return nil, "", err
+	}
+	encoding := charset.Detect(sample, len(sample) == encodingSampleBytes)
+	text := io.MultiReader(bytes.NewReader(sample), f)
+	if converted := charset.NewUTF8Reader(text, encoding); converted != nil {
+		return converted, charset.UTF8, nil
+	}
+	return text, encoding, nil
 }
 
 // lineScan says which lines to keep, and how much of them.

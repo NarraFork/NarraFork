@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import { extname } from "node:path";
 import {
 	MAX_MEDIA_FILE_SIZE,
@@ -18,7 +17,8 @@ import { withDeviceParam } from "../execution/device-schema";
 import { resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
 import { getToolBackend } from "../execution/tool-backend";
 import type { ToolDefinition, ToolResult } from "../types";
-import { decodeFileBytes } from "./encoding";
+import { decodeFileBytes, detectEncoding } from "./encoding";
+import { isUtf8 } from "./encoding-core";
 import { looseNumber, normalizeNumber } from "./number-param";
 
 /**
@@ -29,6 +29,9 @@ const READ_ALL_MAX_CHARS = 100_000;
 
 /** Files up to this size are read as asked; larger ones only through a capped window. */
 const WHOLE_READ_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Bytes that can hold such a file: UTF-16 text grows by up to half as UTF-8. */
+const WHOLE_READ_MAX_UTF8_BYTES = 1.5 * WHOLE_READ_MAX_BYTES;
 
 /** Bytes fetched for a capped window: READ_ALL_MAX_CHARS of text in any script, with room for long lines. */
 const WINDOW_READ_MAX_BYTES = 1024 * 1024;
@@ -379,9 +382,10 @@ export const readTool: ToolDefinition = {
 			};
 
 			if (ctx.fromScript) {
-				const read = largeFile
-					? await readDecodedLines(backend, ioPath, { ...range, maxBytes: SCRIPT_READ_MAX_BYTES })
-					: await readSmallFile(backend, ioPath, range);
+				const read = await readDecodedLines(backend, ioPath, {
+					...range,
+					maxBytes: largeFile ? SCRIPT_READ_MAX_BYTES : WHOLE_READ_MAX_UTF8_BYTES,
+				});
 				if (largeFile || read.truncated) return scriptRead(file_path, read);
 				return {
 					output:
@@ -394,13 +398,11 @@ export const readTool: ToolDefinition = {
 			}
 
 			const autoLimited = largeFile && limit == null;
-			const read = largeFile
-				? await readDecodedLines(backend, ioPath, {
-						...range,
-						maxLines: maxLines ?? (autoLimited ? DEFAULT_LARGE_FILE_LINES : undefined),
-						maxBytes: WINDOW_READ_MAX_BYTES,
-					})
-				: await readSmallFile(backend, ioPath, range);
+			const read = await readDecodedLines(backend, ioPath, {
+				...range,
+				maxLines: maxLines ?? (autoLimited ? DEFAULT_LARGE_FILE_LINES : undefined),
+				maxBytes: largeFile ? WINDOW_READ_MAX_BYTES : WHOLE_READ_MAX_UTF8_BYTES,
+			});
 			// A small file is shown as asked, unless all of it was asked for or the read came
 			// back short (a device with a lower RPC limit, or a file that grew since its stat).
 			if (!largeFile && !readAll && !read.truncated)
@@ -447,42 +449,23 @@ interface DecodedLines {
 	cutLines?: { line: number; bytes: number }[];
 }
 
-type LineReadOptions = Omit<ReadLinesOptions, "maxBytes">;
-
 async function readDecodedLines(
 	backend: ExecutionBackend,
 	path: string,
 	opts: ReadLinesOptions,
 ): Promise<DecodedLines> {
-	const { bytes, lineCount, totalLines, truncated, cutLines } = await backend.readLines(path, opts);
-	const text =
-		settings.agent.legacyEncoding && !isUtf8(bytes)
-			? decodeFileBytes(bytes).text
-			: // Only a byte order mark that starts the file is not text.
-				new TextDecoder("utf-8", { ignoreBOM: opts.startLine !== 1 }).decode(bytes);
+	const { legacyEncoding } = settings.agent;
+	const { bytes, lineCount, totalLines, truncated, cutLines, totalSize, encoding } =
+		await backend.readLines(path, { ...opts, ...(legacyEncoding && { detectEncoding: true }) });
+	let known = encoding ?? "utf-8";
+	// The start of a large file can be plain ASCII and say nothing about what follows.
+	if (legacyEncoding && isUtf8(known) && totalSize > WHOLE_READ_MAX_BYTES)
+		known = detectEncoding(bytes, truncated);
+	const text = isUtf8(known)
+		? // Only a byte order mark that starts the file is not text.
+			new TextDecoder("utf-8", { ignoreBOM: opts.startLine !== 1 }).decode(bytes)
+		: decodeFileBytes(bytes, known).text;
 	return { lines: lineCount === 0 ? [] : text.split("\n"), totalLines, truncated, cutLines };
-}
-
-/** Lines of a file small enough to hold whole. */
-async function readSmallFile(
-	backend: ExecutionBackend,
-	path: string,
-	opts: LineReadOptions,
-): Promise<DecodedLines> {
-	if (!settings.agent.legacyEncoding)
-		return readDecodedLines(backend, path, { ...opts, maxBytes: WHOLE_READ_MAX_BYTES });
-	// Charset detection needs the whole file, and UTF-16 newlines are not single bytes.
-	const { bytes, truncated } = await backend.readFileBytes(path, {
-		maxBytes: WHOLE_READ_MAX_BYTES,
-		expectedResolvedPath: opts.expectedResolvedPath,
-		signal: opts.signal,
-	});
-	const all = decodeFileBytes(bytes).text.split("\n");
-	const start = opts.startLine - 1;
-	const end = opts.maxLines === undefined ? undefined : start + opts.maxLines;
-	const lines = all.slice(start, end);
-	const reachesEnd = start + lines.length >= all.length;
-	return { lines, totalLines: all.length, truncated: truncated && reachesEnd };
 }
 
 interface LineWindow {

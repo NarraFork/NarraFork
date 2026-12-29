@@ -7,6 +7,7 @@
  * ~170 ms per editor job. `encoding.ts` re-exports everything here, so existing importers are
  * unaffected.
  */
+import { isUtf8 as isValidUtf8 } from "node:buffer";
 import chardet from "chardet";
 import iconv from "iconv-lite";
 
@@ -52,22 +53,52 @@ export function encodeFileBytesAs(content: string, encoding: string): Uint8Array
 }
 
 /**
- * Sniff the encoding of already-read bytes, ignoring `agent.legacyEncoding`.
+ * The encoding of a file, judged from its bytes; `"utf-8"` when nothing else is likely enough.
+ *
+ * The executor judges the files on its machine the same way
+ * (executor/internal/charset/detect.go); testdata/detect.json there holds both to the same
+ * answers. `cut` says that more of the file follows, so the last character may be incomplete.
+ */
+export function detectEncoding(bytes: Uint8Array, cut = false): string {
+	const buffer = Buffer.isBuffer(bytes)
+		? bytes
+		: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	// Text in another encoding is practically never valid UTF-8. chardet alone takes English
+	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-16
+	// and UTF-32 can be both; English in them is full of zeros.
+	const valid = isValidUtf8(cut ? trimIncompleteUtf8(buffer) : buffer);
+	if (valid && !buffer.includes(0)) return "utf-8";
+	// iconv-lite cannot decode the ISO-2022 encodings.
+	const best = chardet
+		.analyse(buffer)
+		.find(({ name }) => (valid ? /^UTF-(16|32)/.test(name) : !name.startsWith("ISO-2022")));
+	return best && best.confidence >= CONFIDENCE_THRESHOLD ? normalizeEncoding(best.name) : "utf-8";
+}
+
+/** Drop a UTF-8 character that the end of `buffer` cuts off. */
+function trimIncompleteUtf8(buffer: Buffer): Buffer {
+	for (let back = 1; back <= Math.min(3, buffer.byteLength); back++) {
+		const byte = buffer[buffer.byteLength - back] ?? 0;
+		if ((byte & 0xc0) === 0x80) continue;
+		const length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+		return length > back ? buffer.subarray(0, -back) : buffer;
+	}
+	return buffer;
+}
+
+/**
+ * {@link detectEncoding} for the human editors, which use it whatever `agent.legacyEncoding`
+ * says.
  *
  * Same reasoning as {@link encodeFileBytesAs}: a human editor must know the real
  * encoding of the file it is about to overwrite even when the agent-facing legacy
  * switch is off, because the alternative is a silent destructive save.
- *
- * Returns `"utf-8"` whenever detection is not confident, so an ambiguous file is
- * treated as the modern default rather than guessed into a legacy charset.
  */
 export function detectFileEncoding(bytes: Uint8Array): string {
-	const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-	const best = chardet.analyse(buffer)[0];
-	if (!best || best.confidence < CONFIDENCE_THRESHOLD) return "utf-8";
-	const name = normalizeEncoding(best.name);
+	const name = detectEncoding(bytes);
 	return iconv.encodingExists(name) ? name : "utf-8";
 }
+
 /** Normalize encoding names from chardet to iconv-lite compatible names */
 export function normalizeEncoding(enc: string | null): string {
 	if (!enc) return "utf-8";

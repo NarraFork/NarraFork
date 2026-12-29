@@ -30,6 +30,11 @@ export const FEATURE_FS_READ_OFFSET_V1 = "fs.read.offset.v1";
  */
 export const FEATURE_FS_READ_LINES_V1 = "fs.read.lines.v1";
 /**
+ * fs.read and fs.readLines accept `detectEncoding` and answer with the file's encoding.
+ * The executor and `detectEncoding` in encoding-core.ts give the same answer.
+ */
+export const FEATURE_FS_READ_ENCODING_V1 = "fs.read.encoding.v1";
+/**
  * fs.writeConditional: an executor-serialized content check and replacement. It does
  * not exclude writers outside the executor.
  */
@@ -50,6 +55,7 @@ export const FS_FEATURES = {
 	FeatureFsReadBoundedV1: FEATURE_FS_READ_BOUNDED_V1,
 	FeatureFsReadOffsetV1: FEATURE_FS_READ_OFFSET_V1,
 	FeatureFsReadLinesV1: FEATURE_FS_READ_LINES_V1,
+	FeatureFsReadEncodingV1: FEATURE_FS_READ_ENCODING_V1,
 	FeatureFsConditionalWriteV1: FEATURE_FS_CONDITIONAL_WRITE_V1,
 	FeatureFsMkdirExclusiveV1: FEATURE_FS_MKDIR_EXCLUSIVE_V1,
 	FeatureFsCreateBoundParentV1: FEATURE_FS_CREATE_BOUND_PARENT_V1,
@@ -126,6 +132,10 @@ export const FsReadParams = protocolType(
 			.nonnegative()
 			.optional()
 			.describe("First byte to read (fs.read.offset.v1); absent means 0."),
+		detectEncoding: z
+			.boolean()
+			.optional()
+			.describe("Also judge the encoding of the returned bytes (fs.read.encoding.v1)."),
 		expectedResolvedPath: expectedResolvedPath
 			.optional()
 			.describe(
@@ -140,6 +150,10 @@ export const FsReadResult = protocolType(
 		dataB64: z.string().describe("Base64-encoded file bytes, possibly truncated."),
 		truncated: z.boolean(),
 		totalSize: z.number().int(),
+		encoding: z
+			.string()
+			.optional()
+			.describe('With detectEncoding: lower-case name, "utf-8" when nothing else is likely.'),
 		resolvedPath: z
 			.string()
 			.optional()
@@ -171,6 +185,12 @@ export const FsReadLinesParams = protocolType(
 			.int()
 			.optional()
 			.describe("Bytes to keep of each line, at least 1024; absent means whole lines."),
+		detectEncoding: z
+			.boolean()
+			.optional()
+			.describe(
+				"Also judge the encoding from the first 5 MB of the file, and convert UTF-16 and UTF-32 to UTF-8, because their newlines are not single bytes (fs.read.encoding.v1).",
+			),
 		timeoutMs: timeoutMs.optional().describe("1 to 120000; absent means 120000."),
 		expectedResolvedPath: expectedResolvedPath
 			.optional()
@@ -212,6 +232,10 @@ export const FsReadLinesResult = protocolType(
 			.array(FsCutLine)
 			.optional()
 			.describe("Returned lines that maxLineBytes shortened, in order; absent when none were."),
+		encoding: z
+			.string()
+			.optional()
+			.describe("With detectEncoding: what dataB64 is encoded in, as a lower-case name."),
 		totalSize: z.number().int().describe("The file's full size in bytes."),
 		resolvedPath: z
 			.string()

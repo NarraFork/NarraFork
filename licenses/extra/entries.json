@@ -101,6 +101,15 @@
 		"distributedVia": "Compiled into the six raw executor binaries published under independent executor-v<application-version> GitHub Releases, served to devices after protocol/version/source verification, and into the local executor embedded in the NarraFork executables. Go standard-library and dependency license texts are attached to each executor release; legacy update-server tools distribution remains supported."
 	},
 	{
+		"name": "chardet (executor)",
+		"version": "2.2.2",
+		"license": "MIT",
+		"author": "Dmitry Shirokov",
+		"repository": "https://github.com/runk/node-chardet",
+		"textFile": "go-chardet.txt",
+		"distributedVia": "Ported to Go (executor/internal/charset) and compiled into the executor binaries published for devices and the local executor embedded in the NarraFork executables."
+	},
+	{
 		"name": "github.com/bmatcuk/doublestar/v4",
 		"version": "4.10.7",
 		"license": "MIT",

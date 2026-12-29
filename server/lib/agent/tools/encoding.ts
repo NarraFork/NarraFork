@@ -3,11 +3,16 @@ import { IS_WINDOWS } from "@server/lib/platform";
 import { settings } from "@server/lib/settings";
 import chardet from "chardet";
 import iconv from "iconv-lite";
-import { CONFIDENCE_THRESHOLD, isUtf8, normalizeEncoding } from "./encoding-core";
+import { CONFIDENCE_THRESHOLD, detectEncoding, isUtf8, normalizeEncoding } from "./encoding-core";
 
 // Settings-independent primitives live in encoding-core.ts; re-exported so importers of this
 // module see the same API as before the split.
-export { decodeFileBytesAs, detectFileEncoding, encodeFileBytesAs } from "./encoding-core";
+export {
+	decodeFileBytesAs,
+	detectEncoding,
+	detectFileEncoding,
+	encodeFileBytesAs,
+} from "./encoding-core";
 
 /**
  * Encoding-aware file reading.
@@ -32,17 +37,17 @@ export async function readFileText(path: string): Promise<{ text: string; encodi
  * Decode already-read file bytes into text, applying the same charset detection
  * as {@link readFileText}. Used by tools that obtain bytes from an execution
  * backend (local or remote) so encoding handling stays identical regardless of
- * where the file physically lives.
+ * where the file physically lives. `known` is the encoding the backend already judged.
  */
-export function decodeFileBytes(bytes: Uint8Array): { text: string; encoding: string } {
+export function decodeFileBytes(
+	bytes: Uint8Array,
+	known?: string,
+): { text: string; encoding: string } {
 	if (!settings.agent.legacyEncoding) {
 		return { text: new TextDecoder().decode(bytes), encoding: "utf-8" };
 	}
 	const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-	const results = chardet.analyse(buffer);
-	const best = results[0];
-	const encoding =
-		best && best.confidence >= CONFIDENCE_THRESHOLD ? normalizeEncoding(best.name) : "utf-8";
+	const encoding = known ?? detectEncoding(buffer);
 	const text = iconv.decode(buffer, encoding);
 	return { text, encoding };
 }
@@ -56,7 +61,12 @@ export function encodeFileBytes(content: string, encoding = "utf-8"): Uint8Array
 	if (!settings.agent.legacyEncoding || isUtf8(encoding)) {
 		return new TextEncoder().encode(content);
 	}
-	return iconv.encode(content, encoding);
+	return encodeWholeFile(content, encoding);
+}
+
+/** Without its byte order mark, which decoding took off, UTF-16 is recognized only in Latin text. */
+function encodeWholeFile(content: string, encoding: string): Buffer {
+	return iconv.encode(content, encoding, { addBOM: encoding.startsWith("utf-16") });
 }
 
 /**
@@ -138,8 +148,7 @@ export async function writeFileText(
 		return;
 	}
 
-	const encoded = iconv.encode(content, encoding);
-	await Bun.write(path, encoded);
+	await Bun.write(path, encodeWholeFile(content, encoding));
 }
 
 /**
