@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as failures from "../../lib/db-worker/failure";
@@ -46,6 +46,7 @@ function insert(index: number) {
 const READY = `type:'ready',contract:${JSON.stringify(MODEL_HISTORY_REVISION_CONTRACT)}`;
 function standIn(source: string) {
 	source = source.replaceAll("type:'ready'", READY);
+	source += `;addEventListener("message",e=>{if(e.data?.type==="close")postMessage({closed:true})});`;
 	const url = URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
 	urls.push(url);
 	return url;
@@ -800,4 +801,15 @@ test("a SQLite read never waits for the parent while it holds its WAL snapshot",
 	expect(source.messages).toHaveLength(405);
 	expect(swallowed).toBeGreaterThan(1);
 	expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+});
+
+test("a retiring history reader closes its connection instead of checkpointing under the write lock", async () => {
+	await load();
+	// See lib/db-worker/__tests__/reader-exit-lock.test.ts: an emptied WAL is the trace of it.
+	db.run("PRAGMA wal_checkpoint(PASSIVE)");
+	const wal = join(root, "fixture.db-wal");
+	const bytes = statSync(wal).size;
+	expect(bytes).toBeGreaterThan(0);
+	await resetModelHistoryWorkersForTest();
+	expect(statSync(wal).size).toBe(bytes);
 });

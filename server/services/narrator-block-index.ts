@@ -151,9 +151,9 @@ async function connectWorker(): Promise<IndexWorker> {
 		close() {
 			// Lets a running step end, and closes the connections: the thread would otherwise
 			// checkpoint the main database under its write lock on the way out.
-			closing ??= closeConnectionBeforeExit(worker, handle, { action: "stop" })
-				.then(() => handle.close())
-				.then(() => queue.close());
+			closing ??= closeConnectionBeforeExit(worker, handle, { action: "stop" }, "block-index").then(
+				() => queue.close(),
+			);
 			return closing;
 		},
 	};

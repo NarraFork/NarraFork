@@ -491,7 +491,7 @@ let closeRequested = false;
 /** See lib/worker-runtime/close-connection.ts: ending with it open would lock the main database. */
 function closeConnection(): void {
 	try {
-		sqlite?.close();
+		sqlite?.close(true);
 	} catch (error) {
 		logger.warn("Prefix snapshot connection did not close", { error: String(error) });
 	}

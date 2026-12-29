@@ -93,6 +93,7 @@ class ControlledWorker {
 	postMessage(message: DbWorkerInbound): void {
 		this.messages.push(message);
 		if (message.type === "task") this.current = message;
+		else if (message.type === "shutdown") this.events.emit("message", { closed: true });
 	}
 	finish(): void {
 		if (!this.current) throw new Error("No controlled task to finish");
