@@ -10,7 +10,7 @@ import {
 	readFileSync,
 	readSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { BunPlugin } from "bun";
 import {
 	PLUGIN_UI_RUNTIME_CSS_PATH,
@@ -124,24 +124,38 @@ function localParcelLoader(root: string): string {
 }
 
 /** In-memory replacements only: concurrently running/source builds never see generated-file churn. */
-function runtimeBuildPlugin(root: string, modules: ReadonlyMap<string, string>): BunPlugin {
+function runtimeBuildPlugin(
+	root: string,
+	modules: ReadonlyMap<string, string | Uint8Array>,
+): BunPlugin {
 	return {
 		name: "narrafork-local-runtime-materials",
 		setup(build) {
+			const generated = join(root, "server/generated");
+			// Packed assets, imported by a generated module relative to itself.
+			build.onResolve({ filter: /^\.\//, namespace: "nf-generated" }, (args) =>
+				modules.has(args.path.slice(2))
+					? { path: join(generated, args.path), namespace: "nf-generated" }
+					: undefined,
+			);
 			build.onResolve({ filter: /(?:^|[\\/])generated[\\/][^\\/]+$/ }, (args) => {
 				const path = args.path.startsWith("@server/")
 					? resolve(root, "server", args.path.slice("@server/".length))
 					: resolve(dirname(args.importer), args.path);
-				if (dirname(path) !== join(root, "server/generated")) return;
+				if (dirname(path) !== generated) return;
 				const name = `${basename(path).replace(/\.ts$/, "")}.ts`;
 				if (!modules.has(name)) return;
-				return { path: join(root, "server/generated", name), namespace: "nf-generated" };
+				return { path: join(generated, name), namespace: "nf-generated" };
 			});
-			build.onLoad({ filter: /.*/, namespace: "nf-generated" }, (args) => ({
-				contents: modules.get(basename(args.path)) as string,
-				loader: "ts",
-				resolveDir: dirname(args.path),
-			}));
+			build.onLoad({ filter: /.*/, namespace: "nf-generated" }, (args) => {
+				const contents = modules.get(relative(generated, args.path).replaceAll("\\", "/"));
+				if (contents === undefined) throw new Error(`Unknown generated module: ${args.path}`);
+				return {
+					contents,
+					loader: typeof contents === "string" ? "ts" : "file",
+					resolveDir: dirname(args.path),
+				};
+			});
 		},
 	};
 }
@@ -153,7 +167,7 @@ export async function compileRuntimeBundle(options: {
 	outfile: string;
 	buildId: string;
 	repository: string;
-	modules: ReadonlyMap<string, string>;
+	modules: ReadonlyMap<string, string | Uint8Array>;
 }): Promise<void> {
 	const result = await Bun.build({
 		...COMPILED_BUILD_OPTIONS,

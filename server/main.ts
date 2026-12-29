@@ -62,6 +62,7 @@ import {
 } from "./lib/context-characters";
 import { inspectApplicationDataDirectory } from "./lib/data-directory-security";
 import { resolveAdvertisedAppUrl } from "./lib/dev-app-url";
+import { embeddedAssetResponse, loadEmbeddedFrontend } from "./lib/embedded-frontend";
 import { startEventLoopMonitor } from "./lib/event-loop-monitor";
 import { hotOnce, hotSafe } from "./lib/hot-safe";
 import { publicListenerTransport } from "./lib/http-listener-protocol";
@@ -555,22 +556,9 @@ if (isProd) {
 	// keep serving dist/frontend from disk so a later frontend build is visible.
 	if (isCompiledBinary) {
 		try {
-			// Dynamic import so it doesn't fail when the generated file doesn't exist (dev / bundle mode)
-			const generatedModule = (await import("@server/generated/embedded-frontend")) as {
-				embeddedAssets?: Record<string, string>;
-			};
-			if (!generatedModule.embeddedAssets) {
-				throw new Error("Embedded frontend asset map is unavailable in this build");
-			}
-			const rawAssets = generatedModule.embeddedAssets;
-			// Normalise keys: on Windows the build script may produce backslash
-			// keys (e.g. "/assets\\index-abc.js") — convert them to forward slashes
-			// so they match browser request paths.
-			const embeddedAssets: Record<string, string> = {};
-			for (const [key, value] of Object.entries(rawAssets)) {
-				embeddedAssets[key.replaceAll("\\", "/")] = value;
-			}
-			const indexPath = embeddedAssets["/index.html"];
+			const embeddedAssets = await loadEmbeddedFrontend();
+			// Top-level files, this one and the manifest included, are never packed.
+			const indexPath = embeddedAssets.get("/index.html")?.path;
 			if (!indexPath && !IS_LOCAL_RUNTIME) {
 				throw new Error("Embedded frontend index is unavailable in this build");
 			}
@@ -585,17 +573,13 @@ if (isProd) {
 					return next();
 				}
 
-				const filePath = embeddedAssets[c.req.path];
-				if (filePath) {
-					const branded = await serveBrandedManifest(c.req.path, filePath);
+				const asset = embeddedAssets.get(c.req.path);
+				if (asset) {
+					const branded = await serveBrandedManifest(c.req.path, asset.path);
 					if (branded) return branded;
-					const blob = Bun.file(filePath);
-					const mime = MIME_TYPES[extname(c.req.path)] ?? "application/octet-stream";
-					return new Response(blob, {
-						headers: {
-							"Content-Type": mime,
-							"Cache-Control": getFrontendCacheControl(c.req.path),
-						},
+					return embeddedAssetResponse(asset, c.req.header("accept-encoding"), {
+						"Content-Type": MIME_TYPES[extname(c.req.path)] ?? "application/octet-stream",
+						"Cache-Control": getFrontendCacheControl(c.req.path),
 					});
 				}
 

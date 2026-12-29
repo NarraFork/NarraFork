@@ -20,6 +20,7 @@ import {
 	normalizeBrandIconColor,
 	recolorBrandSvg,
 } from "@shared/branding";
+import { loadEmbeddedFrontend } from "../embedded-frontend";
 import { logger } from "../logger";
 import { isCompiledRuntime } from "../runtime-target";
 import { recolorBrandPng } from "./png-recolor";
@@ -76,18 +77,9 @@ async function readSourceAsset(fileName: string): Promise<Uint8Array | null> {
 
 	if (isCompiledRuntime()) {
 		try {
-			// Dynamic so a non-compiled run (where the generated file is absent) does
-			// not fail at import time.
-			const generated = (await import("@server/generated/embedded-frontend")) as {
-				embeddedAssets?: Record<string, string>;
-			};
-			const embedded = generated.embeddedAssets ?? {};
-			for (const [urlPath, filePath] of Object.entries(embedded)) {
-				if (urlPath.replaceAll("\\", "/") === `/${fileName}`) {
-					candidates.push(filePath);
-					break;
-				}
-			}
+			const asset = (await loadEmbeddedFrontend()).get(`/${fileName}`);
+			// Icons are top-level files, which the build never packs.
+			if (asset && !asset.gzip) candidates.push(asset.path);
 		} catch {
 			// A frozen runtime must not borrow newer source assets from disk.
 			return null;
