@@ -2,6 +2,7 @@ import {
 	type DragEndEvent,
 	type DragMoveEvent,
 	type DragStartEvent,
+	KeyboardSensor,
 	MouseSensor,
 	TouchSensor,
 	useSensor,
@@ -40,6 +41,7 @@ import {
 	type RecentTabDropRow,
 	type RecentTabDropTarget,
 	resolveRecentTabDropTarget,
+	resolveRecentTabKeyboardDrop,
 } from "./recent-tab-drop-target";
 import { autoScrollAllowedForPointer } from "./recent-tabs-logic";
 
@@ -150,6 +152,7 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 	const ownedRef = useRef<ReturnType<typeof getPanelDrag>>(null);
 	const pointerRef = useRef<{ x: number; y: number } | null>(null);
 	const originRef = useRef<{ x: number; y: number } | null>(null);
+	const keyboardAnchorRef = useRef<string | null>(null);
 	const capturedRef = useRef(false);
 	const clickRef = useRef(false);
 	const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,10 +160,6 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 	const indicatorFrameRef = useRef<number | null>(null);
 	/** Removes the active sensor's listeners and release watchdog. */
 	const stopWatchingRef = useRef<(() => void) | null>(null);
-	const sensors = useSensors(
-		useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
-		useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
-	);
 
 	const measureRows = useCallback((): RecentTabDropRow[] => {
 		const container = optionsRef.current.containerRef.current;
@@ -183,18 +182,22 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 		const source = activeRef.current;
 		const pointer = pointerRef.current;
 		const el = optionsRef.current.containerRef.current;
-		if (!source || !pointer || !el) return;
+		const anchor = keyboardAnchorRef.current;
+		if (!source || !el) return;
 		const rect = el.getBoundingClientRect();
 		const rows = measureRows();
-		const target = resolveInternalDrop(
-			modelRef.current,
-			source,
-			rows,
-			pointer,
-			rect,
-			// The divider is not a sortable row; measure it separately for the pin zone.
-			el.querySelector("[data-recent-tab-pin-divider]")?.getBoundingClientRect() ?? null,
-		);
+		const target = anchor
+			? resolveRecentTabKeyboardDrop(rows, source, anchor)?.target
+			: pointer &&
+				resolveInternalDrop(
+					modelRef.current,
+					source,
+					rows,
+					pointer,
+					rect,
+					// The divider is not a sortable row; measure it separately for the pin zone.
+					el.querySelector("[data-recent-tab-pin-divider]")?.getBoundingClientRect() ?? null,
+				);
 		// Only show what a release would actually do: dropping in place (or into the folder
 		// the tab is already in) plans nothing, so it draws nothing.
 		const next =
@@ -233,6 +236,27 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 		});
 	}, [updateIndicator]);
 
+	const sensors = useSensors(
+		useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+		useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
+		useSensor(KeyboardSensor, {
+			scrollBehavior: "auto",
+			coordinateGetter(event, { currentCoordinates }) {
+				const source = activeRef.current;
+				const anchor = keyboardAnchorRef.current;
+				if (!source || !anchor || (event.code !== "ArrowUp" && event.code !== "ArrowDown")) return;
+				event.preventDefault();
+				const step = event.code === "ArrowUp" ? -1 : 1;
+				const next = resolveRecentTabKeyboardDrop(measureRows(), source, anchor, step);
+				if (!next) return;
+				// dnd-kit may scroll instead of emitting a move. The key, not its delta,
+				// drives both the insertion line and the eventual submission.
+				keyboardAnchorRef.current = next.row.key;
+				scheduleIndicator();
+				return { x: currentCoordinates.x, y: next.row.top };
+			},
+		}),
+	);
 	const clear = useCallback(() => {
 		if (indicatorFrameRef.current !== null) {
 			cancelAnimationFrame(indicatorFrameRef.current);
@@ -245,6 +269,7 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 		draggingRef.current = false;
 		pointerRef.current = null;
 		originRef.current = null;
+		keyboardAnchorRef.current = null;
 		capturedRef.current = false;
 		ownedRef.current = null;
 		if (mountedRef.current) {
@@ -363,6 +388,10 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 			originRef.current = pointer;
 			capturedRef.current = false;
 			setDraggingId(key);
+			if (event.activatorEvent.type === "keydown") {
+				keyboardAnchorRef.current = key;
+				return;
+			}
 			const tab = entry.tab;
 			const narratorId = tab && recentTabLiveNarratorId(tab);
 			if (narratorId && tab && pointer) {
@@ -515,6 +544,15 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 						task = dropTaskRef.current;
 						dropTaskRef.current = null;
 					}
+				} else if (keyboardAnchorRef.current) {
+					const source = activeRef.current;
+					const target = resolveRecentTabKeyboardDrop(
+						measureRows(),
+						source,
+						keyboardAnchorRef.current,
+					)?.target;
+					const plan = target && planRecentTabDrop(modelRef.current, source, target);
+					if (plan) task = submitPlan(plan);
 				} else {
 					// Projects/folders are sortable but never become global narrator subjects.
 					const pointer = pointerRef.current;
@@ -526,7 +564,16 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 			}
 			if (task) await task;
 		},
-		[clear, onDragCancel, resolveSidebarDrop, scope, submitPlan, suppressClick, updatePointer],
+		[
+			clear,
+			measureRows,
+			onDragCancel,
+			resolveSidebarDrop,
+			scope,
+			submitPlan,
+			suppressClick,
+			updatePointer,
+		],
 	);
 
 	const autoScrollOptions = useMemo(

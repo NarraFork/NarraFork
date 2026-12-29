@@ -36,6 +36,7 @@ import {
 } from "react";
 import type { PanelDragState } from "../../lib/panel-drag";
 import type { DropIndicator, DropZoneThresholds } from "./drop-intent";
+import { DockviewSurfaceApiContext } from "./surface-api";
 import { DefaultSurfaceTab, DockviewCloseProtectedContext, withSurfaceTabMenu } from "./SurfaceTab";
 import { DEFAULT_CLOSE_PROTECTED } from "./tab-close";
 import {
@@ -243,29 +244,31 @@ export function DockviewSurface({
 					{...{ [DOCKVIEW_SURFACE_ATTR]: surfaceId ?? "" }}
 					style={{ height: "100%", width: "100%", position: "relative" }}
 				>
-					<DockviewReact
-						className={surfaceClass || undefined}
-						// Supply our own theme so dockview stamps OUR class on the internal
-						// shell instead of defaulting to the dark `abyss` theme (which would
-						// shadow our CSS variables from inside the wrapper). Skipped when the
-						// caller opts out of theming.
-						theme={themeless ? undefined : NARRAFORK_DOCKVIEW_THEME}
-						components={components}
-						tabComponents={wrappedTabs}
-						// dockview-core's vanilla default tab only closes on the close-button
-						// click; dockview-react's DockviewDefaultTab additionally closes on a
-						// middle-click (mouse button 1) and honours `hideClose`. Registering it
-						// as the default gives every ordinary panel middle-click-to-close, while
-						// panels that opt into a custom `tabComponent` (e.g. the close-less chat
-						// protagonist on the single-narrator page) retain their own interactions.
-						// Both paths share the context menu through stable renderer wrappers.
-						defaultTabComponent={DefaultSurfaceTab}
-						onReady={handleReady}
-						onDidDrop={handleDidDrop}
-						onWillDrop={handleWillDrop}
-						defaultRenderer={defaultRenderer}
-						floatingGroupBounds={floatingGroupBounds}
-					/>
+					<DockviewSurfaceApiContext value={apiRef}>
+						<DockviewReact
+							className={surfaceClass || undefined}
+							// Supply our own theme so dockview stamps OUR class on the internal
+							// shell instead of defaulting to the dark `abyss` theme (which would
+							// shadow our CSS variables from inside the wrapper). Skipped when the
+							// caller opts out of theming.
+							theme={themeless ? undefined : NARRAFORK_DOCKVIEW_THEME}
+							components={components}
+							tabComponents={wrappedTabs}
+							// dockview-core's vanilla default tab only closes on the close-button
+							// click; dockview-react's DockviewDefaultTab additionally closes on a
+							// middle-click (mouse button 1) and honours `hideClose`. Registering it
+							// as the default gives every ordinary panel middle-click-to-close, while
+							// panels that opt into a custom `tabComponent` (e.g. the close-less chat
+							// protagonist on the single-narrator page) retain their own interactions.
+							// Both paths share the context menu through stable renderer wrappers.
+							defaultTabComponent={DefaultSurfaceTab}
+							onReady={handleReady}
+							onDidDrop={handleDidDrop}
+							onWillDrop={handleWillDrop}
+							defaultRenderer={defaultRenderer}
+							floatingGroupBounds={floatingGroupBounds}
+						/>
+					</DockviewSurfaceApiContext>
 					{dropIndicator && (
 						<Box
 							data-dockview-drop-intent={dropIndicator.variant}

@@ -11,6 +11,10 @@ import { useMemo } from "react";
 import { summarizeFolderMembers } from "../../hooks/recent-tab-folders";
 import type { FolderDisplay } from "./recent-tab-drag-model";
 import { folderColorVar, folderIconComponent } from "./recent-tab-folder-icons";
+import {
+	handleRecentTabRowKeyDown,
+	type RecentTabContextMenuEvent,
+} from "./recent-tab-menu-target";
 import { SwipeMenuHint, useRowSwipe } from "./useRowSwipe";
 
 type T = (key: string, opts?: Record<string, unknown>) => string;
@@ -53,7 +57,7 @@ export interface RecentTabFolderHeaderProps {
 	/** A hidden member is the page currently open. */
 	active: boolean;
 	onToggle: () => void;
-	onContextMenu: (e: React.MouseEvent, tab: RecentTab) => void;
+	onContextMenu: (e: RecentTabContextMenuEvent, tab: RecentTab) => void;
 	/** Touch: a left swipe opens the context menu (there is no right-click). */
 	onSwipeMenu?: (tab: RecentTab, x: number, y: number) => void;
 	isDragging?: boolean;
@@ -93,6 +97,10 @@ export function RecentTabFolderHeader({
 		<div
 			ref={outerRef}
 			{...dragProps}
+			onKeyDown={(e) => {
+				if (!isDragging) handleRecentTabRowKeyDown(e, folder, onContextMenu, dragProps?.onKeyDown);
+			}}
+			aria-keyshortcuts="Shift+F10"
 			data-tab-sort-id={`folder:${folder.id}`}
 			style={{ overflow: "hidden", touchAction: "pan-y", position: "relative" }}
 		>
@@ -117,6 +125,7 @@ export function RecentTabFolderHeader({
 						onContextMenu(e, folder);
 					}}
 					aria-expanded={!collapsed}
+					aria-keyshortcuts="Shift+F10"
 					aria-label={t(collapsed ? "expandFolder" : "collapseFolder", { name: folder.title })}
 					label={
 						<Text className="nf-nav-title" size="sm" truncate>

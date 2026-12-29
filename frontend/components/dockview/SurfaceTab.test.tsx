@@ -127,6 +127,7 @@ async function mountTab(
 		treatAsLocalAccess?: boolean;
 		hostContext?: PluginUiSessionContext;
 		sessionContext?: PluginUiSessionContext;
+		keyboardHost?: "wrapper" | "tab";
 	} = {},
 ) {
 	if (root) {
@@ -184,12 +185,16 @@ async function mountTab(
 		initImmediate: false,
 	});
 	const container = document.createElement("div");
+	if (options.keyboardHost === "tab") {
+		container.className = "dv-tab dv-active-tab";
+		container.tabIndex = 0;
+	}
 	document.body.append(container);
 	root = createRoot(container);
 	const Tab = withSurfaceTabMenu(ChatTab);
 	const props = {
 		api: { id: "file-one", title: "file.ts" },
-		containerApi: { getPanel: () => undefined },
+		containerApi: { getPanel: () => undefined, onDidMovePanel: () => ({ dispose() {} }) },
 		params: options.params ?? { panelType: "file", filePath: "C:\\工作目录\\file name.ts" },
 	} as unknown as IDockviewPanelHeaderProps;
 	await act(async () => {
@@ -210,11 +215,14 @@ async function mountTab(
 			</QueryClientProvider>,
 		);
 	});
-	await act(async () => {
-		container
-			.querySelector("[data-custom-tab]")
-			?.dispatchEvent(new window.Event("contextmenu", { bubbles: true, cancelable: true }));
-	});
+	if (!options.keyboardHost) {
+		await act(async () => {
+			container
+				.querySelector("[data-custom-tab]")
+				?.dispatchEvent(new window.Event("contextmenu", { bubbles: true, cancelable: true }));
+		});
+	}
+	return { container, window };
 }
 
 function SessionSeed({ context }: { context?: PluginUiSessionContext }) {
@@ -464,5 +472,26 @@ describe("file tab context menu", () => {
 				(entry) => entry.textContent?.trim() === commonLocale.dockTabs.openInWindow,
 			),
 		).toBeUndefined();
+	});
+});
+
+describe("tab keyboard context menu", () => {
+	it.each([
+		{ host: "wrapper", key: "F10" },
+		{ host: "wrapper", key: "ContextMenu" },
+		{ host: "tab", key: "F10" },
+	] as const)("opens the menu from $host with $key", async ({ host, key }) => {
+		const { container, window } = await mountTab({ keyboardHost: host });
+		const target = host === "tab" ? container : container.querySelector("[data-custom-tab]")!;
+		const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), {
+			key,
+			shiftKey: key === "F10",
+		});
+		expect(document.querySelector("[role=menu]")).toBeNull();
+		await act(async () => {
+			target.dispatchEvent(event);
+		});
+		expect(event.defaultPrevented).toBe(true);
+		expect(document.querySelector("[role=menuitem]")).not.toBeNull();
 	});
 });

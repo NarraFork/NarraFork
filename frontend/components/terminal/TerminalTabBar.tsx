@@ -2,11 +2,17 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
 } from "@dnd-kit/core";
-import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
+import {
+	horizontalListSortingStrategy,
+	SortableContext,
+	sortableKeyboardCoordinates,
+	useSortable,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToHorizontalAxis } from "@frontend/lib/dnd-modifiers";
 import {
@@ -216,7 +222,10 @@ export function TerminalTabBar({
 	const { t } = useTranslation("terminal");
 	const terminalCapability = useTerminalCapability();
 	const processTreeSupported = terminalCapability.processTree?.supported !== false;
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+	);
 	const scrollRef = useRef<HTMLDivElement>(null);
 
 	// Vertical wheel pans overflowing tabs horizontally without needing Shift.

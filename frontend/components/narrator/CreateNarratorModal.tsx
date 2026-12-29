@@ -4,11 +4,17 @@ import {
 	type DragEndEvent,
 	DragOverlay,
 	type DragStartEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+	SortableContext,
+	sortableKeyboardCoordinates,
+	useSortable,
+	verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis } from "@frontend/lib/dnd-modifiers";
 import {
@@ -182,7 +188,8 @@ function SortableFavoriteItem({
 	const style = {
 		transform: CSS.Transform.toString(transform),
 		transition,
-		visibility: isDragging ? ("hidden" as const) : undefined,
+		// Keep focus on the handle while the overlay draws the moving row.
+		opacity: isDragging ? 0 : undefined,
 	};
 
 	return (
@@ -190,6 +197,8 @@ function SortableFavoriteItem({
 			<span
 				{...attributes}
 				{...listeners}
+				aria-label={fav.label || fav.path}
+				data-mantine-stop-propagation={isDragging || undefined}
 				style={{ cursor: "grab", display: "flex", flexShrink: 0 }}
 			>
 				<IconGripVertical size={14} color="var(--mantine-color-dimmed)" />
@@ -460,7 +469,10 @@ export function CreateNarratorModalBody({
 		defaultStartInPlanMode,
 	]);
 
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+	);
 
 	// dynamic JSON structure
 	const isFavorited = favorites?.some((f: any) => f.path === cwd);

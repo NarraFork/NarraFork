@@ -99,13 +99,16 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 36c358f66ec61fde9c1795753b1321f02e7db142
+verified_at: f090656e0
 ---
 # 消息列表
 
 叙述者面板里的消息区。它是一个"精确虚拟列表"：整段文档在当前 LOD 和宽度下用纯算术预测量，每行绝对定位，高度不靠 DOM 读取。`vlist/` 里既有这套布局内核的前端侧（`measure/`、`render/`），也有把 WebSocket 事件、权限/提问/压缩等交互接进列表的桥接模块。
 
 ## 关键规则
+
+- 消息行上的 Shift+F10 或菜单键打开行菜单，已有文本选区时保留原生菜单。Esc 关闭后焦点回到行。进入多选后，空格切换单项，Shift+空格选择范围。会话使用块选择上下文；聊天使用宿主的消息选中集合，行缓存也比较 `messageSelectionMode`。
+- 折叠标题用 `activateOnKey` 处理标题自身的 Enter 和空格。带修饰键的点击用于选择，内嵌控件仍处理自己的操作。推理行展开与收起时保留同一个标题节点，避免键盘焦点丢失。
 - `measure-message-bubble.ts:userBodyLayout` 按占位符还原图片位置。同一上传编号可以对应多张缩略图，纯图片消息或图片全部置于正文前也不按编号去重。带 `composerDocumentSource` 且没有附件占位符时按上传列表补回前置图片；旧消息的无位置附件和 Markdown 聊天仍使用独立附件行。
 - 历史消息编辑器 `EditableComposerDocument` 接收跨草稿图文快照时，先验证整批图片，再把文字和图片交错插入。若只接受了部分图片，则撤销该批资源绑定，不插入错位的图文。
 - `inlineFlowBlock` 为图片预留 96×64 的缩略图和左右各 4px 间距，按行记录 top 和高度，只有含图行需要增高。`UserInlineFlow` 按测量结果居中绘制；`VListImage` 的 `composerThumbnail` 复用输入框样式，隐藏通用剪贴板文件名，整张缩略图（含名称）都可打开预览。

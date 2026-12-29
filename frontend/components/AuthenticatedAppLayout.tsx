@@ -70,6 +70,7 @@ import { UnattendedModeBanner } from "./UnattendedModeBanner";
 import { UpdateBadge } from "./UpdateBadge";
 import { VersionUpdateBanner } from "./VersionUpdateBanner";
 import { WSConnectionAlert } from "./WSConnectionAlert";
+import "../styles/skip-link.css";
 
 const SetupWizard = lazy(() =>
 	import("./settings/SetupWizard").then((m) => ({
@@ -106,6 +107,21 @@ export function MobileNavbarEffects({
 		return pushHistorySentinel(router.history, APP_HISTORY_SENTINEL.mobileNav, closeNav).dispose;
 	}, [opened, isMobile, closeNav, router.history]);
 	return null;
+}
+
+export function SkipToMainLink({ label }: { label: string }) {
+	return (
+		<a
+			href={`#${APP_SHELL_MAIN_ID}`}
+			className="nf-skip-link"
+			onClick={(event) => {
+				event.preventDefault();
+				event.currentTarget.ownerDocument.getElementById(APP_SHELL_MAIN_ID)?.focus();
+			}}
+		>
+			{label}
+		</a>
+	);
 }
 
 /**
@@ -343,6 +359,7 @@ export function AuthenticatedLayout() {
 				wizardWidth={wizardOpen ? "min(420px, 100vw)" : undefined}
 				padding="md"
 			>
+				<SkipToMainLink label={t("skipToMainContent")} />
 				<MobileNavbarEffects
 					wizardOpen={wizardOpen}
 					opened={opened}
@@ -474,6 +491,7 @@ export function AuthenticatedLayout() {
 				<AppShell.Main
 					id={APP_SHELL_MAIN_ID}
 					className={APP_SHELL_MAIN_CLASSNAME}
+					tabIndex={-1}
 					data-dashboard={pathname === "/" || undefined}
 					style={{ paddingBottom: APP_SHELL_MAIN_PADDING_BOTTOM }}
 				>

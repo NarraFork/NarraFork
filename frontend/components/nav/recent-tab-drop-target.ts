@@ -121,6 +121,47 @@ function zoneTarget(
 	return zonePinned === sourcePinned ? placed : { ...placed, pinned: zonePinned };
 }
 
+/** Arrows reorder siblings, never merge tabs or change folders. Keep the anchor by key
+ * so a live update can't silently turn a removed destination into a different row. */
+export function resolveRecentTabKeyboardDrop(
+	rows: RecentTabDropRow[],
+	sourceKey: string,
+	anchorKey: string,
+	step: -1 | 0 | 1 = 0,
+): { row: RecentTabDropRow; target: RecentTabDropTarget | null } | null {
+	const source = rows.find((row) => row.key === sourceKey);
+	if (!source) return null;
+	const siblings = rows.filter((row) =>
+		source.kind === "member"
+			? row.kind === "member" && row.folderId === source.folderId
+			: row.kind !== "member",
+	);
+	const current = siblings.findIndex((row) => row.key === anchorKey);
+	if (current < 0) return null;
+	const index = Math.max(0, Math.min(siblings.length - 1, current + step));
+	const row = siblings[index];
+	if (row === source) return { row, target: null };
+	const before = index < siblings.indexOf(source);
+	if (row.kind === "member" && row.folderId) {
+		return {
+			row,
+			target: {
+				kind: before ? "member-before" : "member-after",
+				key: row.key,
+				folderId: row.folderId,
+			},
+		};
+	}
+	return {
+		row,
+		target: {
+			kind: before ? "before" : "after",
+			key: row.key,
+			...(source.pinned !== row.pinned ? { pinned: row.pinned } : {}),
+		},
+	};
+}
+
 /**
  * Resolve a pointer to a drop target for `source`. `rows` must be in rendered order.
  * Returns null when nothing should happen (dropping in place, or no legal spot).

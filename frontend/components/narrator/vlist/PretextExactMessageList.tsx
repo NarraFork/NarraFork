@@ -5533,7 +5533,12 @@ export const PretextExactMessageList = memo(
 			const interactionsByKey = useMemo(() => {
 				// Indices are inputs to the per-row projection, not captured by its actions.
 				// Rebuilding them for one message must not evict every historical payload.
-				const generation = [narratorId, openEditor, ...rowActionHandlerDependencies(rowHandlers)];
+				const generation = [
+					narratorId,
+					openEditor,
+					onToggleMessageSelect,
+					...rowActionHandlerDependencies(rowHandlers),
+				];
 				const previous = beginRowPayloadFrame(interactionReuseRef.current, generation);
 				const map = new Map<string, RowInteraction>();
 				if (!selectionIndex) {
@@ -5682,6 +5687,7 @@ export const PretextExactMessageList = memo(
 						...(onToggleMessageSelect
 							? {
 									selected: messageSelectedIds?.has(messageId) ?? false,
+									messageSelectionMode: (messageSelectedIds?.size ?? 0) > 0,
 									onToggleSelect: (opts: { shiftKey: boolean }) =>
 										onToggleMessageSelect(messageId, opts),
 								}

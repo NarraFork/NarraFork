@@ -1,12 +1,13 @@
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import {
-	ActionIcon,
 	Badge,
 	Box,
 	Group,
 	Paper,
 	Portal,
 	Text,
+	ThemeIcon,
+	UnstyledButton,
 	useComputedColorScheme,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
@@ -15,7 +16,15 @@ import { IconClipboard, IconKeyboard } from "@tabler/icons-react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+	forwardRef,
+	useCallback,
+	useContext,
+	useEffect,
+	useImperativeHandle,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useLocalPref } from "../../hooks/useLocalPref";
 import { useTerminalWS } from "../../hooks/useTerminalWS";
@@ -23,7 +32,9 @@ import { useUserPreferences } from "../../hooks/useUserPreferences";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { Z } from "../../lib/z-index";
 import { SelectionPopover } from "../common/SelectionPopover";
+import { DockviewSurfaceApiContext } from "../dockview/surface-api";
 import { setupOsc52Handler } from "./osc52-handler";
+import { createTerminalKeyEventHandler } from "./terminal-keyboard";
 import { isHeadlessTerminalReply } from "./terminal-reply";
 import { getTerminalTheme } from "./terminal-theme";
 import { type Modifiers, TerminalAuxKeys } from "./TerminalAuxKeys";
@@ -134,6 +145,7 @@ interface TerminalPanelProps {
 export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>(
 	function TerminalPanel({ terminalId, onSendToChat, onExit }, ref) {
 		const containerRef = useRef<HTMLDivElement>(null);
+		const dockApiRef = useContext(DockviewSurfaceApiContext);
 		const termRef = useRef<Terminal | null>(null);
 		const fitAddonRef = useRef<FitAddon | null>(null);
 		const { t } = useTranslation("terminal");
@@ -193,6 +205,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 		// Ctrl+V paste popover state
 		const [pastePopover, setPastePopover] = useState<{ top: number; left: number } | null>(null);
 		const pastePopoverRef = useRef<HTMLDivElement>(null);
+		const pasteButtonRef = useRef<HTMLButtonElement>(null);
 		const onExitRef = useRef(onExit);
 		onExitRef.current = onExit;
 
@@ -444,41 +457,21 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 				scheduleFit(true, true);
 			}
 
-			// Intercept Ctrl+C when text is selected: copy to clipboard instead of sending SIGINT
-			// Intercept Ctrl+V: show popover to choose between paste and sending raw Ctrl+V
-			term.attachCustomKeyEventHandler((e) => {
-				if (e.type !== "keydown" || e.shiftKey || e.altKey || e.metaKey) return true;
-				if (!e.ctrlKey) return true;
-
-				if (e.key === "c") {
-					const sel = term.getSelection();
-					if (sel) {
+			term.attachCustomKeyEventHandler(
+				createTerminalKeyEventHandler({
+					term,
+					// With renderer="always" the content is in an overlay, not under its group.
+					// Resolve the current tab at keydown: moving a panel replaces its .dv-tab.
+					findDockTab: (element) =>
+						dockApiRef?.current?.panels
+							.find((panel) => panel.view.content.element.contains(element))
+							?.view.tab.element.closest<HTMLElement>(".dv-tab"),
+					onCopySelection: (sel) => {
 						copyTextToClipboard(sel).catch(() => {});
-						term.clearSelection();
-						return false;
-					}
-				}
-
-				if (e.key === "v") {
-					e.preventDefault();
-					// Position popover near the cursor in the terminal
-					const screenEl = term.element?.querySelector(".xterm-screen");
-					if (screenEl) {
-						const rect = screenEl.getBoundingClientRect();
-						const cellW = rect.width / term.cols;
-						const cellH = rect.height / term.rows;
-						const cursorX = term.buffer.active.cursorX;
-						const cursorY = term.buffer.active.cursorY;
-						setPastePopover({
-							top: rect.top + cursorY * cellH,
-							left: rect.left + cursorX * cellW,
-						});
-					}
-					return false;
-				}
-
-				return true;
-			});
+					},
+					onOpenPastePopover: setPastePopover,
+				}),
+			);
 
 			term.onData((data) => {
 				// Sync parse (flag) and async parse (shape) both produce replies the
@@ -761,7 +754,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 					if (fitAddonRef.current === fitAddon) fitAddonRef.current = null;
 				});
 			};
-		}, [write, runFit, scheduleFit, handleSelectionChange]);
+		}, [dockApiRef, write, runFit, scheduleFit, handleSelectionChange]);
 
 		// Live-update theme and font size without recreating the terminal
 		useEffect(() => {
@@ -842,19 +835,34 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 			termRef.current?.focus();
 		}, [write]);
 
-		// Dismiss paste popover on outside click
+		// Manage paste popover keyboard focus and dismissal
 		useEffect(() => {
 			if (!pastePopover) return;
+			let focusRaf: number | null = null;
+			if (pasteButtonRef.current) {
+				pasteButtonRef.current.focus();
+			} else {
+				focusRaf = requestAnimationFrame(() => {
+					focusRaf = null;
+					pasteButtonRef.current?.focus();
+				});
+			}
 			const onMouseDown = (e: MouseEvent) => {
 				if (pastePopoverRef.current?.contains(e.target as Node)) return;
 				setPastePopover(null);
 			};
 			const onKeyDown = (e: KeyboardEvent) => {
-				if (e.key === "Escape") setPastePopover(null);
+				if (e.key === "Escape") {
+					e.preventDefault();
+					e.stopPropagation();
+					setPastePopover(null);
+					termRef.current?.focus();
+				}
 			};
 			document.addEventListener("mousedown", onMouseDown);
 			document.addEventListener("keydown", onKeyDown);
 			return () => {
+				if (focusRaf !== null) cancelAnimationFrame(focusRaf);
 				document.removeEventListener("mousedown", onMouseDown);
 				document.removeEventListener("keydown", onKeyDown);
 			};
@@ -937,39 +945,46 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 								zIndex: Z.popover,
 							}}
 						>
-							<Group gap={4}>
-								<ActionIcon
-									variant="filled"
-									color="indigo"
-									size="sm"
-									radius="xl"
+							<Group gap={6}>
+								<UnstyledButton
+									ref={pasteButtonRef}
+									type="button"
 									onClick={handlePasteFromClipboard}
 									title={t("pasteContent")}
+									style={{
+										display: "inline-flex",
+										alignItems: "center",
+										gap: 4,
+										padding: "2px 4px",
+										borderRadius: "var(--mantine-radius-sm)",
+									}}
 								>
-									<IconClipboard size={14} />
-								</ActionIcon>
-								<Text
-									size="xs"
-									c="dimmed"
-									style={{ cursor: "pointer" }}
-									onClick={handlePasteFromClipboard}
-								>
-									{t("pasteContent")}
-								</Text>
-								<Box w={4} />
-								<ActionIcon
-									variant="filled"
-									color="gray"
-									size="sm"
-									radius="xl"
+									<ThemeIcon variant="filled" color="indigo" size="sm" radius="xl">
+										<IconClipboard size={14} />
+									</ThemeIcon>
+									<Text component="span" size="xs" c="dimmed">
+										{t("pasteContent")}
+									</Text>
+								</UnstyledButton>
+								<UnstyledButton
+									type="button"
 									onClick={handleSendCtrlV}
 									title={t("sendCtrlV")}
+									style={{
+										display: "inline-flex",
+										alignItems: "center",
+										gap: 4,
+										padding: "2px 4px",
+										borderRadius: "var(--mantine-radius-sm)",
+									}}
 								>
-									<IconKeyboard size={14} />
-								</ActionIcon>
-								<Text size="xs" c="dimmed" style={{ cursor: "pointer" }} onClick={handleSendCtrlV}>
-									{t("sendCtrlV")}
-								</Text>
+									<ThemeIcon variant="filled" color="gray" size="sm" radius="xl">
+										<IconKeyboard size={14} />
+									</ThemeIcon>
+									<Text component="span" size="xs" c="dimmed">
+										{t("sendCtrlV")}
+									</Text>
+								</UnstyledButton>
 							</Group>
 						</Paper>
 					</Portal>

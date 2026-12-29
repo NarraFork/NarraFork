@@ -200,6 +200,7 @@ import { useInternalFileViewer } from "./interaction/use-internal-file-viewer";
 import { useInterruptLongPress } from "./interaction/use-interrupt-long-press";
 import { useMessageRevertConfirm } from "./interaction/use-message-revert-confirm";
 import { useNarratorForkActions } from "./interaction/use-narrator-fork-actions";
+import { useNarratorKeyboardShortcuts } from "./interaction/use-narrator-keyboard-shortcuts";
 import { useNarratorSend } from "./interaction/use-narrator-send";
 import { usePermissionFocusNav } from "./interaction/use-permission-focus-nav";
 import { runtimeSummaryToResolvedModel } from "./interaction/use-resolved-model";
@@ -1685,6 +1686,18 @@ function NarratorPanelBody({
 		clearInterruptTimer,
 	} = useInterruptLongPress({ narratorId, interruptMutation, t });
 
+	const panelRootRef = useRef<HTMLDivElement>(null);
+	const shortcutsEnabled =
+		!isWorkspacePreview && fileDrawerVisible && !isModelTrace && canOpenTerminals !== false;
+	useNarratorKeyboardShortcuts({
+		panelRootRef,
+		composerRef,
+		canFocusComposer: shortcutsEnabled && !teamProjectReadOnly,
+		canInterrupt:
+			shortcutsEnabled && isActive && retryRecoveryAllowsInterrupt && !interruptMutation.isPending,
+		onInterrupt: () => interruptMutation.mutate({ id: narratorId }),
+	});
+
 	// --- Message state from chunk tail ---
 	const narratorIsIdle = narrator?.status === "idle";
 	const lastMessageRole = useMessageListTail(
@@ -2933,6 +2946,7 @@ function NarratorPanelBody({
 				fileReferences={fileReferenceScope}
 			>
 				<Stack
+					ref={panelRootRef}
 					data-narrator-panel
 					h="100%"
 					gap={0}

@@ -465,8 +465,9 @@ export function sameRowInteraction(a: RowInteraction, b: RowInteraction): boolea
 		// The inspector's content is derived from the spec; a different injection body
 		// must not inherit a neighbour's "what the model saw" text.
 		sameInspectContent(a.inspectContent, b.inspectContent) &&
-		// Selection is painted state; a flip must repaint the row.
-		a.selected === b.selected
+		// Even unselected chat rows start accepting Space when another row is selected.
+		a.selected === b.selected &&
+		a.messageSelectionMode === b.messageSelectionMode
 	);
 }
 
@@ -566,5 +567,6 @@ export interface RowInteraction {
 	inspectContent?: InspectContent;
 	/** Message-level selection (chat rooms): outline + modifier-click toggle. */
 	selected?: boolean;
+	messageSelectionMode?: boolean;
 	onToggleSelect?: (opts: { shiftKey: boolean }) => void;
 }

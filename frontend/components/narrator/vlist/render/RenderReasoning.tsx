@@ -24,6 +24,7 @@ import type { ReasoningTranslationEvidence } from "@shared/pretext-layout/reason
 import type { ReasoningTranslationVisibilityTarget } from "@shared/reasoning-translation";
 import { TRACE_SHIMMER_CLASS } from "@shared/tool-shimmer";
 import { IconBrain, IconChevronDown, IconChevronRight, IconLanguage } from "@tabler/icons-react";
+import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import {
 	type MeasuredReasoning,
 	REASONING_BODY_BORDER_LEFT,
@@ -40,7 +41,7 @@ import {
 	ReasoningTranslationIndicator,
 	useVisibleReasoningSource,
 } from "../reasoning-translation-visibility";
-import { swallowSelectionClick } from "./key-activate";
+import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
 /**
@@ -99,46 +100,59 @@ function BrainBadge() {
 }
 
 export function RenderReasoning({
-	translationSource,
-	translationEvidence,
 	measured,
 	labels = {},
-	showSource,
-	sourceText,
 	onToggle,
 	onToggleTranslation,
-	animateStreaming,
-	animKeyBase,
-	animScope,
-	textPreviewLabels,
-	onToggleTextExpanded,
+	...bodyProps
 }: RenderReasoningProps) {
-	switch (measured.form) {
-		case "streaming":
-			return <StreamingRow labels={labels} />;
-		case "count":
-			return <CountLine measured={measured} labels={labels} onExpand={onToggle} />;
-		case "collapsed":
-			return <CollapsedHeader measured={measured} labels={labels} onToggle={onToggle} />;
-		case "expanded":
-			return (
-				<ExpandedView
-					translationSource={translationSource}
-					translationEvidence={translationEvidence}
-					measured={measured}
-					labels={labels}
-					showSource={showSource}
-					sourceText={sourceText}
-					onToggle={onToggle}
-					onToggleTranslation={onToggleTranslation}
-					animateStreaming={animateStreaming}
-					animKeyBase={animKeyBase}
-					animScope={animScope}
-					textPreviewLabels={textPreviewLabels}
-					onToggleTextExpanded={onToggleTextExpanded}
-				/>
-			);
-	}
+	if (measured.form === "streaming") return <StreamingRow labels={labels} />;
+	const expanded = measured.form === "expanded";
+	const toggle = measured.isStreaming ? undefined : onToggle;
+	// Keep the focused toggle mounted across count, collapsed and expanded views.
+	return (
+		<div style={{ position: "relative", height: measured.height }}>
+			<Group gap={6} wrap="nowrap" style={{ height: measured.headerHeight }}>
+				<Group
+					gap={6}
+					py={REASONING_ROW_PADDING_Y}
+					wrap="nowrap"
+					{...{ [TOOL_HEADER_SELECT_ATTR]: "" }}
+					role={toggle ? "button" : undefined}
+					tabIndex={toggle ? 0 : undefined}
+					aria-expanded={toggle ? expanded : undefined}
+					style={{
+						flex: 1,
+						minWidth: 0,
+						overflow: "hidden",
+						height: measured.headerHeight,
+						cursor: toggle ? "pointer" : undefined,
+					}}
+					onClick={toggle ? swallowSelectionClick(toggle) : undefined}
+					onKeyDown={toggle ? activateOnKey(toggle) : undefined}
+				>
+					{measured.form === "count" ? (
+						<CountLine measured={measured} labels={labels} />
+					) : (
+						<ReasoningHeaderRow
+							measured={measured}
+							labels={labels}
+							expanded={expanded}
+							toggleable={!!toggle}
+						/>
+					)}
+				</Group>
+				{measured.hasTranslationToggle && (
+					<TranslationToggle
+						measured={measured}
+						labels={labels}
+						onToggleTranslation={onToggleTranslation}
+					/>
+				)}
+			</Group>
+			{expanded && <ExpandedBody measured={measured} {...bodyProps} />}
+		</div>
+	);
 }
 
 function StreamingRow({ labels }: { labels: ReasoningLabels }) {
@@ -165,26 +179,11 @@ function StreamingRow({ labels }: { labels: ReasoningLabels }) {
 	);
 }
 
-function CountLine({
-	measured,
-	labels,
-	onExpand,
-}: {
-	measured: MeasuredReasoning;
-	labels: ReasoningLabels;
-	onExpand?: () => void;
-}) {
+function CountLine({ measured, labels }: { measured: MeasuredReasoning; labels: ReasoningLabels }) {
 	const reasoning = labels.reasoning ?? "reasoning";
 	const countLabel = labels.countLabel?.(measured.stepCount) ?? `${measured.stepCount} steps`;
 	return (
-		<Group
-			gap={6}
-			py={REASONING_ROW_PADDING_Y}
-			wrap="nowrap"
-			style={{ height: reasoningHeaderRowHeight(), cursor: onExpand ? "pointer" : undefined }}
-			// A modified click selects the block; only a plain click expands.
-			onClick={onExpand ? swallowSelectionClick(onExpand) : undefined}
-		>
+		<>
 			<BrainBadge />
 			<Text size="xs" c="dimmed" style={{ lineHeight: `${typographyMetrics().line.xs}px` }}>
 				{reasoning}
@@ -196,21 +195,7 @@ function CountLine({
 				size={REASONING_CHEVRON_SIZE}
 				style={{ marginLeft: "auto", opacity: 0.6 }}
 			/>
-		</Group>
-	);
-}
-
-function CollapsedHeader({
-	measured,
-	labels,
-	onToggle,
-}: {
-	measured: MeasuredReasoning;
-	labels: ReasoningLabels;
-	onToggle?: () => void;
-}) {
-	return (
-		<ReasoningHeaderRow expanded={false} labels={labels} measured={measured} onToggle={onToggle} />
+		</>
 	);
 }
 
@@ -218,12 +203,12 @@ function ReasoningHeaderRow({
 	expanded,
 	labels,
 	measured,
-	onToggle,
+	toggleable,
 }: {
 	expanded: boolean;
 	labels: ReasoningLabels;
 	measured: MeasuredReasoning;
-	onToggle?: () => void;
+	toggleable: boolean;
 }) {
 	const reasoning = labels.reasoning ?? "reasoning";
 	const formattedChars = formatLocaleNumber(measured.charCount);
@@ -232,18 +217,8 @@ function ReasoningHeaderRow({
 		!expanded && measured.displayText ? measured.displayText.replace(/\s+/g, " ").slice(0, 80) : "";
 	const Chevron = expanded ? IconChevronDown : IconChevronRight;
 	return (
-		<Group
-			gap={6}
-			py={REASONING_ROW_PADDING_Y}
-			wrap="nowrap"
-			style={{
-				height: reasoningHeaderRowHeight(),
-				cursor: onToggle ? "pointer" : undefined,
-			}}
-			// A modified click selects the block; only a plain click toggles.
-			onClick={onToggle ? swallowSelectionClick(onToggle) : undefined}
-		>
-			{onToggle ? (
+		<>
+			{toggleable ? (
 				<Chevron size={REASONING_CHEVRON_SIZE} style={{ flexShrink: 0, opacity: 0.7 }} />
 			) : (
 				<span style={{ width: REASONING_CHEVRON_SIZE, flexShrink: 0 }} />
@@ -277,47 +252,28 @@ function ReasoningHeaderRow({
 					{preview}
 				</Text>
 			) : null}
-		</Group>
+		</>
 	);
 }
 
-function ExpandedView({
+function ExpandedBody({
 	translationSource,
 	translationEvidence,
 	measured,
-	labels,
 	showSource,
 	sourceText,
-	onToggle,
-	onToggleTranslation,
 	animateStreaming,
 	animKeyBase,
 	animScope,
 	textPreviewLabels,
 	onToggleTextExpanded,
-}: {
-	translationSource?: ReasoningTranslationVisibilityTarget;
-	translationEvidence?: ReasoningTranslationEvidence[];
-	textPreviewLabels?: TextPreviewLabels;
-	onToggleTextExpanded?: (bodyKey?: string) => void;
-	measured: MeasuredReasoning;
-	labels: ReasoningLabels;
-	showSource?: boolean;
-	sourceText?: string;
-	onToggle?: () => void;
-	onToggleTranslation?: () => void;
-	animateStreaming?: boolean;
-	animKeyBase?: string;
-	/** The anim store's scope (narratorId); see RenderMarkdown.animScope. */
-	animScope?: string;
-}) {
+}: RenderReasoningProps) {
 	const visibleRef = useVisibleReasoningSource<HTMLDivElement>(
 		translationSource,
 		translationEvidence,
 		translationEvidence ? measured : undefined,
 		translationEvidence ? showSource : undefined,
 	);
-	const showToggle = !measured.isStreaming;
 	const bodyMeasured: MeasuredElement = {
 		textPreview: measured.textPreview,
 		height: measured.frame.contentHeight + (measured.textPreview?.buttonHeight ?? 0),
@@ -326,88 +282,76 @@ function ExpandedView({
 		contentWidth: measured.contentWidth,
 		usedWidth: measured.usedWidth,
 	};
+	return (
+		<Box
+			data-vlist-reasoning-viewport
+			ref={visibleRef}
+			py={REASONING_BODY_PADDING_Y}
+			style={{
+				position: "relative",
+				height: measured.height - measured.headerHeight,
+				boxSizing: "border-box",
+				overflow: "auto",
+				scrollbarWidth: "thin",
+				// Match the measured body geometry (pl="md" = 16px + 2px rail).
+				paddingLeft: REASONING_BODY_PADDING_LEFT,
+				borderLeft: `${REASONING_BODY_BORDER_LEFT}px solid var(--mantine-color-grape-9)`,
+				opacity: 0.75,
+				marginTop: 0,
+			}}
+		>
+			{translationSource || translationEvidence ? (
+				<ReasoningTranslationIndicator target={translationSource} evidence={translationEvidence} />
+			) : null}
+			{/* Source view swaps the render for the raw text inside the SAME reserved
+				    body geometry, so the card cannot move (RenderMarkdown pins the box). */}
+			<RenderTextPreview
+				textPreviewLabels={textPreviewLabels}
+				onToggleTextExpanded={onToggleTextExpanded}
+				measured={bodyMeasured}
+				showSource={showSource}
+				sourceText={sourceText}
+				observeSourceRanges={!!translationEvidence && sourceText === measured.displayText}
+				animateStreaming={animateStreaming}
+				sealOnMount
+				animKeyBase={animKeyBase != null ? `${animKeyBase}:reasoning` : undefined}
+				animScope={animScope}
+			/>
+		</Box>
+	);
+}
+
+function TranslationToggle({ measured, labels = {}, onToggleTranslation }: RenderReasoningProps) {
 	// The toggle names the OTHER side, so its wording follows what is displayed.
 	const translationLabel = measured.showingOriginal
 		? (labels.originalLabel ?? "Show translated")
 		: (labels.translationLabel ?? "Show original");
 	return (
-		<div style={{ position: "relative", height: measured.height }}>
-			<Group gap={6} wrap="nowrap" style={{ height: measured.headerHeight }}>
-				<div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-					<ReasoningHeaderRow
-						expanded
-						labels={labels}
-						measured={measured}
-						onToggle={showToggle ? onToggle : undefined}
-					/>
-				</div>
-				{measured.hasTranslationToggle ? (
-					<button
-						type="button"
-						data-vlist-reasoning-language
-						title={translationLabel}
-						disabled={!onToggleTranslation}
-						style={{
-							display: "flex",
-							alignItems: "center",
-							gap: 4,
-							whiteSpace: "nowrap",
-							maxWidth: "50%",
-							border: 0,
-							background: "none",
-							padding: 0,
-							color: "var(--mantine-color-dimmed)",
-							cursor: "pointer",
-							font: typographyMetrics().font.xs,
-						}}
-						onClick={(event) => {
-							event.stopPropagation();
-							onToggleTranslation?.();
-						}}
-					>
-						<IconLanguage size={12} style={{ flexShrink: 0 }} />
-						<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{translationLabel}</span>
-					</button>
-				) : null}
-			</Group>
-			<Box
-				data-vlist-reasoning-viewport
-				ref={visibleRef}
-				py={REASONING_BODY_PADDING_Y}
-				style={{
-					position: "relative",
-					height: measured.height - measured.headerHeight,
-					boxSizing: "border-box",
-					overflow: "auto",
-					scrollbarWidth: "thin",
-					// Match the measured body geometry (pl="md" = 16px + 2px rail).
-					paddingLeft: REASONING_BODY_PADDING_LEFT,
-					borderLeft: `${REASONING_BODY_BORDER_LEFT}px solid var(--mantine-color-grape-9)`,
-					opacity: 0.75,
-					marginTop: 0,
-				}}
-			>
-				{translationSource || translationEvidence ? (
-					<ReasoningTranslationIndicator
-						target={translationSource}
-						evidence={translationEvidence}
-					/>
-				) : null}
-				{/* Source view swaps the render for the raw text inside the SAME reserved
-				    body geometry, so the card cannot move (RenderMarkdown pins the box). */}
-				<RenderTextPreview
-					textPreviewLabels={textPreviewLabels}
-					onToggleTextExpanded={onToggleTextExpanded}
-					measured={bodyMeasured}
-					showSource={showSource}
-					sourceText={sourceText}
-					observeSourceRanges={!!translationEvidence && sourceText === measured.displayText}
-					animateStreaming={animateStreaming}
-					sealOnMount
-					animKeyBase={animKeyBase != null ? `${animKeyBase}:reasoning` : undefined}
-					animScope={animScope}
-				/>
-			</Box>
-		</div>
+		<button
+			type="button"
+			data-vlist-reasoning-language
+			title={translationLabel}
+			disabled={!onToggleTranslation}
+			style={{
+				display: "flex",
+				alignItems: "center",
+				gap: 4,
+				whiteSpace: "nowrap",
+				maxWidth: "50%",
+				border: 0,
+				background: "none",
+				padding: 0,
+				color: "var(--mantine-color-dimmed)",
+				cursor: "pointer",
+				font: typographyMetrics().font.xs,
+			}}
+			onClick={(event) => {
+				event.stopPropagation();
+				onToggleTranslation?.();
+			}}
+		>
+			<IconLanguage size={12} style={{ flexShrink: 0 }} />
+			<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{translationLabel}</span>
+		</button>
 	);
 }

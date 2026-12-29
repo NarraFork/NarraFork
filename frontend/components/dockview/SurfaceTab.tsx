@@ -2,7 +2,14 @@ import { Menu, Portal } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconFolder, IconWindowMaximize } from "@tabler/icons-react";
 import { DockviewDefaultTab, type IDockviewPanelHeaderProps } from "dockview-react";
-import { createContext, type FunctionComponent, useContext, useState } from "react";
+import {
+	createContext,
+	type FunctionComponent,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { usePlatform } from "../../hooks/usePlatform";
 import { useUserPreferences } from "../../hooks/useUserPreferences";
@@ -80,10 +87,43 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 		}
 		const canOpenInWindow = windowDescriptor !== null;
 		const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+		const wrapperRef = useRef<HTMLDivElement>(null);
+
+		useEffect(() => {
+			const wrapper = wrapperRef.current;
+			if (!wrapper) return;
+			let host: HTMLElement;
+			const onTabKeyDown = (event: KeyboardEvent) => {
+				if (
+					event.defaultPrevented ||
+					!(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+				)
+					return;
+				event.preventDefault();
+				event.stopPropagation();
+				const rect = host.getBoundingClientRect();
+				setPosition({ x: rect.left, y: rect.bottom });
+			};
+			// Dockview reuses this renderer but replaces its focusable parent on moves.
+			const bind = () => {
+				host?.removeEventListener("keydown", onTabKeyDown);
+				host = wrapper.closest<HTMLElement>(".dv-tab") ?? wrapper;
+				host.addEventListener("keydown", onTabKeyDown);
+			};
+			bind();
+			const moved = props.containerApi.onDidMovePanel(({ panel }) => {
+				if (panel.id === props.api.id) bind();
+			});
+			return () => {
+				moved.dispose();
+				host.removeEventListener("keydown", onTabKeyDown);
+			};
+		}, [props.api.id, props.containerApi]);
+
 		return (
 			// The wrapper leaves ordinary click, middle-click and drag handling to the tab.
-			// context menu supplements native tab interactions
 			<div
+				ref={wrapperRef}
 				style={{ height: "100%" }}
 				onContextMenu={(event) => {
 					event.preventDefault();
@@ -97,6 +137,11 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 						opened={position !== null}
 						onChange={(opened) => {
 							if (!opened) setPosition(null);
+						}}
+						returnFocus={false}
+						onDismiss={(reason) => {
+							if (reason === "escape-key")
+								wrapperRef.current?.closest<HTMLElement>(".dv-tab")?.focus();
 						}}
 						position="bottom-start"
 						withinPortal

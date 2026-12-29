@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { DockviewSurfaceApiContext } from "../../dockview/surface-api";
 import {
 	NarratorPanelVisibilityProvider,
 	useNarratorPanelVisible,
@@ -285,17 +286,19 @@ function StableFocusChatHost({
 			/>
 			{createPortal(
 				<NarratorDockContext.Provider value={isMobile ? null : chatDock}>
-					<NarratorPanelVisibilityProvider value={isMobile || !!slot?.visible}>
-						{renderChat(
-							isMobile
-								? { compact: false }
-								: {
-										compact: slot?.compact ?? true,
-										onHeaderPointerDown: desktopPointerDelegate,
-										onViewSubagentSession: dock?.openSubagentPanel,
-									},
-						)}
-					</NarratorPanelVisibilityProvider>
+					<DockviewSurfaceApiContext value={isMobile ? null : (chatDock?.apiRef ?? null)}>
+						<NarratorPanelVisibilityProvider value={isMobile || !!slot?.visible}>
+							{renderChat(
+								isMobile
+									? { compact: false }
+									: {
+											compact: slot?.compact ?? true,
+											onHeaderPointerDown: desktopPointerDelegate,
+											onViewSubagentSession: dock?.openSubagentPanel,
+										},
+							)}
+						</NarratorPanelVisibilityProvider>
+					</DockviewSurfaceApiContext>
 				</NarratorDockContext.Provider>,
 				container,
 			)}

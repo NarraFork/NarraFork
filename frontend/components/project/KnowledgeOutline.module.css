@@ -80,7 +80,9 @@
 	text-align: start;
 }
 
-.page:hover {
+.page:hover,
+.page:focus-visible,
+.page:focus-within {
 	text-decoration: underline;
 }
 

@@ -122,6 +122,8 @@ export function RecentTabPinDivider({
 export interface TabContextMenuProps {
 	x: number;
 	y: number;
+	keyboardTrigger?: HTMLElement;
+	label?: string;
 	onClose: () => void;
 	onMoveToTop: () => void;
 	onPin: () => void;
@@ -242,6 +244,7 @@ function useMenuPosition(x: number, y: number) {
 		return () => observer.disconnect();
 	}, [node, x, y]);
 	return {
+		node,
 		ref: setNode,
 		left: position?.left ?? x,
 		top: position?.top ?? y,
@@ -250,9 +253,47 @@ function useMenuPosition(x: number, y: number) {
 	};
 }
 
+const menuItemProps = { role: "menuitem", px: "xs", py: 4, style: { borderRadius: 4 } } as const;
+
+function handleMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>, onClose: () => void) {
+	if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+		return;
+	if (event.key === "Enter" || event.key === " ") {
+		// Let the focused button click without also invoking a page shortcut.
+		event.stopPropagation();
+		return;
+	}
+	if (event.key === "Escape" || event.key === "Tab") {
+		event.preventDefault();
+		event.stopPropagation();
+		onClose();
+		return;
+	}
+	if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+	event.preventDefault();
+	event.stopPropagation();
+	// Include the Git identity choices only while their inline list is visible.
+	const items = Array.from(
+		event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"),
+	).filter(
+		(item) => item.getClientRects().length > 0 && !item.closest('[inert], [aria-hidden="true"]'),
+	);
+	const index = items.findIndex((item) => item === event.target);
+	const step = event.key === "ArrowDown" ? 1 : -1;
+	const next =
+		event.key === "Home"
+			? 0
+			: event.key === "End"
+				? items.length - 1
+				: (index + step + items.length) % items.length;
+	items[next]?.focus();
+}
+
 export function TabContextMenu({
 	x,
 	y,
+	keyboardTrigger,
+	label,
 	onClose,
 	onMoveToTop,
 	onPin,
@@ -284,6 +325,18 @@ export function TabContextMenu({
 	const gitIdentityVisibility = useGitIdentityVisibility();
 	const platform = usePlatform();
 	const position = useMenuPosition(x, y);
+	const { node, measured } = position;
+	useLayoutEffect(() => {
+		// The first render is visibility:hidden until the menu has been measured.
+		if (!keyboardTrigger || !node || !measured) return;
+		node.querySelector<HTMLButtonElement>('button[role="menuitem"]:enabled')?.focus();
+		return () => {
+			// Restore before a newly opened dialog takes focus, never after it.
+			if (keyboardTrigger.isConnected && node.contains(node.ownerDocument.activeElement)) {
+				keyboardTrigger.focus({ preventScroll: true });
+			}
+		};
+	}, [keyboardTrigger, node, measured]);
 	return (
 		<>
 			{/* backdrop overlay */}
@@ -302,6 +355,9 @@ export function TabContextMenu({
 			/>
 			<Paper
 				ref={position.ref}
+				role="menu"
+				aria-label={label}
+				onKeyDown={keyboardTrigger ? (e) => handleMenuKeyDown(e, onClose) : undefined}
 				shadow="md"
 				p={4}
 				withBorder
@@ -333,13 +389,13 @@ export function TabContextMenu({
 					)}
 					{folder && (
 						<>
-							<UnstyledButton px="xs" py={4} onClick={folder.onEdit} style={{ borderRadius: 4 }}>
+							<UnstyledButton {...menuItemProps} onClick={folder.onEdit}>
 								<Group gap={8} wrap="nowrap">
 									<IconPencil size={14} />
 									<Text size="sm">{t("editFolder")}</Text>
 								</Group>
 							</UnstyledButton>
-							<UnstyledButton px="xs" py={4} onClick={folder.onToggle} style={{ borderRadius: 4 }}>
+							<UnstyledButton {...menuItemProps} onClick={folder.onToggle}>
 								<Group gap={8} wrap="nowrap">
 									{folder.collapsed ? (
 										<IconChevronDown size={14} />
@@ -354,14 +410,14 @@ export function TabContextMenu({
 						</>
 					)}
 					{!isFirst && !isPinned && (
-						<UnstyledButton px="xs" py={4} onClick={onMoveToTop} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onMoveToTop}>
 							<Group gap={8} wrap="nowrap">
 								<IconArrowUp size={14} />
 								<Text size="sm">{t(pinScope === "folder" ? "moveToFolderTop" : "moveToTop")}</Text>
 							</Group>
 						</UnstyledButton>
 					)}
-					<UnstyledButton px="xs" py={4} onClick={onPin} style={{ borderRadius: 4 }}>
+					<UnstyledButton {...menuItemProps} onClick={onPin}>
 						<Group gap={8} wrap="nowrap">
 							{isPinned ? <IconPinnedOff size={14} /> : <IconPin size={14} />}
 							<Text size="sm">
@@ -378,7 +434,7 @@ export function TabContextMenu({
 						</Group>
 					</UnstyledButton>
 					{onMoveToFolder && (
-						<UnstyledButton px="xs" py={4} onClick={onMoveToFolder} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onMoveToFolder}>
 							<Group gap={8} wrap="nowrap">
 								<IconFolderShare size={14} />
 								<Text size="sm">{t("moveToFolder")}</Text>
@@ -386,7 +442,7 @@ export function TabContextMenu({
 						</UnstyledButton>
 					)}
 					{onLeaveFolder && (
-						<UnstyledButton px="xs" py={4} onClick={onLeaveFolder} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onLeaveFolder}>
 							<Group gap={8} wrap="nowrap">
 								<IconFolderOff size={14} />
 								<Text size="sm">{t("leaveFolder")}</Text>
@@ -394,21 +450,21 @@ export function TabContextMenu({
 						</UnstyledButton>
 					)}
 					{folder && (
-						<UnstyledButton px="xs" py={4} onClick={folder.onDissolve} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={folder.onDissolve}>
 							<Group gap={8} wrap="nowrap">
 								<IconFolderOff size={14} />
 								<Text size="sm">{t("dissolveFolder")}</Text>
 							</Group>
 						</UnstyledButton>
 					)}
-					<UnstyledButton px="xs" py={4} onClick={onRemove} style={{ borderRadius: 4 }}>
+					<UnstyledButton {...menuItemProps} onClick={onRemove}>
 						<Group gap={8} wrap="nowrap">
 							<IconX size={14} />
 							<Text size="sm">{t(folder ? "closeFolder" : "closeTab")}</Text>
 						</Group>
 					</UnstyledButton>
 					{canCopyCwd && (
-						<UnstyledButton px="xs" py={4} onClick={onCopyCwd} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onCopyCwd}>
 							<Group gap={8} wrap="nowrap">
 								<IconCopy size={14} />
 								<Text size="sm">{t("copyCwd")}</Text>
@@ -416,7 +472,7 @@ export function TabContextMenu({
 						</UnstyledButton>
 					)}
 					{canOpenInWindow && (
-						<UnstyledButton px="xs" py={4} onClick={onOpenInWindow} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onOpenInWindow}>
 							<Group gap={8} wrap="nowrap">
 								<IconWindowMaximize size={14} />
 								<Text size="sm">{t("openInWindow")}</Text>
@@ -424,7 +480,7 @@ export function TabContextMenu({
 						</UnstyledButton>
 					)}
 					{canRename && (
-						<UnstyledButton px="xs" py={4} onClick={onRename} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onRename}>
 							<Group gap={8} wrap="nowrap">
 								<IconPencil size={14} />
 								<Text size="sm">{t("rename")}</Text>
@@ -432,7 +488,7 @@ export function TabContextMenu({
 						</UnstyledButton>
 					)}
 					{canArchive && (
-						<UnstyledButton px="xs" py={4} onClick={onArchive} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onArchive}>
 							<Group gap={8} wrap="nowrap">
 								<IconArchive size={14} />
 								<Text size="sm">{t("archive")}</Text>
@@ -446,7 +502,7 @@ export function TabContextMenu({
 						<FolderGitIdentityMenu folderId={gitIdentityFolderId} onClose={onClose} />
 					)}
 					{canReveal && (
-						<UnstyledButton px="xs" py={4} onClick={onReveal} style={{ borderRadius: 4 }}>
+						<UnstyledButton {...menuItemProps} onClick={onReveal}>
 							<Group gap={8} wrap="nowrap">
 								<IconFolder size={14} />
 								<Text size="sm">
@@ -457,13 +513,11 @@ export function TabContextMenu({
 					)}{" "}
 					{canNewNarratorHere && (
 						<UnstyledButton
-							px="xs"
-							py={4}
+							{...menuItemProps}
 							onPointerEnter={preloadCreateNarratorModal}
 							onFocus={preloadCreateNarratorModal}
 							onPointerDown={preloadCreateNarratorModal}
 							onClick={onNewNarratorHere}
-							style={{ borderRadius: 4 }}
 						>
 							<Group gap={8} wrap="nowrap">
 								<IconFolderPlus size={14} />

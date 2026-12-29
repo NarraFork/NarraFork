@@ -47,10 +47,10 @@ export function shouldIgnoreMessageBlockSelection(target: EventTarget | null): b
 	if (!(target instanceof Element)) return false;
 	// An explicit interactive island always wins, even nested inside the tool-call header.
 	if (target.closest(`[${MESSAGE_SELECTION_IGNORE_ATTR}]`)) return true;
-	// The tool-call header's toggle region is a <button>, but Ctrl/Cmd/Shift+Click
-	// on it must select the block rather than toggle the card. Treat it as selectable.
-	if (target.closest(`[${TOOL_HEADER_SELECT_ATTR}]`)) return false;
-	return !!target.closest(MESSAGE_SELECTION_IGNORE_SELECTOR);
+	// Only the header itself opts into selection. A button or link inside it still
+	// owns its click, including when the target is an icon inside that control.
+	const control = target.closest(MESSAGE_SELECTION_IGNORE_SELECTOR);
+	return control !== null && !control.hasAttribute(TOOL_HEADER_SELECT_ATTR);
 }
 
 /**

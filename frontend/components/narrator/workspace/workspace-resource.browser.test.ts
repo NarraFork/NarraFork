@@ -138,6 +138,35 @@ async function withFixture(
 	}
 }
 
+browserTest(
+	"keyboard shortcuts follow the active split, including from outside and after cycling",
+	async () => {
+		await withFixture(async (page) => {
+			await page.click('[data-body="source-b"]');
+			await page.focus("[data-director-toggle]");
+			expect((await state(page)).activePanel).toBe("source-b");
+			await page.keyboard.down("Control");
+			await page.keyboard.press(".");
+			expect((await state(page)).interrupts).toEqual(["source-b"]);
+			await page.keyboard.down("Shift");
+			await page.keyboard.press("l");
+			await page.keyboard.up("Shift");
+			expect(await page.evaluate(() => document.activeElement?.getAttribute("data-composer"))).toBe(
+				"source-b",
+			);
+			await page.keyboard.down("Alt");
+			await page.keyboard.press("ArrowLeft");
+			await page.keyboard.up("Alt");
+			expect((await state(page)).activePanel).toBe("source-a");
+			expect(
+				await page.evaluate(() => document.activeElement?.closest(".dv-tab")?.textContent),
+			).toContain("Alice");
+			await page.keyboard.press(".");
+			await page.keyboard.up("Control");
+			expect((await state(page)).interrupts).toEqual(["source-b", "source-a"]);
+		});
+	},
+);
 function expectSameGrid(before: Snapshot, after: Snapshot) {
 	expect(after.grid).toHaveLength(before.grid.length);
 	for (const [index, group] of before.grid.entries()) {

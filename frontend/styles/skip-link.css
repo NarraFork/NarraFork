@@ -1,0 +1,33 @@
+.nf-skip-link {
+	position: fixed;
+	top: calc(env(safe-area-inset-top, 0px) + 8px);
+	left: calc(env(safe-area-inset-left, 0px) + 8px);
+	z-index: 10000;
+	padding: 8px 14px;
+	border-radius: var(--mantine-radius-sm, 4px);
+	background: var(--mantine-color-body, #fff);
+	color: var(--mantine-color-text, #000);
+	border: 2px solid var(--mantine-primary-color-filled, #228be6);
+	box-shadow: var(--mantine-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.15));
+	font-size: var(--mantine-font-size-sm, 14px);
+	font-weight: 600;
+	line-height: 1.25;
+	text-decoration: none;
+	transform: translateY(-200%);
+	opacity: 0;
+	pointer-events: none;
+}
+
+.nf-skip-link:focus,
+.nf-skip-link:focus-visible {
+	transform: translateY(0);
+	opacity: 1;
+	pointer-events: auto;
+	outline: 2px solid var(--mantine-primary-color-filled, #228be6);
+	outline-offset: 2px;
+}
+
+/* Programmatic focus target for the skip link — suppress the full-viewport focus ring. */
+#nf-app-main:focus {
+	outline: none;
+}
