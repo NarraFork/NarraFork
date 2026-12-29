@@ -27,6 +27,7 @@ import {
 	type RequestRecordingDetail,
 	type SavedRecording,
 } from "../../shared/request-recording";
+import { encodeBase64 } from "./base64";
 import { AppError, NotFoundError, ValidationError } from "./errors";
 import { generateId } from "./id";
 import {
@@ -703,7 +704,7 @@ export class RequestRecorderStore {
 		}
 		if (!data.byteLength && op.total > 0) return;
 		event.offset = offset;
-		event.data = Buffer.from(data).toString("base64");
+		event.data = encodeBase64(data);
 		const line = `${JSON.stringify(event)}\n`;
 		const bytes = Buffer.byteLength(line);
 		if (

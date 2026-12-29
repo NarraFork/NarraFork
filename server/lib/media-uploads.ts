@@ -7,6 +7,7 @@ import {
 	type MediaRef,
 	type NativeMediaInput,
 } from "@shared/media-attachments";
+import { encodeBase64 } from "./base64";
 import { ValidationError } from "./errors";
 import { generateShortId } from "./id";
 import { getUploadsDir, isWithinDir } from "./uploads";
@@ -354,7 +355,7 @@ export async function mediaToBase64(
 	return {
 		type,
 		mediaType,
-		base64: Buffer.from(bytes).toString("base64"),
+		base64: encodeBase64(bytes),
 		filename: media.filename,
 	};
 }

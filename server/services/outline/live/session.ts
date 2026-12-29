@@ -47,6 +47,7 @@
  *
  * Every method that touches the document or the database runs in the space's lane.
  */
+import { encodeBase64 } from "@server/lib/base64";
 import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";
 import { compareOrderKeys, keyBetween, merge3 } from "@shared/outline";
@@ -2472,7 +2473,7 @@ export class LivePage {
 			pageBlockId: this.pageId,
 			epoch: this.epoch,
 			seq: this.logSeq++,
-			updateB64: Buffer.from(data).toString("base64"),
+			updateB64: encodeBase64(data),
 			actorKind,
 			actorId,
 			createdAt: now,

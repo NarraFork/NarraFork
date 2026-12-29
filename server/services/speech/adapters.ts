@@ -9,6 +9,7 @@ import {
 	type SpeechTranscriptEvent,
 	type SpeechTranscriptionInput,
 } from "@shared/speech";
+import { encodeBase64 } from "../../lib/base64";
 import {
 	decodeAudio,
 	finished,
@@ -100,7 +101,7 @@ export async function* transcribe(
 			(input.language !== undefined && !["auto", "zh", "en"].includes(input.language)))
 	)
 		throw speechError("SPEECH_INVALID_INPUT");
-	const data = prefix + Buffer.from(input.audio).toString("base64");
+	const data = prefix + encodeBase64(input.audio);
 	const asrOptions: Record<string, unknown> = {};
 	if (input.language) asrOptions.language = input.language;
 	if (profile.variant === "qwen" && profile.enableItn !== undefined)
