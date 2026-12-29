@@ -10,6 +10,7 @@ import {
 import * as pool from "../../../server/lib/db-worker/pool";
 import { generateId } from "../../../server/lib/id";
 import { narratorService } from "../../../server/services/narrator-service";
+import { spyOnSql } from "../../sql-spy";
 import { insertToolCalls } from "../../tool-output";
 
 const now = "2026-08-01T00:00:00.000Z";
@@ -180,7 +181,7 @@ test.each([
 ])("history propagates an activity Worker %s failure without a local read", async (_, failure) => {
 	const scope = fixture();
 	const original = pool.runReadTask;
-	const prepare = spyOn(sqlite, "prepare");
+	const { asked } = spyOnSql(sqlite);
 	spyOn(pool, "runReadTask").mockImplementation(async (...args) => {
 		if (args[1].kind === "subagentActivity") throw failure;
 		return (await original(...args)) as never;
@@ -188,7 +189,7 @@ test.each([
 	await expect(
 		narratorService.getPretextDocumentPage(scope.narratorId, { limit: 20 }),
 	).rejects.toBe(failure);
-	expect(prepare.mock.calls.some(([query]) => query.includes("json_object("))).toBe(false);
+	expect(asked.mock.calls.some(([query]) => query.includes("json_object("))).toBe(false);
 });
 
 test("history forwards cancellation to the activity Worker", async () => {

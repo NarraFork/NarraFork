@@ -66,6 +66,7 @@ import {
 	installResourceProtectionTriggers,
 } from "./resource-protection-index";
 import * as schema from "./schema";
+import { withStatementReuse } from "./statement-reuse";
 
 /**
  * Which database this process runs on. Resolved once, here, from the explicit configuration
@@ -78,7 +79,9 @@ export const activeDatabaseBackend = databaseConfig.backend;
 // Drizzle's bun-sqlite session asks the native handle for `.deferred()` explicitly, so the
 // connection-level IMMEDIATE default does not reach it; the Drizzle handle gets its own.
 const createMainDb = (client: Database) =>
-	withImmediateDrizzleTransactions(drizzle({ client, schema: { ...schema, ...relations } }));
+	withImmediateDrizzleTransactions(
+		withStatementReuse(drizzle({ client, schema: { ...schema, ...relations } })),
+	);
 type MainDb = ReturnType<typeof createMainDb>;
 
 /**

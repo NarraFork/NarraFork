@@ -3,6 +3,7 @@ import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retentio
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { testEnvironment } from "../../../tests/preload";
+import { spyOnSql } from "../../../tests/sql-spy";
 import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
@@ -121,11 +122,7 @@ function removeRef(messageId: string, narratorId: string) {
 /** Observe actual SQLite projections, not a stubbed replacement service. */
 function traceToolReads() {
 	const queries: string[] = [];
-	const prepare = sqlite.prepare.bind(sqlite);
-	spyOn(sqlite, "prepare").mockImplementation((...args: Parameters<typeof sqlite.prepare>) => {
-		queries.push(args[0]);
-		return prepare(...args);
-	});
+	spyOnSql(sqlite).asked.mockImplementation((sql) => void queries.push(sql));
 	return {
 		queries,
 		payloadReads: () =>
