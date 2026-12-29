@@ -477,6 +477,7 @@ test("shutdown deadline before native reader exit forbids clean marking and pool
 	const release = Promise.withResolvers<void>();
 	const stopping = Promise.withResolvers<void>();
 	let terminateSpy: ReturnType<typeof spyOn<Worker, "terminate">> | undefined;
+	let sendSpy: ReturnType<typeof spyOn<Worker, "postMessage">> | undefined;
 	let operation: Promise<{ success: boolean }> | undefined;
 	let closing: Promise<void> | undefined;
 	try {
@@ -488,9 +489,15 @@ test("shutdown deadline before native reader exit forbids clean marking and pool
 		void handle.exited.then(() => {
 			exitConfirmed = true;
 		});
+		// The reader neither answers its shutdown request nor ends when terminated until `release`.
+		const send = handle.resource.postMessage.bind(handle.resource);
+		sendSpy = spyOn(handle.resource, "postMessage").mockImplementation((message) => {
+			if (message?.type !== "shutdown") return send(message);
+			stopping.resolve();
+			void release.promise.then(() => send(message));
+		});
 		const terminate = handle.resource.terminate.bind(handle.resource);
 		terminateSpy = spyOn(handle.resource, "terminate").mockImplementation(async () => {
-			stopping.resolve();
 			await release.promise;
 			return terminate();
 		});
@@ -569,6 +576,7 @@ test("shutdown deadline before native reader exit forbids clean marking and pool
 		await closing;
 		await shutdownDbWorkerPool();
 		terminateSpy?.mockRestore();
+		sendSpy?.mockRestore();
 		spawns.mockRestore();
 		logs.mockRestore();
 		for (const [key, value] of Object.entries({
