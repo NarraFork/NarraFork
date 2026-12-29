@@ -104,6 +104,35 @@ test("a window saved during a request stays out of it and counts from the next s
 	expect(windows).toEqual([400_000, 400_000, 1_000_000, 1_000_000]);
 });
 
+test("reasoning-only recovery measures the next attempt against the enlarged window", async () => {
+	const compacted: number[] = [];
+	chat = async function* () {
+		if (requests === 1) {
+			save(1_000_000);
+			yield { usage: { promptTokens: 384_000 } };
+			yield { reasoning: "no final answer", reasoningOutputIndex: 0 };
+		} else yield { text: "done" };
+	};
+	const snapshots = await run({
+		onReasoningOnlyHighContext: async (percentage) => {
+			compacted.push(percentage);
+			return null;
+		},
+	});
+	expect(snapshots[0]).toEqual([400_000, 96]);
+	expect(requests).toBe(2);
+	expect(compacted).toEqual([]);
+});
+
+test("a provider window without prompt usage still applies to the character estimate", async () => {
+	chat = async function* (params) {
+		await params.onInputCharacters?.({ totalChars: 100_000, systemChars: 0, toolsChars: 0 });
+		yield { usage: { contextWindow: 250_000, contextWindowReported: true, completionTokens: 1 } };
+		yield { text: "done" };
+	};
+	expect(await run()).toEqual([[250_000, 12]]);
+});
+
 test("a retry is another request", async () => {
 	chat = async function* () {
 		readWindow();
