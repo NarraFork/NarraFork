@@ -350,7 +350,7 @@ describe("worktree tree snapshots", () => {
 						`,
 						],
 						env: { ...process.env, NARRAFORK_HOME: coldHome },
-						timeout: 15_000,
+						timeout: 60_000, // Loads the whole service from source in a new process.
 						maxOutputBytes: 64 * 1024,
 					});
 					if (result.exitCode !== 0)
@@ -372,7 +372,7 @@ describe("worktree tree snapshots", () => {
 						`${"a".repeat(40)}\n`,
 					);
 				}
-			}, 25_000);
+			}, 90_000);
 		}
 	}
 

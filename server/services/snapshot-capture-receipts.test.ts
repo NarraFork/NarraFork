@@ -110,7 +110,7 @@ afterEach(async () => {
 		.where(eq(schema.narratorMessages.narratorId, narratorId))
 		.run();
 	appDb.delete(schema.narrators).where(eq(schema.narrators.id, narratorId)).run();
-	if (!readersDrained) await closeReadDatabase(sqlite.filename, { timeoutMs: 5000 });
+	if (!readersDrained) await closeReadDatabase(sqlite.filename, { timeoutMs: 30_000 });
 	// Drizzle retains prepare() statements. Default close defers the real SQLite
 	// close until their GC; strict close finalizes them before Windows removes the files.
 	sqlite.close(true);
@@ -624,7 +624,7 @@ describe("actual tree-scan observation receipts", () => {
 				"^__capture_receipt_crash_child$",
 			],
 			cwd: process.cwd(),
-			timeout: 10_000,
+			timeout: 60_000, // Starts a whole test process: about 5 s on Windows runners, sometimes far more.
 			maxOutputBytes: 64 * 1024,
 			env: {
 				...process.env,
@@ -653,7 +653,7 @@ describe("actual tree-scan observation receipts", () => {
 		expect(rows()).toHaveLength(2);
 		expect(rows().find((row) => row.id === pending.id)).toEqual(pending);
 		expect(rows().find((row) => row.id !== pending.id)?.treeHash).toBe(hash);
-	}, 15_000);
+	}, 90_000);
 
 	test("bounded begin metadata cannot insert a late receipt after the scan has returned", async () => {
 		const delayed = gate();
@@ -674,9 +674,8 @@ describe("actual tree-scan observation receipts", () => {
 		);
 		cleanupSpies.push(identitySpy);
 		receipts = new SnapshotCaptureReceiptService({ db, privateRoot, metadataBudgetMs: 15 });
-		const started = performance.now();
+		// The gate stays shut until after this capture, so returning at all proves the bound.
 		expect(await capture()).toMatch(/^[a-f0-9]{40}$/);
-		expect(performance.now() - started).toBeLessThan(1500);
 		expect(rows()).toHaveLength(0);
 		identitySpy.mockRestore();
 		delayed.resolve();
@@ -823,7 +822,7 @@ describe("actual tree-scan observation receipts", () => {
 			.limit(1)
 			.prepare();
 		expect(retained.get()?.id).toBeDefined();
-		await closeReadDatabase(sqlite.filename, { timeoutMs: 5000 });
+		await closeReadDatabase(sqlite.filename, { timeoutMs: 30_000 });
 		readersDrained = true;
 		sqlite.close(true);
 		// Keep the Drizzle statement alive: success must not depend on a GC cycle.

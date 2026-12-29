@@ -839,7 +839,7 @@ describe("resource protection reverse index", () => {
 			queries.mockRestore();
 			reads.mockRestore();
 		}
-	}, 60_000);
+	}, 180_000); // About 9 s on Linux and 22 s on Windows runners, plus their occasional freezes.
 	test("a slow first dirty item cannot starve the rest of a short page", async () => {
 		const slow = join(root, "slow");
 		narrator("a-slow", slow);
