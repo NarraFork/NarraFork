@@ -2,7 +2,14 @@ import { Menu, Portal } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconFolder, IconWindowMaximize } from "@tabler/icons-react";
 import { DockviewDefaultTab, type IDockviewPanelHeaderProps } from "dockview-react";
-import { createContext, type FunctionComponent, useContext, useState } from "react";
+import {
+	createContext,
+	type FunctionComponent,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { usePlatform } from "../../hooks/usePlatform";
 import { useUserPreferences } from "../../hooks/useUserPreferences";
@@ -80,15 +87,42 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 		}
 		const canOpenInWindow = windowDescriptor !== null;
 		const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+		const wrapperRef = useRef<HTMLDivElement>(null);
+
+		useEffect(() => {
+			const dvTab = wrapperRef.current?.closest<HTMLElement>(".dv-tab");
+			if (!dvTab) return;
+			const onTabKeyDown = (event: KeyboardEvent) => {
+				if (event.target !== dvTab) return;
+				if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+					event.preventDefault();
+					event.stopPropagation();
+					const rect = dvTab.getBoundingClientRect();
+					setPosition({ x: rect.left, y: rect.bottom });
+				}
+			};
+			dvTab.addEventListener("keydown", onTabKeyDown);
+			return () => dvTab.removeEventListener("keydown", onTabKeyDown);
+		}, []);
+
 		return (
 			// The wrapper leaves ordinary click, middle-click and drag handling to the tab.
 			// context menu supplements native tab interactions
 			<div
+				ref={wrapperRef}
 				style={{ height: "100%" }}
 				onContextMenu={(event) => {
 					event.preventDefault();
 					event.stopPropagation();
 					setPosition({ x: event.clientX, y: event.clientY });
+				}}
+				onKeyDown={(event) => {
+					if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+						event.preventDefault();
+						event.stopPropagation();
+						const rect = event.currentTarget.getBoundingClientRect();
+						setPosition({ x: rect.left, y: rect.bottom });
+					}
 				}}
 			>
 				<Tab {...props} />

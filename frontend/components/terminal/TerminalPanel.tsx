@@ -1,12 +1,13 @@
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import {
-	ActionIcon,
 	Badge,
 	Box,
 	Group,
 	Paper,
 	Portal,
 	Text,
+	ThemeIcon,
+	UnstyledButton,
 	useComputedColorScheme,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
@@ -24,6 +25,7 @@ import { copyTextToClipboard } from "../../lib/clipboard";
 import { Z } from "../../lib/z-index";
 import { SelectionPopover } from "../common/SelectionPopover";
 import { setupOsc52Handler } from "./osc52-handler";
+import { createTerminalKeyEventHandler } from "./terminal-keyboard";
 import { isHeadlessTerminalReply } from "./terminal-reply";
 import { getTerminalTheme } from "./terminal-theme";
 import { type Modifiers, TerminalAuxKeys } from "./TerminalAuxKeys";
@@ -193,6 +195,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 		// Ctrl+V paste popover state
 		const [pastePopover, setPastePopover] = useState<{ top: number; left: number } | null>(null);
 		const pastePopoverRef = useRef<HTMLDivElement>(null);
+		const pasteButtonRef = useRef<HTMLButtonElement>(null);
 		const onExitRef = useRef(onExit);
 		onExitRef.current = onExit;
 
@@ -444,41 +447,18 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 				scheduleFit(true, true);
 			}
 
-			// Intercept Ctrl+C when text is selected: copy to clipboard instead of sending SIGINT
-			// Intercept Ctrl+V: show popover to choose between paste and sending raw Ctrl+V
-			term.attachCustomKeyEventHandler((e) => {
-				if (e.type !== "keydown" || e.shiftKey || e.altKey || e.metaKey) return true;
-				if (!e.ctrlKey) return true;
-
-				if (e.key === "c") {
-					const sel = term.getSelection();
-					if (sel) {
+			// Intercept Shift+Escape to exit terminal focus trap, allow global app shortcuts through,
+			// copy on Ctrl+C when text is selected, and show paste popover on Ctrl+V.
+			term.attachCustomKeyEventHandler(
+				createTerminalKeyEventHandler({
+					term,
+					container: containerRef.current,
+					onCopySelection: (sel) => {
 						copyTextToClipboard(sel).catch(() => {});
-						term.clearSelection();
-						return false;
-					}
-				}
-
-				if (e.key === "v") {
-					e.preventDefault();
-					// Position popover near the cursor in the terminal
-					const screenEl = term.element?.querySelector(".xterm-screen");
-					if (screenEl) {
-						const rect = screenEl.getBoundingClientRect();
-						const cellW = rect.width / term.cols;
-						const cellH = rect.height / term.rows;
-						const cursorX = term.buffer.active.cursorX;
-						const cursorY = term.buffer.active.cursorY;
-						setPastePopover({
-							top: rect.top + cursorY * cellH,
-							left: rect.left + cursorX * cellW,
-						});
-					}
-					return false;
-				}
-
-				return true;
-			});
+					},
+					onOpenPastePopover: setPastePopover,
+				}),
+			);
 
 			term.onData((data) => {
 				// Sync parse (flag) and async parse (shape) both produce replies the
@@ -842,19 +822,34 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 			termRef.current?.focus();
 		}, [write]);
 
-		// Dismiss paste popover on outside click
+		// Manage paste popover keyboard focus and dismissal
 		useEffect(() => {
 			if (!pastePopover) return;
+			let focusRaf: number | null = null;
+			if (pasteButtonRef.current) {
+				pasteButtonRef.current.focus();
+			} else {
+				focusRaf = requestAnimationFrame(() => {
+					focusRaf = null;
+					pasteButtonRef.current?.focus();
+				});
+			}
 			const onMouseDown = (e: MouseEvent) => {
 				if (pastePopoverRef.current?.contains(e.target as Node)) return;
 				setPastePopover(null);
 			};
 			const onKeyDown = (e: KeyboardEvent) => {
-				if (e.key === "Escape") setPastePopover(null);
+				if (e.key === "Escape") {
+					e.preventDefault();
+					e.stopPropagation();
+					setPastePopover(null);
+					termRef.current?.focus();
+				}
 			};
 			document.addEventListener("mousedown", onMouseDown);
 			document.addEventListener("keydown", onKeyDown);
 			return () => {
+				if (focusRaf !== null) cancelAnimationFrame(focusRaf);
 				document.removeEventListener("mousedown", onMouseDown);
 				document.removeEventListener("keydown", onKeyDown);
 			};
@@ -937,39 +932,46 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 								zIndex: Z.popover,
 							}}
 						>
-							<Group gap={4}>
-								<ActionIcon
-									variant="filled"
-									color="indigo"
-									size="sm"
-									radius="xl"
+							<Group gap={6}>
+								<UnstyledButton
+									ref={pasteButtonRef}
+									type="button"
 									onClick={handlePasteFromClipboard}
 									title={t("pasteContent")}
+									style={{
+										display: "inline-flex",
+										alignItems: "center",
+										gap: 4,
+										padding: "2px 4px",
+										borderRadius: "var(--mantine-radius-sm)",
+									}}
 								>
-									<IconClipboard size={14} />
-								</ActionIcon>
-								<Text
-									size="xs"
-									c="dimmed"
-									style={{ cursor: "pointer" }}
-									onClick={handlePasteFromClipboard}
-								>
-									{t("pasteContent")}
-								</Text>
-								<Box w={4} />
-								<ActionIcon
-									variant="filled"
-									color="gray"
-									size="sm"
-									radius="xl"
+									<ThemeIcon variant="filled" color="indigo" size="sm" radius="xl">
+										<IconClipboard size={14} />
+									</ThemeIcon>
+									<Text component="span" size="xs" c="dimmed">
+										{t("pasteContent")}
+									</Text>
+								</UnstyledButton>
+								<UnstyledButton
+									type="button"
 									onClick={handleSendCtrlV}
 									title={t("sendCtrlV")}
+									style={{
+										display: "inline-flex",
+										alignItems: "center",
+										gap: 4,
+										padding: "2px 4px",
+										borderRadius: "var(--mantine-radius-sm)",
+									}}
 								>
-									<IconKeyboard size={14} />
-								</ActionIcon>
-								<Text size="xs" c="dimmed" style={{ cursor: "pointer" }} onClick={handleSendCtrlV}>
-									{t("sendCtrlV")}
-								</Text>
+									<ThemeIcon variant="filled" color="gray" size="sm" radius="xl">
+										<IconKeyboard size={14} />
+									</ThemeIcon>
+									<Text component="span" size="xs" c="dimmed">
+										{t("sendCtrlV")}
+									</Text>
+								</UnstyledButton>
 							</Group>
 						</Paper>
 					</Portal>

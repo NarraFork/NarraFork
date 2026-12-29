@@ -250,9 +250,14 @@
 	display: none !important;
 }
 
-.dockview-theme-narrafork .dv-tab:focus-within,
-.dockview-theme-narrafork .dv-tab:focus {
+.dockview-theme-narrafork .dv-tab:focus:not(:focus-visible),
+.dockview-theme-narrafork .dv-tab:focus-within:not(:has(:focus-visible)) {
 	outline: none !important;
+}
+
+.dockview-theme-narrafork .dv-tab:focus-visible {
+	outline: 2px solid var(--mantine-color-indigo-5) !important;
+	outline-offset: -2px;
 }
 
 /* Tab close button styling: force display instead of visibility: hidden in dockview core */

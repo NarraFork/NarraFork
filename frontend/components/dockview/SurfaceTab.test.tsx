@@ -466,3 +466,147 @@ describe("file tab context menu", () => {
 		).toBeUndefined();
 	});
 });
+
+describe("tab keyboard context menu", () => {
+	async function mountClosedTab(wrapInDvTab = false) {
+		if (root) {
+			await act(async () => root?.unmount());
+			root = undefined;
+			client?.clear();
+			restoreDom?.();
+			restoreDom = undefined;
+		}
+		const { window } = parseHTML("<!doctype html><html><head></head><body></body></html>");
+
+		const storage = new Map([["narrafork_token", fixtureToken]]);
+		const globals = {
+			localStorage: {
+				getItem: (key: string) => storage.get(key) ?? null,
+				setItem: (key: string, value: string) => storage.set(key, value),
+				removeItem: (key: string) => storage.delete(key),
+			},
+			window,
+			document: window.document,
+			navigator: window.navigator,
+			HTMLElement: window.HTMLElement,
+			Element: window.Element,
+			Node: window.Node,
+			Event: window.Event,
+			getComputedStyle: () => ({ getPropertyValue: () => "" }),
+			requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(callback, 0),
+			cancelAnimationFrame: (id: number) => clearTimeout(id),
+			IS_REACT_ACT_ENVIRONMENT: true,
+		};
+		Object.assign(window, {
+			location: { hostname: "localhost" },
+			matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+		});
+		const previous = new Map(
+			Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+		);
+		Object.assign(globalThis, globals);
+		appearanceStore.activate(null, true);
+		restoreDom = () => {
+			appearanceStore.activate(null, true);
+			for (const [key, descriptor] of previous) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else Reflect.deleteProperty(globalThis, key);
+			}
+		};
+
+		const testClient = queryClient("windows");
+		client = testClient;
+		const i18n = i18next.createInstance();
+		await i18n.init({
+			lng: "en",
+			resources: { en: { common: commonLocale } },
+			initImmediate: false,
+		});
+		const container = document.createElement("div");
+		if (wrapInDvTab) {
+			container.className = "dv-tab dv-active-tab";
+			container.setAttribute("tabindex", "0");
+		}
+		document.body.append(container);
+		root = createRoot(container);
+		const Tab = withSurfaceTabMenu(ChatTab);
+		const props = {
+			api: { id: "file-one", title: "file.ts" },
+			containerApi: { getPanel: () => undefined },
+			params: { panelType: "file", filePath: "C:\\工作目录\\file name.ts" },
+		} as unknown as IDockviewPanelHeaderProps;
+		await act(async () => {
+			root?.render(
+				<QueryClientProvider client={testClient}>
+					<I18nextProvider i18n={i18n}>
+						<MantineProvider env="test">
+							<Tab {...props} />
+						</MantineProvider>
+					</I18nextProvider>
+				</QueryClientProvider>,
+			);
+		});
+		return { container, window };
+	}
+
+	it.each([
+		{ label: "Shift+F10", init: { key: "F10", shiftKey: true } },
+		{ label: "ContextMenu", init: { key: "ContextMenu" } },
+	])("opens context menu anchored to wrapper rect on $label", async ({ init }) => {
+		const { container, window } = await mountClosedTab(false);
+		const wrapper = container.firstElementChild as HTMLElement;
+		wrapper.getBoundingClientRect = () =>
+			({
+				left: 120,
+				bottom: 44,
+				top: 10,
+				right: 220,
+				width: 100,
+				height: 34,
+				x: 120,
+				y: 10,
+				toJSON() {},
+			}) as DOMRect;
+		expect(document.querySelectorAll("[role=menuitem]").length).toBe(0);
+
+		const event = Object.assign(
+			new window.Event("keydown", { bubbles: true, cancelable: true }),
+			init,
+		);
+		await act(async () => {
+			container.querySelector("[data-custom-tab]")?.dispatchEvent(event);
+		});
+
+		expect(event.defaultPrevented).toBe(true);
+		expect(document.querySelectorAll("[role=menuitem]").length).toBeGreaterThan(0);
+	});
+
+	it("opens context menu when Shift+F10 is pressed directly on the parent .dv-tab", async () => {
+		const { container, window } = await mountClosedTab(true);
+		container.getBoundingClientRect = () =>
+			({
+				left: 80,
+				bottom: 36,
+				top: 0,
+				right: 180,
+				width: 100,
+				height: 36,
+				x: 80,
+				y: 0,
+				toJSON() {},
+			}) as DOMRect;
+		expect(document.querySelectorAll("[role=menuitem]").length).toBe(0);
+
+		const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), {
+			key: "F10",
+			shiftKey: true,
+		});
+		await act(async () => {
+			container.dispatchEvent(event);
+		});
+
+		expect(event.defaultPrevented).toBe(true);
+		expect(document.querySelectorAll("[role=menuitem]").length).toBeGreaterThan(0);
+	});
+});
+
