@@ -7,6 +7,11 @@ export const COMPILED_BUILD_OPTIONS = {
 	// code that ran (`keepNames` restores `.name`, which is what JSC's sampler reports).
 	minify: { whitespace: true, syntax: true, identifiers: true, keepNames: true },
 	splitting: true,
+	// Start without parsing the whole server: each module's top level is stored compiled. Nested
+	// functions (depth > 0) would start no faster and add tens of MB, also to every update patch.
+	format: "esm",
+	bytecode: true,
+	bytecodeDepth: 0,
 	// Without AOT, trim removes Bun's CLI but keeps runtime code loading for plugins.
 	compile: { trim: true },
 	naming: { asset: "[dir]/[name].[ext]" },
@@ -28,6 +33,9 @@ export function compiledBuildArguments(
 		...profileArgs,
 		...(COMPILED_BUILD_OPTIONS.splitting ? ["--splitting"] : []),
 		...(COMPILED_BUILD_OPTIONS.compile.trim ? ["--trim"] : []),
+		"--bytecode",
+		`--format=${COMPILED_BUILD_OPTIONS.format}`,
+		`--bytecode-depth=${COMPILED_BUILD_OPTIONS.bytecodeDepth}`,
 		`--asset-naming=${COMPILED_BUILD_OPTIONS.naming.asset}`,
 		...COMPILED_BUILD_OPTIONS.external.map((name) => `--external=${name}`),
 		"--no-compile-autoload-bunfig",

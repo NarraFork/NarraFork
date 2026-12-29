@@ -29,9 +29,11 @@ declare module "@server/generated/parcel-native-loader" {
 }
 
 // 构建脚本生成的嵌入前端资源表：URL 路径 → 编译产物内的文件路径（$bunfs）。
+// embeddedGzipAssets 指向 gzip 文件，两张表经 server/lib/embedded-frontend.ts 读取。
 // 开发模式未构建前端时该模块不存在，读取方需要容忍 import 失败。
 declare module "@server/generated/embedded-frontend" {
 	export const embeddedAssets: Record<string, string>;
+	export const embeddedGzipAssets: Record<string, string>;
 }
 
 // Local runtime and release builds embed the same immutable migration inputs.

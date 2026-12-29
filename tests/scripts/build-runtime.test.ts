@@ -49,11 +49,20 @@ test("release and local builds share identity defines and isolation options", ()
 		__NARRAFORK_LOCAL_RUNTIME__: "true",
 	});
 	expect(runtimeBuildDefines("A", false).__NARRAFORK_LOCAL_RUNTIME__).toBe("false");
-	expect(COMPILED_BUILD_OPTIONS).toMatchObject({ splitting: true, compile: { trim: true } });
+	expect(COMPILED_BUILD_OPTIONS).toMatchObject({
+		splitting: true,
+		format: "esm",
+		bytecode: true,
+		bytecodeDepth: 0,
+		compile: { trim: true },
+	});
 	const args = compiledBuildArguments();
 	expect(args).toContain("--minify");
 	expect(args).toContain("--splitting");
 	expect(args).toContain("--trim");
+	expect(args).toContain("--bytecode");
+	expect(args).toContain("--format=esm");
+	expect(args).toContain("--bytecode-depth=0");
 	expect(args).not.toContain("--aot");
 	expect(args).toContain("--asset-naming=[dir]/[name].[ext]");
 	expect(args).toContain("--no-compile-autoload-bunfig");

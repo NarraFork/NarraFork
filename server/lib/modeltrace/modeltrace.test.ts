@@ -22,17 +22,19 @@ const full = [sample(298), sample(300), sample(309)];
 
 test("embedded assets match the pinned dubias data commit and include GPT-6.3", async () => {
 	// Upstream: Ikaleio/dubias at dbd87fdc57e20a7f4409e54f24009154968ee680.
-	const assets = [
-		["unified_bank.json", "b0b76b0c7b192b7e8a3fea3becb1245fd321e0f2c7c5e90215a7861d90690845"],
-		["shared_detector.bin", "0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236"],
-	];
-	for (const [name, expected] of assets) {
-		const content = await Bun.file(join(import.meta.dir, name)).arrayBuffer();
-		expect(Bun.CryptoHasher.hash("sha256", content, "hex")).toBe(expected);
-	}
-	const bank = (await Bun.file(join(import.meta.dir, "unified_bank.json")).json()) as {
-		models: Array<{ id: string }>;
-	};
+	const read = (name: string) => Bun.file(join(import.meta.dir, name));
+	const sha256 = (content: string | ArrayBuffer) => Bun.CryptoHasher.hash("sha256", content, "hex");
+	expect(sha256(await read("shared_detector.bin").arrayBuffer())).toBe(
+		"0dd5c242c23eeda1b936e200faaf665e54fca95e2787065127c005e6dd346236",
+	);
+	// The bank is kept on one line, because every binary embeds it. Indenting it again gives back
+	// upstream's file byte for byte.
+	const text = await read("unified_bank.json").text();
+	const bank = JSON.parse(text) as { models: Array<{ id: string }> };
+	expect(text).toBe(JSON.stringify(bank));
+	expect(sha256(`${JSON.stringify(bank, null, 2)}\n`)).toBe(
+		"b0b76b0c7b192b7e8a3fea3becb1245fd321e0f2c7c5e90215a7861d90690845",
+	);
 	expect(bank.models.some(({ id }) => id === "gpt-6.3-astra")).toBe(true);
 });
 

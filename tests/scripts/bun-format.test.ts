@@ -20,7 +20,7 @@ function format(source: string, path: string) {
 }
 
 describe("frozen artifact formatting", () => {
-	test("the entire archive and the pinned model bank are selected and already formatted", () => {
+	test("the entire archive is selected and already formatted, and the one-line model bank is left alone", () => {
 		const files = readdirSync(join(root, artifacts), { recursive: true, encoding: "utf8" })
 			.filter((name) => name.endsWith(".json"))
 			.map((name) => `${artifacts}/${name.replaceAll("\\", "/")}`);
@@ -28,9 +28,7 @@ describe("frozen artifact formatting", () => {
 		const bank = "server/lib/modeltrace/unified_bank.json";
 		const inputs = [`${artifacts}/**/*.json`, bank];
 		const selected = execFileSync(process.execPath, ["fmt", "--list-files", ...inputs], options);
-		expect(selected.trim().replaceAll("\\", "/").split(/\r?\n/).sort()).toEqual(
-			[...files, bank].sort(),
-		);
+		expect(selected.trim().replaceAll("\\", "/").split(/\r?\n/).sort()).toEqual(files.sort());
 		execFileSync(process.execPath, ["fmt", "--check", ...inputs], options);
 	});
 
