@@ -85,8 +85,8 @@ function pressKey(node: Element, key: string) {
 
 describe("RenderToolCallGroup keyboard toggle", () => {
 	const SAMPLE_CALLS = [
-		{ toolName: "Read", summary: "a.ts", category: "read", status: "success" as const },
-		{ toolName: "Read", summary: "b.ts", category: "read", status: "success" as const },
+		{ toolName: "Read", summary: "a.ts", category: "read" as const, status: "success" as const },
+		{ toolName: "Read", summary: "b.ts", category: "read" as const, status: "success" as const },
 	];
 
 	it("exposes role=button, tabIndex=0, aria-expanded and toggles on Enter / Space", () => {
@@ -196,7 +196,6 @@ describe("RenderSystemText keyboard toggle", () => {
 	it("TaskNoticeCard header exposes role=button, tabIndex=0, aria-expanded and toggles on Enter/Space", () => {
 		const onToggle = mock(() => {});
 		const data = {
-			variant: "tasks" as const,
 			title: "Tasks updated",
 			expandable: true,
 			rows: [{ label: "Task 1", status: "in_progress" as const }],
@@ -257,7 +256,7 @@ describe("RenderSystemText keyboard toggle", () => {
 	});
 
 	it("TaskNoticeCard and TeamStatusCard headers omit role/tabIndex when non-expandable", () => {
-		const taskData = { variant: "tasks" as const, title: "Tasks", expandable: false, rows: [] };
+		const taskData = { title: "Tasks", expandable: false, rows: [] };
 		const taskMeasured = measureSystemTextCard("tasks_notice", taskData, WIDTH, 5);
 		const view1 = renderLive(
 			<RenderSystemText kind="tasks_notice" measured={taskMeasured} data={taskData} />,
