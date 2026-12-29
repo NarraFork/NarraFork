@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { and, eq, inArray } from "drizzle-orm";
 import { testEnvironment } from "../../../tests/preload";
+import { spyOnSql } from "../../../tests/sql-spy";
 import { setToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
@@ -527,7 +528,7 @@ describe("origin-bound derived history cleanup", () => {
 					createdAt: now,
 				})),
 			);
-			const prepared = spyOn(sqlite, "prepare");
+			const { asked } = spyOnSql(sqlite);
 			if (mode === "block") {
 				await narratorService.deleteMessageBlock(narratorId, selected, 0, { skipRevert: true });
 			} else {
@@ -544,8 +545,8 @@ describe("origin-bound derived history cleanup", () => {
 				} else expect(restore).not.toHaveBeenCalled();
 			}
 			// Include replanning and archiving, but never a ledger or question probe per orphan.
-			expect(prepared.mock.calls.length).toBeGreaterThan(0);
-			expect(prepared.mock.calls.length).toBeLessThan(256);
+			expect(asked.mock.calls.length).toBeGreaterThan(0);
+			expect(asked.mock.calls.length).toBeLessThan(256);
 			expect(messageRefs(boundary)).toHaveLength(1);
 			expect(messageBlocks(selected)).toBeUndefined();
 			expect(

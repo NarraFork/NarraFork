@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { FILE_CHANGE_LIMITS, type FileChangeState } from "@shared/file-change-protocol";
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
+import { spyOnSql } from "../../../tests/sql-spy";
 import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
@@ -689,11 +690,7 @@ describe("preview authorization and exact attempt binding", () => {
 		]);
 		setStoredToolOutput(sqlite, call.id, "INVALID".repeat(200_000));
 		const queries: string[] = [];
-		const prepare = sqlite.prepare.bind(sqlite);
-		spyOn(sqlite, "prepare").mockImplementation((...args: Parameters<typeof sqlite.prepare>) => {
-			queries.push(args[0]);
-			return prepare(...args);
-		});
+		spyOnSql(sqlite).asked.mockImplementation((sql) => void queries.push(sql));
 		const result = await preview(owner.id, call);
 		expect(result.source).toBe("evidence");
 		expect(result.location).toBeUndefined();

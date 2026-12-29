@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { spyOnSql } from "../../../tests/sql-spy";
 import { insertToolCalls } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import { narratorMessages, narrators } from "../../db/schema";
@@ -82,12 +83,12 @@ test.each([
 	"Await's recent activity reports Worker error %s without running the query locally",
 	async (error) => {
 		const worker = spyOn(pool, "runReadTask").mockRejectedValue(error);
-		const prepare = spyOn(sqlite, "prepare");
+		const { asked, restore } = spyOnSql(sqlite);
 		try {
 			await expect(getRecentSubagentToolActivity(generateId())).rejects.toBe(error);
-			expect(prepare).not.toHaveBeenCalled();
+			expect(asked).not.toHaveBeenCalled();
 		} finally {
-			prepare.mockRestore();
+			restore();
 			worker.mockRestore();
 		}
 	},
