@@ -75,12 +75,16 @@ bun run start --runtime="<构建输出的可执行文件绝对路径>"
 1. **构建前端** — Vite 构建到 `dist/frontend/`
 2. **下载 `@parcel/watcher` 原生二进制** — 8 个平台的 `.node`，绕过 node_modules
 3. **生成嵌入清单/数据** — embedded-frontend、embedded-migrations、embedded-postgres-migrations、build-info、embedded-changelog、embedded-licenses
-4. **编译可执行文件** — `bun build --compile --splitting --trim` 为每个目标平台生成独立二进制
+4. **编译可执行文件** — `bun build --compile --splitting --trim --bytecode` 为每个目标平台生成独立二进制
 5. **生成校验和与更新元数据** — SHA256SUMS / checksums，以及更新服务器用的 `latest.yml`
 
 ### 单文件内的按需加载与裁剪
 
 本机 `build:runtime` 和跨平台构建（含下文的诊断版）共用 [scripts/lib/compiled-build.ts](../scripts/lib/compiled-build.ts) 的配置。`--splitting` 把按需导入和 Worker 共用的代码拆成内嵌模块，仍只需分发一个可执行文件。`--trim` 是 Bun 1.5.0 的实验选项；这里**不启用 AOT**，裁掉 Bun 命令行工具，保留动态代码、磁盘插件加载、`bun:ffi` 和运行时 `Bun.build`。不要用 `BUN_BE_BUN=1` 把产物当 Bun CLI 使用。
+
+`--bytecode --format=esm --bytecode-depth=0` 把每个模块的顶层代码预先编译好，启动时不必解析整个服务端。只编译顶层：连内层函数一起编译，启动不会更快，安装包和每次升级的补丁却会大几十 MB。
+
+前端的 `assets/`、`shiki/`、`plugin-runtime/` 里，压缩后能小一成以上的文件以 gzip 内嵌，浏览器直接收到压缩后的内容，不支持 gzip 的客户端由服务端流式解压。`dist/frontend/` 顶层文件（首页、清单、图标、Service Worker）保持原样，因为服务端要读取或改写它们。服务端代码一律经 [server/lib/embedded-frontend.ts](../server/lib/embedded-frontend.ts) 读取内嵌的前端文件。
 
 本机构建固定用 `process.execPath`，交叉编译由 `--target` 选择目标运行时，首次构建可能需要下载它。编译失败直接报错，不自动关闭选项重试。升级 Bun 时，除真实平台烟测外，运行 `bun test --isolate ./tests/scripts/build-runtime.test.ts ./tests/scripts/build-profile.test.ts`，检查移走源码后懒加载和新建 Worker、外部插件与诊断堆栈。
 

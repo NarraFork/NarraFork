@@ -104,7 +104,7 @@ describe("CodexManager lightweight availability", () => {
 			const { manager, tmpHome } = createManager(creds);
 			tempHomes.push(tmpHome);
 			try {
-				expect(manager.hasAvailableCredentials).toBe(available);
+				expect(manager.hasAvailableCredentials()).toBe(available);
 				expect(manager.snapshot().available > 0).toBe(available);
 			} finally {
 				manager.dispose();

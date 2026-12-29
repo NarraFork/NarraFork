@@ -84,6 +84,7 @@ import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import { ClientFingerprintFields } from "./ClientFingerprintFields";
 import { reconcileCodexBrowserAuthState } from "./codex-browser-auth-state";
+import { CodexGroupBadge, CodexGroupsPanel } from "./CodexGroupsPanel";
 import { CodexQuotaOverview } from "./CodexQuotaOverview";
 import { CodexUsageDisplay } from "./CodexUsageDisplay";
 import { CredentialNetworkEditor } from "./CredentialNetworkEditor";
@@ -92,6 +93,8 @@ import type { ModelAction } from "./ModelRow";
 import type { CustomModelEntry } from "./providers-reducer";
 
 interface CodexSectionProps {
+	onGroupsChanged: () => Promise<void>;
+	onOpenGroup: (prefix: string) => void;
 	hiddenModels: Set<string>;
 	onToggleHidden: (modelVal: string) => void;
 	customModels: CustomModelEntry[];
@@ -396,6 +399,8 @@ function SortableTierChip({ tier, label }: { tier: CodexPlanTier; label: string 
 }
 
 export const CodexSection = React.memo(function CodexSection({
+	onGroupsChanged,
+	onOpenGroup,
 	hiddenModels,
 	onToggleHidden,
 	customModels,
@@ -1671,6 +1676,15 @@ export const CodexSection = React.memo(function CodexSection({
 							/>
 						)}
 
+						{(status?.total ?? 0) > 0 && (
+							<CodexGroupsPanel
+								selectedIds={selectedIds}
+								onMoved={() => setSelectedIds(new Set())}
+								onChanged={onGroupsChanged}
+								onOpenGroup={onOpenGroup}
+							/>
+						)}
+
 						{/* Credentials list (responsive: cards on mobile, table on desktop) */}
 						{(status?.total ?? 0) > 0 && (
 							<Stack gap="xs">
@@ -2238,10 +2252,11 @@ function CredentialList(props: CodexCredentialListProps) {
 											<CodexCreditQuotaSwitch form={editForm} onChange={onEditFormChange} />
 										</Stack>
 									) : (
-										<Group gap={6} wrap="nowrap">
+										<Group gap={6}>
 											<Text size="sm" fw={isCurrent ? 700 : 400}>
 												{entry.displayName || entry.accountId || entry.id.slice(0, 8)}
 											</Text>
+											<CodexGroupBadge credentialId={entry.id} />
 											<CodexAuthModeBadge authMode={entry.authMode} />
 											{entry.useCreditQuota && (
 												<Badge size="xs" color="teal">
@@ -2617,6 +2632,7 @@ function CredentialCards(props: CodexCredentialListProps) {
 									<Text size="sm" fw={isCurrent ? 700 : 500} truncate style={{ maxWidth: 200 }}>
 										{displayLabel}
 									</Text>
+									<CodexGroupBadge credentialId={entry.id} />
 									<CodexAuthModeBadge authMode={entry.authMode} />
 									{entry.useCreditQuota && (
 										<Badge size="xs" color="teal">

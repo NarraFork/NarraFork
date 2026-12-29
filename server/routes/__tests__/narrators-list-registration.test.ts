@@ -2,6 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
+import { spyOnSql } from "../../../tests/sql-spy";
 import { db, sqlite } from "../../db";
 import { narrators, projects, users } from "../../db/schema";
 import * as pool from "../../lib/db-worker/pool";
@@ -72,11 +73,11 @@ test("flat, grouped and named lists omit runtime registration from SQL and respo
 		await next();
 	});
 	app.route("/narrators", narratorRoutes);
-	const prepare = spyOn(sqlite, "prepare");
+	const { asked, restore } = spyOnSql(sqlite);
 	const dispatch = spyOn(pool, "runReadTask");
 	function expectSafeProjection() {
 		const queries = [
-			...prepare.mock.calls.map(([statement]) => statement),
+			...asked.mock.calls.map(([statement]) => statement),
 			...dispatch.mock.calls.flatMap(([, task]) => (task.kind === "selectRows" ? [task.sql] : [])),
 		].filter((statement) => /\b(?:from|join) "narrators"/i.test(statement));
 		expect(queries.length).toBeGreaterThan(0);
@@ -84,7 +85,7 @@ test("flat, grouped and named lists omit runtime registration from SQL and respo
 			expect(query).not.toContain("runtime_registration_json");
 			expect(query).not.toMatch(/^select (?:\*|"[^"]+"\.\*)/i);
 		}
-		prepare.mockClear();
+		asked.mockClear();
 		dispatch.mockClear();
 	}
 	try {
@@ -110,7 +111,7 @@ test("flat, grouped and named lists omit runtime registration from SQL and respo
 		for (const item of named) expect(item).not.toHaveProperty("runtimeRegistrationJson");
 		expectSafeProjection();
 	} finally {
-		prepare.mockRestore();
+		restore();
 		dispatch.mockRestore();
 	}
 });

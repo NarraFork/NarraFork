@@ -58,9 +58,21 @@ test("Auto speed options don't depend on the last observed route or imply Codex 
 		});
 		expect(selection.fastModeTiers).toEqual(["priority", "ultrafast"]);
 		expect(selection.isCodexChannelModel).toBe(false);
-		expect(selection.isBuiltInCodexModel).toBe(false);
+		expect(selection.codexAccountPrefix).toBeUndefined();
 	}
 });
+
+test("a Codex account group counts as Codex and shows its own quota", () => {
+	const settingsData = { codexGroups: [{ prefix: "codex-2" }] };
+	const own = select("gpt-6.1-sol", { resolvedModel: "codex-2:gpt-6.1-sol", settingsData });
+	expect([own.codexAccountPrefix, own.isCodexChannelModel]).toEqual(["codex-2", true]);
+	const deleted = select("gpt-6.1-sol", {
+		resolvedModel: "codex-2:gpt-6.1-sol",
+		settingsData: { codexGroups: [] },
+	});
+	expect(deleted.codexAccountPrefix).toBeUndefined();
+});
+
 describe("model-card reasoning selection", () => {
 	test("the active source's local default ranks below session and inheritance but above global", () => {
 		const summary = {

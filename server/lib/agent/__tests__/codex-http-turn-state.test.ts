@@ -86,7 +86,7 @@ describe("codex HTTP turn-state", () => {
 					token: "",
 					authorization: `AgentAssertion signed-${++sequence}`,
 				}),
-				snapshot: () => ({ available: 1 }),
+				countAvailable: () => 1,
 				refreshUsageOnUseIfNeeded: async () => {},
 				reportSuccess: () => {},
 			},

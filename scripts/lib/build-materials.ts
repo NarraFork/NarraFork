@@ -1,5 +1,6 @@
 import { existsSync, opendirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { gzipSync } from "node:zlib";
 import {
 	collectPostgresMigrationData,
 	renderPostgresMigrationData,
@@ -40,15 +41,46 @@ function collectAssetFiles(directory: string, source: AssetSource): string[] {
 	return files.sort();
 }
 
-function renderEmbeddedAssets(files: ReadonlyMap<string, string>): string {
+/** Files for `server/generated/`: modules as text, packed assets as bytes. */
+export type BuildMaterials = Map<string, string | Uint8Array>;
+
+/** Packed frontend files live here, under `server/generated/`. */
+export const PACKED_FRONTEND_DIRECTORY = "frontend-packed";
+
+/**
+ * Map URL paths to embedded files. Files in the built trees (`assets/`, `shiki/`, …) go in as gzip
+ * when that saves a tenth or more, so the binary holds a third of their size and browsers get them
+ * as they are. Top-level files stay plain: the server reads or rewrites most of them.
+ */
+function renderEmbeddedAssets(files: ReadonlyMap<string, string>): BuildMaterials {
 	const imports: string[] = [];
-	const entries: string[] = [];
+	const plain: string[] = [];
+	const gzip: string[] = [];
+	const materials: BuildMaterials = new Map();
 	for (const [url, path] of files) {
 		const name = `_f${imports.length}`;
-		imports.push(`import ${name} from ${JSON.stringify(path)} with { type: "file" };`);
+		let entries = plain;
+		let from = path;
+		if (url.lastIndexOf("/") > 0) {
+			const content = readFileSync(path);
+			const compressed = gzipSync(content, { level: 9 });
+			if (compressed.length <= content.length * 0.9) {
+				const file = `${PACKED_FRONTEND_DIRECTORY}${url}.gz`;
+				materials.set(file, compressed);
+				entries = gzip;
+				from = `./${file}`;
+			}
+		}
+		imports.push(`import ${name} from ${JSON.stringify(from)} with { type: "file" };`);
 		entries.push(`${JSON.stringify(url)}: ${name}`);
 	}
-	return `${imports.join("\n")}\nexport const embeddedAssets: Record<string, string> = {${entries.join(",\n")}};\n`;
+	return materials.set(
+		"embedded-frontend.ts",
+		`${imports.join("\n")}
+export const embeddedAssets: Record<string, string> = {${plain.join(",\n")}};
+export const embeddedGzipAssets: Record<string, string> = {${gzip.join(",\n")}};
+`,
+	);
 }
 
 export function assetsUnder(directory: string, source: AssetSource): Map<string, string> {
@@ -150,12 +182,12 @@ export const embeddedLicenseGeneratedAt = ${manifest.generatedAt};
 `;
 }
 
-/** Paths are logical server/generated basenames, suitable for disk output or an in-memory plugin. */
+/** Paths are relative to server/generated, suitable for disk output or an in-memory plugin. */
 export async function collectBuildModules(
 	root: string,
 	assets: ReadonlyMap<string, string>,
 	info: BuildInfo,
-): Promise<Map<string, string>> {
+): Promise<BuildMaterials> {
 	// Account for assets before handing them to Bun, not after reading them into memory.
 	let bytes = 0;
 	if (assets.size > 20_000) throw new Error("Build assets exceed 20000 files");
@@ -167,7 +199,7 @@ export async function collectBuildModules(
 		}
 	}
 	return new Map([
-		["embedded-frontend.ts", renderEmbeddedAssets(assets)],
+		...renderEmbeddedAssets(assets),
 		["embedded-migrations-data.ts", renderSqliteMigrations(root)],
 		[
 			"embedded-postgres-migrations-data.ts",

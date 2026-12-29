@@ -34,6 +34,8 @@ import { narrators, narratorToolCalls, terminals, users } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 import { updateBashTimeout } from "../lib/agent/tools/bash";
 import { listSessions as listBrowserSessions } from "../lib/browser/session";
+import { CODEX_PREFIX, codexAccountScope, extraCodexGroups } from "../lib/codex-groups";
+import { getCodexManager } from "../lib/codex-manager";
 import { AppError, ForbiddenError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotOnce, hotSafe } from "../lib/hot-safe";
@@ -41,7 +43,7 @@ import { logger } from "../lib/logger";
 import { parseSubstatus } from "../lib/narrator-utils";
 import { nugAvailabilityPoller } from "../lib/nug-availability-poller";
 import { getUserLanguage } from "../lib/prompt-i18n";
-import { getSettingsRevision, subscribeSettingsChanges } from "../lib/settings";
+import { getSettingsRevision, settings, subscribeSettingsChanges } from "../lib/settings";
 import { narratorWsMessageSchema } from "../lib/validators";
 import type {
 	BlockAllSkillsResult,
@@ -2177,7 +2179,20 @@ if (hotOnce("narrafork.narratorWs.listenersRegistered")) {
 
 	// === Codex quota overview broadcast ===
 	eventBus.on("codex:quota_overview_updated", (event) => {
-		broadcastToAll(createCodexQuotaOverviewWsMessage(event.overview));
+		const extra = extraCodexGroups(settings);
+		if (extra.length === 0) {
+			broadcastToAll(createCodexQuotaOverviewWsMessage(event.overview));
+			return;
+		}
+		// Each group reports only its own accounts.
+		const overviewOf = (prefix: string) =>
+			getCodexManager().getPublicQuotaOverview(codexAccountScope(settings, prefix));
+		broadcastToAll(
+			createCodexQuotaOverviewWsMessage(
+				overviewOf(CODEX_PREFIX),
+				Object.fromEntries(extra.map(({ prefix }) => [prefix, overviewOf(prefix)])),
+			),
+		);
 	});
 
 	// === NUG model availability change broadcast ===

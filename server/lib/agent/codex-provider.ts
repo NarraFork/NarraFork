@@ -9,6 +9,7 @@ import { isAgentTaskInvalidMessage } from "../codex-agent-identity";
 // Codex Provider — uses the centralized CodexManager for multi-account OAuth
 // Wraps OpenAIProvider with dynamic credential selection
 // Supports both HTTP (default) and Responses WebSocket modes
+import { CODEX_PREFIX, type CodexAccountScope, codexAccountScope } from "../codex-groups";
 import { type CallContext, type CodexCredential, getCodexManager } from "../codex-manager";
 import { codexFingerprintConfig, codexInstallationId, codexProxy } from "../codex-network";
 import { isUnauthorizedCodexUsageError } from "../codex-usage";
@@ -152,6 +153,8 @@ function codexRequestIdentityForProvider(
 }
 
 export interface CodexProviderOptions {
+	/** Model prefix of the account group this provider serves; the built-in `codex` when absent. */
+	prefix?: string;
 	/** Use WebSocket instead of HTTP for streaming (experimental) */
 	useWebSocket?: boolean;
 	/** Allow the native web_search tool to be sent to Codex models. */
@@ -169,6 +172,7 @@ export class CodexProvider implements ProviderAdapter {
 	private manager = getCodexManager();
 	private context: CallContext | null = null;
 	private contextSessionKey: string | undefined;
+	private readonly prefix: string;
 	private useWebSocket: boolean;
 	private useWebSearch: boolean;
 	private useImageGeneration: boolean;
@@ -179,9 +183,33 @@ export class CodexProvider implements ProviderAdapter {
 			this.manager.setLoadBalancingMode(mode);
 		}
 		this.manager.setTierOrder(settings.codex?.tierOrder);
+		this.prefix = options?.prefix ?? CODEX_PREFIX;
 		this.useWebSocket = options?.useWebSocket ?? true;
 		this.useWebSearch = options?.useWebSearch ?? true;
 		this.useImageGeneration = options?.useImageGeneration ?? true;
+	}
+
+	/** Read on every use: accounts can move between groups while a session runs. */
+	private get scope(): CodexAccountScope | undefined {
+		return codexAccountScope(settings, this.prefix);
+	}
+
+	/**
+	 * The groups share one manager, so an extra group's sticky bindings carry its prefix: a
+	 * session that uses two groups would otherwise keep replacing its own binding.
+	 */
+	private affinityKey(sessionKey?: string): string | undefined {
+		return sessionKey && this.prefix !== CODEX_PREFIX
+			? `${this.prefix}\0${sessionKey}`
+			: sessionKey;
+	}
+
+	private acquire(sessionKey?: string, seedSessionKey?: string): Promise<CallContext> {
+		return this.manager.acquireContext(
+			this.affinityKey(sessionKey),
+			this.affinityKey(seedSessionKey),
+			this.scope,
+		);
 	}
 
 	/** Get or acquire a valid credential context. */
@@ -193,12 +221,17 @@ export class CodexProvider implements ProviderAdapter {
 			if (sameSession) {
 				// Check if token is still valid (with 60s buffer) and credential wasn't disabled.
 				const cred = this.context.credential;
-				if (!cred.disabled && cred.expiresAt && cred.expiresAt > Date.now() + 60_000) {
+				if (
+					!cred.disabled &&
+					cred.expiresAt &&
+					cred.expiresAt > Date.now() + 60_000 &&
+					this.scope?.(cred.id) !== false
+				) {
 					return this.context;
 				}
 			}
 		}
-		this.context = await this.manager.acquireContext(sessionKey, seedSessionKey);
+		this.context = await this.acquire(sessionKey, seedSessionKey);
 		this.contextSessionKey = sessionKey;
 		return this.context;
 	}
@@ -235,9 +268,9 @@ export class CodexProvider implements ProviderAdapter {
 
 		return new OpenAIProvider(
 			{
-				id: "codex",
+				id: this.prefix,
 				name: "Codex",
-				prefix: "codex",
+				prefix: this.prefix,
 				apiKey: ctx.token, // OAuth/PAT access token (empty for agent identity)
 				// Full Authorization header (Bearer or AgentAssertion) resolved by the manager.
 				authorizationHeader: ctx.authorization,
@@ -258,7 +291,7 @@ export class CodexProvider implements ProviderAdapter {
 	}
 
 	private getMaxFailoverAttempts(): number {
-		return Math.max(this.manager.snapshot().available, 1);
+		return Math.max(this.manager.countAvailable(this.scope), 1);
 	}
 
 	private getCredentialSnapshot(id: string) {
@@ -347,8 +380,12 @@ export class CodexProvider implements ProviderAdapter {
 		}
 		const hasMore =
 			classified.type === "quota_exhausted"
-				? await this.manager.reportQuotaExhaustedAndRefreshUsage(ctx.id, classified.resetsAt)
-				: this.manager.reportFailure(ctx.id);
+				? await this.manager.reportQuotaExhaustedAndRefreshUsage(
+						ctx.id,
+						classified.resetsAt,
+						this.scope,
+					)
+				: this.manager.reportFailure(ctx.id, this.scope);
 
 		if (classified.type === "quota_exhausted") {
 			logger.warn("Codex credential quota exhausted", {
@@ -488,9 +525,9 @@ export class CodexProvider implements ProviderAdapter {
 	formatTools(tools: ResolvedToolDefinition[]): unknown[] {
 		// Use a dummy provider just for formatting
 		const dummy = new OpenAIProvider({
-			id: "codex",
+			id: this.prefix,
 			name: "Codex",
-			prefix: "codex",
+			prefix: this.prefix,
 			apiKey: "",
 			baseUrl: CODEX_BASE_URL,
 			defaultModel: "gpt-5.5",
@@ -524,9 +561,9 @@ export class CodexProvider implements ProviderAdapter {
 	): void {
 		// This is synchronous, so we can't await. Use a dummy provider.
 		const dummy = new OpenAIProvider({
-			id: "codex",
+			id: this.prefix,
 			name: "Codex",
-			prefix: "codex",
+			prefix: this.prefix,
 			apiKey: "",
 			baseUrl: CODEX_BASE_URL,
 			defaultModel: "gpt-5.5",
@@ -560,7 +597,7 @@ export class CodexProvider implements ProviderAdapter {
 			const provider = this.createProvider(ctx);
 			const chatParams: ChatParams = {
 				...params,
-				// The account is the credential; the inner adapter only knows "codex".
+				// The account is the credential; the inner adapter only knows the group.
 				onRequestStart: (info) =>
 					params.onRequestStart?.({
 						...info,
@@ -633,8 +670,8 @@ export class CodexProvider implements ProviderAdapter {
 			throw new Error("A Codex replay requires the parent credential");
 		}
 		const ctx = anchorCredential
-			? await this.manager.acquirePinnedContext(anchorCredential)
-			: await this.manager.acquireContext(params.stickySessionKey, params.stickySessionSeed);
+			? await this.manager.acquirePinnedContext(anchorCredential, this.scope)
+			: await this.acquire(params.stickySessionKey, params.stickySessionSeed);
 		const fork = params.replay;
 		const validateBeforeDispatch = fork
 			? () => {
@@ -685,7 +722,7 @@ export class CodexProvider implements ProviderAdapter {
 			turnMetadata: codexIdentity.turnMetadata,
 			requestDump: params.requestDump,
 		}))
-			yield { ...stampReasoningSource(event, "codex"), credentialId: ctx.id };
+			yield { ...stampReasoningSource(event, this.prefix), credentialId: ctx.id };
 	}
 
 	/** WebSocket-based chat implementation */
@@ -747,10 +784,10 @@ export class CodexProvider implements ProviderAdapter {
 					// content verdict, not a credential-health signal.
 					sawPolicyViolation ||= isPolicyViolationCode(event.invalidState?.reason);
 					// The WebSocket path bypasses OpenAIProvider.chat(), so tag encrypted
-					// reasoning credentials with the "codex" identity here — without it,
+					// reasoning credentials with the group's identity here — without it,
 					// the strict replay check on the next turn cannot prove ownership
 					// and would drop the credential.
-					yield { ...stampReasoningSource(event, "codex"), credentialId: ctx.id };
+					yield { ...stampReasoningSource(event, this.prefix), credentialId: ctx.id };
 				}
 				if (!sawPolicyViolation) {
 					this.manager.reportSuccess(ctx.id);
@@ -812,7 +849,7 @@ export class CodexProvider implements ProviderAdapter {
 				if (expected101Decision === "credential_unavailable") {
 					lastError = err;
 					attempt++;
-					const hasMore = this.manager.snapshot().available > 0;
+					const hasMore = this.manager.countAvailable(this.scope) > 0;
 					if (hasMore && !hasStreamedEvents && attempt < maxAttempts) {
 						logger.info("Codex unavailable credential failover: retrying with next credential", {
 							operation: "chat",
@@ -934,10 +971,10 @@ export class CodexProvider implements ProviderAdapter {
 				messages,
 				{
 					// Codex runs official gpt/codex ids → credential-strict replay. The
-					// reasoning source identity is the "codex" prefix shared by every
-					// provider instance this class creates.
+					// reasoning source identity is the group's prefix, shared by every
+					// provider instance that serves the group.
 					strict: hasCredentialBoundReasoning(model),
-					currentSource: "codex",
+					currentSource: this.prefix,
 				},
 				"codex",
 				params.dangerReflection,
@@ -945,7 +982,7 @@ export class CodexProvider implements ProviderAdapter {
 			stream: true,
 			store: false,
 		};
-		request.tools = codexChatTools(params, "codex", this.useWebSearch, this.useImageGeneration);
+		request.tools = codexChatTools(params, this.prefix, this.useWebSearch, this.useImageGeneration);
 
 		applyCodexStableRequestFields(request, {
 			identity: codexRequestIdentityForProvider(params, credential),

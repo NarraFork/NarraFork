@@ -23,12 +23,14 @@ ignorePatterns = [
 	"drizzle-postgres/**/*.sql",
 	"drizzle-postgres/meta/*.json",
 	".agents/skills/pstack/skills/",
+	# One line on purpose: every binary embeds it, and indentation was four fifths of its size.
+	"server/lib/modeltrace/unified_bank.json",
 ]
 
 [fmt.sortImports]
 newlinesBetween = false
 
-# Preserve frozen evidence and the checksum-pinned model bank byte for byte.
+# Preserve frozen evidence byte for byte.
 [[fmt.overrides]]
-files = ["docs/task-call-challenges/results/**/*.json", "server/lib/modeltrace/unified_bank.json"]
+files = ["docs/task-call-challenges/results/**/*.json"]
 options = { useTabs = false, tabWidth = 2, printWidth = 1 }

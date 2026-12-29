@@ -118,7 +118,7 @@ describe("settings availability stays lightweight", () => {
 			const app = appForRole("admin");
 			const response = await app.request("http://localhost/settings");
 			expect(response.status).toBe(200);
-			expect((await response.json()).codexAvailable).toBe(manager.hasAvailableCredentials);
+			expect((await response.json()).codexAvailable).toBe(manager.hasAvailableCredentials());
 			const saved = await app.request("http://localhost/settings", {
 				method: "PATCH",
 				headers: { "content-type": "application/json" },

@@ -8,8 +8,8 @@
  */
 import { execSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import { compiledWorkerBuildEntrypoints } from "../server/lib/compiled-worker";
 import { buildExecutor, executorFileName } from "../server/lib/local-executor/build";
@@ -21,6 +21,7 @@ import {
 	assetsUnder,
 	collectBuildModules,
 	embeddedExecutorPlatform,
+	PACKED_FRONTEND_DIRECTORY,
 	renderBuildInfo,
 	renderEmbeddedExecutor,
 } from "./lib/build-materials";
@@ -223,14 +224,16 @@ const buildInfo = {
 };
 const generatedDir = join(ROOT, "server", "generated");
 mkdirSync(generatedDir, { recursive: true });
+rmSync(join(generatedDir, PACKED_FRONTEND_DIRECTORY), { recursive: true, force: true });
 for (const [name, source] of await collectBuildModules(
 	ROOT,
 	assetsUnder(FRONTEND_DIR, "built"),
 	buildInfo,
 )) {
 	const path = join(generatedDir, name);
+	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, source);
-	console.log(`Generated ${relative(ROOT, path)}`);
+	if (typeof source === "string") console.log(`Generated ${relative(ROOT, path)}`);
 }
 
 // Step 5b: Build the local executor each selected target embeds (one Go build per
