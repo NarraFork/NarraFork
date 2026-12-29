@@ -3216,7 +3216,8 @@ export async function drainInjectionsIntoHistory(
 	const tasksBody = atTasksCadence
 		? await (await getTaskSource()).taskDigest().catch(() => null)
 		: null;
-	if (tasksBody) {
+	// A never-created task list has no useful digest; keep its body for fence attachment below.
+	if (tasksBody && !(tasksBody.kind === "tasks" && tasksBody.variant === "emptyNever")) {
 		// Stamp the cadence that raised this digest so the reader-facing header can say
 		// "每 N 次工具调用", distinguishing a routine digest from a turn-end
 		// continuation (which lists the same tasks but for a different reason).

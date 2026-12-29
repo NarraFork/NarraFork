@@ -327,6 +327,71 @@ describe("the task source", () => {
 	});
 });
 
+describe("periodic task digest injection", () => {
+	test("a Steps empty digest is skipped while an attached behavior fence is still delivered", async () => {
+		const { drainInjectionsIntoHistory } = await import("../narrator-session");
+		await writeSpecFile("boss", "spec://behavior_fence", "Keep this boundary.", {
+			actor: "user",
+		});
+
+		const projected = await drainInjectionsIntoHistory(
+			{
+				narratorId: "boss",
+				cwd: ".",
+				_todoReminderCompletedToolCount: 1,
+				_lastTasksReminderCompletedToolCount: 0,
+				_lastFenceCompletedToolCount: 0,
+				_tasksReminderInterval: 1,
+				_fenceInterval: -1,
+				_fenceAttach: true,
+			} as Parameters<typeof drainInjectionsIntoHistory>[0],
+			"en",
+		);
+		expect(projected.parts).toHaveLength(1);
+		expect(projected.text).toContain("Keep this boundary.");
+		expect(projected.text).not.toContain("no open tasks");
+	});
+
+	test("Spec suppresses an empty list digest but keeps the all-done reminder", async () => {
+		const { drainInjectionsIntoHistory } = await import("../narrator-session");
+		settings.outline.replaceSpec = false;
+		invalidateTaskBackend("boss");
+		try {
+			await tasksJson("boss", []);
+			const empty = await drainInjectionsIntoHistory(
+				{
+					narratorId: "boss",
+					cwd: ".",
+					_todoReminderCompletedToolCount: 1,
+					_lastTasksReminderCompletedToolCount: 0,
+					_tasksReminderInterval: 1,
+					_fenceInterval: -1,
+				} as Parameters<typeof drainInjectionsIntoHistory>[0],
+				"en",
+			);
+			expect(empty.parts).toHaveLength(0);
+
+			await tasksJson("boss", [{ text: "Finished work", status: "done" }]);
+			const done = await drainInjectionsIntoHistory(
+				{
+					narratorId: "boss",
+					cwd: ".",
+					_todoReminderCompletedToolCount: 1,
+					_lastTasksReminderCompletedToolCount: 0,
+					_tasksReminderInterval: 1,
+					_fenceInterval: -1,
+				} as Parameters<typeof drainInjectionsIntoHistory>[0],
+				"en",
+			);
+			expect(done.parts).toHaveLength(1);
+			expect(done.text).toContain("Previous phase is done");
+		} finally {
+			settings.outline.replaceSpec = true;
+			invalidateTaskBackend("boss");
+		}
+	});
+});
+
 describe("the switch", () => {
 	test("what was open in spec://tasks.json comes along once; the file stays", async () => {
 		settings.outline.replaceSpec = false;

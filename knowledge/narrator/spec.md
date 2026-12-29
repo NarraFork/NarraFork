@@ -11,10 +11,12 @@ anchors:
   - server/services/behavior-fence-sop.ts
   - server/services/spec-broadcast.ts
   - server/services/spec-edit-interject.ts
+  - server/services/narrator-session.ts
   - server/services/spec-reminder.ts
   - server/services/spec-task-service.ts
   - server/services/spec-update-queue.ts
   - server/services/spec-vfs-service.ts
+  - server/services/__tests__/agent-steps.test.ts
   - server/services/task-source/spec.ts
   - server/services/task-source/steps.ts
   - server/services/agent-steps.ts
@@ -70,7 +72,7 @@ verified_at: 5f03ab5b58878b4bb8fc3fcfc6f1d1e643326f13
 - `server/services/spec-task-service.ts`：任务解析、编译、保护锁。
 - `server/routes/spec.ts`：`/api/narrators/:id/spec/{files,file,tasks,tasks/clear,reset}`，读需 read、其余需 write 权限；`frontend/lib/api/spec.ts` 是客户端。
 - `server/services/spec-reminder.ts`、`spec-edit-interject.ts`、`spec-update-queue.ts`：提醒与插话。
-- 测试：`spec-vfs-service.test.ts`、`spec-task-service.test.ts`、`spec-reminder.test.ts`、`spec-edit-interject.test.ts`、`lib/__tests__/spec-uri.test.ts`、`lib/agent/tools/__tests__/spec-path-boundary.test.ts`、`task-source/__tests__/spec-task-source.test.ts`。
+- 测试：`spec-vfs-service.test.ts`、`spec-task-service.test.ts`、`spec-reminder.test.ts`、`spec-edit-interject.test.ts`、`agent-steps.test.ts`、`lib/__tests__/spec-uri.test.ts`、`lib/agent/tools/__tests__/spec-path-boundary.test.ts`、`task-source/__tests__/spec-task-source.test.ts`。
 
 ## 被大纲系统替换时
 设置页「Agent」里的「大纲系统」开关（`outline.replaceSpec`，默认关闭）打开后，本来用 Dynamic Spec 的会话都改用步骤和目标，任务后端是 `steps`（`task-source/backend.ts:readTaskBackend` 现算，不写进 `narrators.task_backend`）。已有会话从下一次请求起也一样，关掉就恢复；已经在旧块大纲里的会话不受影响，`outline.enabled` 是另一个开关。
@@ -85,7 +87,7 @@ verified_at: 5f03ab5b58878b4bb8fc3fcfc6f1d1e643326f13
 ## 改它时
 - 新增内置 Spec 文件：加进 `spec-vfs-service.ts:BUILTIN_FILES`（两条权限轴要明确），并检查 `listSpecFiles` / `resetSpecNamespace`、路由的 `panelEditable` 与前端面板标签；内置文件不可删除是既定规则。
 - 新增支持 `spec://` 的工具：更新 `spec-uri.ts` 的 `SPEC_FILE_TOOLS` / `assertToolSpecPaths` / `toolNamesSpecPath`，并在工具里走 `specVfsService`；`spec-path-boundary.test.ts`、`spec-path-routing.test.ts`、`spec-vfs-tools.test.ts` 会拦。
-- 改任务文件格式或状态集合：`spec-task-service.ts`、`task-source/spec.ts`、前端 `RenderSpecTask` 等渲染、`spec-reminder.ts` 的摘要一起改；`spec-task-service.test.ts` 与 `spec-reminder.test.ts` 覆盖。
+- 改任务文件格式或状态集合：`spec-task-service.ts`、`task-source/spec.ts`、前端 `RenderSpecTask` 等渲染、`spec-reminder.ts` 的摘要一起改；周期注入在 `narrator-session.ts` 收口：未创建过任务的 `emptyNever` 不发提醒，但保留其摘要体用于行为护栏附着；全部完成的 `emptyDone` 仍发下一阶段提示。`spec-task-service.test.ts`、`spec-reminder.test.ts` 与 `agent-steps.test.ts` 覆盖。
 - 不变量：行为边界只能在用户回合首个工具调用写；保护任务和人给的目标，变更必须经 `taskReflection` 或人；Spec 写入必须同时留修订；outline 会话不得写任务文件。
 - 新增写入口：必须发 `spec:changed`/`spec_changed` 并考虑通知 Agent 的路径（队列与插话二选一，不要每次保存都唤醒空闲叙述者）。
 - 改 spec 相关表：按 CLAUDE.md 先改 `schema.ts` 再生成迁移，并核对 `data-portability.ts`。
