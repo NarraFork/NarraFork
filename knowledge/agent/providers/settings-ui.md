@@ -55,7 +55,7 @@ keywords:
   - CustomApiProviderSection
   - /providers/:id/models
 status: draft
-verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
+verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 ---
 # 设置页与路由
 
@@ -73,7 +73,7 @@ verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
 - 保存会删除或停用供应商时（`provider-impact.ts:affectedProviders` 对比已保存的快照和草稿，平台与插件供应商也算），`saveProvidersState` 先弹确认，不确认就不保存、草稿留着。`ProviderImpactNotice` 列出绑定的未归档会话数（`GET /api/narrators/broken-models/provider-usage`，管理员，统计不出来也能确认）和用到它的模型用途。删除时服务端清空摘要、翻译、提示词优化和子代理模型（`purgeStaleAgentModelRefs`），但不动默认模型，所以确认里单独提醒另选默认模型。
 - 草稿重放与保存见 `provider-settings-rebase.ts`、`provider-settings-save.ts`、`provider-create-flow.ts`。
 - 本机导入：`/api/provider-import/local/{detect,scan,resolve}`（管理员）扫描本机 claude、codex、opencode、deepseek-harness 的配置，`resolve` 一次最多 32 个 id（`local-provider-import.ts`、`shared/local-provider-import.ts`、`LocalProviderImport.tsx`）。
-- 模型列表路由：`/api/anthropic|openai|gemini|nug/models` 与 `/providers/:id/models(/refresh)` 缓存各连接发现的模型；其中 `GET /providers/:id/models` 经来源模板过滤缓存（`listCachedTemplateModels`，细节见 [模型目录与来源](../model-catalog/sourcing.md)），各路由文件在加载时用 `registerModelListReader` 登记自己的缓存读取器。NUG 另有的端点见 [网关类提供商](gateways.md)。
+- 模型列表路由：`/api/anthropic|openai|gemini|nug/models` 与 `/providers/:id/models(/refresh)` 缓存各连接发现的模型；其中 `GET /providers/:id/models` 经来源模板过滤缓存（`listCachedTemplateModels`，细节见 [模型目录与来源](../model-catalog/sourcing.md)），各路由文件在加载时用 `registerModelListReader` 登记自己的缓存读取器。刷新 anthropic、openai、gemini 列表时带上该连接设置的 User-Agent 与额外头，解析和推理用同一组函数（`user-agent.ts`）；没设置 User-Agent 时不套推理的默认值。NUG 另有的端点见 [网关类提供商](gateways.md)。
 
 ## 从哪读起
 - 前端设置页入口：`frontend/routes/settings/providers.tsx`、`providers.add.tsx`、`routes/admin/providers.tsx`（TokenDance 回调路由 `providers.tokendance.callback.tsx` 见网关节点）。

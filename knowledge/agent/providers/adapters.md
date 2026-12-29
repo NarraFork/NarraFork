@@ -61,11 +61,12 @@ keywords:
   - reasoning is mandatory
   - 协议覆盖
   - 结构化输出降级
+  - refusal
   - 工具 schema 展平
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 567af687c
+verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 ---
 # 适配器与历史构造
 
@@ -77,6 +78,10 @@ verified_at: 567af687c
 - Anthropic 从历史提取顶层 `system` 并清理空消息后，若对话为空且有压缩摘要对应的 `compactContinuation`，在计费和缓存断点前补一条 user 续接。追加分叉后缀后 `messages` 仍为空则在本地报 `invalid_request_body`，不序列化也不发请求。HTTP 400 不探测 `/v1` 备用路径；SSE 的通用 `error.type: "error"` 不能覆盖网关给出的具体原因。共享错误诊断单独保留 `category`，使 [Agent Loop](../loop.md) 能区分明确的 `bad_request` 与只报 400 的不透明错误。
 - `parseErrorDiagnostics` 读取 `retryable`、`resumable` 时依次检查 `diagnostics`、响应顶层、`error`、`diagnostics.error`；显式 `false` 不会被后面的字段覆盖。
 - Gemini、Anthropic 和 Chat Completions 纯文本辅助请求必须收到正常结束帧（如 `finish_reason: stop`、`[DONE]` 或 `message_stop`），只有部分文本就到 EOF 时报告 `silentDisconnect`，不接受半截摘要。`isToolCallStopReason` 统一识别 `tool_use`、`tool_calls`、`function_call` 和 `requires_action`。
+- OpenAI 的拒绝（Responses 的 `response.refusal.delta/.done` 与 `type: "refusal"` 内容段，Chat 的 `delta.refusal` / `message.refusal`）是模型自己写的回答：HTTP 与 Codex WebSocket 都作为普通文本事件发出，附 `stopReason: "refusal"`；增量为主，完成快照只补缺，单次响应上限 64K 字符。主循环照常落成助手文本并正常结束。标题、摘要、结构化输出、前缀重放等辅助请求则报 `refusal` 错误（不可重试，错误里不带拒绝原文，带已收到的用量），也不据此判定中转站不支持结构化输出。Anthropic 的 `stop_reason: refusal` 没有原文可显示，仍是 `invalidState`。
+- 流式工具参数的两种中转站差异：
+  - Anthropic（`parseAnthropicEvent`）：`content_block_start` 里的非空 `input` 只在没有任何增量文本时使用，由 `content_block_stop` 或 `tool_use` / `end_turn` 等正常停止原因以 `finalInput` 交付。被截断、拒绝或直接 EOF 时保持未完成，也不另报错误，由 [Agent Loop](../loop.md) 撤回工具卡并提醒模型。
+  - Chat Completions（`parseSSELine`）：按 `index` 累积，`id` 和 `name` 都到了才向循环公布这个调用并补发已收到的参数。同一 `index` 只认第一个 `id` 和名字；到结束仍缺名字的只带 `id` 交给循环按无名工具处理，缺 `id` 的记日志后丢弃。
 - `settings/provider.ts:resolveEffectiveModel` 先展开用途引用，`auto:` 按[同款模型的自动来源](../model-catalog/sourcing.md)选路；固定选择保留整个上游 ID（包括渠道）。旧聚合不再是可执行的提供商或模型，历史值只在[迁移边界](../../data/migrations.md)解释。
 - `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。
@@ -94,7 +99,7 @@ verified_at: 567af687c
   - 换适配器时代理、指纹、额外头、官方 API 标志留在连接上；选中协议与连接原适配器一致时不重建（`protocol-override.ts`）。
 - 上游拒绝时的降级，都是进程内、重启即忘（故意不落盘，避免上游已放开后仍被压制）：
   - 拒绝 `reasoningEffort: "none"`（"Reasoning is mandatory"）：按提供商和模型记住该限制，后续不再发送这个偏好。普通辅助请求可以去掉偏好再试一次；当[上下文压缩](../../flows/compaction.md)自己管理重试时，只记录能力并抛出第一次拒绝，由压缩层决定是否换模或动用剩余额度，不在适配器内补发。
-  - 拒绝某个请求字段（如 `max_output_tokens`）：学到后剥掉该字段重试，记忆表有上限（`unsupported-parameter-fallback.ts`）。
+  - 拒绝某个请求字段（如 `max_output_tokens`）：学到后剥掉该字段重试，记忆表有上限（`unsupported-parameter-fallback.ts`）。Chat Completions 的输出上限有两个字段名：官方域名发 `max_completion_tokens`，其他网关发 `max_tokens`（`openai-provider.ts:chatLimitField`）；上游明说改用另一个时换字段名重试并记住，换了仍被拒才去掉上限，不让请求失败。
   - 中转站忽略或拒绝 JSON-Schema 输出约束：按模型记住并降级，原生结构化输出仍是首选（`structured-output-fallback.ts`）。
   - 顶层联合类型的工具 schema 在提供商边界处展平，嵌套组合保持；展平会丢失属性间关联，不支持的约束只留诊断不猜测（`tool-schema-compat.ts`）；Gemini 另有 schema 清洗（`gemini-tool-schema.ts`）。
 - 响应体：非 JSON 响应（如 2xx 下的 HTML 挑战页）抛 `NonJsonResponseError`，JSON 上限 2MB、预览 4000 字符（`response-body.ts`）；用户内容里图片占位符 `[image #N: name]` 之后紧跟对应图片（`user-content-order.ts`）。
@@ -117,6 +122,8 @@ verified_at: 567af687c
 - 新增上游拒绝降级时沿用「进程内记忆、不落盘、有上限」的写法，别把学到的限制写进设置；对应加 `*-fallback.test.ts`。
 - 改可切换协议集合：同步 `switchable-protocols.ts` 与 `protocol-override.ts`，由 `protocol-override.test.ts` 守着；前端选择器 `ModelProtocolSelect` 见 [模型目录与来源](../model-catalog/sourcing.md)。
 - 改工具 schema 展平或结构化输出降级：`tool-schema-compat.test.ts`、`structured-output-fallback.test.ts`、`response-format-providers.test.ts`、`provider-tool-schema.test.ts`。
+- 改 OpenAI 拒绝的解析：`openai-refusal.test.ts` 用本机上游走完三种传输的整个循环。
+- 改流式工具参数的累积或交付：`provider-tool-input-stream.test.ts`；截断后的恢复另见 `loop-provider-invalid-state.test.ts`。
 - 改原生媒体降级：`native-media-provider.test.ts`、`loop-native-media.test.ts`。
 - 改 Responses 工具结果与图片的顺序：当前请求、历史重放和 Codex WebSocket 共用 `native-media-provider.test.ts` 与 `codex-provider.test.ts` 的并行图片用例。
 - `shared/agent-protocol/` 不得引入 `server/` 依赖，插件会复用它。

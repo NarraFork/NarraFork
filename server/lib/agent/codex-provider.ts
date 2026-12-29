@@ -34,6 +34,7 @@ import {
 	shouldTreatCodexStreamEventAsYielded,
 	streamCodexResponsesWebSocket,
 } from "./codex-websocket";
+import { ProviderInvalidStateError } from "./error-handling";
 import { reportInputCharacters } from "./input-characters";
 import { rejectNativeMedia, storedMessageMedia } from "./native-media";
 import {
@@ -96,6 +97,10 @@ function classifyCodexError(
 	const violationCode = extractPolicyViolationCode(err);
 	if (violationCode) {
 		return { type: "policy_violation", code: violationCode };
+	}
+	// The model answering "no" to an auxiliary request is a verdict on its content too.
+	if (err instanceof ProviderInvalidStateError && err.reason === "refusal") {
+		return { type: "policy_violation", code: err.reason };
 	}
 	const msg = getCodexProviderErrorMessage(err);
 	const lower = msg.toLowerCase();

@@ -265,8 +265,14 @@ async function trackApiRequestInSnapshot<T>(
 		}
 		return result;
 	} catch (error) {
+		// A served response whose result was rejected (a model refusal) was still billed.
+		const usage =
+			error instanceof Error && "usage" in error
+				? (error.usage as UsageData | null | undefined)
+				: null;
 		try {
 			await finishApiRequest(handle, {
+				usage: usage ?? null,
 				errorMessage: error instanceof Error ? error.message : String(error),
 				diagnostics: diagnosticsFromError(error),
 			});

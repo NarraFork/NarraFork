@@ -527,6 +527,68 @@ describe("agentLoop provider invalidState classification", () => {
 		expect(events.at(-1)).toEqual({ type: "done" });
 	});
 
+	const toolSnapshotResponse = (...rest: unknown[]) =>
+		new Response(
+			[
+				{ type: "message_start", message: { id: "msg_snapshot", usage: { input_tokens: 3 } } },
+				{
+					type: "content_block_start",
+					index: 0,
+					content_block: { type: "tool_use", id: "snapshot", name: "Write", input: { a: 1 } },
+				},
+				...rest,
+			]
+				.map((event) => `data: ${JSON.stringify(event)}\n\n`)
+				.join(""),
+			{ headers: { "content-type": "text/event-stream" } },
+		);
+
+	test("块开头已给全参数的工具在块结束后按该参数交付", async () => {
+		installResponses([
+			toolSnapshotResponse(
+				{ type: "content_block_stop", index: 0 },
+				{ type: "message_delta", delta: { stop_reason: "tool_use" } },
+			),
+			successfulResponse("done"),
+		]);
+		const events = await runLoop();
+		expect(events.flatMap((event) => (event.type === "tool_call" ? [event.input] : []))).toEqual([
+			{ a: 1 },
+		]);
+	});
+
+	test.each([
+		["max_tokens", [{ type: "message_delta", delta: { stop_reason: "max_tokens" } }], 1],
+		["EOF", [], 0],
+	])("块开头已给参数但未结束（%s）时撤回工具并提醒续写", async (_name, rest, truncations) => {
+		const bodies: string[] = [];
+		const responses = [toolSnapshotResponse(...rest), successfulResponse("smaller call")];
+		globalThis.fetch = (async (_url, init) => {
+			const response = responses[bodies.push(String(init?.body)) - 1];
+			if (!response) throw new Error("Unexpected fetch call");
+			return response;
+		}) as typeof fetch;
+
+		const events = await runLoop();
+
+		expect(bodies).toHaveLength(2);
+		expect(events.filter((event) => event.type === "output_truncated")).toHaveLength(truncations);
+		expect(events.some((event) => event.type === "tool_call")).toBe(false);
+		expect(events.some((event) => event.type === "invalid_state" || event.type === "error")).toBe(
+			false,
+		);
+		expect(
+			events.flatMap((event) => (event.type === "tool_use_discarded" ? event.toolUseIds : [])),
+		).toContain("snapshot");
+		// The orphaned-call reminder names the tool in the follow-up request.
+		expect(bodies[0]).not.toContain("Write");
+		expect(bodies[1]).toContain("Write");
+		expect(
+			events.some((event) => event.type === "assistant_message" && event.text === "smaller call"),
+		).toBe(true);
+		expect(events.at(-1)).toEqual({ type: "done" });
+	});
+
 	test("max_tokens 仅含 reasoning 时不触发 reasoning-only compact 或重试", async () => {
 		let compactCalls = 0;
 		const fetchCalls = installResponses([

@@ -22,6 +22,7 @@ import {
 import { registerModelListReader } from "../lib/sourcing/model-list-readers";
 import { sourceGroupForConnection } from "../lib/sourcing/source-groups";
 import { getServiceTemplate } from "../lib/sourcing/templates";
+import { resolveClientFingerprint } from "../lib/user-agent";
 import { requireAdmin, requireAuth } from "../middleware/auth";
 
 export const geminiRoutes = new Hono();
@@ -316,6 +317,17 @@ export async function fetchGeminiModels(
 	const seenPageTokens = new Set<string>();
 	const refreshSignal = createRefreshSignal(options.signal);
 	const fetcher = options.fetcher ?? pfetch;
+	// The operator's own User-Agent and headers, merged as for inference. Without
+	// a configured User-Agent this request keeps the runtime's default one.
+	const fingerprint = resolveClientFingerprint({
+		mode: config.userAgentMode,
+		custom: config.customUserAgent,
+		fallback: "",
+		extraHeaders: config.extraHeaders,
+	});
+	const headers = new Headers({ "x-goog-api-key": config.apiKey });
+	if (fingerprint.userAgent) headers.set("User-Agent", fingerprint.userAgent);
+	for (const [name, value] of Object.entries(fingerprint.headers)) headers.set(name, value);
 	let pageToken: string | undefined;
 	let pageCount = 0;
 
@@ -329,7 +341,7 @@ export async function fetchGeminiModels(
 			if (pageToken) params.set("pageToken", pageToken);
 			const url = `${baseUrl}/models?${params.toString()}`;
 			const response = await fetcher(config, url, {
-				headers: { "x-goog-api-key": config.apiKey },
+				headers,
 				signal: refreshSignal.signal,
 			});
 			if (!response.ok) {

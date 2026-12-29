@@ -66,7 +66,7 @@ import {
 import { stringifyRequestBody } from "./request-json";
 import { parseJsonResponseWithBody } from "./response-body";
 import { extractReasoningSummary, parseToolArguments } from "./response-format";
-import { requireTextCompletion } from "./stream-completion";
+import { isToolCallStopReason, requireTextCompletion } from "./stream-completion";
 import type { StreamProgress } from "./stream-progress";
 import { ToolInputStream, toolInputStreamFor } from "./tool-input-stream";
 import type { ToolLoadingChange, ToolLoadingStrategy, ToolLoadingTarget } from "./tool-loading";
@@ -831,7 +831,14 @@ interface ToolAccumEntry {
 	name: string;
 	args?: string;
 	inputStream?: ToolInputStream;
+	/** Input JSON a relay put on `content_block_start`; official streams send `{}` there. */
+	initialInput?: string;
 	emitted: boolean;
+}
+
+/** The start-of-block input still applies only while no delta has carried any argument text. */
+function pendingInitialInput(acc: ToolAccumEntry): string | undefined {
+	return toolInputStreamFor(acc).totalChars === 0 ? acc.initialInput : undefined;
 }
 
 /** Accumulator for server-side tool calls (web_search). */
@@ -2642,9 +2649,9 @@ export async function* parseAnthropicSSEStream(
 			logger.warn("Anthropic SSE stream had message_start but no content blocks");
 		}
 
-		// Flush un-emitted tool calls
+		// Flush un-emitted tool calls, except those left open for the loop (see message_delta)
 		for (const [, acc] of toolAccum) {
-			if (!acc.emitted) {
+			if (!acc.emitted && pendingInitialInput(acc) === undefined) {
 				acc.emitted = true;
 				yield {
 					toolUseChunk: {
@@ -2788,10 +2795,17 @@ export function parseAnthropicEvent(
 		}
 
 		if (block.type === "tool_use" && block.id && block.name) {
+			const { input } = block;
+			const hasInput =
+				input != null &&
+				typeof input === "object" &&
+				!Array.isArray(input) &&
+				Object.keys(input).length > 0;
 			toolAccum.set(idx, {
 				id: block.id,
 				name: block.name,
 				inputStream: new ToolInputStream(),
+				...(hasInput && { initialInput: JSON.stringify(input) }),
 				emitted: false,
 				outputIndex: idx,
 			});
@@ -2989,6 +3003,7 @@ export function parseAnthropicEvent(
 					toolUseChunk: {
 						toolUseId: acc.id,
 						name: acc.name,
+						finalInput: pendingInitialInput(acc),
 						stop: true,
 						outputIndex: acc.outputIndex,
 					},
@@ -3044,13 +3059,20 @@ export function parseAnthropicEvent(
 	if (type === "message_delta") {
 		const results: ParsedStreamEvent[] = [];
 
-		// Flush un-emitted tool calls
+		const stopReason = event.delta?.stop_reason;
+
+		// Flush un-emitted tool calls. A start-of-block input is no proof that the call
+		// ended: without a normal stop reason leave it open, so the loop retracts it and
+		// reminds the model instead of running it.
+		const endedNormally = stopReason === "end_turn" || isToolCallStopReason(stopReason);
 		for (const [, acc] of toolAccum) {
-			if (!acc.emitted) {
+			const finalInput = pendingInitialInput(acc);
+			if (!acc.emitted && (finalInput === undefined || endedNormally)) {
 				results.push({
 					toolUseChunk: {
 						toolUseId: acc.id,
 						name: acc.name,
+						finalInput,
 						stop: true,
 						outputIndex: acc.outputIndex,
 					},
@@ -3067,7 +3089,6 @@ export function parseAnthropicEvent(
 		}
 
 		// Stop reason — always propagate to loop layer
-		const stopReason = event.delta?.stop_reason;
 		if (stopReason) {
 			results.push({ stopReason });
 

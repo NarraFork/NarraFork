@@ -22,6 +22,9 @@ type FetchAnthropicModels = (config: {
 	baseUrl?: string;
 	apiKey?: string;
 	officialApi?: boolean;
+	extraHeaders?: Record<string, string>;
+	userAgentMode?: string;
+	customUserAgent?: string;
 }) => Promise<{ models: Array<{ id: string }>; resolvedBaseUrl?: string }>;
 type FetchOpenaiModels = (config: {
 	id: string;
@@ -30,6 +33,8 @@ type FetchOpenaiModels = (config: {
 	apiKey?: string;
 	apiMode?: string;
 	extraHeaders?: Record<string, string>;
+	userAgentMode?: string;
+	customUserAgent?: string;
 }) => Promise<{ models: Array<{ id: string }> }>;
 
 let buildModelsUrls: BuildModelsUrls;
@@ -144,6 +149,75 @@ describe("fetchOpenaiModels OpenCode session headers", () => {
 		expect(
 			[...captured.keys()].filter((key) => key.toLowerCase() === "x-opencode-session"),
 		).toHaveLength(1);
+	});
+});
+
+describe("model list requests carry the provider's own User-Agent and extra headers", () => {
+	const base = {
+		id: "ua",
+		name: "Relay",
+		baseUrl: "https://relay.example.com/v1",
+		apiKey: "sk-test",
+	};
+	const variants: Array<[string, () => (config: typeof base) => Promise<unknown>, string, string]> =
+		[
+			["OpenAI", () => fetchOpenaiModels, "authorization", "Bearer sk-test"],
+			["Anthropic", () => fetchAnthropicModels, "x-api-key", "sk-test"],
+		];
+
+	async function capture(
+		fetchModels: (config: typeof base) => Promise<unknown>,
+		extra: Record<string, unknown> = {},
+	): Promise<Headers> {
+		let captured = new Headers();
+		globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+			captured = new Headers(init?.headers);
+			return Response.json({ data: [{ id: "m" }] });
+		}) as unknown as typeof fetch;
+		await fetchModels({ ...base, ...extra });
+		return captured;
+	}
+
+	for (const [name, load, authHeader, authValue] of variants) {
+		test(`${name}: custom User-Agent and extra headers reach /models`, async () => {
+			const headers = await capture(load(), {
+				userAgentMode: "custom",
+				customUserAgent: "my-client/1.0",
+				extraHeaders: { "X-Team": "infra" },
+			});
+			expect(headers.get("user-agent")).toBe("my-client/1.0");
+			expect(headers.get("x-team")).toBe("infra");
+			expect(headers.get(authHeader)).toBe(authValue);
+		});
+
+		test(`${name}: an extra User-Agent header wins over the mode, whatever its casing`, async () => {
+			for (const key of ["user-agent", "User-Agent"]) {
+				const headers = await capture(load(), {
+					userAgentMode: "narrafork",
+					extraHeaders: { [key]: "typed/2.0" },
+				});
+				expect(headers.get("user-agent")).toBe("typed/2.0");
+			}
+		});
+
+		test(`${name}: nothing configured adds no User-Agent of ours`, async () => {
+			expect((await capture(load())).get("user-agent")).toBeNull();
+			expect(
+				(await capture(load(), { userAgentMode: "custom", customUserAgent: " " })).get(
+					"user-agent",
+				),
+			).toBeNull();
+		});
+	}
+
+	test("Codex relays: the user's originator header is no longer overwritten", async () => {
+		const codex = { apiMode: "codex" };
+		expect((await capture(fetchOpenaiModels, codex)).get("originator")).toBe("narrafork");
+		expect(
+			(await capture(fetchOpenaiModels, { ...codex, extraHeaders: { Originator: "mine" } })).get(
+				"originator",
+			),
+		).toBe("mine");
 	});
 });
 
