@@ -8,6 +8,9 @@ export interface AddProviderDraft {
 	baseUrl: string;
 	apiKey: string;
 	prefix: string;
+	/** Used when free, otherwise numbered like a generated prefix. */
+	suggestedPrefix?: string;
+	backupBaseUrls?: string[];
 	userAgentMode?: UserAgentMode;
 }
 
@@ -88,6 +91,7 @@ export function customProviderFromDraft(
 		prefix: sanitizeProviderPrefix(draft.prefix).trim(),
 		apiKey: draft.apiKey.trim(),
 		baseUrl: draft.baseUrl.trim(),
+		...(draft.backupBaseUrls?.length ? { backupBaseUrls: draft.backupBaseUrls } : {}),
 		defaultModel: "",
 		protocol: draft.protocol,
 		...(draft.protocol === "gemini-compatible"

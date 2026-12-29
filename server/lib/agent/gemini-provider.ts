@@ -8,6 +8,7 @@ import { parseModelId } from "../settings";
 import { readWithTimeout, StreamByteBudget } from "../stream-timeout";
 import type { UsageData } from "../usage-tracking";
 import { getHttpUserAgent, resolveClientFingerprint } from "../user-agent";
+import { fetchWithBackupAddresses } from "./backup-address";
 import { fetchWithNetworkDiagnostics } from "./diagnostic-fetch";
 import { parseErrorDiagnostics } from "./error-diagnostics";
 import { isCompletionLimitReason } from "./error-handling";
@@ -203,6 +204,12 @@ export class GeminiProvider implements ProviderAdapter {
 	}
 
 	private pfetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+		return fetchWithBackupAddresses(this.config, input, init, (target, options) =>
+			this.fetchOne(target, options),
+		);
+	}
+
+	private fetchOne(input: string | URL | Request, init?: RequestInit): Promise<Response> {
 		const target = input instanceof Request ? input.url : input;
 		const proxy = resolveProxyForUrl(target, this.config.proxy);
 		return runProviderTransport(this.transport, input, init, (target, options) =>

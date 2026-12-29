@@ -1148,6 +1148,8 @@
 	"customApiKeyPlaceholder": "sk-... / sk-ant-...",
 	"customApiBaseUrl": "Base URL",
 	"customApiBaseUrlPlaceholder": "e.g. https://api.anthropic.com/v1 or https://api.openai.com/v1",
+	"customApiBackupBaseUrls": "Backup addresses",
+	"customApiBackupBaseUrlsDesc": "Other addresses of the same service, one per line, up to {{count}}. When the address above cannot be reached, these are used in order with the same key; the address above is tried again after 10 minutes.",
 	"customApiQuotaTitle": "Quota query (New API site)",
 	"customApiQuotaDesc": "Reads this account's credit from the site's /api/user/self endpoint. Uses the site system access token and user id, not the inference API key. Leave every field empty to query a single key's allowance instead.",
 	"customApiQuotaSiteUrl": "Site interface root",
@@ -1611,6 +1613,22 @@
 	},
 	"providerDescriptions": {
 		"tokendance": "Convenient access to licensed Chinese models"
+	},
+	"relayImport": {
+		"title": "Import from a relay site",
+		"optionDesc": "Paste the import code a relay site gives you",
+		"code": "Import code or link",
+		"codeDesc": "Copy it from the relay's site. Nothing is saved or contacted until you confirm.",
+		"trust": "Your conversations, code and key are sent to the addresses below when you use these providers. Make sure you trust them.",
+		"backup": "Backup:",
+		"error": {
+			"unrecognized": "No import code found. Check what you copied.",
+			"damaged": "The import code is incomplete or damaged. Copy it again.",
+			"invalid": "The import code has a problem: {{detail}}"
+		},
+		"linksDesc": "A relay site's \"Import to NarraFork\" button works once the browser lets NarraFork open these links.",
+		"claimLinks": "Allow import links",
+		"linksRequested": "Choose Allow in the browser's prompt. After that, a relay's import button opens this page."
 	},
 	"localImport": {
 		"title": "Import from this machine",

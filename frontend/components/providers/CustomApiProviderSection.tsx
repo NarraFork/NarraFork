@@ -12,9 +12,11 @@ import {
 	Stack,
 	Switch,
 	Text,
+	Textarea,
 	TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { MAX_BACKUP_BASE_URLS } from "@shared/relay-import";
 import type { ToolResultImagesMode } from "@shared/tool-result-images";
 import { IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -473,6 +475,21 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 					value={provider.baseUrl}
 					size="xs"
 					onChange={(e) => handleBaseUrlChange(e.currentTarget.value)}
+				/>
+				<Textarea
+					label={t("customApiBackupBaseUrls")}
+					description={t("customApiBackupBaseUrlsDesc", { count: MAX_BACKUP_BASE_URLS })}
+					value={(provider.backupBaseUrls ?? []).join("\n")}
+					size="xs"
+					autosize
+					minRows={1}
+					maxRows={MAX_BACKUP_BASE_URLS}
+					spellCheck={false}
+					autoCapitalize="none"
+					onChange={(e) => {
+						const { value } = e.currentTarget;
+						updateProvider("backupBaseUrls", value ? value.split("\n") : []);
+					}}
 				/>
 
 				<ProviderBalanceStatus

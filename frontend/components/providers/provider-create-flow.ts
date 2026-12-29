@@ -94,6 +94,7 @@ async function saveProvider(
 	}
 	if (!prefix) {
 		const seed =
+			sanitizeProviderPrefix(draft.suggestedPrefix ?? "").trim() ||
 			extractPrimaryDomainLabel(draft.baseUrl) ||
 			sanitizeProviderPrefix(draft.name)
 				.trim()

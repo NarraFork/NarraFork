@@ -7,6 +7,7 @@ anchors:
   - server/lib/agent/openai-provider.ts
   - server/lib/agent/gemini-provider.ts
   - server/lib/agent/gemini-interactions-provider.ts
+  - server/lib/agent/backup-address.ts
   - server/lib/agent/stream-completion.ts
   - server/lib/agent/gemini-media-files.ts
   - server/lib/agent/gemini-tool-schema.ts
@@ -42,6 +43,8 @@ anchors:
   - frontend/hooks/useFastModeUpdates.ts
   - frontend/hooks/useFastModeUpdates.test.ts
 keywords:
+  - 备用地址
+  - backupBaseUrls
   - ProviderAdapter
   - buildHistory
   - formatTools
@@ -74,6 +77,7 @@ verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
 每个提供商实现 `ProviderAdapter`（`server/lib/agent/provider.ts`）：`formatTools`、`buildHistory`（DB 行转为该协议的历史）、`injectSystemPrompt`、流式 `chat`（产出 `ParsedStreamEvent`）、`generate`，以及可选的图片生成、工具加载目标等。循环只面向这个接口。本节讲通用的三大协议适配器与它们共享的历史构造、协议切换、降级；Codex 与网关类各有单独节点。
 
 ## 关键规则
+- 备用地址：自定义 API 供应商可填 `backupBaseUrls`（同一家服务、同样的路径结构、同一个密钥，最多 5 个）。四个适配器的 `pfetch` 和各路由刷新模型列表都经 `backup-address.ts:fetchWithBackupAddresses`，没填备用地址时直接发送。只有连不上才换下一个：没有 HTTP 响应，或网关回 502、504、521 至 523、530（与[自动选源](../model-catalog/sourcing.md)的判断相同）；其他回答来自服务本身，照常返回。不走代理时先试 TCP 连接，5 秒不通就跳过，请求不会发给它。换到的地址用 10 分钟，之后再从主地址试起；状态只在内存里。全部连不上时报最后一个地址的错误，这时自动选源才把这个来源计为连不上。Responses WebSocket 不使用备用地址。
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
 - `ChatParams.additionalMessages` 是在历史、工具结果和当前输入之后追加的普通用户文本。OpenAI 在 `messages` / `input` 末尾追加，Anthropic 在原缓存断点之后追加文本块，Gemini 两套协议分别追加 `contents` / `user_input`。`textOnly` 与工具声明分开：不允许将禁用执行的 `tool_choice: "none"` 作为可选参数剥离重试。见[缓存前缀分叉](../cached-prefix-fork.md)。
 - Anthropic 从历史提取顶层 `system` 并清理空消息后，若对话为空且有压缩摘要对应的 `compactContinuation`，在计费和缓存断点前补一条 user 续接。追加分叉后缀后 `messages` 仍为空则在本地报 `invalid_request_body`，不序列化也不发请求。HTTP 400 不探测 `/v1` 备用路径；SSE 的通用 `error.type: "error"` 不能覆盖网关给出的具体原因。共享错误诊断单独保留 `category`，使 [Agent Loop](../loop.md) 能区分明确的 `bad_request` 与只报 400 的不透明错误。

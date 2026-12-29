@@ -15,6 +15,7 @@ export interface ProtocolConnectionFields {
 	prefix: string;
 	apiKey: string;
 	baseUrl?: string;
+	backupBaseUrls?: string[];
 	defaultModel?: string;
 	proxy?: ProxyOverride;
 	userAgentMode?: UserAgentMode;
@@ -74,6 +75,7 @@ export function connectionForProtocolSwitch(
 		prefix: source.prefix,
 		apiKey: source.apiKey,
 		baseUrl: source.baseUrl ?? "",
+		backupBaseUrls: source.backupBaseUrls,
 		defaultModel: source.defaultModel?.trim() || bare || "default",
 		proxy: source.proxy,
 		userAgentMode: source.userAgentMode,

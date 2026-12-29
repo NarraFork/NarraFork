@@ -213,6 +213,7 @@ function normalizeCustomApiProvider(
 		prefix: provider.prefix ?? "openai",
 		apiKey: provider.apiKey ?? "",
 		baseUrl: provider.baseUrl ?? "",
+		backupBaseUrls: provider.backupBaseUrls,
 		defaultModel: provider.defaultModel ?? "",
 		protocol: provider.protocol ?? "openai-responses",
 		geminiTransport:

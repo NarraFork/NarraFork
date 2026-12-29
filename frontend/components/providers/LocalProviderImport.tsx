@@ -1,5 +1,4 @@
 import { Alert, Badge, Button, Checkbox, Group, Stack, Text, Title } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import type {
 	LocalImportSource,
 	LocalProviderCandidateSummary,
@@ -9,6 +8,7 @@ import type { AddProviderType } from "@shared/sourcing/presets";
 import { type Ref, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
+import { importProviders } from "./import-providers";
 import type { AddProviderDraft } from "./provider-add-draft";
 
 export const LOCAL_IMPORT_SOURCE_LABELS: Record<LocalImportSource, string> = {
@@ -91,31 +91,24 @@ export function LocalProviderImport({
 		busyRef.current = true;
 		setImporting(true);
 		setError(null);
-		const failures: string[] = [];
-		const refreshFailed: string[] = [];
+		let failures: string[] = [];
 		let imported = 0;
 		try {
 			const { providers, missing } = await api.resolveLocalProviders([...selected]);
-			for (const provider of providers) {
-				try {
-					const result = await importProvider({
-						protocol: provider.protocol,
-						name: provider.name,
-						baseUrl: provider.baseUrl,
-						apiKey: provider.apiKey,
-						prefix: "",
-					});
-					imported++;
-					if (result.refreshFailed) refreshFailed.push(provider.name);
-				} catch (cause) {
-					failures.push(
-						t("localImport.importFailed", {
-							name: provider.name,
-							error: cause instanceof Error ? cause.message : String(cause),
-						}),
-					);
-				}
-			}
+			const outcome = await importProviders(
+				providers.map(({ protocol, name, baseUrl, apiKey }) => ({
+					protocol,
+					name,
+					baseUrl,
+					apiKey,
+					prefix: "",
+				})),
+				importProvider,
+				t,
+				i18n.resolvedLanguage ?? i18n.language,
+			);
+			imported = outcome.imported.length;
+			failures = outcome.failures;
 			if (missing.length > 0) failures.push(t("localImport.importChanged"));
 		} catch (cause) {
 			failures.push(
@@ -126,16 +119,6 @@ export function LocalProviderImport({
 			setImporting(false);
 		}
 
-		if (imported > 0) {
-			notifications.show({
-				title: t("localImport.importDone", { count: imported }),
-				message:
-					refreshFailed.length > 0
-						? t("localImport.importRefreshFailed", { names: listFormat.format(refreshFailed) })
-						: t("addProviderModelsRefreshed"),
-				color: refreshFailed.length > 0 ? "yellow" : "green",
-			});
-		}
 		if (failures.length > 0) {
 			setError(failures.join("\n"));
 			// Re-scan so the list reflects what was saved and what changed on disk.
