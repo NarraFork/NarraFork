@@ -930,10 +930,10 @@ describe("the cadence drain", () => {
 		expect(reads.count).toBe(0);
 	});
 
-	test("a spec session's due cadence still writes its digest and its fence", async () => {
+	test("a spec session's empty task cadence skips its digest but writes its fence", async () => {
 		const id = await session({ backend: "spec" });
 		await writeSpecFile(id, "spec://behavior_fence", "Never force-push.", { actor: "user" });
-		expect(await drain(id)).toEqual(["living_work_spec", "behavior_fence"]);
+		expect(await drain(id)).toEqual(["behavior_fence"]);
 	});
 });
 
