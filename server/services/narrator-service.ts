@@ -130,6 +130,7 @@ import {
 import {
 	addressableTeamMembersWhere,
 	modelPoolKeyOf,
+	ownTurnPlacementOf,
 	policySourceIdOf,
 	type RuntimeSourceRow,
 	teamMembersWhere,
@@ -228,6 +229,7 @@ import { syncNarratorProjectLinksSafely } from "./project-index";
 import { resolveSkillContextForNarrator } from "./skill-service";
 import { specVfsService } from "./spec-vfs-service";
 import { storedTitleSlug } from "./subagent-alias";
+import type { ForkOrigin } from "./subagent-fork";
 import { defaultTaskBackendForNewSession } from "./task-source";
 import { readTaskBackend } from "./task-source/backend";
 import { assertTeamRemovable, deleteTeamOfNarratorInTransaction } from "./teams/team-records";
@@ -1524,17 +1526,71 @@ async function freezePolicyDependents(sourceId: string): Promise<void> {
 /** Keep the policy/model source, never the parent's controller or run/result destination. */
 function forkPolicySource(parent: NarratorRecord) {
 	const modelPool = modelPoolKeyOf(parent);
+	// Inherited rows keep where they are placed, so the fork reads them as its own turns too.
+	const [placement] = [ownTurnPlacementOf(parent)].flat();
 	return {
 		policySourceNarratorId: policySourceIdOf(parent),
-		runtimeRegistrationJson: modelPool ? { version: 1 as const, modelPool } : null,
+		runtimeRegistrationJson:
+			modelPool || placement
+				? {
+						version: 1 as const,
+						...(modelPool && { modelPool }),
+						...(placement && { historyPlacement: { toolUseId: placement } }),
+					}
+				: null,
 	};
+}
+
+/**
+ * Whose settings and access a fork of `source` takes: its own, or for a subagent those of its
+ * main session around the subagent's conversation (`subagent-fork.ts`).
+ */
+async function resolveForkOrigin(source: NarratorRecord): Promise<ForkOrigin> {
+	if (!isSubagentVariant(source.variant))
+		return { settings: source, access: source, copyGrants: true, ruleSourceIds: [source.id] };
+	if (!source.aclRootNarratorId)
+		throw new ValidationError(
+			"Cannot fork this subagent: its main session is not recorded, so who may open the fork is unknown",
+		);
+	const { subagentForkOrigin } = await import("./subagent-fork");
+	return subagentForkOrigin(source, await narratorService.getById(source.aclRootNarratorId));
+}
+
+/** Refuse a fork whose main session changed after its settings were read. */
+function assertForkAccessUnchanged(tx: NarratorCreationTransaction, origin: ForkOrigin): void {
+	if (origin.access.id === origin.settings.id) return; // asserted with the source itself
+	assertNarratorSurfaceObservation(
+		origin.access,
+		decodeNarratorBlobJson(
+			tx.query.narrators
+				.findFirst({ ...narratorRecordQueryOptions(), where: eq(narrators.id, origin.access.id) })
+				.sync(),
+		),
+		[
+			"ownerUserId",
+			"visibility",
+			"writeAudience",
+			"contextProjectId",
+			"cwd",
+			"defaultDeviceId",
+			"traits",
+			"enabledTools",
+			"systemPrompt",
+			"policySourceNarratorId",
+			"oauthPolicySnapshotJson",
+			"isAskInPassing",
+			"deletedAt",
+		],
+	);
 }
 
 function copyForkAccessAndRules(
 	tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-	parentId: string,
+	origin: ForkOrigin,
 	childId: string,
 ) {
+	const parentId = origin.access.id;
+	const delegateIds = origin.ruleSourceIds.filter((id) => id !== parentId);
 	// Refuse oversized profiles rather than silently dropping restrictions or monopolizing SQLite.
 	const copied = <T extends { id: string }>(rows: T[]): T[] => {
 		if (rows.length > 1_000) throw new ValidationError("Fork access profile exceeds limit");
@@ -1561,14 +1617,16 @@ function copyForkAccessAndRules(
 			state: provenance.state,
 			metadataJson: provenance.metadataJson,
 		});
-	const grants = copied(
-		tx
-			.select()
-			.from(aclGrants)
-			.where(and(eq(aclGrants.scopeType, "narrator"), eq(aclGrants.scopeId, parentId)))
-			.limit(1_001)
-			.all(),
-	);
+	const grants = origin.copyGrants
+		? copied(
+				tx
+					.select()
+					.from(aclGrants)
+					.where(and(eq(aclGrants.scopeType, "narrator"), eq(aclGrants.scopeId, parentId)))
+					.limit(1_001)
+					.all(),
+			)
+		: [];
 	if (grants.length)
 		tx.insert(aclGrants)
 			.values(grants.map((row) => ({ ...row, scopeId: childId })))
@@ -1628,6 +1686,106 @@ function copyForkAccessAndRules(
 		tx.insert(narratorBlacklistCmds)
 			.values(blackCmds.map((row) => ({ ...row, narratorId: childId })))
 			.run();
+	for (const delegateId of delegateIds) copyDelegateRulesTx(tx, delegateId, childId);
+}
+
+/**
+ * Add a subagent's own rules to a fork that already holds its main session's. One path or
+ * pattern has one row per device, so when both have it the stricter deny stays.
+ */
+function copyDelegateRulesTx(
+	tx: NarratorCreationTransaction,
+	delegateId: string,
+	childId: string,
+): void {
+	const owned = <T extends { id: string; narratorId: string }>(rows: T[]): T[] => {
+		if (rows.length > 1_000) throw new ValidationError("Fork access profile exceeds limit");
+		return rows.map((row) => ({ ...row, id: generateId(), narratorId: childId }));
+	};
+	const whiteDirs = owned(
+		tx
+			.select()
+			.from(narratorWhitelistDirs)
+			.where(eq(narratorWhitelistDirs.narratorId, delegateId))
+			.limit(1_001)
+			.all(),
+	);
+	if (whiteDirs.length)
+		tx.insert(narratorWhitelistDirs).values(whiteDirs).onConflictDoNothing().run();
+	const whiteCmds = owned(
+		tx
+			.select()
+			.from(narratorWhitelistCmds)
+			.where(eq(narratorWhitelistCmds.narratorId, delegateId))
+			.limit(1_001)
+			.all(),
+	);
+	if (whiteCmds.length)
+		tx.insert(narratorWhitelistCmds).values(whiteCmds).onConflictDoNothing().run();
+	const blackDirs = tx
+		.select()
+		.from(narratorBlacklistDirs)
+		.where(eq(narratorBlacklistDirs.narratorId, delegateId))
+		.limit(1_001)
+		.all();
+	// A signed review boundary is part of the errand (nobody can edit it), so it stays behind
+	// with the template's other limits.
+	for (const row of owned(blackDirs.filter((row) => !isSignedReviewBoundaryRow(row)))) {
+		const added = tx
+			.insert(narratorBlacklistDirs)
+			.values(row)
+			.onConflictDoNothing()
+			.returning({ id: narratorBlacklistDirs.id })
+			.all();
+		if (added.length || !row.enabled) continue;
+		tx.update(narratorBlacklistDirs)
+			.set({
+				enabled: true,
+				denyLevel:
+					row.denyLevel === "denyAll"
+						? "denyAll"
+						: sql`CASE WHEN ${narratorBlacklistDirs.enabled} THEN ${narratorBlacklistDirs.denyLevel} ELSE ${row.denyLevel} END`,
+			})
+			.where(
+				and(
+					eq(narratorBlacklistDirs.narratorId, childId),
+					eq(narratorBlacklistDirs.path, row.path),
+					row.deviceScope === null
+						? isNull(narratorBlacklistDirs.deviceScope)
+						: eq(narratorBlacklistDirs.deviceScope, row.deviceScope),
+				),
+			)
+			.run();
+	}
+	const blackCmds = owned(
+		tx
+			.select()
+			.from(narratorBlacklistCmds)
+			.where(eq(narratorBlacklistCmds.narratorId, delegateId))
+			.limit(1_001)
+			.all(),
+	);
+	for (const row of blackCmds) {
+		const added = tx
+			.insert(narratorBlacklistCmds)
+			.values(row)
+			.onConflictDoNothing()
+			.returning({ id: narratorBlacklistCmds.id })
+			.all();
+		if (added.length || !row.enabled) continue;
+		tx.update(narratorBlacklistCmds)
+			.set({ enabled: true })
+			.where(
+				and(
+					eq(narratorBlacklistCmds.narratorId, childId),
+					eq(narratorBlacklistCmds.pattern, row.pattern),
+					row.deviceScope === null
+						? isNull(narratorBlacklistCmds.deviceScope)
+						: eq(narratorBlacklistCmds.deviceScope, row.deviceScope),
+				),
+			)
+			.run();
+	}
 }
 
 async function resolveForkExecutionContext(parent: NarratorRecord) {
@@ -3124,10 +3282,9 @@ export const narratorService = {
 		opts?: { title?: string },
 	) {
 		return withNarratorWorkAdmission(parentNarratorId, async () => {
-			const parent = await this.getById(parentNarratorId);
-			if (isSubagentVariant(parent.variant)) {
-				throw new ValidationError("Cannot fork from a subagent narrator");
-			}
+			const source = await this.getById(parentNarratorId);
+			const origin = await resolveForkOrigin(source);
+			const parent = origin.settings;
 
 			const now = new Date().toISOString();
 			const id = generateId();
@@ -3152,8 +3309,9 @@ export const narratorService = {
 				return withSeqFloorRaiseScope(() =>
 					db.transaction((tx) => {
 						assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
+						assertForkAccessUnchanged(tx, origin);
 						assertNarratorSurfaceObservation(
-							parent,
+							source,
 							decodeNarratorBlobJson(
 								tx.query.narrators
 									.findFirst({
@@ -3248,7 +3406,7 @@ export const narratorService = {
 						insertNarratorContextBlobsSync(tx, id, { systemPrompt: parent.systemPrompt });
 
 						ensureCommunicationNodeTx(tx, id, null);
-						copyForkAccessAndRules(tx, parentNarratorId, id);
+						copyForkAccessAndRules(tx, origin, id);
 
 						// Re-read selected refs in this synchronous transaction. A compact can
 						// finalize after the request preflight; only the state visible here may be
@@ -3328,11 +3486,9 @@ export const narratorService = {
 		},
 	) {
 		return withNarratorWorkAdmission(parentNarratorId, async () => {
-			const parent = await this.getById(parentNarratorId);
-
-			if (isSubagentVariant(parent.variant)) {
-				throw new ValidationError("Cannot fork from a subagent narrator");
-			}
+			const source = await this.getById(parentNarratorId);
+			const origin = await resolveForkOrigin(source);
+			const parent = origin.settings;
 
 			const inheritMode = opts?.inheritMode ?? "fresh";
 			const now = new Date().toISOString();
@@ -3398,8 +3554,9 @@ export const narratorService = {
 				return withSeqFloorRaiseScope(() =>
 					db.transaction((tx) => {
 						assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
+						assertForkAccessUnchanged(tx, origin);
 						assertNarratorSurfaceObservation(
-							parent,
+							source,
 							decodeNarratorBlobJson(
 								tx.query.narrators
 									.findFirst({
@@ -3756,7 +3913,7 @@ export const narratorService = {
 						}
 
 						ensureCommunicationNodeTx(tx, id, null);
-						copyForkAccessAndRules(tx, parentNarratorId, id);
+						copyForkAccessAndRules(tx, origin, id);
 
 						const finalNarrator = tx.query.narrators
 							.findFirst({ ...narratorRecordQueryOptions(), where: eq(narrators.id, id) })
@@ -3908,8 +4065,8 @@ export const narratorService = {
 
 	/**
 	 * Extract a subagent into an independent primary narrator.
-	 * Ordinary fork still refuses subagent sources; this is the dedicated control-plane
-	 * promotion path (AskUserQuestion etc. become available on the new session).
+	 * A person can also fork one (`forkNarrator`), which shares its history and keeps the main
+	 * session's rules; this copies the whole conversation into a session with neither.
 	 */
 	async extractSubagentToPrimary(
 		sourceNarratorId: string,
@@ -3941,6 +4098,8 @@ export const narratorService = {
 		return withNarratorWorkAdmission(parentNarratorId, async () => {
 			const parent = await this.getById(parentNarratorId);
 
+			// People may fork a subagent; the tool may not. A subagent works for its delegator, and a
+			// session it forked would leave that session's team, capability ceiling and stop button.
 			if (isSubagentVariant(parent.variant)) {
 				throw new ValidationError("Cannot fork from a subagent narrator");
 			}

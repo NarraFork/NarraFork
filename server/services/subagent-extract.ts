@@ -2,7 +2,8 @@
  * Extract a subagent session into an independent primary narrator.
  *
  * This is NOT the removed `forkSubagent` (clone another delegated worker) and NOT
- * ordinary narrator fork (which refuses subagent sources). The product intent is:
+ * ordinary narrator fork (`subagent-fork.ts`: shared history up to a chosen message, under
+ * the main session's rules). The product intent is:
  *
  *   freeze this exploration's context into a session the human owns, under the
  *   full primary control plane (AskUserQuestion, Agent, plan mode, …).
