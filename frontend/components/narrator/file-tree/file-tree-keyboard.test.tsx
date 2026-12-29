@@ -131,11 +131,7 @@ mock.module("./FileContextMenu", () => ({
 		y: number;
 		target: { absolutePath: string; relativePath: string; name: string };
 	}) => (
-		<div
-			data-menu-x={props.x}
-			data-menu-y={props.y}
-			data-menu-path={props.target.absolutePath}
-		/>
+		<div data-menu-x={props.x} data-menu-y={props.y} data-menu-path={props.target.absolutePath} />
 	),
 }));
 
