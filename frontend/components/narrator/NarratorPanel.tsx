@@ -204,6 +204,7 @@ import { useInternalFileViewer } from "./interaction/use-internal-file-viewer";
 import { useInterruptLongPress } from "./interaction/use-interrupt-long-press";
 import { useMessageRevertConfirm } from "./interaction/use-message-revert-confirm";
 import { useNarratorForkActions } from "./interaction/use-narrator-fork-actions";
+import { useNarratorKeyboardShortcuts } from "./interaction/use-narrator-keyboard-shortcuts";
 import { useNarratorSend } from "./interaction/use-narrator-send";
 import { usePermissionFocusNav } from "./interaction/use-permission-focus-nav";
 import { runtimeSummaryToResolvedModel } from "./interaction/use-resolved-model";
@@ -1714,6 +1715,30 @@ function NarratorPanelBody({
 		clearInterruptTimer,
 	} = useInterruptLongPress({ narratorId, interruptMutation, t });
 
+	const panelRootRef = useRef<HTMLDivElement>(null);
+	const handleKeyboardInterrupt = useCallback(() => {
+		interruptMutation.mutate({ id: narratorId });
+	}, [interruptMutation, narratorId]);
+	useNarratorKeyboardShortcuts({
+		panelRootRef,
+		composerRef,
+		canFocusComposer:
+			!isWorkspacePreview &&
+			fileDrawerVisible &&
+			!isModelTrace &&
+			canOpenTerminals !== false &&
+			!teamProjectReadOnly,
+		canInterrupt:
+			!isWorkspacePreview &&
+			fileDrawerVisible &&
+			!isModelTrace &&
+			isActive &&
+			retryRecoveryAllowsInterrupt &&
+			!interruptMutation.isPending &&
+			canOpenTerminals !== false,
+		onInterrupt: handleKeyboardInterrupt,
+	});
+
 	// --- Message state from chunk tail ---
 	const narratorIsIdle = narrator?.status === "idle";
 	const effectiveLastMessage = chunkTailMeta.lastRealMessage;
@@ -2968,6 +2993,7 @@ function NarratorPanelBody({
 				fileReferences={fileReferenceScope}
 			>
 				<Stack
+					ref={panelRootRef}
 					data-narrator-panel
 					h="100%"
 					gap={0}

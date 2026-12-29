@@ -50,6 +50,7 @@ import {
 } from "./dockview-layout";
 import { isOutlineMemberParams } from "./panel-types";
 import { workspacePanelComponents, type WorkspacePanelParams } from "./panels";
+import { useDockviewPanelKeyboardSwitch } from "./use-dockview-panel-keyboard-switch";
 import {
 	createWorkspaceDockStore,
 	WorkspaceDockProvider,
@@ -1158,6 +1159,8 @@ export function DockviewWorkspace({
 		},
 		[addDroppedNarrator],
 	);
+
+	useDockviewPanelKeyboardSwitch(apiRef, !directorOverlay);
 
 	useEffect(() => {
 		const root = surfaceRootRef.current;
