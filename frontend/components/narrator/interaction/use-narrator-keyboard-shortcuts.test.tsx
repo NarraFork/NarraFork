@@ -62,16 +62,28 @@ describe("narrator shortcut predicates", () => {
 
 	test("isFocusComposerShortcut matches Ctrl+Shift+L on non-Mac and Cmd+Shift+L on Mac", () => {
 		expect(
-			isFocusComposerShortcut({ ...base, ctrlKey: true, shiftKey: true, key: "L", code: "KeyL" }, false),
+			isFocusComposerShortcut(
+				{ ...base, ctrlKey: true, shiftKey: true, key: "L", code: "KeyL" },
+				false,
+			),
 		).toBe(true);
 		expect(
-			isFocusComposerShortcut({ ...base, metaKey: true, shiftKey: true, key: "l", code: "KeyL" }, true),
+			isFocusComposerShortcut(
+				{ ...base, metaKey: true, shiftKey: true, key: "l", code: "KeyL" },
+				true,
+			),
 		).toBe(true);
 		expect(
-			isFocusComposerShortcut({ ...base, metaKey: true, shiftKey: true, key: "L", code: "KeyL" }, false),
+			isFocusComposerShortcut(
+				{ ...base, metaKey: true, shiftKey: true, key: "L", code: "KeyL" },
+				false,
+			),
 		).toBe(false);
 		expect(
-			isFocusComposerShortcut({ ...base, ctrlKey: true, shiftKey: false, key: "l", code: "KeyL" }, false),
+			isFocusComposerShortcut(
+				{ ...base, ctrlKey: true, shiftKey: false, key: "l", code: "KeyL" },
+				false,
+			),
 		).toBe(false);
 		expect(
 			isFocusComposerShortcut(

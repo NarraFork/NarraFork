@@ -67,10 +67,12 @@ describe("parseDockviewPanelSwitchIntent", () => {
 	};
 
 	test("parses Ctrl+Alt+ArrowLeft/ArrowRight and Ctrl+Alt+Digit1..9", () => {
-		expect(parseDockviewPanelSwitchIntent({ ...base, key: "ArrowRight", code: "ArrowRight" })).toEqual(
-			{ kind: "cycle", delta: 1 },
-		);
-		expect(parseDockviewPanelSwitchIntent({ ...base, key: "ArrowLeft", code: "ArrowLeft" })).toEqual({
+		expect(
+			parseDockviewPanelSwitchIntent({ ...base, key: "ArrowRight", code: "ArrowRight" }),
+		).toEqual({ kind: "cycle", delta: 1 });
+		expect(
+			parseDockviewPanelSwitchIntent({ ...base, key: "ArrowLeft", code: "ArrowLeft" }),
+		).toEqual({
 			kind: "cycle",
 			delta: -1,
 		});
@@ -87,13 +89,23 @@ describe("parseDockviewPanelSwitchIntent", () => {
 	test("rejects Digit0, wrong modifiers, composing, and defaultPrevented", () => {
 		expect(parseDockviewPanelSwitchIntent({ ...base, key: "0", code: "Digit0" })).toBeNull();
 		expect(
-			parseDockviewPanelSwitchIntent({ ...base, ctrlKey: false, key: "ArrowRight", code: "ArrowRight" }),
+			parseDockviewPanelSwitchIntent({
+				...base,
+				ctrlKey: false,
+				key: "ArrowRight",
+				code: "ArrowRight",
+			}),
 		).toBeNull();
 		expect(
 			parseDockviewPanelSwitchIntent({ ...base, altKey: false, key: "1", code: "Digit1" }),
 		).toBeNull();
 		expect(
-			parseDockviewPanelSwitchIntent({ ...base, shiftKey: true, key: "ArrowRight", code: "ArrowRight" }),
+			parseDockviewPanelSwitchIntent({
+				...base,
+				shiftKey: true,
+				key: "ArrowRight",
+				code: "ArrowRight",
+			}),
 		).toBeNull();
 		expect(
 			parseDockviewPanelSwitchIntent({ ...base, metaKey: true, key: "1", code: "Digit1" }),
@@ -113,9 +125,15 @@ describe("resolveDockviewSwitchTarget", () => {
 	test("cycles forward and backward with wrap-around", () => {
 		expect(resolveDockviewSwitchTarget(panels, "a", { kind: "cycle", delta: 1 })?.api.id).toBe("b");
 		expect(resolveDockviewSwitchTarget(panels, "c", { kind: "cycle", delta: 1 })?.api.id).toBe("a");
-		expect(resolveDockviewSwitchTarget(panels, "a", { kind: "cycle", delta: -1 })?.api.id).toBe("c");
-		expect(resolveDockviewSwitchTarget(panels, null, { kind: "cycle", delta: 1 })?.api.id).toBe("a");
-		expect(resolveDockviewSwitchTarget(panels, null, { kind: "cycle", delta: -1 })?.api.id).toBe("c");
+		expect(resolveDockviewSwitchTarget(panels, "a", { kind: "cycle", delta: -1 })?.api.id).toBe(
+			"c",
+		);
+		expect(resolveDockviewSwitchTarget(panels, null, { kind: "cycle", delta: 1 })?.api.id).toBe(
+			"a",
+		);
+		expect(resolveDockviewSwitchTarget(panels, null, { kind: "cycle", delta: -1 })?.api.id).toBe(
+			"c",
+		);
 	});
 
 	test("resolves numeric index and returns null when out of range or empty", () => {
@@ -184,7 +202,12 @@ describe("useDockviewPanelKeyboardSwitch", () => {
 		});
 
 		// Ctrl+Alt+ArrowRight -> p2
-		const evNext = makeKeyEvent({ ctrlKey: true, altKey: true, key: "ArrowRight", code: "ArrowRight" });
+		const evNext = makeKeyEvent({
+			ctrlKey: true,
+			altKey: true,
+			key: "ArrowRight",
+			code: "ArrowRight",
+		});
 		window.dispatchEvent(evNext);
 		expect(evNext.defaultPrevented).toBe(true);
 		expect(activePanel).toBe(p2);
@@ -198,12 +221,22 @@ describe("useDockviewPanelKeyboardSwitch", () => {
 		expect(activePanel).toBe(p3);
 
 		// Ctrl+Alt+ArrowRight wraps -> p1
-		const evWrap = makeKeyEvent({ ctrlKey: true, altKey: true, key: "ArrowRight", code: "ArrowRight" });
+		const evWrap = makeKeyEvent({
+			ctrlKey: true,
+			altKey: true,
+			key: "ArrowRight",
+			code: "ArrowRight",
+		});
 		window.dispatchEvent(evWrap);
 		expect(activePanel).toBe(p1);
 
 		// Ctrl+Alt+ArrowLeft wraps -> p3
-		const evPrev = makeKeyEvent({ ctrlKey: true, altKey: true, key: "ArrowLeft", code: "ArrowLeft" });
+		const evPrev = makeKeyEvent({
+			ctrlKey: true,
+			altKey: true,
+			key: "ArrowLeft",
+			code: "ArrowLeft",
+		});
 		window.dispatchEvent(evPrev);
 		expect(activePanel).toBe(p3);
 

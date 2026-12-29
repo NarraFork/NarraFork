@@ -7,7 +7,14 @@ export type DockviewPanelSwitchIntent =
 
 export type DockviewPanelSwitchKeyEvent = Pick<
 	KeyboardEvent,
-	"ctrlKey" | "altKey" | "metaKey" | "shiftKey" | "key" | "code" | "isComposing" | "defaultPrevented"
+	| "ctrlKey"
+	| "altKey"
+	| "metaKey"
+	| "shiftKey"
+	| "key"
+	| "code"
+	| "isComposing"
+	| "defaultPrevented"
 >;
 
 const DIGIT_CODE_RE = /^Digit([1-9])$/;
