@@ -44,6 +44,7 @@ class FakeRuntime {
 			capabilities: [...(this.options.grantedCapabilities ?? [])],
 			stderr: "",
 			lateMessages: 0,
+			restartCount: 0,
 		};
 	}
 

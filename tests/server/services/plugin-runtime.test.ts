@@ -539,6 +539,34 @@ describe("LocalProcessRunner", () => {
 		expect(command.slice(6)).toEqual(["bun", fixturePath]);
 	});
 
+	it("still reports a dead process whose stdout is held open instead of idling it", async () => {
+		const raw = makeRawProcess();
+		const runner = new LocalProcessRunner({
+			// The root process is gone while a descendant keeps its stdio.
+			spawn: () => ({ ...raw.process, exited: Promise.resolve(1) }),
+			killProcessTree: false,
+			idleTimeoutMs: 20,
+		});
+		const failure = Promise.withResolvers<Error>();
+		let idled = 0;
+		const handle = await runner.start({
+			command: ["fixture"],
+			cwd: fixtureCwd,
+			onIdle: () => {
+				idled += 1;
+				return true;
+			},
+			onError: failure.resolve,
+		});
+		try {
+			await expect(failure.promise).resolves.toMatchObject({ code: "IDLE_TIMEOUT" });
+			expect(idled).toBe(0);
+		} finally {
+			raw.process.kill?.();
+			await handle.terminate?.();
+		}
+	});
+
 	it("fails closed on Windows unless an external sandbox is explicitly declared", async () => {
 		const raw = makeRawProcess();
 		const blocked = new LocalProcessRunner({ platform: "win32", spawn: () => raw.process });
@@ -747,6 +775,31 @@ describe("RuntimeSupervisor", () => {
 			expect(h.scheduled()).toHaveLength(1);
 		} finally {
 			await h.cleanup();
+		}
+	});
+
+	it("keeps a keepAlive plugin running past its idle budget and still recovers a real crash", async () => {
+		const supervisor = new RuntimeSupervisor({ restartBaseDelayMs: 1 });
+		try {
+			const runtime = await supervisor.start({
+				...baseRuntimeOptions,
+				runnerOptions: { allowUnboundedResourceUsage: process.platform === "win32" },
+				idleTimeoutMs: 100,
+				keepAlive: true,
+			});
+			await sleep(400);
+			expect(runtime.state).toBe("active");
+			expect(runtime.generation).toBe(1);
+
+			process.kill(runtime.pid as number, "SIGKILL");
+			await eventually(() => runtime.generation === 2 && runtime.state === "active", 4_000);
+			expect(runtime.getDiagnostics().restartCount).toBe(1);
+			// Being started on request afterwards is not another recovery.
+			await runtime.shutdown();
+			await supervisor.start(runtime.pluginId);
+			expect(runtime.getDiagnostics()).toMatchObject({ generation: 3, restartCount: 1 });
+		} finally {
+			await supervisor.shutdown();
 		}
 	});
 

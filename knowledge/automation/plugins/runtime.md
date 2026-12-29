@@ -11,6 +11,7 @@ anchors:
   - server/plugin-runtime-worker.ts
   - server/lib/plugins/windows-plugin-launcher.compiled.test.ts
   - tests/fixtures/plugins/runtime/fixture.ts
+  - tests/server/services/plugin-idle-stop.test.ts
   - server/services/plugin-manager.ts
   - server/builtin-plugins/registry.ts
   - server/lib/plugins/manifest.ts
@@ -41,7 +42,7 @@ keywords:
   - plugin-storage
   - Job Object
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 7476b143f
 ---
 # 插件运行时
 
@@ -52,11 +53,12 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 安装只落盘并登记，不启动：`finishInstalledPackage` 把 `desiredState` 置为 `disabled`，之后需 enable/activate。同一 `pluginId` 装入不同哈希即视为升级：先撤销旧授权、停旧运行时，再校验信任策略（`plugin-manager.ts`）。
 - 内置插件同走清单校验与生命周期，只是没有安装步骤，首次初始化时默认 `enabled`，之后显式 disable 保持有效；编译版先把内置包写回磁盘再读（`builtin-plugins/registry.ts`、`materialize.ts`）。
 - 清单：`engine.runtime` 为 bun/node/python/binary，`engine.runner` 为 `local-process`（默认）或 `podman`；`server` 声明入口、stdio 传输、`narrafork.rpc/1`，`startupTimeoutMs`（默认 15s）与 `activationTimeoutMs`（默认 30s）被映射为运行时的握手与激活超时（`manifest.ts`、`plugin-manager.ts:defaultRuntimeOptions`）。
-- 本地运行器：子进程只继承白名单环境变量（PATH、LANG 与若干 `NF_PLUGIN_*`）；POSIX 上用 `/bin/sh ulimit` 套 CPU 300s、虚拟内存 1GiB，Windows 无此限制（manager 对 win32 显式放行无限制运行）。进程启动超时 15s，空闲超时 5 分钟（`LocalProcessRunner`），RPC 15s、排空 5s、关停 5s（`PluginRuntime` 默认）。空闲超时到期后的链路（`PluginRuntime.timeout("idle")`、`RuntimeSupervisor.handleFailure`）：
-  - 先 `emitError`（错误码 `IDLE_TIMEOUT`，`phase: "idle"`，`retryable`），再 `kill`。
-  - 该错误经 `onError` 到 `handleProcessError`，状态变为 `failed`。
-  - `IDLE_TIMEOUT` 不属于隔离（quarantine）条件（隔离只看 stdout 阶段错误、`HELLO_*`、`STDOUT_LIMIT`、`INVALID_JSON_RPC`、`PROCESS_EXIT`），所以监督者按退避排定重启。
-  - 这次重启计入重启预算（窗口内次数与总次数上限）；预算耗尽才隔离（`restart budget exhausted`）。
+- 本地运行器：子进程只继承白名单环境变量（PATH、LANG 与若干 `NF_PLUGIN_*`）；POSIX 上用 `/bin/sh ulimit` 套 CPU 300s、虚拟内存 1GiB，Windows 无此限制（manager 对 win32 显式放行无限制运行）。进程启动超时 15s，RPC 15s、排空 5s、关停 5s（`PluginRuntime` 默认）。
+- 闲置停止：进程 5 分钟没有任何输出（声明了提供商的插件是 6 小时，`plugin-manager.ts:PROVIDER_IDLE_TIMEOUT_MS`）就被停下，`runtimeState` 变为 `inactive`，不算崩溃、不计重启、不触发恢复（`PluginRuntime.stopIfIdle`）。
+  - 有请求在途（任一方向）时不停，重新计一轮；进程其实已经死了、只是后代还占着 stdout 时，仍报 `IDLE_TIMEOUT` 并走恢复。
+  - 停下后由下一次使用唤醒：工具、命令、提供商（聊天、目录、搜索）都会重新启动它，见[贡献点](contributions.md)与[提供商插件](providers.md)。
+  - 自己干活、没有人会来唤醒的插件不参与（`plugin-manager.ts:worksUnprompted` 设 `keepAlive`）：声明了 `onStartup`、`onSchedule`、事件贡献，或申请了 `event.subscribe*` 授权。事件是插件自己轮询取的，宿主不会为事件启动插件。
+- `restartCount` 只数故障后的恢复；按需启动会产生新的代际，但不算重启。
 - `local-process` 不提供网络或文件系统隔离；清单里的 `permissions.network/filesystem/process` 在宿主代码里没有任何读取方，只是声明，不是沙箱（`manifest.ts` 注释，全仓搜索确认）。需要隔离用下面的 Podman 运行器。
 - 本地 Bun 插件：编译版用自身可执行文件加 `--plugin-runtime-worker <入口>` 启动，无需系统 Bun；在加载 main 之前分流，不开数据库、不抢实例锁。源码版直接运行 `bun <入口>`（`plugin-manager.ts`）。
 - `runPluginRuntimeWorker` 等入口导入完成就返回。插件注册的 stdin 监听负责保活，宿主收到 hello 后仍能发 initialize；无活跃句柄时进程自然退出。不要强退或让顶层 await 一直挂起，后者会让 Bun 1.5 在事件循环排空时以 13 退出。
@@ -79,7 +81,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 改清单 `engine`/`server` 字段：`lib/plugins/manifest.ts`（zod `.strict()`，加字段要同步所有消费方）、`plugin-manager.ts:defaultRuntimeOptions`、内置包 `builtin-plugins/registry.ts` 的清单一起；协议版本改动要同步 `lib/plugins/protocol.ts`。
 - 改超时/重启预算：`plugin-runtime.ts` 的 `PluginRuntime` 默认值与 `RuntimeSupervisor` 参数；`plugin-health.test.ts`、`plugin-process-runner.test.ts`、`plugin-podman-runner.test.ts`、`plugin-upgrade-coordinator.test.ts`（`server/services/__tests__/`）断言具体行为；Windows 启动器有 `windows-plugin-launcher.compiled.test.ts`。
 - 改 Podman 参数：只读根、`--network none`、`--cap-drop ALL`、`no-new-privileges` 与摘要必填是安全不变量，不能回退到本地执行。
-- 不变量：安装只落盘、不启动；编译版插件用自身可执行文件启动且不开数据库；`IDLE_TIMEOUT` 走重启预算而不是直接隔离。
+- 不变量：安装只落盘、不启动；编译版插件用自身可执行文件启动且不开数据库；闲置停止不是故障，且停下的插件必须能被它的每一类贡献唤醒；加一种会用到插件进程的贡献时，要么接上唤醒，要么算进 `worksUnprompted`（`plugin-idle-stop.test.ts` 用真实进程守着）。
 
 ## 相关
 - [插件系统](index.md)

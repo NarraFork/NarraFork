@@ -310,6 +310,11 @@ export class PluginAgentToolBridge {
 	): Promise<void> {
 		if (signal.aborted) throw new DOMException("Tool activation was cancelled", "AbortError");
 		if (this.runtimeActiveResolver && (await this.runtimeActiveResolver(binding.pluginId))) return;
+		await this.activatePlugin(binding.pluginId, `onTool:${binding.fullId}`);
+	}
+
+	/** Start the plugin and wait until it is bound to the host. Concurrent callers share one start. */
+	async activatePlugin(pluginId: string, reason: string): Promise<void> {
 		if (!this.activationHandler) {
 			// Fail loud instead of silently continuing into an authorization that can
 			// only deny: with the runtime inactive the capability broker has no
@@ -319,25 +324,22 @@ export class PluginAgentToolBridge {
 			// wiring regression — name it explicitly so it is diagnosable.
 			throw new PluginAgentToolBridgeError(
 				"HOST_UNAVAILABLE",
-				`Plugin runtime is not active and no activation handler is wired for ${binding.pluginId}`,
+				`Plugin runtime is not active and no activation handler is wired for ${pluginId}`,
 				true,
 			);
 		}
-		const existing = this.activationFlights.get(binding.pluginId);
+		const existing = this.activationFlights.get(pluginId);
 		if (existing) {
 			await existing;
 			return;
 		}
-		const flight = this.activationHandler(binding.pluginId, {
-			reason: `onTool:${binding.fullId}`,
-			automatic: true,
-		});
-		this.activationFlights.set(binding.pluginId, flight);
+		const flight = this.activationHandler(pluginId, { reason, automatic: true });
+		this.activationFlights.set(pluginId, flight);
 		try {
 			await flight;
 		} finally {
-			if (this.activationFlights.get(binding.pluginId) === flight) {
-				this.activationFlights.delete(binding.pluginId);
+			if (this.activationFlights.get(pluginId) === flight) {
+				this.activationFlights.delete(pluginId);
 			}
 		}
 	}
