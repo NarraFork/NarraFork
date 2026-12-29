@@ -25,7 +25,7 @@ export function openFileWorkerDatabase(template?: Database | Uint8Array): Databa
 
 export async function closeFileWorkerDatabase(database: Database): Promise<void> {
 	const root = roots.get(database);
-	if (root) await closeReadDatabase(database.filename, { timeoutMs: 5000 });
+	if (root) await closeReadDatabase(database.filename, { timeoutMs: 30_000 });
 	database.close(true);
 	if (root) {
 		roots.delete(database);

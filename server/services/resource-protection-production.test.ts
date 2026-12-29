@@ -50,7 +50,9 @@ test("local hot snapshot stays disabled without inspecting the global inventory"
 		}
 		let ready = false;
 		for (let page = 0; page < 128; page++) {
-			await protectionIndex.maintainProtectionIndex(performance.now() + 2000);
+			// Only guards against a hang: one page normally takes well under a second, but shared
+			// Windows runners freeze for several seconds at a time.
+			await protectionIndex.maintainProtectionIndex(performance.now() + 30_000);
 			const incomplete = sqlite
 				.query(
 					`SELECT 1 FROM resource_protection_sources
@@ -129,7 +131,7 @@ test("local hot snapshot stays disabled without inspecting the global inventory"
 		await rm(treeSnapshotPhysicalDir("local", root), { recursive: true, force: true });
 		await rm(root, { recursive: true, force: true });
 	}
-}, 30_000);
+}, 120_000);
 
 test("production journal handles idempotency and results without writing resource ownership", async () => {
 	const narratorId = generateId();

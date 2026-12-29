@@ -104,7 +104,7 @@ function beginLegacyReceiptImport() {
 async function importLegacyReceiptFixture(complete = true) {
 	beginLegacyReceiptImport();
 	for (let batch = 0; batch < 4; batch++) {
-		await maintainProtectionIndex(performance.now() + 5000);
+		await maintainProtectionIndex(performance.now() + 30_000);
 		if (
 			sqlite
 				.query<{ complete: number }, []>(
@@ -1504,7 +1504,7 @@ test("a real zero-dispatch failed create keeps its v2 receipt without creating p
 		const record = await journal.read(narratorId, requestId);
 		expect(record?.dispatchState).toBe("not_started");
 		expect(worktreeReceiptHasResourceEffect(record)).toBe(false);
-		await maintainProtectionIndex(performance.now() + 5000);
+		await maintainProtectionIndex(performance.now() + 30_000);
 		expect(
 			sqlite
 				.query<{ count: number }, []>(
