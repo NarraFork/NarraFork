@@ -240,6 +240,13 @@ export type SideCarBody =
 	/** Spec files the user edited through the UI. */
 	| { kind: "specUpdates"; items: SideCarSpecUpdate[] }
 	/**
+	 * Images and media the model's requests leave out from this row on, because the upstream
+	 * refused the request body as too large (`media_omitted`). This is the record itself, not a
+	 * description of it: the history projection reads the ids back
+	 * (`server/lib/agent/projection/omitted-media.ts`). The stored messages keep their media.
+	 */
+	| { kind: "mediaOmitted"; items: SideCarOmittedMedia[] }
+	/**
 	 * Answers to questions the agent asked ASYNCHRONOUSLY (`AskUserQuestion` with
 	 * `async: true`), arriving long after the tool call finished.
 	 *
@@ -302,6 +309,17 @@ export type SideCarBody =
 /** Open work item states a team status counts, in the order the folded row names them. */
 export const TEAM_STATUS_BODY_STATES = ["queued", "in_progress", "in_review", "ready"] as const;
 export type TeamStatusBodyState = (typeof TEAM_STATUS_BODY_STATES)[number];
+
+/** One image or media file left out of the model's requests (`SideCarBody` kind `mediaOmitted`). */
+export interface SideCarOmittedMedia {
+	/** Upload id, or the wire id of a provider's image generation. */
+	id: string;
+	type: "image" | "audio" | "video";
+	/** What the reader knows it by: a file name, or the tool that returned it. */
+	name?: string;
+	/** The model never received it: it was part of the input that was refused. */
+	undelivered?: boolean;
+}
 
 /** The counts of a team status row (`SideCarBody` kind `teamStatus`). */
 export interface SideCarTeamStatusBody {
@@ -387,6 +405,7 @@ const SIDECAR_BODY_KINDS = new Set([
 	"tasksDone",
 	"messages",
 	"specUpdates",
+	"mediaOmitted",
 	"asyncQuestionAnswers",
 	"outlineTasks",
 	"outlineAnswers",
@@ -425,6 +444,11 @@ export function coerceSideCarBody(value: unknown): SideCarBody | undefined {
 		case "specUpdates":
 		case "asyncQuestionAnswers":
 			return Array.isArray(body.items) ? body : undefined;
+		case "mediaOmitted":
+			return Array.isArray(body.items) &&
+				body.items.every((item) => typeof (item as { id?: unknown } | null)?.id === "string")
+				? body
+				: undefined;
 		case "tasks":
 			// `tasks` is optional (the empty/tooMany variants carry none), so only its
 			// presence-as-a-non-array is disqualifying.
@@ -576,6 +600,9 @@ export const SIDECAR_PRESENTATION_FALLBACKS: Readonly<Record<string, string>> = 
 	messageBroadcast: "broadcast",
 	// Spec updates.
 	specUpdatesHeading: "{n} spec file(s) updated by you",
+	// Media left out after the upstream refused the request body as too large.
+	mediaOmittedHeading:
+		"The request was too large to send — {n} older image(s) or media file(s) replaced by text",
 	// Behaviour fence.
 	proseFenceHeading: "Behaviour fence",
 	// Outline task notices (`outlineTasks`).
@@ -891,6 +918,14 @@ function projectSideCarBody(
 			};
 		}
 
+		case "mediaOmitted":
+			return {
+				headline: labelWith(labels, "mediaOmittedHeading", { n: body.items.length }),
+				lines: body.items
+					.slice(0, SIDECAR_PROJECTION_MAX_LINES)
+					.map((item) => ({ kind: "bullet" as const, text: flatten(item.name || item.id) })),
+			};
+
 		case "asyncQuestionAnswers": {
 			if (body.outcome === "dismissed") {
 				// A dismissal has no answers to show, so the headline IS the whole content.
@@ -1098,6 +1133,9 @@ export function renderSideCarBodyToText(
 			});
 			return `${tpl(templates, "specUpdateHeading")}\n\n${blocks.join("\n\n")}`;
 		}
+
+		case "mediaOmitted":
+			return tpl(templates, "mediaOmitted", { n: body.items.length });
 
 		case "asyncQuestionAnswers": {
 			if (body.questionId) {

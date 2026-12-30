@@ -3406,6 +3406,15 @@ export async function processEvent(
 			return null;
 		}
 
+		case "request_too_large": {
+			// The run leaves old media out and sends again (agent-runtime/orchestrator.ts).
+			logger.warn("Request body too large for the API", {
+				narratorId,
+				message: event.message,
+			});
+			return null;
+		}
+
 		case "web_search": {
 			// Snapshot: track web_search in provider order (top-level only)
 			if (!ctx.parentToolUseId) {

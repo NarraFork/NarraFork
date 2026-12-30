@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isValidModelContextWindow } from "@shared/model-context-window";
 import { Hono } from "hono";
+import { fetchWithBackupAddresses } from "../lib/agent/backup-address";
 import { logger } from "../lib/logger";
 import { registerListingWindows } from "../lib/model-catalog";
 import {
@@ -236,7 +237,9 @@ function pfetch(
 	input: string,
 	init?: RequestInit,
 ): Promise<Response> {
-	return proxiedFetch(input, init, config.proxy);
+	return fetchWithBackupAddresses(config, input, init, (target, options) =>
+		proxiedFetch(target, options, config.proxy),
+	);
 }
 
 interface GeminiListModelsResponse {

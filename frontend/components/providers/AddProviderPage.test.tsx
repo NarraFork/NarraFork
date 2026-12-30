@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { encodeRelayImport } from "@shared/relay-import";
 import type { SourcingCatalog } from "@shared/sourcing/presets";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
@@ -16,6 +17,7 @@ import { defaultLocalImportSelection } from "./LocalProviderImport";
 import { ProviderImportContext, TokenDanceAddContext } from "./provider-add-context";
 import type { AddProviderDraft } from "./provider-add-draft";
 import { SOURCING_CATALOG_QUERY_KEY } from "./provider-catalog";
+import { relayProviderKey } from "./RelayImport";
 
 // The page reads its presets from GET /api/sourcing/templates; serve it the route's response.
 const catalog = (await (await sourcingRoutes.request("/templates")).json()) as SourcingCatalog;
@@ -292,6 +294,7 @@ describe("AddProviderPage interactions", () => {
 								<ProviderImportContext
 									value={{
 										importProvider: async () => ({ refreshFailed: false }),
+										configured: new Set(),
 										detectedSources: [{ source: "codex", found: true }],
 										detecting: false,
 									}}
@@ -727,6 +730,7 @@ describe("import from this machine", () => {
 							<ProviderImportContext
 								value={{
 									importProvider: async () => ({ refreshFailed: false }),
+									configured: new Set(),
 									detectedSources: detecting ? undefined : sources,
 									detecting,
 								}}
@@ -816,5 +820,71 @@ describe("import from this machine", () => {
 			{ ...base, id: "c", hasKey: false, alreadyConfigured: false },
 		]);
 		expect([...selection]).toEqual(["a"]);
+	});
+});
+
+describe("import from a relay site", () => {
+	const provider = {
+		name: "Relay",
+		protocol: "anthropic-messages" as const,
+		baseUrl: "https://api.relay.example/v1",
+		backupBaseUrls: ["https://hk.relay.example/v1"],
+		prefix: "relay",
+		apiKey: "sk-relay",
+	};
+	const added = { ...provider, name: "Already here", baseUrl: "https://old.example/v1" };
+
+	test("a link shows every address first, then saves only what is chosen", async () => {
+		root?.unmount();
+		root = createRoot(container);
+		const saved: AddProviderDraft[] = [];
+		await act(async () => {
+			root?.render(
+				<I18nextProvider i18n={i18n}>
+					<QueryClientProvider client={queryClient}>
+						<MantineProvider env="test">
+							<ProviderImportContext
+								value={{
+									importProvider: async (draft) => {
+										saved.push(draft);
+										return { refreshFailed: false };
+									},
+									configured: new Set([
+										relayProviderKey({ ...added, baseUrl: "https://OLD.example/v1/" }),
+									]),
+									detecting: false,
+								}}
+							>
+								<AddProviderPage
+									onClose={() => closeCount++}
+									onAdd={addHandler}
+									relayImportText={encodeRelayImport({ providers: [provider, added] })}
+								/>
+							</ProviderImportContext>
+						</MantineProvider>
+					</QueryClientProvider>
+				</I18nextProvider>,
+			);
+		});
+		expect(container.textContent).toContain(i18n.t("relayImport.trust"));
+		expect(container.textContent).toContain(provider.baseUrl);
+		expect(container.textContent).toContain(provider.backupBaseUrls[0]);
+		expect(saved).toEqual([]);
+		const confirm = [...container.querySelectorAll("button")].find(
+			(item) => item.textContent === i18n.t("localImport.import", { count: 1 }),
+		);
+		await click(confirm as Element);
+		expect(saved).toEqual([
+			{
+				protocol: provider.protocol,
+				name: provider.name,
+				baseUrl: provider.baseUrl,
+				backupBaseUrls: provider.backupBaseUrls,
+				apiKey: provider.apiKey,
+				prefix: "",
+				suggestedPrefix: provider.prefix,
+			},
+		]);
+		expect(closeCount).toBe(1);
 	});
 });

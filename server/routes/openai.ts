@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Hono } from "hono";
+import { fetchWithBackupAddresses } from "../lib/agent/backup-address";
 import { buildCommandCodeSessionHeader } from "../lib/agent/commandcode-session";
 import { buildOpencodeSessionHeader } from "../lib/agent/opencode-session";
 import { logger } from "../lib/logger";
@@ -308,7 +309,9 @@ export async function fetchOpenaiModels(
 		try {
 			// Honour the global outbound proxy policy and this provider's proxy
 			// override, same as chat requests (plain fetch would bypass both).
-			const response = await proxiedFetch(url, { headers }, config.proxy);
+			const response = await fetchWithBackupAddresses(config, url, { headers }, (target, init) =>
+				proxiedFetch(target, init, config.proxy),
+			);
 			if (response.status === 404) {
 				errors.push(`${url} → 404`);
 				continue;

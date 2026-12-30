@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaRef } from "@shared/media-attachments";
@@ -19,6 +19,8 @@ import {
 	projects,
 	users,
 } from "../../db/schema";
+import { projectHistory } from "../../lib/agent/projection";
+import { omittedMediaOf } from "../../lib/agent/projection/omitted-media";
 import type { ProviderAdapter } from "../../lib/agent/provider";
 import { toolSearchTool } from "../../lib/agent/tools/tool-search";
 import { logger } from "../../lib/logger";
@@ -552,6 +554,78 @@ describe("automatic compaction uses the current effective window", () => {
 			}
 		},
 	);
+});
+
+describe("request body too large", () => {
+	const refused: ExecuteLoopResult = {
+		...finished,
+		finalText: "",
+		completedAssistantTurn: false,
+		completedNaturally: false,
+		requestTooLarge: { message: "413 Request Entity Too Large" },
+	};
+	let uploads = "";
+	beforeEach(() => {
+		uploads = mkdtempSync(join(tmpdir(), "narrafork-contract-413-"));
+		setUploadsDirForTests(uploads);
+		// The real projection, so what a request holds decides what can be left out.
+		spyOn(adapter, "buildHistory").mockImplementation(async (messages, _model, narratorId) => ({
+			history: (await projectHistory(messages, { strict: false }, narratorId)).turns,
+		}));
+	});
+	afterEach(() => {
+		setUploadsDirForTests(null);
+		rmSync(uploads, { recursive: true, force: true });
+	});
+	/** One user message with images of the given sizes, answered unless it is the tail. */
+	async function sendImages(narratorId: string, names: string[], answered: boolean) {
+		mkdirSync(join(uploads, narratorId), { recursive: true });
+		for (const name of names)
+			writeFileSync(join(uploads, narratorId, `${name}.png`), Buffer.alloc(300, name));
+		await narratorService.persistUserMessage(
+			narratorId,
+			"look",
+			names.map((name) => ({
+				type: "image",
+				imageId: name,
+				filename: `${name}.png`,
+				mediaType: "image/png",
+			})),
+		);
+		if (answered) await narratorService.persistSystemMessage(narratorId, "seen");
+	}
+	const images = (options: ExecuteLoopOptions) =>
+		(JSON.stringify(options.history).match(/"base64":/g) ?? []).length;
+
+	for (const profile of profiles) {
+		test(`${profile.kind}: leaves the oldest images out and sends again until it fits`, async () => {
+			const h = fixture(profile, [refused, refused, finished]);
+			await sendImages(h.session.narratorId, ["one", "two", "three", "four"], false);
+			const result = await h.run("next");
+			expect(result.hasError).toBe(false);
+			expect(h.calls.map(images)).toEqual([4, 2, 1]);
+			const text = JSON.stringify(h.calls[2].history);
+			expect(text).toContain("Not delivered to you");
+			expect(text).toContain("three.png");
+			// A later run starts from the same decision.
+			const rows = await narratorService.getModelHistorySinceLastCompact(h.session.narratorId);
+			expect([...omittedMediaOf(rows as never).keys()]).toEqual(["one", "two", "three"]);
+		});
+	}
+
+	test("ends with a readable error once there is nothing left to leave out", async () => {
+		const h = fixture(profiles[0], [refused, refused]);
+		await sendImages(h.session.narratorId, ["only"], false);
+		const result = await h.run("next");
+		expect(result.hasError).toBe(true);
+		expect(h.calls.map(images)).toEqual([1, 0]);
+		expect(result.finalText).toBe("413 Request Entity Too Large");
+		const row = db.select().from(narrators).where(eq(narrators.id, h.session.narratorId)).get();
+		expect(JSON.parse(row?.errorMessage ?? "{}")).toEqual({
+			type: "request_body_too_large",
+			message: "413 Request Entity Too Large",
+		});
+	});
 });
 
 describe("round token totals at the Stop hook", () => {

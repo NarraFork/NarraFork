@@ -1148,6 +1148,8 @@
 	"customApiKeyPlaceholder": "sk-... / sk-ant-...",
 	"customApiBaseUrl": "Base URL",
 	"customApiBaseUrlPlaceholder": "例如 https://api.anthropic.com/v1 或 https://api.openai.com/v1",
+	"customApiBackupBaseUrls": "备用地址",
+	"customApiBackupBaseUrlsDesc": "同一家服务的其他地址，一行一个，最多 {{count}} 个。上面的地址连不上时，按顺序改用这些地址，用同一个密钥；10 分钟后再试回上面的地址。",
 	"customApiQuotaTitle": "额度查询（New API 站点）",
 	"customApiQuotaDesc": "从站点的 /api/user/self 读取该账户的额度。使用站点系统访问令牌 + 用户 ID，而不是推理用的 API Key。三项全部留空时改为查询单个 Key 的额度。",
 	"customApiQuotaSiteUrl": "接口根地址",
@@ -1611,6 +1613,22 @@
 	},
 	"providerDescriptions": {
 		"tokendance": "便捷使用正规国模"
+	},
+	"relayImport": {
+		"title": "从中转站导入",
+		"optionDesc": "粘贴中转站给的导入码",
+		"code": "导入码或导入链接",
+		"codeDesc": "从中转站的页面复制。确认导入之前，不会保存，也不会连接这些地址。",
+		"trust": "使用这些供应商时，你的对话、代码和密钥都会发到下面的地址。请确认你信任它们。",
+		"backup": "备用：",
+		"error": {
+			"unrecognized": "没有找到导入码，请检查复制的内容。",
+			"damaged": "导入码不完整或已损坏，请重新复制。",
+			"invalid": "导入码的内容有问题：{{detail}}"
+		},
+		"linksDesc": "中转站的“导入到 NarraFork”按钮需要浏览器先允许 NarraFork 打开这类链接。",
+		"claimLinks": "允许打开导入链接",
+		"linksRequested": "请在浏览器的提示里选择允许。之后点中转站的导入按钮会打开这个页面。"
 	},
 	"localImport": {
 		"title": "从本机导入",

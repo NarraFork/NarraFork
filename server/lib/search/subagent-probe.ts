@@ -92,6 +92,7 @@ export async function runScopedSearch(
 		}
 		if (
 			event.type === "error" ||
+			event.type === "request_too_large" ||
 			event.type === "retryable_error" ||
 			event.type === "model_unavailable" ||
 			event.type === "payment_required" ||

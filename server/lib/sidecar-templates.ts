@@ -41,6 +41,8 @@ const MESSAGE_TABLE_KEYS = [
 	"noticeContinue",
 	"noticeWorkspaceChanged",
 	"noticeOutputRuleRetry",
+	// media left out of an oversized request
+	"mediaOmitted",
 	// prose headings (keyed by side-car source)
 	"behavior_fenceHeading",
 	// tasks

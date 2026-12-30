@@ -11,6 +11,8 @@ export const ProviderAddContext = createContext<
 export interface ProviderImportContextValue {
 	/** Saves one provider imported from another tool's local config as a new provider. */
 	importProvider: (draft: AddProviderDraft) => Promise<{ refreshFailed: boolean }>;
+	/** `relayProviderKey` of the providers that already exist. */
+	configured: ReadonlySet<string>;
 	/** Which tools have config directories on the server (existence only); undefined until known. */
 	detectedSources?: readonly { source: LocalImportSource; found: boolean }[];
 	/** Detection is still running, so the page should not settle its default selection yet. */

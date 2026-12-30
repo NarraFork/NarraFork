@@ -61,7 +61,7 @@ function fixture(body: string, announce = true) {
 	const path = join(dir, `fixture-${Math.random()}.ts`);
 	writeFileSync(
 		path,
-		`import { parentPort } from "node:worker_threads";\n${body}\n${announce ? 'parentPort.postMessage({type:"ready"});' : ""}`,
+		`import { parentPort } from "node:worker_threads";\nparentPort.on("message", data => { if (data.type === "shutdown") parentPort.postMessage({ closed: true }); });\n${body}\n${announce ? 'parentPort.postMessage({type:"ready"});' : ""}`,
 	);
 	setDbWorkerSpecifiersForTest([pathToFileURL(path).href]);
 }

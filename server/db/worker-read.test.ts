@@ -108,7 +108,7 @@ function useWorkerFixture(name: string, source: string): void {
 	const file = join(home, `${name}.ts`);
 	writeFileSync(
 		file,
-		`import { parentPort } from "node:worker_threads";\nconst self = { onmessage: undefined };\nconst postMessage = (message) => parentPort.postMessage(message);\nparentPort.on("message", data => { if (data.type) self.onmessage?.({data}); });\n${source}`,
+		`import { parentPort } from "node:worker_threads";\nconst self = { onmessage: undefined };\nconst postMessage = (message) => parentPort.postMessage(message);\nparentPort.on("message", data => { if (data.type === "shutdown") postMessage({ closed: true }); else if (data.type) self.onmessage?.({data}); });\n${source}`,
 	);
 	setDbWorkerSpecifiersForTest([pathToFileURL(file).href]);
 }

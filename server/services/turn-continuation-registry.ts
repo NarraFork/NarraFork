@@ -13,6 +13,7 @@ export type PassRecoverySource =
 	| "payment-required"
 	| "model-unavailable"
 	| "context-overflow"
+	| "request-too-large"
 	| "transient-error"
 	| "silent-disconnect"
 	| "completed";
@@ -26,6 +27,7 @@ export function selectPassRecoverySource(
 	if (result.paymentRequired) return "payment-required";
 	if (result.modelUnavailable) return "model-unavailable";
 	if (result.contextLengthExceeded) return "context-overflow";
+	if (result.requestTooLarge) return "request-too-large";
 	if (result.retryableError) return "transient-error";
 	if (result.silentDisconnect) return "silent-disconnect";
 	return "completed";
@@ -173,6 +175,17 @@ export const CONTINUATION_SOURCES: readonly ContinuationSource[] = [
 	{
 		id: "context-overflow",
 		summary: "The request was rejected as too long; prune or compact, then retry.",
+		outcome: "replay",
+		mutexGroup: "request-refused",
+		dispositions: {
+			primary: handled,
+			subagent: handled,
+		},
+	},
+	{
+		id: "request-too-large",
+		summary:
+			"The upstream refused the request body for its size; leave the oldest media out, then send again.",
 		outcome: "replay",
 		mutexGroup: "request-refused",
 		dispositions: {

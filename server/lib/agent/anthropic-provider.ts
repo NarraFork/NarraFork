@@ -27,6 +27,7 @@ import {
 	mergeExtraHeaders,
 	resolveHttpUserAgent,
 } from "../user-agent";
+import { fetchWithBackupAddresses } from "./backup-address";
 import { buildCommandCodeSessionHeader } from "./commandcode-session";
 import { fetchWithNetworkDiagnostics } from "./diagnostic-fetch";
 import { parseErrorDiagnostics } from "./error-diagnostics";
@@ -1299,6 +1300,12 @@ export class AnthropicProvider implements ProviderAdapter {
 	 * summary/title calls alike.
 	 */
 	private pfetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+		return fetchWithBackupAddresses(this.config, input, init, (target, options) =>
+			this.fetchOne(target, options),
+		);
+	}
+
+	private fetchOne(input: string | URL | Request, init?: RequestInit): Promise<Response> {
 		const target = input instanceof Request ? input.url : input;
 		const proxy = resolveProxyForUrl(target, this.config.proxy);
 		return runProviderTransport(this.transport, input, init, (target, options) =>
@@ -1586,7 +1593,8 @@ export class AnthropicProvider implements ProviderAdapter {
 
 		// A 400 rejects the request, not the route. In particular the gateway's
 		// /v1/anthropic base must not resend that body to /v1/anthropic/v1/messages.
-		if (response.ok || !canFallback || response.status === 400) {
+		// A 413 rejects its size, so sending the same megabytes again cannot help.
+		if (response.ok || !canFallback || response.status === 400 || response.status === 413) {
 			return response;
 		}
 

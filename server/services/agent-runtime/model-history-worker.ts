@@ -5,6 +5,7 @@ import { statSync } from "node:fs";
 import { SQL } from "bun";
 import { safeSqliteCode, workerFailureDetails } from "../../lib/db-worker/failure";
 import { RUNTIME_BUILD_ID } from "../../lib/runtime-target";
+import type { ConnectionClosedMessage } from "../../lib/worker-runtime/close-connection";
 import { type ModelHistoryManifest, queryModelHistoryDelta } from "./model-history-delta";
 import {
 	type ModelHistoryCounters,
@@ -42,7 +43,7 @@ async function dropConnection(): Promise<void> {
 	try {
 		if (previous?.backend === "sqlite") {
 			if (previous.connection.inTransaction) previous.connection.run("ROLLBACK");
-			previous.connection.close();
+			previous.connection.close(true);
 		} else if (previous) await previous.sql.close();
 	} catch {
 		/* a broken connection is discarded either way */
@@ -110,9 +111,15 @@ const postPage = (message: unknown): Promise<void> => {
 	postMessage(message);
 	return Promise.resolve();
 };
-self.onmessage = async (event: MessageEvent<Request | { type: "ack" }>) => {
+self.onmessage = async (event: MessageEvent<Request | { type: "ack" | "close" }>) => {
 	const request = event.data;
 	if ("type" in request) {
+		if (request.type === "close") {
+			// See lib/worker-runtime/close-connection.ts. A PostgreSQL connection just ends with us.
+			if (cached?.backend === "sqlite") await dropConnection();
+			postMessage({ closed: true } satisfies ConnectionClosedMessage);
+			return;
+		}
 		acknowledge?.();
 		acknowledge = undefined;
 		return;

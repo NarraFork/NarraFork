@@ -147,6 +147,7 @@ describe("continuation registry shape", () => {
 		// hatch requires editing this test.
 		expect(isOrderInterchangeable("context-overflow", "model-unavailable")).toBe(true);
 		expect(isOrderInterchangeable("model-unavailable", "context-overflow")).toBe(true);
+		expect(isOrderInterchangeable("request-too-large", "context-overflow")).toBe(true);
 		expect(isOrderInterchangeable("injection-drain", "buffered-message")).toBe(false);
 		expect(isOrderInterchangeable("spec-continuation", "buffered-message")).toBe(false);
 	});
@@ -292,6 +293,12 @@ describe("executable shared recovery registry", () => {
 				control,
 			),
 		).toBe("context-overflow");
+		expect(
+			selectPassRecoverySource(
+				{ ...completed, requestTooLarge: { message: "413" }, retryableError: "retry" },
+				control,
+			),
+		).toBe("request-too-large");
 		expect(
 			selectPassRecoverySource(
 				{

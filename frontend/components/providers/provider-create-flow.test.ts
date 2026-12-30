@@ -119,6 +119,21 @@ describe("createProviderAndRefresh", () => {
 		expect(savedRecords(f.payloads[0])[1].prefix).toBe("example-4");
 	});
 
+	test("a relay's prefix is a suggestion, and its backup addresses are saved", async () => {
+		const f = fixture({ customApiProviders: [provider("server", "relay")] });
+		const backupBaseUrls = ["https://hk.example.com/v1"];
+		await createProviderAndRefresh(
+			"new",
+			{ ...draft, suggestedPrefix: "relay", backupBaseUrls },
+			emptyLocal(),
+			f.deps,
+		);
+		expect(savedRecords(f.payloads[0])[1]).toMatchObject({ prefix: "relay-2", backupBaseUrls });
+		// The settings page rebuilds every record from a fixed list of fields.
+		const state = providersStateFromSettings(f.payloads[0]);
+		expect(state.customApiProviders[1].backupBaseUrls).toEqual(backupBaseUrls);
+	});
+
 	for (const source of ["server-custom", "server-nug", "local-custom", "local-nug", "codex"]) {
 		test(`rejects explicitly conflicting prefix from ${source}`, async () => {
 			const settings = source.startsWith("server")

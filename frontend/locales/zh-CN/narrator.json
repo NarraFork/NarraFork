@@ -1097,6 +1097,7 @@
 	"contextTooLongNoCompactBoundary": "上下文过长，但没有足够的较早对话可供压缩。请缩短最新消息，或切换到更大上下文模型。",
 	"contextTooLongRecoveryExhausted": "自动恢复尝试后上下文仍然过长。请尝试开始新对话，或切换到更大上下文模型。",
 	"contextTooLongCompactNoop": "上下文过长，但压缩未能充分减少对话长度。请尝试开始新对话或手动清空上下文。",
+	"requestBodyTooLarge": "请求体过大，去掉能去掉的图片和音视频后仍被上游拒绝。请压缩会话，或调大上游的请求体大小上限。上游返回：{{message}}",
 	"emptyResponseError": "{{provider}} 返回了空响应。这通常意味着 API 配置错误（base URL、模型或凭证）。",
 	"emptyResponseErrorGeneric": "上游返回了空响应。这通常意味着 API 配置错误（base URL、模型或凭证）。",
 	"emptyResponseProviderFallback": "上游",
@@ -2793,6 +2794,7 @@
 			"broken_call": "无效的工具调用",
 			"continue_prompt": "继续",
 			"workspace_changed": "工作区已切换",
+			"media_omitted": "请求体过大",
 			"context_update": "上下文已更新",
 			"outline_answer": "提问的回答"
 		},
@@ -2844,6 +2846,7 @@
 			"messageFromUnknown": "未知发送者",
 			"messageBroadcast": "广播",
 			"specUpdatesHeading": "你更新了 {{n}} 个 spec 文件",
+			"mediaOmittedHeading": "请求体过大 — 已把较早的 {{n}} 个图片或音视频换成文字说明",
 			"asyncQuestionAnsweredHeading": "你回答了 {{n}} 个稍后回答的问题",
 			"asyncQuestionDismissedHeading": "你跳过了稍后回答的问题",
 			"proseFenceHeading": "行为护栏",

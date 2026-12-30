@@ -83,7 +83,7 @@ function writeWorkerFixture(dir: string, name: string, body: string): string {
 	const file = join(dir, name);
 	writeFileSync(
 		file,
-		`import { parentPort } from "node:worker_threads";\nconst self = { onmessage: undefined };\nconst postMessage = (message) => parentPort.postMessage(message);\nparentPort.on("message", data => self.onmessage?.({ data }));\n${body}\npostMessage({ type: "ready" });\n`,
+		`import { parentPort } from "node:worker_threads";\nconst self = { onmessage: undefined };\nconst postMessage = (message) => parentPort.postMessage(message);\nparentPort.on("message", data => self.onmessage?.({ data }));\nparentPort.on("message", data => { if (data.type === "shutdown") parentPort.postMessage({ closed: true }); });\n${body}\npostMessage({ type: "ready" });\n`,
 		"utf8",
 	);
 	return pathToFileURL(file).href;

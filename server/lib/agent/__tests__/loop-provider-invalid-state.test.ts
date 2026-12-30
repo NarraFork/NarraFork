@@ -648,6 +648,22 @@ describe("agentLoop provider invalidState classification", () => {
 		},
 	);
 
+	test.each(["http", "sse"])("%s 请求体过大交给宿主换图，不原样重试", async (transport) => {
+		const message = "http: request body too large";
+		const calls = installResponses([
+			transport === "http"
+				? new Response(message, { status: 413 })
+				: responseFailed(message, { code: "api_error", statusCode: 500 }),
+		]);
+		const events = await runLoop();
+		expect(calls()).toBe(1);
+		expect(events.some((event) => event.type === "retrying")).toBe(false);
+		expect(events.at(-1)).toMatchObject({
+			type: "request_too_large",
+			message: expect.stringContaining(message),
+		});
+	});
+
 	test.each(["http", "sse"])(
 		"%s 接受已证实中文提示词溢出，不扩大到模糊内容过长",
 		async (transport) => {

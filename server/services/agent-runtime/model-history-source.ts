@@ -25,6 +25,7 @@ import {
 import { hasRowsOnlyBodies } from "../../lib/narrator-bodies";
 import { isCompiledRuntime, RUNTIME_BUILD_ID } from "../../lib/runtime-target";
 import { settings } from "../../lib/settings";
+import { closeConnectionBeforeExit } from "../../lib/worker-runtime/close-connection";
 import { WorkerCleanupError } from "../../lib/worker-runtime/lifecycle";
 import { WorkerPool } from "../../lib/worker-runtime/pool";
 import { TaskQueueError } from "../../lib/worker-runtime/queue";
@@ -429,7 +430,7 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 				get closed() {
 					return failed || handle.closed;
 				},
-				close: () => handle.close(),
+				close: () => closeConnectionBeforeExit(worker, handle, { type: "close" }, "model-history"),
 				run: async ({ backend, narratorId, options, versioned, progress, previous }, task) => {
 					refs.ref();
 					try {

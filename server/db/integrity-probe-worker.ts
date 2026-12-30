@@ -75,7 +75,9 @@ function runProbe(): IntegrityProbeReport {
 		};
 	} finally {
 		try {
-			db?.close();
+			// `true`: a statement left over would keep the connection open until this process exits,
+			// and Bun would then checkpoint under the write lock.
+			db?.close(true);
 		} catch {
 			// best effort
 		}

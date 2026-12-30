@@ -22,6 +22,7 @@ anchors:
   - server/services/agent-runtime/prepare-prefix-request.ts
   - server/services/agent-runtime/finalization-reads.ts
   - server/services/agent-runtime/prompt-characters.ts
+  - server/services/request-too-large-recovery.ts
   - server/services/turn-continuation-decisions.ts
   - server/services/turn-continuation-registry.ts
   - server/services/__tests__/agent-runtime-orchestrator-contract.test.ts
@@ -38,11 +39,13 @@ keywords:
   - takeover
   - 接管
   - 配额等待
+  - 请求体过大
+  - media_omitted
   - auto 自动切换
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: 44248a4fa
+verified_at: b0c8aa173
 ---
 # 调度与执行
 
@@ -68,7 +71,7 @@ verified_at: 44248a4fa
 - 终态：`finishRun` 先置 `finalizing`；事件类型按顺序判定：超时 `timed_out`、错误 `failed`、中断 `cancelled`、否则 `completed`；被中断（`interrupted`）时不计为错误，超时则同时记为错误。
 - 真实运行收尾通知：`executeRun` 等循环 finalizer 清除 `_loopRunning` 并提交最终 `lastStopReason`，仅在 `owner.release()` 成功且不是 checkpoint stop 时发 `notifyAgentInboxChanged`，然后才进入 `afterRunRelease`。错误/用户中断即使禁止自动唤醒也仍通知界面；通知不是允许自动恢复的许可。`afterRunRelease` 仍受运行准入与 `allowInboxWake/_resumeBufferedAfterLoop` 限制（`agent-runtime-orchestrator-contract.test.ts` 覆盖 normal/error/user_interrupt 的释放时序）。
 - 回合失败恢复（`transition.ts:selectRuntimeRecovery`，纯函数），按顺序：
-  - 中止 → `aborted`；欠费 → `payment`；模型不可用 → `model-unavailable`；上下文溢出 → `overflow`。
+  - 中止 → `aborted`；欠费 → `payment`；模型不可用 → `model-unavailable`；上下文溢出 → `overflow`；请求体过大 → `request-too-large`。
   - 无状态模型的可重试错误 → `retry-exhausted`（提供方循环已重试过，外层不再重放）。
   - 有状态模型的可重试错误或 Codex 静默断开 → `backoff`；`bypassRetryLimit` 时 maxRetries 为 -1。
   - 其余 → `completed`。
@@ -77,6 +80,7 @@ verified_at: 44248a4fa
 - 能力上限的刷新比 pass 更细：`refreshToolLoading` 在每次准备请求前缀（含重建）时，经工具变更队列重读当前 traits、来源链与禁用项。`config` 的 getter 使用同次请求的工具视图。子代理新获准的内置工具经 `grantedBuiltins` 参与声明，不能追加时才重开基线。
 - 组装 `AgentConfig` 时，orchestrator 从 `freshNarrator.traits` 恢复 `codexLineage` 与 `promptCacheKey`：子代理根 session/cache 在 `codexLineage.sessionId`，通用 `promptCacheKey` 经 `narratorPromptCacheKey` 读取，来自 full-prefix aside 的 `prompt-cache-key:` trait，记录源在当前 provider 的实际缓存键；普通子代理即使遗留旧通用 trait 也会忽略它，新建子代理不再写后者，二级 aside 的普通 Responses 子线程键与 Codex 根键因此可以不同。`rootTurnId` 取血缘里的根 turn（缺省由 loop 等于本次 turnId）；`stickySessionSeed` 对子代理取直接 `parentNarratorId`，对顺便提问取 `askInPassingGroupId`，而 `stickySessionKey` 仍是当前 narratorId。血缘 trait 不下发前端，且只有 Codex 模式投影到线上，见 [Codex](../../agent/providers/codex.md)。
 - 轮后的 `injection-drain` 只在 `hadError` 为 false 时排空注入并续跑；失败前排队的 Watch/agent 通知不能自行授权恢复。没有获准的新 pass 时，真实失败保留错误终态，`allowInboxWake` 为 false，排队输入保留。错误清理不扩大续跑来源，也不改变取消、held 本地 Stop 与整次运行取消的区别。
+- 请求体过大：`request-too-large-recovery.ts` 按同一套投影列出这次请求真正带上的图片和音视频，从最旧的开始换到剩下不超过一半，写一行 `media_omitted` 提示后立即重发，仍被拒就再来一轮。模型看过的先换；从没送达的（例如用户刚发的图）只在没有更旧的可换时才动，一次运行最多换 8 轮（`MAX_UNDELIVERED_MEDIA_OMISSIONS`），避免模型反复读同一个传不过去的文件。没有可换的就以 `request_body_too_large` 结束。发送前不做体积预算。
 - 预算：上下文溢出重试 2 次（`MAX_CONTEXT_OVERFLOW_RETRIES`），回合中断重试 3 次，配额等待每次运行 3 次，`auto:` 源切换每次运行 3 次（`MAX_AUTO_SWITCHES_PER_RUN`）。
 - 常规选源：`resolveSessionModel` 从 `resolveEffectiveModel` 同一次解析拿到具体值和[自动选路决策](../../agent/model-catalog/sourcing.md)。激活时 `lastServedProvider` 只取最近压缩点之后本会话自己的 assistant 回复，返回完整 `供应商:模型`（消息没存模型时只有供应商）；预选结果不作为沿用依据，强制切换的目标除外。
   - `getRuntimeSettingsOverride` 在请求边界先等待继承解析。普通选择遇设置修订变化，或上次 auto 请求已经发出、历史已重置时，`applyRuntimeModel` 重算来源与实际思考强度；重试也在此列。当前来源（`_lastRequestBinding`）不能服务而换走时，计入本次运行的 `auto:` 切换次数；到上限后不再换，照常发出请求，由等待或报错处理。规则或设置修订引起的换源不计。

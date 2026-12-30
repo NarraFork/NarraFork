@@ -11,6 +11,7 @@ import { logger } from "../../logger";
 import { registerMemoryHolder } from "../../memory/holders";
 import { getImagePath, imageToBase64 } from "../../uploads";
 import { resolveNativeMediaBlocks } from "../native-media";
+import { type OmittedMedia, storedMediaId } from "./omitted-media";
 import type { ProjectionAssets, ResolvedImage } from "./turns";
 
 const FORMAT_BY_MEDIA_TYPE: Record<string, string> = {
@@ -101,11 +102,16 @@ function inlineImage(part: ImagePart): ResolvedImage | null {
 	return { mediaType, format: FORMAT_BY_MEDIA_TYPE[mediaType] ?? "png", base64: part.data };
 }
 
-/** Load the image bytes of every input, tool result and generated image in the view. */
+/**
+ * Load the image bytes of every input, tool result and generated image in the view, except
+ * the media in `omitted`: its bytes are not read, and the projection writes a text for it.
+ */
 export async function resolveProjectionAssets(
 	envelopes: readonly CanonicalEnvelope[],
 	narratorId?: string,
+	omitted: OmittedMedia = new Map(),
 ): Promise<ProjectionAssets> {
+	const isOmitted = (part: { type: string }) => omitted.has(storedMediaId(part) ?? "");
 	const inputMedia = new Map<string, NativeMediaInput[]>();
 	const toolResultMedia = new Map<string, NativeMediaInput[]>();
 	const inputImages = new Map<string, Array<ResolvedImage | null>>();
@@ -116,13 +122,17 @@ export async function resolveProjectionAssets(
 		for (const block of envelope.blocks) {
 			if (block.kind === "input") {
 				const media = block.payload.parts.filter(
-					(part) => part.type === "audio" || part.type === "video",
+					(part) => (part.type === "audio" || part.type === "video") && !isOmitted(part),
 				);
 				if (media.length) inputMedia.set(block.id, await resolveNativeMediaBlocks(media, owner));
 				const images = block.payload.parts.filter((part) => part.type === "image");
 				if (!images.length) continue;
 				const slots: Array<ResolvedImage | null> = [];
 				for (const image of images) {
+					if (isOmitted(image)) {
+						slots.push(null);
+						continue;
+					}
 					const uploader = image.uploadNarratorId ?? owner;
 					slots.push(
 						image.data || !uploader
@@ -137,7 +147,7 @@ export async function resolveProjectionAssets(
 				continue;
 			}
 			if (block.kind === "tool" && block.payload.executor === "local") {
-				const parts = block.payload.result?.parts ?? [];
+				const parts = (block.payload.result?.parts ?? []).filter((part) => !isOmitted(part));
 				if (!parts.length || block.phase !== "done") continue;
 				const media = parts.filter((part) => part.type === "audio" || part.type === "video");
 				if (media.length)
@@ -160,7 +170,7 @@ export async function resolveProjectionAssets(
 				continue;
 			}
 			if (block.kind === "tool" && block.subtype === "image_generation") {
-				if (block.phase !== "done") continue;
+				if (block.phase !== "done" || omitted.has(block.wireId)) continue;
 				const result = block.providerMeta?.result as Record<string, unknown> | undefined;
 				if (result?.status && result.status !== "completed") continue;
 				const savedPath = typeof result?.savedPath === "string" ? result.savedPath : undefined;
@@ -174,5 +184,5 @@ export async function resolveProjectionAssets(
 			}
 		}
 	}
-	return { inputImages, generatedImages, toolResultImages, inputMedia, toolResultMedia };
+	return { inputImages, generatedImages, toolResultImages, inputMedia, toolResultMedia, omitted };
 }

@@ -336,7 +336,7 @@ class Audit {
 				}
 			}
 			try {
-				this.db?.close();
+				this.db?.close(true);
 			} catch {
 				this.issue("database_close_failed");
 			}
