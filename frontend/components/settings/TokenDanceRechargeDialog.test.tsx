@@ -822,7 +822,7 @@ describe("TokenDance recharge behavior", () => {
 		});
 		await settle();
 		expect(getBalance).toHaveBeenCalledTimes(2);
-		expect(container.textContent).toContain("9.999999 CNY");
+		expect(container.textContent).toContain("10 CNY");
 		expect([...intervals.values()].some((timer) => timer.delay === 3000)).toBe(false);
 		expect([...intervals.values()].some((timer) => timer.delay === 30000)).toBe(true);
 		expect(refresh).not.toHaveBeenCalled();
@@ -842,7 +842,7 @@ describe("TokenDance recharge behavior", () => {
 		await settle();
 		expect(container.textContent).toContain(settings.tokendance.balanceRefreshFailed);
 		expect(container.textContent).toContain(settings.tokendance.balanceStale);
-		expect(container.textContent).toContain("9.999999 CNY");
+		expect(container.textContent).toContain("10 CNY");
 		expect(create).not.toHaveBeenCalled();
 	});
 	it("another group's refresh error does not turn TokenDance refresh or paid confirmation into a failure", async () => {
@@ -1011,7 +1011,7 @@ describe("TokenDance recharge behavior", () => {
 	it("ordinary users see balance but no refresh or recharge button", async () => {
 		qc.setQueryData(["auth", "me"], { id: "ordinary", role: "user" });
 		await renderSection();
-		expect(container.textContent).toContain("9.999999 CNY");
+		expect(container.textContent).toContain("10 CNY");
 		expect(container.textContent).not.toContain(settings.tokendance.refreshBalance);
 		expect(
 			[...container.querySelectorAll("button")].some(

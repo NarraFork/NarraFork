@@ -57,8 +57,8 @@ function WindowRow({
 	const amounts =
 		window.used != null && window.limit != null
 			? t("quotaPanel.usedOfLimit", {
-					used: formatQuotaWindowAmount(window.used, window.unit),
-					limit: formatQuotaWindowAmount(window.limit, window.unit),
+					used: formatQuotaWindowAmount(window.used, window),
+					limit: formatQuotaWindowAmount(window.limit, window),
 				})
 			: null;
 	return (
@@ -102,7 +102,7 @@ function WindowRow({
 			{window.remainingAmount != null && (
 				<Text size="xs" c="dimmed">
 					{t("quotaSnapshot.remainingAmount", {
-						amount: formatQuotaWindowAmount(window.remainingAmount, window.unit),
+						amount: formatQuotaWindowAmount(window.remainingAmount, window),
 					})}
 				</Text>
 			)}

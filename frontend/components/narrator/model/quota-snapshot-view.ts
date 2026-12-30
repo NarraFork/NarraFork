@@ -1,7 +1,7 @@
 import type { PublicQuotaSnapshot, QuotaBalance } from "@shared/quota-snapshot";
 import { formatFullLocaleDateTime } from "../../../lib/format";
-import { formatLocaleNumber } from "../../../lib/intl-format";
 import {
+	formatBalanceAmount,
 	formatQuotaBadgeText,
 	formatQuotaWindowAmount,
 	pickLimitingWindow,
@@ -12,11 +12,11 @@ import {
 	worstQuotaLevel,
 } from "./quota-panel-view";
 
-function balanceText(balance: QuotaBalance, t: QuotaPanelT): string {
+function balanceText(balance: QuotaBalance, t: QuotaPanelT, decimals?: number): string {
 	const amount = balance.unlimited
 		? t("quotaSnapshot.unlimited")
 		: balance.remaining != null && Number.isFinite(balance.remaining)
-			? formatLocaleNumber(balance.remaining, { maximumSignificantDigits: 12 })
+			? formatBalanceAmount(balance.remaining, decimals)
 			: t("quotaSnapshot.unknown");
 	return [amount, balance.unit].filter(Boolean).join(" ");
 }
@@ -40,6 +40,7 @@ export function quotaSnapshotView(
 	title: string,
 	t: QuotaPanelT,
 	now = Date.now(),
+	decimals?: number,
 ): QuotaPanelView {
 	const expiresAt = snapshot?.expiresAt;
 	const knownExpiry = expiresAt != null && Number.isFinite(expiresAt);
@@ -76,6 +77,7 @@ export function quotaSnapshotView(
 				limit,
 				remainingAmount,
 				...(window.unit ? { unit: window.unit } : {}),
+				...(decimals === undefined ? {} : { decimals }),
 				resetAt: window.resetsAt,
 				level: quotaLevelForRemaining(remainingPercent),
 			};
@@ -84,7 +86,10 @@ export function quotaSnapshotView(
 	const balances = expired ? [] : (snapshot?.balances ?? []);
 	const rows = balances.flatMap((balance) => {
 		const values = [
-			{ label: balance.unit || t("quotaSnapshot.balance"), value: balanceText(balance, t) },
+			{
+				label: balance.unit || t("quotaSnapshot.balance"),
+				value: balanceText(balance, t, decimals),
+			},
 		];
 		const suffix = balance.unit ? ` (${balance.unit})` : "";
 		for (const part of ["granted", "toppedUp"] as const) {
@@ -92,13 +97,13 @@ export function quotaSnapshotView(
 			if (amount == null || !Number.isFinite(amount)) continue;
 			values.push({
 				label: `${t(`quotaSnapshot.${part}`)}${suffix}`,
-				value: balanceText({ unit: balance.unit, remaining: amount }, t),
+				value: balanceText({ unit: balance.unit, remaining: amount }, t, decimals),
 			});
 		}
 		if (balance.total != null && Number.isFinite(balance.total)) {
 			values.push({
 				label: `${t("quotaSnapshot.total")}${suffix}`,
-				value: balanceText({ ...balance, unlimited: false, remaining: balance.total }, t),
+				value: balanceText({ ...balance, unlimited: false, remaining: balance.total }, t, decimals),
 			});
 			if (!balance.unlimited && balance.remaining != null && Number.isFinite(balance.remaining)) {
 				values.push({
@@ -106,6 +111,7 @@ export function quotaSnapshotView(
 					value: balanceText(
 						{ ...balance, remaining: balanceUsed(balance.total, balance.remaining) },
 						t,
+						decimals,
 					),
 				});
 			}
@@ -129,7 +135,7 @@ export function quotaSnapshotView(
 		unavailableText: expired
 			? t("quotaSnapshot.expired")
 			: balances.length
-				? balances.map((balance) => balanceText(balance, t)).join(" · ")
+				? balances.map((balance) => balanceText(balance, t, decimals)).join(" · ")
 				: t("quotaSnapshot.unknown"),
 		windows,
 		limiting: pickLimitingWindow(windows),
@@ -150,8 +156,9 @@ export function quotaSnapshotText(
 	snapshot: PublicQuotaSnapshot | null | undefined,
 	t: QuotaPanelT,
 	now = Date.now(),
+	decimals?: number,
 ): { balance: string; detailsText: string } {
-	const view = quotaSnapshotView(snapshot, "", t, now);
+	const view = quotaSnapshotView(snapshot, "", t, now, decimals);
 	const lines = view.windows.map((window) => {
 		const remaining =
 			window.remainingPercent == null
@@ -163,11 +170,11 @@ export function quotaSnapshotText(
 				: "";
 		const amounts =
 			window.used != null && window.limit != null
-				? ` · ${t("quotaPanel.usedOfLimit", { used: formatQuotaWindowAmount(window.used, window.unit), limit: formatQuotaWindowAmount(window.limit, window.unit) })}`
+				? ` · ${t("quotaPanel.usedOfLimit", { used: formatQuotaWindowAmount(window.used, window), limit: formatQuotaWindowAmount(window.limit, window) })}`
 				: "";
 		const amountLeft =
 			window.remainingAmount != null
-				? ` · ${t("quotaSnapshot.remainingAmount", { amount: formatQuotaWindowAmount(window.remainingAmount, window.unit) })}`
+				? ` · ${t("quotaSnapshot.remainingAmount", { amount: formatQuotaWindowAmount(window.remainingAmount, window) })}`
 				: "";
 		return `${window.label}: ${remaining}${amounts}${amountLeft}${reset}`;
 	});

@@ -1,4 +1,8 @@
-import { appearanceDefinition } from "@shared/appearance-preferences";
+import {
+	appearanceDefinition,
+	DEFAULT_BALANCE_DECIMALS,
+	MAX_BALANCE_DECIMALS,
+} from "@shared/appearance-preferences";
 import { useCallback, useSyncExternalStore } from "react";
 import {
 	appearanceStore,
@@ -64,7 +68,9 @@ type NumberKey =
 	// JS: stream-token-anim.ts uses it to decide when a grapheme's span may be
 	// folded back into static text, so AppRootLayout must publish this one value
 	// to the CSS variable and to setStreamAnimDurationMs together.
-	| "narrafork_stream_token_ms";
+	| "narrafork_stream_token_ms"
+	// Most decimals shown on provider balances; see `formatBalanceAmount`.
+	| "narrafork_balance_decimals";
 
 /**
  * The default value of a preference key when nothing is stored in localStorage.
@@ -101,6 +107,11 @@ const NUMBER_PREF_RANGE: Record<NumberKey, { min: number; max: number; fallback:
 		min: 0,
 		max: MAX_STREAM_ANIM_DURATION_MS,
 		fallback: DEFAULT_STREAM_ANIM_DURATION_MS,
+	},
+	narrafork_balance_decimals: {
+		min: 0,
+		max: MAX_BALANCE_DECIMALS,
+		fallback: DEFAULT_BALANCE_DECIMALS,
 	},
 };
 
