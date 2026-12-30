@@ -28,7 +28,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 一轮对话
 
@@ -59,6 +59,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 13. 分支，模型本轮带 tool_use：转 [一次工具调用](tool-call.md)，工具结果回到步骤 9 的下一轮；无 tool_use 则 `done`。
 14. 分支，上下文占用超阈值：转 [一次上下文压缩](compaction.md)。
 15. 分支，请求出错：`executeAgentLoop` 把结果归类（上下文超长、可重试错误、余额不足、模型不可用、中断、最大轮数），orchestrator 据此调 `handleContextOverflow` / `handleTransientError` 或收尾。见 [中断与恢复](../narrator/recovery.md)。
+   - 请求体过大时先结算已启动的工具，再省略较早的媒体。已经完成或保留助手步骤时从历史续接，不重新附加用户输入。见[调度与执行](../narrator/runtime/orchestrator.md)。
    - 永久性请求体拒绝在 [Agent Loop](../agent/loop.md) 即终止：SSE `invalid_state` 和 HTTP `error` 均携带原始错误说明及诊断，`executeAgentLoop` 置 `hasError`，不交给外层重试。
    - 已被既有规则准入的新 pass（例如工作区重放、held 运行接收明确输入）才会在模型调用前清旧 `hadError`、`terminalStatus` 与 `finalText`；须仍存活、持有当前 owner、未取消，并成功写回 `working`（`unlessArchived`）。后续成功不继承旧错误；后续再失败则保留这一次的错误。
    - 轮后 `injection-drain` 仅在 `hadError` 为 false 时消费注入并续跑；失败前排队的 Watch/agent 通知不是恢复授权。没有获准的新 pass 时保留失败终态；取消与 held 的停止规则不因错误清理而改变。

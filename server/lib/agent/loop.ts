@@ -6681,6 +6681,7 @@ async function* agentLoopInMetadataSnapshot(
 								return;
 							}
 							if (isRequestTooLargeError({ reason, message, diagnostics: requestDiagnostics })) {
+								yield* drainStartedEarlyToolResults();
 								yield* outputContent.flush();
 								yield* finishRequest(message);
 								yield { type: "request_too_large", message, diagnostics: requestDiagnostics };
@@ -7265,6 +7266,7 @@ async function* agentLoopInMetadataSnapshot(
 					// Refused for its bytes, not its tokens: the caller leaves old media out and
 					// sends again. Before the retry rules, since the same body is refused again.
 					if (isRequestTooLargeError(err)) {
+						yield* drainStartedEarlyToolResults();
 						yield* outputContent.flush();
 						yield* finishRequest(msg);
 						yield { type: "request_too_large", message: msg, diagnostics: requestDiagnostics };

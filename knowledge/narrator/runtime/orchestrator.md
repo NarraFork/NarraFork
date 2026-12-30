@@ -26,6 +26,7 @@ anchors:
   - server/services/turn-continuation-decisions.ts
   - server/services/turn-continuation-registry.ts
   - server/services/__tests__/agent-runtime-orchestrator-contract.test.ts
+  - server/services/__tests__/request-rebuild-parity.integration.test.ts
   - server/services/__tests__/terminal-watch-real-wake.integration.test.ts
   - server/services/__tests__/run-registration-identity.test.ts
 keywords:
@@ -45,7 +46,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: b0c8aa173
+verified_at: 543f951a0
 ---
 # 调度与执行
 
@@ -81,6 +82,7 @@ verified_at: b0c8aa173
 - 组装 `AgentConfig` 时，orchestrator 从 `freshNarrator.traits` 恢复 `codexLineage` 与 `promptCacheKey`：子代理根 session/cache 在 `codexLineage.sessionId`，通用 `promptCacheKey` 经 `narratorPromptCacheKey` 读取，来自 full-prefix aside 的 `prompt-cache-key:` trait，记录源在当前 provider 的实际缓存键；普通子代理即使遗留旧通用 trait 也会忽略它，新建子代理不再写后者，二级 aside 的普通 Responses 子线程键与 Codex 根键因此可以不同。`rootTurnId` 取血缘里的根 turn（缺省由 loop 等于本次 turnId）；`stickySessionSeed` 对子代理取直接 `parentNarratorId`，对顺便提问取 `askInPassingGroupId`，而 `stickySessionKey` 仍是当前 narratorId。血缘 trait 不下发前端，且只有 Codex 模式投影到线上，见 [Codex](../../agent/providers/codex.md)。
 - 轮后的 `injection-drain` 只在 `hadError` 为 false 时排空注入并续跑；失败前排队的 Watch/agent 通知不能自行授权恢复。没有获准的新 pass 时，真实失败保留错误终态，`allowInboxWake` 为 false，排队输入保留。错误清理不扩大续跑来源，也不改变取消、held 本地 Stop 与整次运行取消的区别。
 - 请求体过大：`request-too-large-recovery.ts` 按同一套投影列出这次请求真正带上的图片和音视频，从最旧的开始换到剩下不超过一半，写一行 `media_omitted` 提示后立即重发，仍被拒就再来一轮。模型看过的先换；从没送达的（例如用户刚发的图）只在没有更旧的可换时才动，一次运行最多换 8 轮（`MAX_UNDELIVERED_MEDIA_OMISSIONS`），避免模型反复读同一个传不过去的文件。没有可换的就以 `request_body_too_large` 结束。发送前不做体积预算。
+- 重发时，本次 pass 已完成过助手步骤（`completedAssistantTurn`）或 `finalizeOrCleanupPartialMessage` 保留了流式步骤，就只从历史续接，不另附原输入。否则保留未落库的当前输入，避免首次请求被拒后丢失提示。见 `request-rebuild-parity.integration.test.ts`、`agent-runtime-orchestrator-contract.test.ts`。
 - 预算：上下文溢出重试 2 次（`MAX_CONTEXT_OVERFLOW_RETRIES`），回合中断重试 3 次，配额等待每次运行 3 次，`auto:` 源切换每次运行 3 次（`MAX_AUTO_SWITCHES_PER_RUN`）。
 - 常规选源：`resolveSessionModel` 从 `resolveEffectiveModel` 同一次解析拿到具体值和[自动选路决策](../../agent/model-catalog/sourcing.md)。激活时 `lastServedProvider` 只取最近压缩点之后本会话自己的 assistant 回复，返回完整 `供应商:模型`（消息没存模型时只有供应商）；预选结果不作为沿用依据，强制切换的目标除外。
   - `getRuntimeSettingsOverride` 在请求边界先等待继承解析。普通选择遇设置修订变化，或上次 auto 请求已经发出、历史已重置时，`applyRuntimeModel` 重算来源与实际思考强度；重试也在此列。当前来源（`_lastRequestBinding`）不能服务而换走时，计入本次运行的 `auto:` 切换次数；到上限后不再换，照常发出请求，由等待或报错处理。规则或设置修订引起的换源不计。

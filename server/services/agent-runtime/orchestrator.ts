@@ -3149,7 +3149,9 @@ export async function runAgentLoopUnlocked(
 			if (recovery.kind === "request-too-large" && active.alive) {
 				const partialId = active._partialMessageId;
 				active._partialMessageId = undefined;
-				if (partialId) await finalizeOrCleanupPartialMessage(partialId, narratorId);
+				const keptPartial = partialId
+					? await finalizeOrCleanupPartialMessage(partialId, narratorId)
+					: false;
 				const outcome = await omitMediaFromOversizedRequest({
 					narratorId,
 					resolved,
@@ -3163,6 +3165,11 @@ export async function runAgentLoopUnlocked(
 				}
 				if (outcome.action === "retry") {
 					if (outcome.undelivered) runState.recovery.undeliveredMediaOmissions += 1;
+					// After a completed or retained step, resume from history. The original
+					// input is no longer the tail and would be sent again as a new prompt.
+					if (result.completedAssistantTurn || keptPartial) {
+						runState.input = { kind: "current", text: "" };
+					}
 					// The sent prefix changed, so a stateful upstream cannot continue from it.
 					active._resetUpstreamSessionOnNextRequest = true;
 					runState.recovery.transientRetries = 0;
