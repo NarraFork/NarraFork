@@ -676,6 +676,7 @@ export const updateSettingsSchema = z
 					.refine((v) => v === -1 || v >= 5, {
 						message: "Interval must be -1 or at least 5",
 					}),
+				remindEmptyTasks: z.boolean(),
 				behaviorFenceAttachTasks: z.boolean(),
 				retryBackoffCeilMs: z.number().int().min(1000).max(300000),
 				firstTokenTimeoutMs: z.number().int().min(0).max(600000),

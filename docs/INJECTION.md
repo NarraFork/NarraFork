@@ -190,7 +190,7 @@ setInjectionScheduler({ requestSoftStop, wakeIfIdle })
 
 | source | body kind | schedule | 触发 |
 |---|---|---|---|
-| `living_work_spec` | `tasks` | `onNextTurn` | cadence（默认每 15 个完成工具调用） |
+| `living_work_spec` | `tasks` | `onNextTurn` | cadence（默认每 15 个完成工具调用）；`agent.remindEmptyTasks` 关掉后，还没建过任务时不发 |
 | `behavior_fence` | `prose` | `onNextTurn` | cadence（默认关闭，`-1`） |
 | `bg_agent` | `tasksDone` (agent) | `onNextTurn` | 后台子代理完成 + `background_agents_completed` extraBlock |
 | `bg_bash` | `tasksDone` (bash) | `onNextTurn` | 后台 bash 任务完成 |

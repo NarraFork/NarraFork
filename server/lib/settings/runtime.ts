@@ -38,6 +38,7 @@ export function buildRuntimeSettings(source: NarraForkSettings, admin = false): 
 			codeMode: agent.codeMode,
 			behaviorFenceInterval: agent.behaviorFenceInterval,
 			tasksReminderInterval: agent.tasksReminderInterval,
+			remindEmptyTasks: agent.remindEmptyTasks,
 			silentToolCallThreshold: agent.silentToolCallThreshold,
 			behaviorFenceAttachTasks: agent.behaviorFenceAttachTasks,
 			defaultRelaxedPlan: agent.defaultRelaxedPlan,

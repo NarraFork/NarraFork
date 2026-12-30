@@ -41,6 +41,7 @@ export const SETTINGS_FIELD_LABELS: Record<string, string> = {
 	"agent.pipelineUnusedToolCallThreshold": "pipelineUnusedToolCallThreshold",
 	"agent.behaviorFenceInterval": "behaviorFenceInterval",
 	"agent.tasksReminderInterval": "tasksReminderInterval",
+	"agent.remindEmptyTasks": "remindEmptyTasks",
 	"agent.retryBackoffCeilMs": "retryBackoffCeil",
 	"agent.firstTokenTimeoutMs": "firstTokenTimeout",
 	"agent.customRetryRules": "customRetryRules",

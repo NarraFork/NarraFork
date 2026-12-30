@@ -1431,6 +1431,8 @@
 	"behaviorFenceIntervalDesc": "Inject the behavior fence via a sidecar every N completed tool calls (skipped when the fence is empty). Set to -1 to disable. Global default; each narrator can override it in the behavior-fence panel. Dynamic Spec sessions only: a session whose tasks live in the outline gets its tasks and behavior boundary as context views that update when they change.",
 	"tasksReminderInterval": "Tasks reminder injection interval (default)",
 	"tasksReminderIntervalDesc": "Inject the tasks.json reminder via a sidecar every N completed tool calls. Minimum is 5; set to -1 to disable. Global default; each narrator can override it in the auto-continuation panel. Dynamic Spec sessions only: a session whose tasks live in the outline gets its tasks and behavior boundary as context views that update when they change.",
+	"remindEmptyTasks": "Remind before any task exists",
+	"remindEmptyTasksDesc": "When enabled, an empty task list is still reminded about at the interval above, nudging the model to create tasks. When disabled, reminders start once there is a task. The reminder after every task is done and the attached behavior fence are unaffected.",
 	"behaviorFenceAttachTasks": "Attach behavior fence to task reminder (default)",
 	"behaviorFenceAttachTasksDesc": "When enabled, inject the behavior fence alongside the tasks.json reminder. Global default; each narrator can override it. Dynamic Spec sessions only: a session whose tasks live in the outline gets its tasks and behavior boundary as context views that update when they change.",
 	"retryBackoffCeil": "Retry Backoff Ceiling",

@@ -1338,6 +1338,7 @@ export async function runAgentLoopUnlocked(
 				tasksReminderIntervalOverride == null
 					? settings.agent.tasksReminderInterval
 					: tasksReminderIntervalOverride;
+			active._remindEmptyTasks = settings.agent.remindEmptyTasks;
 
 			// A manual plan-mode toggle only needs to override the CURRENT pass, whose
 			// AgentConfig captured `freshNarrator` above. This pass just re-read the DB, so

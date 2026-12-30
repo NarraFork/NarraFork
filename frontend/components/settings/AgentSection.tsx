@@ -111,6 +111,8 @@ export interface AgentSectionProps {
 	setBehaviorFenceInterval: (v: number) => void;
 	tasksReminderInterval: number;
 	setTasksReminderInterval: (v: number) => void;
+	remindEmptyTasks: boolean;
+	setRemindEmptyTasks: (v: boolean) => void;
 	behaviorFenceAttachTasks: boolean;
 	setBehaviorFenceAttachTasks: (v: boolean) => void;
 	retryBackoffCeilMs: number;
@@ -728,6 +730,12 @@ export function AgentSection(props: AgentSectionProps) {
 								max={1000}
 								step={1}
 								decimalScale={0}
+							/>
+							<Switch
+								label={t("remindEmptyTasks")}
+								description={t("remindEmptyTasksDesc")}
+								checked={props.remindEmptyTasks}
+								onChange={(e) => props.setRemindEmptyTasks(e.currentTarget.checked)}
 							/>
 							<Switch
 								label={t("behaviorFenceAttachTasks")}

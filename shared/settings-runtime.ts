@@ -27,6 +27,7 @@ export interface RuntimeSettings {
 		codeMode?: boolean;
 		behaviorFenceInterval?: number;
 		tasksReminderInterval?: number;
+		remindEmptyTasks?: boolean;
 		silentToolCallThreshold?: number;
 		behaviorFenceAttachTasks?: boolean;
 		defaultRelaxedPlan?: boolean;
