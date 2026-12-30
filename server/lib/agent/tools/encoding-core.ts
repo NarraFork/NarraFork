@@ -7,12 +7,35 @@
  * ~170 ms per editor job. `encoding.ts` re-exports everything here, so existing importers are
  * unaffected.
  */
-import { isUtf8 as isValidUtf8 } from "node:buffer";
+import { isAscii, isUtf8 as isValidUtf8 } from "node:buffer";
 import chardet from "chardet";
 import iconv from "iconv-lite";
 
 /** Minimum confidence from chardet to trust the detected encoding (0–100). */
 export const CONFIDENCE_THRESHOLD = 70;
+
+/** Bound synchronous chardet work, including when the caller has a whole file. */
+export const CHARSET_ANALYSIS_BYTES = 16 * 1024;
+
+/** A JIS X 0208 designation uses only ASCII bytes, unlike most legacy encodings. */
+export function hasJisShift(buffer: Buffer): boolean {
+	return (
+		buffer.includes(0x1b) &&
+		(buffer.includes("\x1b$B") || buffer.includes("\x1b$@")) &&
+		isAscii(buffer)
+	);
+}
+
+/** Skip long plain-ASCII headers, but keep NULs (UTF-16/32) and room after the first hint. */
+function analysisSample(buffer: Buffer): Buffer {
+	const step = CHARSET_ANALYSIS_BYTES / 2;
+	while (buffer.byteLength > CHARSET_ANALYSIS_BYTES) {
+		const head = buffer.subarray(0, step);
+		if (!isAscii(head) || head.includes(0)) break;
+		buffer = buffer.subarray(step);
+	}
+	return buffer.subarray(0, CHARSET_ANALYSIS_BYTES);
+}
 
 /**
  * Decode bytes using an encoding the caller already knows, without sniffing.
@@ -63,14 +86,12 @@ export function detectEncoding(bytes: Uint8Array, cut = false): string {
 	const buffer = Buffer.isBuffer(bytes)
 		? bytes
 		: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	// Text in another encoding is practically never valid UTF-8. chardet alone takes English
-	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-16
-	// and UTF-32 can be both; English in them is full of zeros.
+	// Validate the entire input cheaply first. chardet alone takes English for ISO-8859-1,
+	// which cannot hold what may be written next. ISO-2022-JP is itself 7-bit text.
 	const valid = isValidUtf8(cut ? trimIncompleteUtf8(buffer) : buffer);
-	if (valid && !buffer.includes(0)) return "utf-8";
-	// iconv-lite cannot decode the ISO-2022 encodings.
+	if (valid && !buffer.includes(0)) return hasJisShift(buffer) ? "iso-2022-jp" : "utf-8";
 	const best = chardet
-		.analyse(buffer)
+		.analyse(analysisSample(buffer))
 		.find(({ name }) => (valid ? /^UTF-(16|32)/.test(name) : !name.startsWith("ISO-2022")));
 	return best && best.confidence >= CONFIDENCE_THRESHOLD ? normalizeEncoding(best.name) : "utf-8";
 }

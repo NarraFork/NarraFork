@@ -1,15 +1,16 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { db } from "@server/db";
 import { narrators } from "@server/db/schema";
 import { settings } from "@server/lib/settings";
+import chardet from "chardet";
 import { eq } from "drizzle-orm";
 import iconv from "iconv-lite";
 import type { ToolContext } from "../../types";
 import { editTool } from "../edit";
-import { createStreamDecoder } from "../encoding";
+import { createStreamDecoder, decodeFileBytes } from "../encoding";
 import { grepTool, isRgAvailable } from "../grep";
 import { readTool } from "../read";
 import { writeTool } from "../write";
@@ -68,6 +69,30 @@ describe("Legacy encoding support", () => {
 		const result = await readTool.execute({ file_path: GBK_FILE }, makeCtx());
 		expect(result.output).toContain("你好世界");
 		expect(result.output).toContain("这是GBK编码的文件");
+	});
+
+	test("reading two lines of a 5 MiB GBK file bounds synchronous charset analysis", async () => {
+		settings.agent.legacyEncoding = true;
+		const bytes = Buffer.alloc(5 * 1024 * 1024, iconv.encode(GBK_CONTENT, "gbk"));
+		writeFileSync(GBK_FILE, bytes);
+		const analyse = spyOn(chardet, "analyse");
+		try {
+			const result = await readTool.execute({ file_path: GBK_FILE, limit: 2 }, makeCtx());
+			expect(result.output).toContain("这是GBK编码的文件");
+			expect(analyse).toHaveBeenCalledTimes(1);
+			for (const [sample] of analyse.mock.calls)
+				expect(sample.byteLength).toBeLessThanOrEqual(16 * 1024);
+		} finally {
+			analyse.mockRestore();
+		}
+	});
+
+	test("a long ASCII header does not hide GBK from a short line read", async () => {
+		settings.agent.legacyEncoding = true;
+		const content = `${"a".repeat(80_000)}\n好\n${GBK_CONTENT.repeat(50)}`;
+		writeFileSync(GBK_FILE, iconv.encode(content, "gbk"));
+		const result = await readTool.execute({ file_path: GBK_FILE, offset: 2, limit: 1 }, makeCtx());
+		expect(result.output).toBe("     2│好");
 	});
 
 	test("edit preserves GBK encoding when legacyEncoding is on", async () => {
@@ -139,6 +164,24 @@ describe("Legacy encoding support", () => {
 		);
 		expect(result.isError).toBeFalsy();
 		expect(await Bun.file(file).text()).toStartWith("这是 a file");
+	});
+
+	test("edit rejects ISO-2022-JP without mixing in UTF-8, but accepts ANSI colors", async () => {
+		settings.agent.legacyEncoding = true;
+		const file = join(TEST_DIR, "escapes.txt");
+		const edit = () =>
+			editTool.execute({ file_path: file, old_string: "old", new_string: "中文" }, makeCtx());
+		const jis = `old\n${'\x1b$B$"\x1b(B\n'.repeat(3)}`;
+		writeFileSync(file, jis);
+		const rejected = await edit();
+		expect(await Bun.file(file).text()).toBe(jis);
+		expect(rejected.isError).toBe(true);
+		expect(rejected.output).toMatch(/ISO-2022-JP/i);
+		expect(() => decodeFileBytes(Buffer.from(jis), "utf-8")).toThrow(/ISO-2022-JP/);
+
+		writeFileSync(file, "\x1b[31mold\x1b[0m\n");
+		expect((await edit()).isError).toBeFalsy();
+		expect(await Bun.file(file).text()).toBe("\x1b[31m中文\x1b[0m\n");
 	});
 
 	test("an edited UTF-16 file can still be recognized", async () => {

@@ -354,6 +354,48 @@ func TestGlobGuardRulesApplyToNonLinkEntries(t *testing.T) {
 	assertGlobMatches(t, result, []string{"a.go", "alias.go", "visible/keep.go"})
 }
 
+func TestGlobStopsAtFirstOverBudgetMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dirs, files int
+		limit       string
+		value       int
+		checks      int
+	}{
+		// The byte budget includes [] and one JSON string plus its separator.
+		{"bytes in one directory", 1, 128, "maxBytes", 2 + len(`"d00/f000.go",`), 30},
+		// Every directory has matches, regardless of filesystem enumeration order.
+		{"results across directories", 64, 2, "maxResults", 1, 150},
+		{"bytes across directories", 64, 2, "maxBytes", 2 + len(`"d00/f000.go",`), 150},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for dir := range tc.dirs {
+				for file := range tc.files {
+					writeGlobFixture(t, root, fmt.Sprintf("d%02d/f%03d.go", dir, file))
+				}
+			}
+			ctx := &checkingContext{Context: context.Background(), check: func(n int) error {
+				if n > tc.checks {
+					return context.DeadlineExceeded
+				}
+				return nil
+			}}
+			h := New(NewPathGuard([]string{root}), 64*1024)
+			result, err := h.GlobContext(ctx, map[string]any{
+				"cwd": root, "pattern": "**/*.go", tc.limit: tc.value,
+			})
+			if err != nil {
+				t.Fatalf("walk continued past %s: %v (checks=%d)", tc.limit, err, ctx.checks)
+			}
+			payload := result.(map[string]any)
+			if len(payload["matches"].([]string)) != 1 || payload["truncated"] != true {
+				t.Fatalf("expected one match and truncation, got %#v", payload)
+			}
+		})
+	}
+}
+
 func TestGlobConcurrentLimitsAndMatches(t *testing.T) {
 	root := t.TempDir()
 	var paths []string
@@ -364,8 +406,10 @@ func TestGlobConcurrentLimitsAndMatches(t *testing.T) {
 	}
 	writeGlobFixture(t, root, paths...)
 	h := New(NewPathGuard([]string{root}), 64*1024)
+	// Filling both budgets exactly is not truncation without another match.
 	all, err := h.GlobContext(context.Background(), map[string]any{
-		"cwd": root, "pattern": "**/*.txt", "maxResults": 1000,
+		"cwd": root, "pattern": "**/*.txt", "maxResults": len(paths),
+		"maxBytes": 2 + len(paths)*len(`"d00/f0.txt",`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -452,12 +496,12 @@ func TestGlobSkipsDirectoryRemovedDuringSearch(t *testing.T) {
 func TestGlobOnlyRootErrorsFailTheSearch(t *testing.T) {
 	root := canonicalTempDir(t)
 	writeGlobFixture(t, root, "file")
-	w := &globWalk{guard: NewPathGuard(nil), parent: context.Background(), ctx: context.Background(), pattern: "**"}
+	w := &globWalk{guard: NewPathGuard(nil), parent: t.Context(), pattern: "**"}
 	for _, dir := range []string{filepath.Join(root, "missing"), filepath.Join(root, "file")} {
-		if listing := w.list(globDir{dir: dir, relative: "child", depth: 1}); listing.err != nil {
+		if listing := w.list(t.Context(), globDir{dir: dir, relative: "child", depth: 1}, nil); listing.err != nil {
 			t.Fatalf("subdirectory %q failed the search: %v", dir, listing.err)
 		}
-		if listing := w.list(globDir{dir: dir}); listing.err == nil {
+		if listing := w.list(t.Context(), globDir{dir: dir}, nil); listing.err == nil {
 			t.Fatalf("root %q was silently skipped", dir)
 		}
 	}

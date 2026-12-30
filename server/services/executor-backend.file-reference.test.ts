@@ -31,6 +31,11 @@ mock.module(${JSON.stringify(connectionPath)}, () => ({
     }
     if (method === "glob") return { matches: ["file.ts"], truncated: true };
     if (method === "fs.stat") return { exists: true, isFile: true, isDirectory: false, size: 2, resolvedPath: "/work/file.ts" };
+    if (params.path === "/work/large.txt") {
+      const meta = { totalSize: 6000000, resolvedPath: params.path };
+      if (method === "fs.read") return { ...meta, dataB64: "aGVhZA==", truncated: true };
+      if (method === "fs.readLines") return { ...meta, dataB64: "dGFpbA==", lineCount: 1, truncated: false };
+    }
     if (method === "fs.read") return { dataB64: "b2s=", totalSize: 2, truncated: false, resolvedPath: "/work/file.ts" };
     if (method === "fs.write") return {};
     throw new Error("Unexpected RPC " + method);
@@ -66,6 +71,18 @@ sent = calls.at(-1);
 assert.equal(sent.params.offset, 262144);
 assert.equal(sent.params.maxBytes, 262144);
 assert.deepEqual(sent.opts.requiredFeatures, ["fs.read.atomic-resolved-path.v1", "fs.read.bounded.v1", "fs.read.offset.v1"]);
+const late = { startLine: 60000, maxLines: 1, maxBytes: 1024, expectedResolvedPath: "/work/large.txt", detectEncoding: true, signal: abort.signal };
+await assert.rejects(backend.readLines("/work/large.txt", late), /Upgrade the executor/);
+features.add("fs.read.lines.v1");
+const tail = await backend.readLines("/work/large.txt", late);
+assert.equal(Buffer.from(tail.bytes).toString(), "tail");
+assert.equal(tail.encoding, "utf-8");
+sent = calls.at(-1);
+assert.equal(sent.method, "fs.readLines");
+assert.equal(sent.params.startLine, 60000);
+assert.equal(sent.params.detectEncoding, undefined);
+assert.equal(sent.opts.signal, abort.signal);
+assert.deepEqual(sent.opts.requiredFeatures, ["fs.read.lines.v1", "fs.read.atomic-resolved-path.v1"]);
 features.add("fs.write.atomic-resolved-path.v1");
 await backend.writeFileBytes("/work/file.ts", Buffer.from("raw"), { expectedResolvedPath: "/work/file.ts", signal: abort.signal, timeoutMs: 750 });
 sent = calls.at(-1);

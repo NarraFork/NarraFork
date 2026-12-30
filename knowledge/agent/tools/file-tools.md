@@ -43,7 +43,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: 99902b2c6aa73f37b89ec5d4fe4903803ab3973f
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 文件工具
 
@@ -66,7 +66,7 @@ verified_at: 99902b2c6aa73f37b89ec5d4fe4903803ab3973f
 - `server/services/file-change-runtime.ts:executeLocalFileChange`
 - `server/lib/agent/tools/struct-sed/tool.ts`、`struct-view/tool.ts`
 - 测试：`tools/__tests__/struct-sed*.test.ts`、`struct-view-*.test.ts`、`line-endings.test.ts`、`encoding.test.ts`、`read-media.test.ts`；`structural/__tests__/`
-- 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。判断入口是 `encoding-core.ts:detectEncoding`：合法的 UTF-8 一律当 UTF-8（纯英文也是，否则会被 chardet 判成 ISO-8859-1，再写中文就变成 `?`），其余才交给 chardet。远程设备上的文件由执行器判断，Read、Edit、Write 直接用它给的结果；旧执行器不给，就由服务端按同样的规则判断。没有 BOM 的 UTF-16 只有开头是拉丁文字时才认得出来，所以写回 UTF-16 时总会带上 BOM。
+- 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。`detectEncoding` 先对传入的字节验证 UTF-8，普通英文和 ANSI 颜色文本保留 UTF-8；带 JIS X 0208 切换序列的七位 ISO-2022-JP 是例外，`decodeFileBytes` 会报不支持并提示先转换，避免 Edit/Write 混写。需统计识别时，`analysisSample` 跳过长纯 ASCII 文件头，最多交给 chardet 16 KiB，规则与执行器相同。远程设备由执行器判断，旧执行器不给编码时由服务端判断。没有 BOM 的 UTF-16 只有开头是拉丁文字时才认得出来，所以写回 UTF-16 时总会带上 BOM。
 - 行数统计：Write/Edit（本机、远程、Spec）和 `POST /api/fs/write` 经 `tools/file-diff-stats-worker.ts` 向共用差异池提交 `file-stats`，由 `tools/file-diff-stats.ts` 计算。整文件重写前后归一化换行后合计最多 64,000 字符；新建和替换最多 240,000 字符，替换只传匹配段、替换段和次数。沿用原操作取消信号，最长 1 秒。超限、取消或故障时省略两个统计值，不重新计算，也不影响已成功的写入；`{added:0, removed:0}` 只表示确实没改任何行。
 - `server/lib/vfs-grep.ts`：对内存文件列表的极简 grep，供 `spec://` 虚拟路径用（JS 正则、三种输出模式、路径前缀与简单 glob、分页；不支持上下文行、文件类型过滤和编码检测，这些只在 ripgrep 路径）。
 - 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。「全部更新」只逐个重下已安装且大小不匹配的非内置语法。下载走「软件更新和辅助工具」的代理设置，由路由把 `fetch` 传进 `downloadGrammar`，因为结构分析 Worker 也加载 `grammar-store.ts`。`grammar-store.ts` 对 `tree-sitter-wasm` 的下载逐个核对大小与 SHA-256，经 Worker 试解析后原子替换，成功后路由使解析器缓存失效。
