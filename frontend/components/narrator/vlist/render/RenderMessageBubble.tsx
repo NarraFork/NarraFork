@@ -48,6 +48,7 @@ import {
 } from "../measure/measure-message-bubble";
 import type { MeasuredElement, PreparedCodeBlock, PreparedFixedBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
+import { CaretFiller } from "./caret-filler";
 import { swallowSelectionClick } from "./key-activate";
 import { SoftHyphen } from "./line-fragments";
 import { RenderMarkdown } from "./RenderMarkdown";
@@ -80,6 +81,43 @@ function bubbleSurface(isSelf: boolean): {
 				// unframed grey = a system note.
 				background: "light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5))",
 			};
+}
+
+/**
+ * The name and time row, and what makes the rest of the bubble select the BODY.
+ *
+ * A bubble is often much wider than its text. A drag that starts or ends on a blank part
+ * resolves to the nearest box holding text, which used to be this row. So:
+ *
+ *   - The row is no text to select, and lets the pointer through (its own controls opt back in).
+ *   - A filler under it reads as "just before the body", so a drag that drifts up keeps going.
+ *   - The body's text boxes reach the bubble's other three edges: they take its padding as
+ *     their own, so the text does not move and no measured height changes.
+ */
+function BubbleHeader({ header, contentTop }: { header: React.ReactNode; contentTop: number }) {
+	return (
+		<>
+			{header != null ? (
+				<div
+					style={{
+						position: "absolute",
+						top: USER_BUBBLE_PADDING,
+						left: USER_BUBBLE_PADDING,
+						right: USER_BUBBLE_PADDING,
+						height: USER_HEADER_HEIGHT,
+						// Above the filler, for the controls that take the pointer.
+						zIndex: 1,
+						pointerEvents: "none",
+						userSelect: "none",
+						WebkitUserSelect: "none",
+					}}
+				>
+					{header}
+				</div>
+			) : null}
+			<CaretFiller top={0} height={contentTop} />
+		</>
+	);
 }
 
 interface RenderMessageBubbleProps {
@@ -242,21 +280,11 @@ function CommandBubble({
 					borderRadius: 8,
 					background: surface.background,
 					boxSizing: "border-box",
+					// The header's z-index stays inside the bubble.
+					isolation: "isolate",
 				}}
 			>
-				{hasHeader && header != null ? (
-					<div
-						style={{
-							position: "absolute",
-							top: USER_BUBBLE_PADDING,
-							left: USER_BUBBLE_PADDING,
-							right: USER_BUBBLE_PADDING,
-							height: USER_HEADER_HEIGHT,
-						}}
-					>
-						{header}
-					</div>
-				) : null}
+				<BubbleHeader header={hasHeader ? header : null} contentTop={contentTop} />
 				{measured.blocks.map((block, index) => {
 					if (block.kind !== "fixed" || !block.tag.startsWith("user-")) return null;
 					const frame = measured.frame.blocks[index];
@@ -418,6 +446,13 @@ function UserBubble({
 
 	const headerBlock = hasHeader ? USER_HEADER_HEIGHT + USER_HEADER_BODY_GAP : 0;
 	const contentTop = USER_BUBBLE_PADDING + headerBlock;
+	// With nothing between them, the first line also lies under the header: where a platform
+	// keeps the pointer's column above a line, a drag drifting up then still follows it.
+	const blankAbove = bodyIndex === 0 ? contentTop : 0;
+	const lastBlock = measured.blocks.at(-1);
+	// The bubble's bottom padding, for the last line of whichever body block is last.
+	const blankBelow = (index: number) =>
+		index === measured.blocks.length - 1 ? USER_BUBBLE_PADDING : 0;
 	const lineHeight = bodyBlock?.lineHeight ?? 20;
 
 	const surface = bubbleSurface(isSelf);
@@ -436,21 +471,11 @@ function UserBubble({
 					borderRadius: 8,
 					background: surface.background,
 					boxSizing: "border-box",
+					// The header's z-index stays inside the bubble.
+					isolation: "isolate",
 				}}
 			>
-				{hasHeader && header != null ? (
-					<div
-						style={{
-							position: "absolute",
-							top: USER_BUBBLE_PADDING,
-							left: USER_BUBBLE_PADDING,
-							right: USER_BUBBLE_PADDING,
-							height: USER_HEADER_HEIGHT,
-						}}
-					>
-						{header}
-					</div>
-				) : null}
+				<BubbleHeader header={hasHeader ? header : null} contentTop={contentTop} />
 				{measured.blocks.map((block, index) => {
 					if (block.kind !== "fixed") return null;
 					const frame = measured.frame.blocks[index];
@@ -466,11 +491,15 @@ function UserBubble({
 						return (
 							<div
 								key="user-markdown"
+								// Its lines reach into the side padding (vlist-markdown.css).
+								data-vlist-bubble-markdown
 								style={{
 									position: "absolute",
 									top,
-									left: USER_BUBBLE_PADDING,
+									left: 0,
 									width: body.contentWidth,
+									boxSizing: "content-box",
+									paddingInline: USER_BUBBLE_PADDING,
 									height: block.height,
 									// This is an exact-height body, not a scroll viewport. Native
 									// scrollbars consume its reserved text line on classic-scrollbar
@@ -504,7 +533,7 @@ function UserBubble({
 								key="user-inline-flow"
 								block={block}
 								top={top}
-								left={USER_BUBBLE_PADDING}
+								blankBelow={blankBelow(index)}
 								narratorId={narratorId}
 								onOpenAttachment={onOpenAttachment}
 								onFetchAttachment={onFetchAttachment}
@@ -525,12 +554,17 @@ function UserBubble({
 						/>
 					);
 				})}
+				{/* Markdown lines take in only the sides; below them reads as the end of the body. */}
+				{lastBlock?.kind === "fixed" && lastBlock.tag === "user-markdown" ? (
+					<CaretFiller top={measured.height - USER_BUBBLE_PADDING} height={USER_BUBBLE_PADDING} />
+				) : null}
 				{bodyBlock ? (
 					<div
 						style={{
 							position: "absolute",
 							top: contentTop + (bodyFrame?.top ?? 0),
-							left: USER_BUBBLE_PADDING,
+							left: 0,
+							right: 0,
 						}}
 					>
 						{lines.map((line, i) => (
@@ -540,9 +574,14 @@ function UserBubble({
 								{...lineJoinProps(line.join)}
 								style={{
 									position: "absolute",
-									top: i * lineHeight,
+									top: i === 0 ? -blankAbove : i * lineHeight,
 									left: 0,
+									right: 0,
 									height: lineHeight,
+									boxSizing: "content-box",
+									paddingInline: USER_BUBBLE_PADDING,
+									paddingTop: i === 0 ? blankAbove : 0,
+									paddingBottom: i === lines.length - 1 ? blankBelow(bodyIndex) : 0,
 									whiteSpace: "pre",
 									font: typographyMetrics().font.body,
 									color: "var(--mantine-color-text)",
@@ -692,14 +731,15 @@ const CHIP_STYLE = {
 function UserInlineFlow({
 	block,
 	top,
-	left,
+	blankBelow,
 	narratorId,
 	onOpenAttachment,
 	onFetchAttachment,
 }: {
 	block: PreparedFixedBlock;
 	top: number;
-	left: number;
+	/** Bubble padding under the flow, taken in by its last line. */
+	blankBelow: number;
 	narratorId?: string;
 	onOpenAttachment?: (filePath: string) => void;
 	onFetchAttachment?: (fetchUrl: string, filename: string) => void;
@@ -806,8 +846,8 @@ function UserInlineFlow({
 			style={{
 				position: "absolute",
 				top,
-				left,
-				width: block.displayWidth,
+				left: 0,
+				right: 0,
 				height: block.height,
 			}}
 		>
@@ -820,6 +860,7 @@ function UserInlineFlow({
 						position: "absolute",
 						top: rowTop,
 						left: 0,
+						right: 0,
 						height,
 						// A blank line has no text box of its own; this keeps it in a copy.
 						whiteSpace: fragments.length ? undefined : "pre",
@@ -834,6 +875,10 @@ function UserInlineFlow({
 								? USER_INLINE_CHIP_HEIGHT
 								: lineHeight;
 						const margin = image ? COMPOSER_IMAGE_MARGIN : atom ? USER_INLINE_CHIP_MARGIN : 0;
+						const left = USER_BUBBLE_PADDING + fragment.x + margin;
+						// Text at either end of a line reaches the bubble's edge.
+						const toLeftEdge = !atom && index === 0;
+						const toRightEdge = !atom && index === fragments.length - 1;
 						return (
 							<div
 								// fragments are a stable ordered list
@@ -841,9 +886,13 @@ function UserInlineFlow({
 								{...lineJoinProps(fragment.join)}
 								style={{
 									position: "absolute",
-									left: fragment.x + margin,
+									left: toLeftEdge ? 0 : left,
+									right: toRightEdge ? 0 : undefined,
 									top: Math.max(0, (height - fragmentHeight) / 2),
 									height: fragmentHeight,
+									boxSizing: "content-box",
+									paddingLeft: toLeftEdge ? left : 0,
+									paddingBottom: !atom && lineIndex === lines.length - 1 ? blankBelow : 0,
 									whiteSpace: "pre",
 									font: typographyMetrics().font.body,
 									color: "var(--mantine-color-text)",

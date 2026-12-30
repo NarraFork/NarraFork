@@ -164,3 +164,82 @@ test("a selection across two messages keeps one newline between them", async () 
 	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.selectAll());
 	expect((await copyAndPaste()).plain).toBe(`${user}\n${answer}`);
 });
+
+type Point = { x: number; y: number };
+
+/** Drag between two points; the selection's text, or null when nothing was selected. */
+async function dragBetween(from: Point, to: Point) {
+	await page.evaluate(() => getSelection()?.removeAllRanges());
+	await page.mouse.move(from.x, from.y);
+	await page.mouse.down();
+	await page.mouse.move(to.x, to.y, { steps: 6 });
+	await page.mouse.up();
+	return page.evaluate(() => (window as unknown as FixtureWindow).fixture.quote());
+}
+
+/** `last` is on the bubble's last line; `leftEdge` is that line up to it, when it is not alone. */
+const BUBBLES: Record<string, { row: Fixture.FixtureRow; last: string; leftEdge?: string }> = {
+	"a short message": { row: { kind: "user", text: "提交", header: true }, last: "提交" },
+	"a message of several lines": {
+		row: { kind: "user", text: `${"wrapped words ".repeat(12)}\n\nlast`, header: true },
+		last: "last",
+	},
+	"text around a quote chip": {
+		row: {
+			kind: "user",
+			text: "before\n> [quote] chip @@m:msg1234\n> quoted\n\nlast",
+			header: true,
+		},
+		last: "last",
+		leftEdge: "beforechiplast",
+	},
+	"a Markdown chat message": {
+		row: { kind: "user", text: "**bold** words\n\nlast", header: true, markdown: true },
+		last: "last",
+	},
+};
+
+for (const [name, { row, last, leftEdge = last }] of Object.entries(BUBBLES)) {
+	test(`${name}: a drag from the blank part of the bubble selects the text`, async () => {
+		await render([row]);
+		const { bubble, text } = await page.evaluate(
+			(needle) => (window as unknown as FixtureWindow).fixture.bubbleBoxes(0, needle),
+			last,
+		);
+		const start = { x: text.left, y: text.y };
+		const end = { x: text.right, y: text.y };
+		const below = bubble.bottom - 3;
+		const drags: Record<string, [Point, Point]> = {
+			"right of the text, leftwards": [{ x: text.right + 25, y: text.y }, start],
+			"right edge, leftwards": [{ x: bubble.right - 3, y: text.y }, start],
+			"below the text, leftwards": [{ x: text.right + 8, y: below }, start],
+			"left edge, rightwards": [{ x: bubble.left + 3, y: text.y }, end],
+			"text to the right blank": [start, { x: text.right + 25, y: text.y }],
+			"text to the blank below": [start, { x: text.right + 25, y: below }],
+		};
+		const got: Record<string, string | null> = {};
+		for (const [label, [from, to]] of Object.entries(drags))
+			got[label] = await dragBetween(from, to);
+		expect(got).toEqual({
+			...Object.fromEntries(Object.keys(drags).map((label) => [label, last])),
+			"left edge, rightwards": leftEdge,
+		});
+	});
+}
+
+test("the name and time row is never selected, and a drag that drifts onto it keeps the text", async () => {
+	await render([
+		{ kind: "assistant", text: "earlier answer" },
+		{ kind: "user", text: "提交", header: true },
+	]);
+	const { bubble, text } = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.bubbleBoxes(1, "提交"),
+	);
+	const right = { x: text.right + 25, y: text.y };
+	const name = { x: bubble.left + 50, y: bubble.top + 20 };
+	expect(await dragBetween(right, name)).toBe("提交");
+	expect(await dragBetween(name, right)).toBe("提交");
+	expect(await dragBetween(name, { x: bubble.right - 20, y: name.y })).toBeNull();
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.selectAll());
+	expect((await copyAndPaste()).plain).toBe("earlier answer\n提交");
+});
