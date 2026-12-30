@@ -19,7 +19,7 @@ const snapshot: PublicQuotaSnapshot = {
 };
 
 test("maps public windows, resets, balances and plan using the shared severity thresholds", () => {
-	const view = quotaSnapshotView(snapshot, "Provider", t);
+	const view = quotaSnapshotView(snapshot, "Provider", t, undefined, 6);
 	expect(view.title).toBe("Provider");
 	expect(view.windows[0]).toMatchObject({
 		remainingPercent: 20,
@@ -58,7 +58,7 @@ test("unlimited balances do not become zero or exhausted", () => {
 
 test("preserves stale values and safe errors without looking at template-private detail", () => {
 	const value = { ...snapshot, error: "Quota refresh failed", detail: { secret: "NEVER RENDER" } };
-	const text = quotaSnapshotText(value, t);
+	const text = quotaSnapshotText(value, t, undefined, 6);
 	expect(text.detailsText).not.toContain("Quota refresh failed");
 	expect(text.detailsText).toContain("Last refresh failed");
 	expect(text.detailsText).toContain("figures may be out of date");
@@ -222,4 +222,30 @@ test("clamps out-of-range windows and leaves non-finite numbers unknown", () => 
 	);
 	expect(view.windows[0]).toMatchObject({ label: "Custom", usedPercent: 100, level: "exhausted" });
 	expect(view.windows[1]?.usedPercent).toBeNull();
+});
+
+test("balances and window amounts use at most the viewer's decimals, two by default", () => {
+	const value: PublicQuotaSnapshot = {
+		fetchedAt: 1,
+		scope: "wallet",
+		windows: [
+			{
+				kind: "monthly",
+				usedRatio: 0.5,
+				resetsAt: null,
+				used: 50.123456,
+				total: 100.5,
+				unit: "USD",
+			},
+		],
+		balances: [{ unit: "USD", remaining: 299_999.987654, total: 300_000 }],
+	};
+	const wallet = { ...value, windows: [] };
+	expect(quotaSnapshotText(wallet, t).balance).toBe("299,999.99 USD");
+	expect(quotaSnapshotText(wallet, t, 1, 0).balance).toBe("300,000 USD");
+	expect(quotaSnapshotText(wallet, t, 1, 4).balance).toBe("299,999.9877 USD");
+	const details = quotaSnapshotText(value, t, 1, 1).detailsText;
+	expect(details).toContain("50.1 USD");
+	expect(details).toContain("300,000 USD");
+	expect(details).not.toContain("987");
 });

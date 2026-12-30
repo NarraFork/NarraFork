@@ -1,6 +1,7 @@
 import type { QuotaSnapshotEntry } from "@shared/quota-snapshot";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useLocalNumberPref } from "../../../hooks/useLocalPref";
 import {
 	selectQuotaEntries,
 	useCommandCodeCliQuota,
@@ -46,6 +47,7 @@ export function buildModelMenuProviderBadges(
 	now: number,
 	t: QuotaPanelT,
 	settingsData?: BadgeSettings,
+	decimals?: number,
 ) {
 	const disabled = new Set<string>();
 	for (const values of [settingsData?.customApiProviders, settingsData?.nugProviders]) {
@@ -80,7 +82,7 @@ export function buildModelMenuProviderBadges(
 	const providerBadges: Record<string, ProviderQuotaBadge> = {};
 	const providerBalances: Record<string, ProviderBalanceBadge> = {};
 	for (const [prefix, group] of groups) {
-		const views = group.map((entry) => quotaSnapshotView(entry.snapshot, prefix, t, now));
+		const views = group.map((entry) => quotaSnapshotView(entry.snapshot, prefix, t, now, decimals));
 		const windows = views.flatMap((view, index) => {
 			const entry = group[index];
 			const plan = entry?.snapshot?.plan;
@@ -123,7 +125,7 @@ export function buildModelMenuProviderBadges(
 			(entry.snapshot.expiresAt == null ||
 				!Number.isFinite(entry.snapshot.expiresAt) ||
 				entry.snapshot.expiresAt > now)
-				? [quotaSnapshotText({ ...entry.snapshot, windows: [] }, t, now)]
+				? [quotaSnapshotText({ ...entry.snapshot, windows: [] }, t, now, decimals)]
 				: [],
 		);
 		if (balances.length) {
@@ -157,8 +159,9 @@ export function useModelMenuProviderBadges(
 	const { data } = useQuotaSnapshots(enabled);
 	useCommandCodeCliQuota(enabled);
 	const now = useQuotaNow(enabled);
+	const [decimals] = useLocalNumberPref("narrafork_balance_decimals");
 	return useMemo(
-		() => buildModelMenuProviderBadges(data?.entries ?? [], now, t, settingsData),
-		[data, settingsData, t, now],
+		() => buildModelMenuProviderBadges(data?.entries ?? [], now, t, settingsData, decimals),
+		[data, settingsData, t, now, decimals],
 	);
 }

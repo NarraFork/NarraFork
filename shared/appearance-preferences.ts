@@ -8,6 +8,8 @@ import { TYPOGRAPHY_RANGE } from "./pretext-layout/typography";
 
 export const DEFAULT_STREAM_ANIM_DURATION_MS = 320;
 export const MAX_STREAM_ANIM_DURATION_MS = 5000;
+export const DEFAULT_BALANCE_DECIMALS = 2;
+export const MAX_BALANCE_DECIMALS = 8;
 export type AppearanceValue = boolean | number | string;
 export interface AppearancePreferenceDefinition {
 	defaultSync: boolean;
@@ -50,6 +52,13 @@ export const APPEARANCE_PREFERENCES = {
 	narrafork_selection_buttons: local(true, "narrafork_selection_buttons"),
 	// Follows the account: it is one decision about canvases, not about this screen.
 	narrafork_canvas_actions: { ...local(false, "narrafork_canvas_actions"), defaultSync: true },
+	// Most decimals shown on provider balances and allowances that carry a unit.
+	narrafork_balance_decimals: {
+		...local(DEFAULT_BALANCE_DECIMALS, "narrafork_balance_decimals"),
+		defaultSync: true,
+		min: 0,
+		max: MAX_BALANCE_DECIMALS,
+	},
 	// Retired: these switches were removed. The entries stay so an account that synced one still
 	// validates (`isAccountAppearanceValues` rejects the WHOLE stored object on one unknown key,
 	// which would drop every other synced preference).

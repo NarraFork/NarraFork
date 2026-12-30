@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	formatBalanceAmount,
 	formatQuotaAmount,
 	formatQuotaBadgeText,
 	formatQuotaCountdown,
@@ -43,6 +44,18 @@ describe("quota panel view", () => {
 			expect(formatQuotaAmount(value)).toBe(expected);
 		},
 	);
+	test.each([
+		[0, 2, "0"],
+		[12.5, 2, "12.5"],
+		[12.3456, 2, "12.35"],
+		[12.3456, 0, "12"],
+		[1_234_567.891, 1, "1,234,567.9"],
+		[0.001234, 2, "0.0012"],
+		[0.4, 0, "0.4"],
+		[-0.001234, 2, "-0.0012"],
+	] as const)("shows a balance of %s with at most %s decimals", (value, decimals, expected) => {
+		expect(formatBalanceAmount(value, decimals)).toBe(expected);
+	});
 	test("levels follow the 25% / 10% remaining thresholds", () => {
 		expect(quotaLevelForRemaining(null)).toBe("unknown");
 		expect(quotaLevelForRemaining(26)).toBe("ok");

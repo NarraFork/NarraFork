@@ -1,4 +1,5 @@
 import { NumberInput, SegmentedControl, Stack, Text } from "@mantine/core";
+import { MAX_BALANCE_DECIMALS } from "@shared/appearance-preferences";
 import {
 	DEFAULT_PASTE_ATTACHMENT_CHARS,
 	PASTE_ATTACHMENT_CHARS_MAX,
@@ -6,7 +7,8 @@ import {
 } from "@shared/composer-paste";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocalPref } from "../../hooks/useLocalPref";
+import { useLocalNumberPref, useLocalPref } from "../../hooks/useLocalPref";
+import { DraftNumberInput } from "../common/DraftNumberInput";
 import { LanguageSwitcher } from "../LanguageSwitcher";
 import type { AppearanceSectionProps } from "./AppearanceSection";
 import {
@@ -31,6 +33,7 @@ export function ConversationSection({
 	const [lodAltGesture, setLodAltGesture] = useLocalPref("narrafork_lod_alt_gesture");
 	const [selectionButtons, setSelectionButtons] = useLocalPref("narrafork_selection_buttons");
 	const [canvasActions, setCanvasActions] = useLocalPref("narrafork_canvas_actions");
+	const [balanceDecimals, setBalanceDecimals] = useLocalNumberPref("narrafork_balance_decimals");
 	const [localPasteChars, setLocalPasteChars] = useState<number | string | null>(null);
 
 	return (
@@ -196,6 +199,20 @@ export function ConversationSection({
 						})
 					}
 				/>
+				<AppearancePreferenceRow
+					preferenceKey="narrafork_balance_decimals"
+					label={t("balanceDecimals")}
+				>
+					<DraftNumberInput
+						label={t("balanceDecimals")}
+						description={t("balanceDecimalsDesc")}
+						value={balanceDecimals}
+						onCommit={setBalanceDecimals}
+						min={0}
+						max={MAX_BALANCE_DECIMALS}
+						allowDecimal={false}
+					/>
+				</AppearancePreferenceRow>
 			</SettingsCard>
 			<SettingsCard title={t("recentTabsSubSection")}>
 				<Switch

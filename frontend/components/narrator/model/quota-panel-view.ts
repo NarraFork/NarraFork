@@ -8,6 +8,7 @@
  * and the clock, so tests can pin it without rendering.
  */
 
+import { DEFAULT_BALANCE_DECIMALS } from "@shared/appearance-preferences";
 import { formatLocaleNumber } from "../../../lib/intl-format";
 
 /** Ordered by severity; `unknown` is "no number to judge by". */
@@ -49,6 +50,8 @@ export interface QuotaWindowView {
 	/** Optional period-specific amount and currency; never an unlabeled wallet balance. */
 	remainingAmount?: number | null;
 	unit?: string;
+	/** Most decimals shown on amounts that carry a unit; the viewer's preference. */
+	decimals?: number;
 	/** Epoch ms the window refills, or null when unknown. */
 	resetAt: number | null;
 	/** Translation key for the reset caption (takes `time`); defaults to `quotaPanel.resetsIn`. */
@@ -195,12 +198,26 @@ export function formatQuotaAmount(value: number): string {
 		: rounded;
 }
 
-/** Preserve monetary precision and keep each absolute amount attached to its period unit. */
-export function formatQuotaWindowAmount(value: number, unit?: string): string {
-	const amount = unit
-		? formatLocaleNumber(value, { maximumSignificantDigits: 12 })
+/**
+ * A balance with at most `decimals` decimals. An amount too small for them keeps two
+ * significant digits, so money that is left never reads as zero.
+ */
+export function formatBalanceAmount(value: number, decimals = DEFAULT_BALANCE_DECIMALS): string {
+	const roundsToZero = value !== 0 && Number(value.toFixed(decimals)) === 0;
+	return formatLocaleNumber(
+		value,
+		roundsToZero ? { maximumSignificantDigits: 2 } : { maximumFractionDigits: decimals },
+	);
+}
+
+/** Keep each absolute amount attached to its period unit. */
+export function formatQuotaWindowAmount(
+	value: number,
+	window: Pick<QuotaWindowView, "unit" | "decimals">,
+): string {
+	return window.unit
+		? `${formatBalanceAmount(value, window.decimals)} ${window.unit}`
 		: formatQuotaAmount(value);
-	return unit ? `${amount} ${unit}` : amount;
 }
 
 /**
@@ -239,11 +256,11 @@ export function formatQuotaSummaryLines(
 				: ` · ${t("quotaPanel.resetsIn", { time: formatQuotaCountdown(window.resetAt - now, t) })}`;
 		const amounts =
 			window.used != null && window.limit != null
-				? ` · ${t("quotaPanel.usedOfLimit", { used: formatQuotaWindowAmount(window.used, window.unit), limit: formatQuotaWindowAmount(window.limit, window.unit) })}`
+				? ` · ${t("quotaPanel.usedOfLimit", { used: formatQuotaWindowAmount(window.used, window), limit: formatQuotaWindowAmount(window.limit, window) })}`
 				: "";
 		const amountLeft =
 			window.remainingAmount != null
-				? ` · ${t("quotaSnapshot.remainingAmount", { amount: formatQuotaWindowAmount(window.remainingAmount, window.unit) })}`
+				? ` · ${t("quotaSnapshot.remainingAmount", { amount: formatQuotaWindowAmount(window.remainingAmount, window) })}`
 				: "";
 		return `${window.label}: ${remaining}${amounts}${amountLeft}${reset}`;
 	});
