@@ -2021,10 +2021,9 @@ export class PluginManager {
 					}));
 					await this.restorePluginAccess(pluginId);
 					await this.refreshCatalog("activate");
-					// The runtime is already up, so pulling the model catalog costs no extra
-					// activation. Discovery failure must not fail activation: the provider stays
-					// registered with a stale catalog and can be refreshed again later.
-					await this.refreshProviderCatalogs(pluginId);
+					// Discovery may join a refresh whose provider client is waiting for this
+					// activation. Never wait for that round while holding the lifecycle lock.
+					void this.refreshProviderCatalogs(pluginId);
 					return this.requireStatus(pluginId);
 				} catch (error) {
 					this.hostServices.revokeRuntime(pluginId);
