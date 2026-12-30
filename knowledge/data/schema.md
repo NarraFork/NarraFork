@@ -22,6 +22,7 @@ anchors:
   - server/db/alias-selector-backfill.ts
   - server/db/immediate-transactions.ts
   - server/db/statement-reuse.ts
+  - server/db/sql-text-builder.ts
 keywords:
   - narrator_runtime
   - schema.ts
@@ -54,6 +55,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - 服务进程之外写主库的运维工具（`db/migrate.ts`、`server/scripts/repair-plugin-authority.ts`）经 `db/offline-connection.ts:openOfflineDatabase` 打开：先拿数据目录的实例锁（`lib/instance-lock.ts:acquireInstanceLock`，与服务启动时同一把），活着的服务持锁时抛 `LiveServiceHoldsDatabaseError` 拒绝写，写的期间服务也起不来，进程退出时释放；陈旧锁照服务启动的规则清掉，`NARRAFORK_FORCE_UNLOCK=1` 可强行接管。`server/scripts/approve-all.ts` 是运行中服务的 HTTP 客户端，不拿锁，它每轮只经 `openDatabase` 写一条短期 `auth_sessions` 行并立即关闭连接。
 - 主库写事务默认 `BEGIN IMMEDIATE`（`immediate-transactions.ts`）：`openDatabase` 给原生连接装上，`index.ts:createMainDb` 给 Drizzle 句柄装上。原因是延迟事务先读后写时，只要别的连接在中间提交过，第一次写就直接报 `SQLITE_BUSY_SNAPSHOT`，`busy_timeout` 管不到；IMMEDIATE 在 BEGIN 时拿写锁，冲突在那里走 busy handler。只读又想要普通快照的事务可显式用 `.deferred()` 或 `{ behavior: "deferred" }`；嵌套事务照旧是 SAVEPOINT。默认调用（原生 `conn.transaction(fn)()`、Drizzle `db.transaction`）抛出的锁错误不在 `withDbRetry` 尝试里时会被计数并记限流日志（`lib/db-busy.ts:recordDbLockError`，见[主线程性能规则](../platform/main-thread.md)），然后原样抛出。
 - 主连接上的 Drizzle 复用编译好的语句（`statement-reuse.ts:withStatementReuse`，由 `index.ts:createMainDb` 装上）：同一句 SQL 在一个连接上只编译一次，超过 `STATEMENT_CACHE_SIZE` 句时淘汰最久没用的。只复用语句，不缓存结果行；表结构变化后 SQLite 会自己重新编译。`db.session.client` 和 `$client` 仍是真实连接，读工作线程靠它们取文件路径。共用的语句不能用 `iterate()` 边读边交错执行。测试要看主连接执行了哪些 SQL 时用 `tests/sql-spy.ts:spyOnSql`，只盯 `prepare` 会漏掉 Drizzle 的查询。
+- Drizzle 拼 SQL 文本用的是 `sql-text-builder.ts` 的实现（`index.ts` 加载时由 `installSqlTextBuilder` 换掉 `SQL.prototype.buildQueryFromSourceParams`），输出和 Drizzle 自带的逐字相同，只省掉重复的类判断和逐层拷贝。升级 `drizzle-orm` 时要对照它的 `sql/sql.js` 检查这个函数有没有变，由 `sql-text-builder.test.ts` 两边对跑钉着。
 - `ensure-columns.ts:ensureColumns` 在迁移后按 schema 补缺失列，兜底迁移历史与实际库分叉的情况。补列时只写默认值；某列的迁移若还要为旧行推导数据，就把同一条语句登记进 `BACKFILL_ON_ADD`，补列后紧接着执行一次（目前是 `narrator_tool_calls.output_cleared` 的 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL`），失败只记日志不阻塞启动。
 - 改 schema 必须同步 `data-portability`（`SNAPSHOT_TABLES` / `copyTable` / `clearData`），见 [数据导入导出](portability.md)。
 - 本机工作树退役表 `narrator_worktree_retirements` 按 `operation_id` 唯一标识一次操作，`(device_id, worktree_path)` 唯一。`phase` 为 `prepared` / `dispatching` / `git_removed`，`recovery_json` 记录原登记、团队项关联版本、需自动收尾的隔离工作项 ID、端口与布局；它和检出身份证据 `evidence` 合计不得大于 256 KiB。不设会随原登记或团队项删除的外键，不保存授权；事务撤登记、恢复及冲突处理见 [会话 worktree](../git/worktrees.md)。

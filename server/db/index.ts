@@ -66,7 +66,10 @@ import {
 	installResourceProtectionTriggers,
 } from "./resource-protection-index";
 import * as schema from "./schema";
+import { installSqlTextBuilder } from "./sql-text-builder";
 import { withStatementReuse } from "./statement-reuse";
+
+installSqlTextBuilder();
 
 /**
  * Which database this process runs on. Resolved once, here, from the explicit configuration
