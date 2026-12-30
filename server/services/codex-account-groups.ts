@@ -72,8 +72,10 @@ export function createCodexAccountGroup(input: {
 	prefix?: string;
 	credentialIds?: readonly string[];
 }): CodexAccountGroup {
-	const wanted = input.prefix ?? "codex";
-	const allocated = createGroupAllocator().allocate({ id: generateShortId(), prefix: wanted });
+	const allocated = createGroupAllocator().allocate(
+		{ id: generateShortId(), prefix: input.prefix ?? "codex" },
+		settings.codex?.nextGroupNumber,
+	);
 	if (input.prefix && allocated.prefix !== input.prefix)
 		throw new ValidationError(
 			`Provider prefix "${input.prefix}" is already in use. Please choose a different prefix.`,
@@ -105,6 +107,13 @@ export function deleteCodexAccountGroup(id: string): void {
 			groups.findIndex((entry) => entry.id === id),
 			1,
 		);
+		// Sessions store only the prefix. Keep a single high-water mark rather than a
+		// list of old groups; an explicit prefix remains an administrator's choice.
+		const number = Number(/^codex-([1-9]\d{0,14})$/.exec(prefix)?.[1]);
+		if (number >= (next.codex?.nextGroupNumber ?? 2)) {
+			next.codex = { ...next.codex, nextGroupNumber: number + 1 };
+		}
+		if (next.agent.defaultModel.startsWith(`${prefix}:`)) next.agent.defaultModel = "";
 		purgeStaleAgentModelRefs(next, (candidate) => candidate === prefix);
 		// A later source with the same prefix must not start out switched off.
 		next.agent.disabledProviders = (next.agent.disabledProviders ?? []).filter(

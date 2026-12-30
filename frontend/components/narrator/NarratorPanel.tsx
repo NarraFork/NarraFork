@@ -1659,6 +1659,7 @@ function NarratorPanelBody({
 		attachedImages.length + attachedTextFiles.length + attachedMedia.length > 0;
 	const composerSendable = composerHasText || composerHasAttachments;
 
+	const panelRootRef = useRef<HTMLDivElement>(null);
 	// Index-based keyboard navigation for permission buttons. Kept lifted here:
 	// the ctx value wraps the whole panel via PermEnterHintCtx.Provider (consumed
 	// by nested permission children) and the global keydown handler reads the
@@ -1667,6 +1668,7 @@ function NarratorPanelBody({
 		pendingPermissionId: renderPermCb.pendingPermission?.id ?? null,
 		pendingPermissionToolName: renderPermCb.pendingPermission?.toolName,
 		composerSendable,
+		panelRootRef,
 		composerRef,
 	});
 
@@ -1687,7 +1689,6 @@ function NarratorPanelBody({
 		clearInterruptTimer,
 	} = useInterruptLongPress({ narratorId, interruptMutation, t });
 
-	const panelRootRef = useRef<HTMLDivElement>(null);
 	const shortcutsEnabled =
 		!isWorkspacePreview && fileDrawerVisible && !isModelTrace && canOpenTerminals !== false;
 	useNarratorKeyboardShortcuts({

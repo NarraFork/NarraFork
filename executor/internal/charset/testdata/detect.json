@@ -1,5 +1,10 @@
 [
 	{
+		"sample": "7-bit ISO-2022-JP with JIS X 0208 shifts",
+		"dataB64": "b2xkChskQiQiGyhCChskQiQiGyhCChskQiQiGyhCCg==",
+		"want": "iso-2022-jp"
+	},
+	{
 		"sample": "English in utf-8",
 		"dataB64": "VGhpcyBpcyBhIGZpbGUgdGhhdCBjb250YWlucyBwbGFpbiB0ZXh0IGZvciB0aGUgdGVzdCBvZiB0aGUgcmVhZGVyLgpUaGUgcXVpY2sgYnJvd24gZm94IGp1bXBzIG92ZXIgdGhlIGxhenkgZG9nLgpUaGlzIGlzIGEgZmlsZSB0aGF0IGNvbnRhaW5zIHBsYWluIHRleHQgZm9yIHRoZSB0ZXN0IG9mIHRoZSByZWFkZXIuClRoZSBxdWljayBicm93biBmb3gganVtcHMgb3ZlciB0aGUgbGF6eSBkb2cuCg==",
 		"want": "utf-8"

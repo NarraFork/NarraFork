@@ -2,6 +2,7 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import { enterOwnedByTarget, inActivePermButtonBar } from "./enter-ownership";
+import { useNarratorShortcutOwner } from "./use-narrator-keyboard-shortcuts";
 
 /** Value shape published on PermEnterHintCtx (see tool-call-contexts). */
 export interface PermEnterHintCtxValue {
@@ -21,7 +22,8 @@ export interface UsePermissionFocusNavOptions {
 	/** Whether the composer currently has sendable content (suppresses the hint). */
 	composerSendable: boolean;
 	/** Shared composer handle — the keydown guard reads its live textarea state. */
-	composerRef: React.RefObject<NarratorComposerHandle | null>;
+	composerRef: React.RefObject<Pick<NarratorComposerHandle, "ownsTextarea" | "isTextEmpty"> | null>;
+	panelRootRef: React.RefObject<HTMLElement | null>;
 }
 
 export interface UsePermissionFocusNavResult {
@@ -46,6 +48,7 @@ export function usePermissionFocusNav(
 	options: UsePermissionFocusNavOptions,
 ): UsePermissionFocusNavResult {
 	const { pendingPermissionId, pendingPermissionToolName, composerSendable, composerRef } = options;
+	const ownsShortcut = useNarratorShortcutOwner(options.panelRootRef);
 
 	const permHintActive =
 		!composerSendable && !!pendingPermissionId && pendingPermissionToolName !== "AskUserQuestion";
@@ -107,8 +110,15 @@ export function usePermissionFocusNav(
 	useEffect(() => {
 		if (effectiveFocusIndex == null) return;
 		const handler = (e: KeyboardEvent) => {
-			// Don't intercept if user is typing in an input/textarea (other than the main one)
+			if (e.key !== "Enter" && e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
 			const target = e.target as HTMLElement | null;
+			// An Agent approval is portaled outside its panel. Route it by request, not dock focus.
+			const dialog = target?.closest?.<HTMLElement>("[data-vlist-subagent-permission]");
+			if (dialog) {
+				if (dialog.dataset.vlistSubagentPermission !== pendingPermissionId) return;
+			} else if (!ownsShortcut(target)) return;
+
+			// Don't intercept if user is typing in an input/textarea (other than the main one)
 			if (
 				target &&
 				(target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
@@ -160,7 +170,7 @@ export function usePermissionFocusNav(
 		};
 		window.addEventListener("keydown", handler);
 		return () => window.removeEventListener("keydown", handler);
-	}, [effectiveFocusIndex, permButtonCount, composerRef]);
+	}, [effectiveFocusIndex, permButtonCount, composerRef, ownsShortcut, pendingPermissionId]);
 
 	return { effectiveFocusIndex, permEnterHintCtxValue };
 }

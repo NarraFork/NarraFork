@@ -541,22 +541,23 @@ export function createPluginPlatformServices(
 	const deletePluginSecret = (pluginId: string, key: string) =>
 		secretVault.deleteSecret({ pluginId, key });
 
-	// Dispatch for commands a plugin declares with `handler: "server"`. Before this existed,
-	// `commands.execute` only resolved host-registered handlers (`commandRegistry` above), so
-	// a plugin-declared command was unreachable dead code.
+	// Commands and providers can wake an idle process, but not start a backend that has
+	// never been activated. A live process can still be waiting for the manager to bind it.
+	const resolveBoundRuntime = async (pluginId: string, reason: string) => {
+		const current = runtimeSupervisor.get(pluginId);
+		if (!current || hostServices.hasActiveRuntimeBinding(current)) return current;
+		if (!["stopped", "starting", "handshaking", "active", "degraded"].includes(current.state)) {
+			return undefined;
+		}
+		await toolBridge.activatePlugin(pluginId, reason);
+		const runtime = runtimeSupervisor.get(pluginId);
+		return runtime && hostServices.hasActiveRuntimeBinding(runtime) ? runtime : undefined;
+	};
 	const pluginCommandRegistry =
 		options.pluginCommandRegistry ??
 		new PluginCommandRegistry({
-			resolveRuntime: async (pluginId, contributionId) => {
-				let runtime = runtimeSupervisor.get(pluginId);
-				// A panel can stay open longer than its idle backend, and nothing else would start
-				// that again. A backend that never ran still needs its view's `onView`.
-				if (runtime && ["stopped", "starting", "handshaking"].includes(runtime.state)) {
-					await toolBridge.activatePlugin(pluginId, `onCommand:${contributionId}`);
-					runtime = runtimeSupervisor.get(pluginId);
-				}
-				return runtime && ["active", "degraded"].includes(runtime.state) ? runtime : undefined;
-			},
+			resolveRuntime: (pluginId, contributionId) =>
+				resolveBoundRuntime(pluginId, `onCommand:${contributionId}`),
 		});
 
 	/**
@@ -684,16 +685,13 @@ export function createPluginPlatformServices(
 	const providerClientPool =
 		options.providerClientPool ??
 		new PluginProviderClientPool(async (pluginId, { reason }) => {
-			const existing = runtimeSupervisor.get(pluginId);
-			if (existing && ["active", "degraded"].includes(existing.state)) {
-				return existing as unknown as ProviderRuntimeLike;
+			const runtime = await resolveBoundRuntime(pluginId, reason);
+			if (!runtime) {
+				if (!runtimeSupervisor.get(pluginId))
+					throw new Error(`Runtime is not registered: ${pluginId}`);
+				throw new Error(`Provider runtime is unavailable: ${pluginId}`);
 			}
-			const started = await runtimeSupervisor.start(pluginId);
-			// The process is up, but the manager still has to bind this generation to the host;
-			// until then the plugin's own host calls (config, secrets, storage) are refused.
-			await toolBridge.activatePlugin(pluginId, reason);
-			logger.debug("plugin runtime activated for provider use", { pluginId, reason });
-			return started as unknown as ProviderRuntimeLike;
+			return runtime as unknown as ProviderRuntimeLike;
 		});
 	// Merges vault-held credentials into the config sent to a plugin. Shared by the
 	// adapter factory and the catalog refresher so chat and model enumeration authenticate

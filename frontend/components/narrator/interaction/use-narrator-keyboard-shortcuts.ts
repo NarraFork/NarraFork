@@ -1,4 +1,4 @@
-import { type RefObject, useContext, useEffect, useEffectEvent } from "react";
+import { type RefObject, useCallback, useContext, useEffect, useEffectEvent } from "react";
 import { IS_MAC } from "../../../lib/app-shortcuts";
 import { DockviewSurfaceApiContext } from "../../dockview/surface-api";
 
@@ -40,6 +40,21 @@ export function isInterruptNarratorShortcut(
 	);
 }
 
+/** Tab can move into another visible panel without changing Dockview's active panel. */
+export function useNarratorShortcutOwner(panelRootRef: RefObject<HTMLElement | null>) {
+	const surface = useContext(DockviewSurfaceApiContext);
+	return useCallback(
+		(target: Element | null) => {
+			const root = panelRootRef.current;
+			if (!root) return false;
+			const focused = target?.closest?.("[data-narrator-panel]");
+			if (focused) return focused === root;
+			return !surface || !!surface.current?.activePanel?.view.content.element.contains(root);
+		},
+		[panelRootRef, surface],
+	);
+}
+
 export function useNarratorKeyboardShortcuts({
 	panelRootRef,
 	composerRef,
@@ -55,19 +70,13 @@ export function useNarratorKeyboardShortcuts({
 	onInterrupt: () => void;
 	isMac?: boolean;
 }) {
-	const surface = useContext(DockviewSurfaceApiContext);
+	const ownsShortcut = useNarratorShortcutOwner(panelRootRef);
 	const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
 		const focus = canFocusComposer && isFocusComposerShortcut(event, isMac);
 		const interrupt = canInterrupt && isInterruptNarratorShortcut(event, isMac);
 		if ((!focus && !interrupt) || event.keyCode === 229) return;
-		const root = panelRootRef.current;
-		if (!root || root.ownerDocument.querySelector('[aria-modal="true"]')) return;
-
-		const target = event.target as Element | null;
-		const focused = target?.closest?.("[data-narrator-panel]");
-		if (focused && focused !== root) return;
-		if (!focused && surface && !surface.current?.activePanel?.view.content.element.contains(root))
-			return;
+		if (!ownsShortcut(event.target as Element | null)) return;
+		if (panelRootRef.current?.ownerDocument.querySelector('[aria-modal="true"]')) return;
 		if (focus && !composerRef.current) return;
 		event.preventDefault();
 		if (interrupt) onInterrupt();

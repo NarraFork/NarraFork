@@ -30,7 +30,7 @@ keywords:
   - 插件覆盖层
   - plugin-event
 status: draft
-verified_at: 776dbf07e
+verified_at: 543f951a0
 ---
 # 插件系统
 

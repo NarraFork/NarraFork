@@ -51,7 +51,6 @@ import narratorZh from "../../../locales/zh-CN/narrator.json";
 import outlineZh from "../../../locales/zh-CN/outline.json";
 import settingsZh from "../../../locales/zh-CN/settings.json";
 import type { AsyncQuestion, PendingPermission } from "../../../types/narrator";
-import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import { usePermissionFocusNav } from "../interaction/use-permission-focus-nav";
 import { RenderLodCtx } from "../lod/RenderLodCtx";
 import type { MessageListHandle } from "../message/message-list-handle";
@@ -78,6 +77,7 @@ import {
 	QuestionMessagesContext,
 } from "./vlist-permission-bridge";
 import { predictInlinePermission } from "./vlist-permission-prediction";
+import { VListRowInteraction } from "./VListRowInteraction";
 
 const instance = i18next.createInstance();
 await instance.use(initReactI18next).init({
@@ -1773,26 +1773,33 @@ export async function approveDelegation() {
 const keyboardDecisions: string[] = [];
 
 /** A plain request, then an Agent's, under the panel's own keyboard navigation. */
-function KeyboardApprovals() {
+function KeyboardApprovals({ panel }: { panel?: string }) {
+	const prefix = panel ? `${panel}:` : "";
 	const [pending, setPending] = useState<PendingPermission[]>(() => [
-		permissionOf("inline"),
+		{ ...permissionOf("inline"), id: `${prefix}req-inline` },
 		{
 			...permissionOf("inline"),
-			id: "req-agent",
+			id: `${prefix}req-agent`,
 			toolUseId: "toolu_agent",
 			toolName: "Agent",
 			inputJson: { task: "Review" },
 		},
 	]);
-	const composerRef = useRef<NarratorComposerHandle | null>(null);
+	const panelRootRef = useRef<HTMLDivElement>(null);
+	const composer = useRef<HTMLTextAreaElement>(null);
+	const composerRef = useRef({
+		ownsTextarea: (el: unknown) => el === composer.current,
+		isTextEmpty: () => !composer.current?.value,
+	});
 	const { permEnterHintCtxValue } = usePermissionFocusNav({
 		pendingPermissionId: pending[0]?.id ?? null,
 		pendingPermissionToolName: pending[0]?.toolName,
 		composerSendable: false,
+		panelRootRef,
 		composerRef,
 	});
 	const nodeOf = (id: string) => {
-		const permission = pending.find((entry) => entry.id === id);
+		const permission = pending.find((entry) => entry.id === prefix + id);
 		return permission
 			? buildPermissionNode(permission, {
 					onPermissionDecision: async (requestId, decision) => {
@@ -1807,19 +1814,33 @@ function KeyboardApprovals() {
 	const data = { agentType: "explore", description: "Review", toolUseId: "toolu_agent" };
 	return (
 		<PermEnterHintCtx.Provider value={permEnterHintCtxValue}>
-			<div style={{ width: 288 }}>
+			<div ref={panelRootRef} data-narrator-panel={panel ?? ""} style={{ width: 288 }}>
+				{panel && (
+					<VListRowInteraction blockId={panel} messageId={panel} blockIndex={0} actions={{}}>
+						Message
+					</VListRowInteraction>
+				)}
 				{nodeOf("req-inline")}
 				<RenderSubagent
 					{...data}
 					measured={measureSubagentCard(data, 288, 1, { hasPendingPermission: !!agent })}
 					permissionSlot={agent}
 				/>
+				{panel && (
+					<textarea
+						ref={composer}
+						data-composer
+						onKeyDown={(e) => {
+							if (e.key === "Enter") e.preventDefault();
+						}}
+					/>
+				)}
 			</div>
 		</PermEnterHintCtx.Provider>
 	);
 }
 
-export async function mountKeyboardApprovals() {
+export async function mountKeyboardApprovals(split = false) {
 	ensureTypographyCssVars();
 	await instance.changeLanguage("en");
 	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 120 });
@@ -1832,7 +1853,14 @@ export async function mountKeyboardApprovals() {
 			<I18nextProvider i18n={instance}>
 				<MantineProvider theme={mantineTheme}>
 					<QueryClientProvider client={queryClient}>
-						<KeyboardApprovals />
+						{split ? (
+							<>
+								<KeyboardApprovals panel="a" />
+								<KeyboardApprovals panel="b" />
+							</>
+						) : (
+							<KeyboardApprovals />
+						)}
 					</QueryClientProvider>
 				</MantineProvider>
 			</I18nextProvider>,

@@ -99,7 +99,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: f090656e0
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 消息列表
 
@@ -107,7 +107,7 @@ verified_at: f090656e0
 
 ## 关键规则
 
-- 消息行上的 Shift+F10 或菜单键打开行菜单，已有文本选区时保留原生菜单。Esc 关闭后焦点回到行。进入多选后，空格切换单项，Shift+空格选择范围。会话使用块选择上下文；聊天使用宿主的消息选中集合，行缓存也比较 `messageSelectionMode`。
+- 消息行上的 Shift+F10 或菜单键打开行菜单，已有文本选区时保留原生菜单。Esc 关闭后焦点回到行。焦点在消息行本身时，Enter 不触发任一面板的审批，也不跳回输入框。进入多选后，空格切换单项，Shift+空格选择范围。会话使用块选择上下文；聊天使用宿主的消息选中集合，行缓存也比较 `messageSelectionMode`。
 - 折叠标题用 `activateOnKey` 处理标题自身的 Enter 和空格。带修饰键的点击用于选择，内嵌控件仍处理自己的操作。推理行展开与收起时保留同一个标题节点，避免键盘焦点丢失。
 - `measure-message-bubble.ts:userBodyLayout` 按占位符还原图片位置。同一上传编号可以对应多张缩略图，纯图片消息或图片全部置于正文前也不按编号去重。带 `composerDocumentSource` 且没有附件占位符时按上传列表补回前置图片；旧消息的无位置附件和 Markdown 聊天仍使用独立附件行。
 - 历史消息编辑器 `EditableComposerDocument` 接收跨草稿图文快照时，先验证整批图片，再把文字和图片交错插入。若只接受了部分图片，则撤销该批资源绑定，不插入错位的图文。

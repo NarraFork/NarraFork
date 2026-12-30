@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { FilePanelNavigationProvider } from "@frontend/components/narrator/file-panel/file-panel-navigation";
+import { confirmAuthUser, setToken } from "@frontend/lib/api/client";
 import { appearanceStore } from "@frontend/lib/appearance-preference-store";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { act } from "react";
@@ -313,6 +314,92 @@ test("an ordinary mounted canvas cannot send Q1's draft to Q2; a newly focused t
 	}
 });
 
+test("a canvas with no owner is never trusted, even with direct actions enabled", async () => {
+	const root = setupGenUiDom("ownerless", () => Response.json({ ownerUserId: null }));
+	let actions!: ReturnType<typeof useCanvasActions>;
+	function App() {
+		actions = useCanvasActions("source", file, undefined);
+		return null;
+	}
+	try {
+		await act(async () => root.render(<App />));
+		for (const enabled of [false, true]) {
+			await act(async () => actions.actDirectly(enabled));
+			expect(await actions.mayReadToolInputs({ id: "other" })).toBe(false);
+			expect(await actions.mayReadMessages({ id: "other" })).toBe(false);
+			expect(await actions.recipient("other")).toMatchObject({ confirmed: false, remember: false });
+			await act(async () => {
+				const found = await actions.prepare({
+					action: "run",
+					value: "narrators.create",
+					input: {},
+				});
+				expect(found).toMatchObject({ confirmed: false, remember: false });
+			});
+		}
+	} finally {
+		await act(async () => {
+			appearanceStore.set("narrafork_canvas_actions", false);
+		});
+		await root.dispose();
+	}
+});
+
+test("a subagent canvas uses the current root owner, not the child's copied owner", async () => {
+	let ownerUserId = "reader";
+	const root = setupGenUiDom("subagent", (url) =>
+		Response.json(
+			url.endsWith("/child")
+				? { type: "subagent", aclRootNarratorId: "parent", ownerUserId: "reader" }
+				: { type: "primary", ownerUserId },
+		),
+	);
+	let actions!: ReturnType<typeof useCanvasActions>;
+	function App() {
+		actions = useCanvasActions("child", file, undefined);
+		return null;
+	}
+	try {
+		await act(async () => root.render(<App />));
+		expect(await actions.mayReadToolInputs({ id: "other" })).toBe(true);
+		ownerUserId = "someone-else";
+		expect(await actions.mayReadToolInputs({ id: "other" })).toBe(false);
+	} finally {
+		await root.dispose();
+	}
+});
+
+for (const [value, input, firstWrite] of [
+	["narrators.create", { message: "Go" }, "/api/narrators"],
+	["narrators.update", { id: "a", model: "p:m", title: "New" }, "/api/narrators/a/model"],
+] as const) {
+	test(`${value} stops between writes if the confirming login changes`, async () => {
+		const writes: string[] = [];
+		const root = setupGenUiDom(value, (url, init) => {
+			if (init.method && init.method !== "GET") {
+				writes.push(url);
+				if (writes.length === 1) confirmAuthUser(setToken("new-login"), "other");
+			}
+			return Response.json({ id: "new", ownerUserId: "reader", ok: true });
+		});
+		let actions!: ReturnType<typeof useCanvasActions>;
+		function App() {
+			actions = useCanvasActions("source", file, undefined);
+			return null;
+		}
+		try {
+			await act(async () => root.render(<App />));
+			await act(async () => {
+				const found = await actions.prepare({ action: "run", value, input });
+				if (found) await actions.runCommand(found.prepared, "Confirmed");
+			});
+			expect(writes).toEqual([firstWrite]);
+		} finally {
+			await root.dispose();
+		}
+	});
+}
+
 test("the switch confirms commands of the viewer's own canvases only, and never a deletion", async () => {
 	const writes: string[] = [];
 	const root = setupGenUiDom("commands", (url, init) => {
@@ -334,8 +421,7 @@ test("the switch confirms commands of the viewer's own canvases only, and never 
 		actions = useCanvasActions(source, file, undefined, source);
 		return null;
 	}
-	const show = (source: string) =>
-		act(async () => root.render(<App key={source} source={source} />));
+	const show = (source: string) => act(async () => root.render(<App source={source} />));
 	const click = async (value: string, input: unknown) => {
 		let found!: Awaited<ReturnType<typeof actions.prepare>>;
 		await act(async () => {
@@ -390,7 +476,9 @@ test("the switch confirms commands of the viewer's own canvases only, and never 
 		});
 		expect(writes).toEqual(["PATCH /api/narrators/a/archive", "PATCH /api/narrators/a/title"]);
 	} finally {
-		appearanceStore.set("narrafork_canvas_actions", false);
+		await act(async () => {
+			appearanceStore.set("narrafork_canvas_actions", false);
+		});
 		await root.dispose();
 	}
 });

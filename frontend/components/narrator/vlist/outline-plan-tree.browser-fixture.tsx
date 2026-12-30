@@ -215,14 +215,20 @@ export function decisionCount(): number {
 /** The panel's keyboard navigation of a waiting request, as `NarratorPanel` hosts it. */
 function KeyboardHost({ permissionId, children }: { permissionId: string; children: ReactNode }) {
 	const composerRef = useRef<NarratorComposerHandle | null>(null);
+	const panelRootRef = useRef<HTMLDivElement>(null);
 	const { permEnterHintCtxValue } = usePermissionFocusNav({
 		pendingPermissionId: permissionId,
 		pendingPermissionToolName: "ExitPlanMode",
 		composerSendable: false,
+		panelRootRef,
 		composerRef,
 	});
 	return (
-		<PermEnterHintCtx.Provider value={permEnterHintCtxValue}>{children}</PermEnterHintCtx.Provider>
+		<PermEnterHintCtx.Provider value={permEnterHintCtxValue}>
+			<div data-narrator-panel ref={panelRootRef}>
+				{children}
+			</div>
+		</PermEnterHintCtx.Provider>
 	);
 }
 

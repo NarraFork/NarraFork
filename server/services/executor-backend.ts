@@ -84,6 +84,7 @@ import {
 	FS_STAT_RESOLVED_PATH_FEATURE,
 	FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE,
 } from "../lib/agent/execution/rpc-types";
+import { CHARSET_ANALYSIS_BYTES, detectEncoding } from "../lib/agent/tools/encoding-core";
 import { decodeBase64, encodeBase64 } from "../lib/base64";
 import { AppError } from "../lib/errors";
 import { pathsEqualForOS } from "../lib/platform-path";
@@ -539,12 +540,25 @@ export class ExecutorBackend implements ExecutionBackend {
 	async readLines(path: string, opts: ReadLinesOptions): Promise<ReadLinesResult> {
 		// A larger result would exceed the device frame limit and close the connection.
 		const maxBytes = Math.min(opts.maxBytes, this.maxBytes);
-		if (
-			!hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_LINES_V1) ||
-			(opts.detectEncoding && !hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_ENCODING_V1))
-		)
+		if (!hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_LINES_V1))
 			return this.readLinesFromPrefix(path, { ...opts, maxBytes });
 		const expectedResolvedPath = opts.expectedResolvedPath;
+		const detectOnDevice =
+			opts.detectEncoding && hasDeviceProtocolFeature(this.deviceId, FEATURE_FS_READ_ENCODING_V1);
+		let encoding: string | undefined;
+		if (opts.detectEncoding && !detectOnDevice) {
+			// Older executors can still find single-byte newlines anywhere in the file.
+			// Only UTF-16/32 require converting the prefix before splitting it here.
+			const sample = await this.readFileBytes(path, {
+				maxBytes: Math.min(CHARSET_ANALYSIS_BYTES, this.maxBytes),
+				expectedResolvedPath,
+				signal: opts.signal,
+			});
+			if (!sample.truncated) return this.readLinesFromPrefix(path, { ...opts, maxBytes }, sample);
+			encoding = detectEncoding(sample.bytes, sample.truncated);
+			if (/^utf-(16|32)/.test(encoding))
+				return this.readLinesFromPrefix(path, { ...opts, maxBytes });
+		}
 		const res = (await this.rpc(
 			"fs.readLines",
 			{
@@ -553,41 +567,46 @@ export class ExecutorBackend implements ExecutionBackend {
 				...(opts.maxLines !== undefined ? { maxLines: opts.maxLines } : {}),
 				...(opts.maxLineBytes !== undefined ? { maxLineBytes: opts.maxLineBytes } : {}),
 				maxBytes,
-				...(opts.detectEncoding ? { detectEncoding: true } : {}),
+				...(detectOnDevice ? { detectEncoding: true } : {}),
 				...(expectedResolvedPath ? { expectedResolvedPath } : {}),
 			},
 			{
 				signal: opts.signal,
 				requiredFeatures: [
 					FEATURE_FS_READ_LINES_V1,
-					...(opts.detectEncoding ? [FEATURE_FS_READ_ENCODING_V1] : []),
+					...(detectOnDevice ? [FEATURE_FS_READ_ENCODING_V1] : []),
 					...(expectedResolvedPath ? [FS_READ_ATOMIC_RESOLVED_PATH_FEATURE] : []),
 				],
 			},
 		)) as FsReadLinesResult;
 		if (expectedResolvedPath)
 			this.assertResolvedPath("fs.readLines", res.resolvedPath, expectedResolvedPath);
+		const bytes = decodeBase64(res.dataB64);
+		// A short sample may contain only an ASCII header.
+		if (encoding === "utf-8") encoding = detectEncoding(bytes, res.truncated);
+		encoding ??= res.encoding;
 		return {
-			bytes: decodeBase64(res.dataB64),
+			bytes,
 			lineCount: res.lineCount,
 			...(res.totalLines !== undefined && { totalLines: res.totalLines }),
 			truncated: res.truncated,
 			...(res.cutLines && { cutLines: res.cutLines }),
-			...(res.encoding && { encoding: res.encoding }),
+			...(encoding && { encoding }),
 			totalSize: res.totalSize,
 			resolvedPath: res.resolvedPath,
 		};
 	}
 
 	/**
-	 * readLines on an executor without fs.readLines: one fs.read from the start of the
-	 * file, as before that method existed. Lines past it are an error, not an empty range.
+	 * Fall back to one prefix for executors without line reads or unable to split
+	 * wide encodings. Lines past it are an error, not an empty range.
 	 */
 	private async readLinesFromPrefix(
 		path: string,
 		opts: ReadLinesOptions,
+		prefix?: ReadBytesResult,
 	): Promise<ReadLinesResult> {
-		const prefix = await this.readFileBytes(path, {
+		prefix ??= await this.readFileBytes(path, {
 			maxBytes: Math.min(OLD_EXECUTOR_LINE_PREFIX_BYTES, this.maxBytes),
 			expectedResolvedPath: opts.expectedResolvedPath,
 			signal: opts.signal,

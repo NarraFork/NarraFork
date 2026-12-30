@@ -852,7 +852,7 @@ function ApprovalAction({ permissionSlot, measured, labels, onOpenSession }: Car
 				>
 					{/* Focus starts on the form, not on the close button, so Enter keeps deciding it. */}
 					<div
-						data-vlist-subagent-permission
+						data-vlist-subagent-permission={requestId ?? ""}
 						data-autofocus
 						tabIndex={-1}
 						style={{ outline: "none" }}

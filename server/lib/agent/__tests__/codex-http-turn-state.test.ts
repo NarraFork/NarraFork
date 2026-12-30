@@ -6,6 +6,8 @@
  * it must never leak into the next independent request.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { setOutboundFetchOverrideForTest } from "../../net/outbound-fetch";
+import { __resetProviderAddressesForTests } from "../backup-address";
 import { CodexProvider } from "../codex-provider";
 import { OpenAIProvider } from "../openai-provider";
 import { resetUnsupportedParameterMemory } from "../unsupported-parameter-fallback";
@@ -16,7 +18,9 @@ type Captured = {
 	body: Record<string, unknown>;
 };
 
-function makeProvider(overrides: Record<string, string> = {}): OpenAIProvider {
+function makeProvider(
+	overrides: Partial<ConstructorParameters<typeof OpenAIProvider>[0]> = {},
+): OpenAIProvider {
 	return new OpenAIProvider({
 		id: "codex",
 		name: "Codex",
@@ -63,7 +67,42 @@ const genMeta = (p: OpenAIProvider) =>
 		reasoningEffort: "high",
 	});
 
+function mockFailover(...responses: Response[]) {
+	const requests: Captured[] = [];
+	setOutboundFetchOverrideForTest(async (input, init) => {
+		requests.push({
+			url: String(input),
+			headers: headersOf(init),
+			body: JSON.parse(String(init?.body)),
+		});
+		const response = responses.shift();
+		if (!response) throw new Error("Unexpected extra request");
+		return response;
+	});
+	const provider = makeProvider({
+		baseUrl: "https://relay.invalid/main",
+		backupBaseUrls: ["https://relay.invalid/backup"],
+		// Skip direct TCP probes; the outbound fetch above is entirely in memory.
+		proxy: { mode: "custom", url: "http://proxy.invalid" },
+	});
+	const routes = () =>
+		requests.map(({ url, headers }) => [new URL(url).pathname, headers["x-codex-turn-state"]]);
+	return { provider, requests, routes };
+}
+
+function rejectCacheKey(route: string) {
+	return Response.json(
+		{ error: { message: "Unsupported parameter: prompt_cache_key" } },
+		{
+			status: 400,
+			headers: { "x-codex-turn-state": route },
+		},
+	);
+}
+
 afterEach(() => {
+	setOutboundFetchOverrideForTest(null);
+	__resetProviderAddressesForTests();
 	resetUnsupportedParameterMemory();
 });
 
@@ -222,6 +261,58 @@ describe("codex HTTP turn-state", () => {
 			globalThis.fetch = realFetch;
 		}
 	});
+
+	test("chat retries and continuations replay only the selected address's first token", async () => {
+		const { provider, requests, routes } = mockFailover(
+			sseResponse({ "x-codex-turn-state": "main" }),
+			new Response(null, { status: 502 }),
+			rejectCacheKey("backup"),
+			sseResponse({ "x-codex-turn-state": "later" }),
+			new Response(null, { status: 504 }),
+			sseResponse(),
+		);
+		const params = {
+			codexHttpTurn: {},
+			conversationId: "thread",
+			turnId: "turn",
+			model: "codex:gpt-6.1-sol",
+			cwd: ".",
+			history: [],
+			content: "continue",
+			tools: [],
+			toolResults: [],
+			signal: new AbortController().signal,
+		};
+		for (let i = 0; i < 3; i++) await Array.fromAsync(provider.chat(params));
+		expect(requests[2].body.prompt_cache_key).toBe("thread");
+		expect(requests[3].body.prompt_cache_key).toBeUndefined();
+		expect(routes()).toEqual([
+			["/main/responses", undefined],
+			["/main/responses", "main"],
+			["/backup/responses", undefined],
+			["/backup/responses", "backup"],
+			["/backup/responses", "backup"],
+			["/main/responses", "main"],
+		]);
+	});
+
+	test.each(["generateWithMeta", "generateWithHistoryWithMeta"] as const)(
+		"%s does not send the main token when the retry fails over",
+		async (method) => {
+			const { provider, routes } = mockFailover(
+				rejectCacheKey("main"),
+				new Response(null, { status: 502 }),
+				sseResponse(),
+			);
+			if (method === "generateWithMeta") await genMeta(provider);
+			else await provider.generateWithHistoryWithMeta("Title", "hello", "codex:gpt-6.1-sol");
+			expect(routes()).toEqual([
+				["/main/responses", undefined],
+				["/main/responses", "main"],
+				["/backup/responses", undefined],
+			]);
+		},
+	);
 
 	test("replays a captured x-codex-turn-state on the same-turn retry", async () => {
 		const provider = makeProvider();

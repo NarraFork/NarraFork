@@ -21,6 +21,7 @@ anchors:
   - server/lib/opencode-quota-wait.ts
   - server/lib/provider-balance-adapters.ts
   - server/lib/provider-balance-cache.ts
+  - server/lib/__tests__/provider-balance-cache.test.ts
   - server/lib/provider-balance-engine.ts
   - server/lib/provider-balance-transport.ts
   - server/lib/provider-key-quota.ts
@@ -76,7 +77,7 @@ keywords:
   - cachedOnly
   - expectedGeneration
 status: draft
-verified_at: 7476b143f
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 
 # 供应商余额与额度
@@ -96,6 +97,7 @@ verified_at: 7476b143f
 - [QuotaSnapshotIndicator](../../frontend/components/narrator/model/QuotaSnapshotIndicator.tsx) 与 [quota-snapshot-view](../../frontend/components/narrator/model/quota-snapshot-view.ts) 统一徽标、窗口绝对用量、未知 / 过期 / 无限额和错误展示；[quota-panel-view](../../frontend/components/narrator/model/quota-panel-view.ts) 负责额度条与文本格式。余额和带单位的窗口用量最多显示几位小数由偏好 `narrafork_balance_decimals` 决定（设置 → 会话与输入，随账号同步，默认 2 位），会舍入成 0 的非零余额保留两位有效数字。不显示原始 error。
 - 中转站 [ProviderBalanceCache](../../server/lib/provider-balance-cache.ts) 只处理启用、有 Key / baseUrl 且非 Kimi / OpenCode / DeepSeek 的来源；逐把查询可用的 Key，条目按凭据 id 存；供应商级读取（摘要、generation）仍取新请求会用的那把（`selected`），`read()` 也只返回它。端点发现只由选中的 Key 做一次，其余 Key 沿用它找到的端点，端点未知时不查。站点账号是整站一份额度，只查一次，不逐 Key。适配器顺序为 sub2api（`/v1/usage`）、new-api（`/api/usage/token/`）、new-api-user（`/api/user/self`，500000 单位折 1 美元）；站点账号任一字段已配置就走 new-api-user，失败不回退推理 Key 端点。
 - 中转 owner 预算保留：新鲜期 60s（未选中的 Key 5 分钟，`PROVIDER_BALANCE_SPARE_STALE_MS`）、每把 Key 手动间隔 10s（`PROVIDER_BALANCE_THROTTLED` / `Retry-After`）、单轮 20s、并发 4、排队 ≤128（先排选中的 Key）；[传输层](../../server/lib/provider-balance-transport.ts) 单次 8s / 64 KiB，保留代理、UA、额外头，不把上游文本或异常原文放进公开快照。
+- 中转探测和刷新出队时、收到响应后都只同步该站的凭据。排队期间 Key 被禁用、删除或轮换，旧任务返回 `null`，不会用旧配置发请求；新凭据按原有待探测队列补位。
 - 中转 `request_failed` 是瞬时失败，最近成功值可保留 10 分钟，之后撤回。
 - 中转 `invalid_configuration` / `auth_failed` / `invalid_response` 是确定性错误，立即暴露并撤回旧值。
 - 中转额度由宿主内置引擎（[provider-balance-engine](../../server/lib/provider-balance-engine.ts)）直接查询，不再经插件进程。
@@ -107,6 +109,7 @@ verified_at: 7476b143f
   - [NUG](../../server/lib/nug-quota-cache.ts) 与 [自定义 API STREAM](../../server/lib/custom-api-quota-cache.ts)：流内 `quota_balance` 事件和主动 probe 分槽；NUG owner 可按 CID 主动取网关额度，晚到响应不能改写新身份。
   - [TokenDance](../../server/services/tokendance-service.ts)：余额 TTL 30s，CNY 钱包；逐 Key 额度 owner 与门户登录身份分开，门户不随池排序切换。能查询余额不代表能充值，充值需要唯一、已启用的登录凭证，见[网关类提供商](providers/gateways.md)。
   - [Command Code](../../server/lib/commandcode-usage.ts)：上游 `/alpha/billing/credits`，5 小时 / 每周窗口与月度点数，已接逐 Key owner；CLI 额度没有统一凭据，只共用运行中的请求、不保留结果。
+  - WebSocket 握手失败时会调用 `getUsage`。用量查询不能证明账号仍在请求分组里，[Codex 适配器](providers/codex.md) 在回退 SSE 前复核分组。
   - [Codex](../../server/lib/codex-usage.ts)：`chatgpt.com/backend-api/wham/usage`，20s / 256 KiB；`limit_window_seconds` 的 18000 为 5h、604800 为 weekly、28–31 天为 monthly，其余 unknown。`projectCodexUsageSnapshot` 只投影；[CodexManager](../../server/lib/codex-manager.ts) 保留 5 分钟 TTL / 重置后补刷，[usage queue](../../server/lib/codex-usage-queue.ts) 串行且间隔 500ms，[usage summary](../../server/lib/codex-usage-summary.ts) 保留套餐档位、趋势与预测。credits 续用、`useCreditQuota`、`consumeCodexResetCredit` 与专属展示仍读原 canonical 结构；兼容公开概览 `GET /api/codex/quota-overview`（`?prefix=` 指定账号分组，缺省内置组）登录可读，其余 Codex 路由仍要管理员。
 - [NUG 标题栏](../../frontend/components/narrator/model/use-nug-quota.ts) 走同一 `GET /api/quota-snapshots?groupId=…&cachedOnly=true&expectedGeneration=…`，只读当前组身份保护缓存，15s / 64 KiB；无 token / provider generation、隐藏或禁用时停发，不轮询后台。409 `MODEL_RUNTIME_STALE` 只使当前会话的 runtime / 模型摘要失效，不回退旧 NUG 全量 GET 或显式付款 RPC。
 - [NUG 付款确认](../../server/routes/nug.ts) 保留 payment-only `GET /api/nug/providers/:id/quota` 例外：订单请求携 `orderId` / 不透明 `binding` 复核原 CID 与用户 / 连接身份，按该 CID 更新 per-Key 快照；重排后不能把 A 的付款余额写成 B 的首 Key 摘要。普通额度展示不用此 RPC。

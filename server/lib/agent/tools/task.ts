@@ -606,27 +606,17 @@ async function launchSession(
 			prompt,
 			title,
 			cwd: resolvedWorkdir,
-			// A remote session records the directory the subagent runs in: the device's for an
-			// ordinary call, and this server's for a team work item, whose worktree lives here.
-			...(remote
+			// Pin the target even on this server: creation may retry after the parent switched
+			// devices. Team worktrees are on this server regardless of the coordinator's device.
+			device: remote
 				? {
-						device: workItem
-							? {
-									deviceId: LOCAL_DEVICE_ID,
-									cwd: resolvedWorkdir,
-									pathFlavor: localFlavor,
-									localCwd: resolvedWorkdir,
-									localPathFlavor: localFlavor,
-								}
-							: {
-									deviceId: remote.deviceId,
-									cwd: remote.cwd,
-									pathFlavor: remote.pathFlavor,
-									localCwd: ctx.cwd,
-									localPathFlavor: localFlavor,
-								},
+						...(workItem
+							? { deviceId: LOCAL_DEVICE_ID, cwd: resolvedWorkdir, pathFlavor: localFlavor }
+							: remote),
+						localCwd: workItem ? resolvedWorkdir : ctx.cwd,
+						localPathFlavor: localFlavor,
 					}
-				: {}),
+				: { deviceId: LOCAL_DEVICE_ID },
 			signal: ctx.signal,
 			updateExecutionLease,
 			locale: ctx.locale,

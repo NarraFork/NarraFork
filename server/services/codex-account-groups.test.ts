@@ -1,8 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listProviderReadiness, resolveProviderAndModel } from "../lib/agent/provider";
+import { CodexProvider } from "../lib/agent/codex-provider";
+import * as websocket from "../lib/agent/codex-websocket";
+import {
+	type ChatParams,
+	listProviderReadiness,
+	resolveProviderAndModel,
+} from "../lib/agent/provider";
+import { resetUnsupportedParameterMemory } from "../lib/agent/unsupported-parameter-fallback";
 import { codexAccountScope } from "../lib/codex-groups";
 import { __setCodexManagerForTests, CodexManager } from "../lib/codex-manager";
 import { getEffectiveModelProfile } from "../lib/model-catalog";
@@ -57,9 +64,11 @@ const groupOf = (id: string) => listCodexAccountGroups().accounts.find((a) => a.
 
 describe("Codex account groups", () => {
 	test("without extra groups the built-in prefix keeps the whole pool", async () => {
-		expect(scope("codex")).toBeUndefined();
+		const builtin = scope("codex");
 		expect(listCodexAccountGroups().groups).toEqual([]);
-		expect(manager.countAvailable(scope("codex"))).toBe(3);
+		expect(manager.countAvailable(builtin)).toBe(3);
+		createCodexAccountGroup({ name: "A", credentialIds: ["home"] });
+		expect(manager.quotaCredentialIds(builtin)).toEqual(["work", "spare"]);
 	});
 
 	test("an account is served by its own group only", async () => {
@@ -158,52 +167,155 @@ describe("Codex account groups", () => {
 		expect([ready.codex, ready.personal]).toEqual([true, false]);
 	});
 
-	test("requests carry only the group's accounts, also when one is out of quota", async () => {
-		createCodexAccountGroup({
-			name: "Team",
-			prefix: "team",
-			credentialIds: ["home", "spare"],
-		});
-		const { CodexProvider } = await import("../lib/agent/codex-provider");
-		const provider = new CodexProvider({ useWebSocket: false, prefix: "team" });
-		manager.setLoadBalancingMode("priority");
-		const accounts: (string | null)[] = [];
-		const realFetch = globalThis.fetch;
+	test("blank prefixes never reconnect an old model to a replacement group", () => {
+		const old = createCodexAccountGroup({ name: "A", credentialIds: ["home"] });
+		deleteCodexAccountGroup(old.id);
+		const replacement = createCodexAccountGroup({ name: "B", credentialIds: ["work"] });
+		expect(replacement.prefix).not.toBe(old.prefix);
+		expect(manager.quotaCredentialIds(scope(old.prefix))).toEqual([]);
+		expect(manager.quotaCredentialIds(scope(replacement.prefix))).toEqual(["work"]);
+	});
+
+	test("deletion clears only the deleted group's default and leaves manual choices available", () => {
+		const a = createCodexAccountGroup({ name: "A", prefix: "codex-8" });
+		settings.agent.defaultModel = "codex-8:gpt-5.5";
+		deleteCodexAccountGroup(a.id);
+		expect(settings.agent.defaultModel).toBe("");
+		const b = createCodexAccountGroup({ name: "B", prefix: "codex-4" });
+		settings.agent.defaultModel = "codex:gpt-5.5";
+		deleteCodexAccountGroup(b.id);
+		expect(settings.agent.defaultModel).toBe("codex:gpt-5.5");
+		expect(createCodexAccountGroup({ name: "C" }).prefix).toBe("codex-9");
+	});
+});
+
+describe("group changes while a request is in flight", () => {
+	const realFetch = globalThis.fetch;
+	let sent: (string | null)[];
+	let onRefresh: (() => void) | undefined;
+	let onRequest: (() => Response | undefined) | undefined;
+
+	beforeEach(() => {
+		sent = [];
+		onRefresh = undefined;
+		onRequest = undefined;
+		spyOn(manager, "refreshUsageOnUseIfNeeded").mockResolvedValue(undefined);
 		globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-			if (!String(input).endsWith("/responses")) return new Response("", { status: 503 });
-			const account = new Headers(init?.headers).get("chatgpt-account-id");
-			accounts.push(account);
-			if (account !== "acc-spare")
-				return Response.json(
-					{
-						error: {
-							type: "usage_limit_reached",
-							message: "The usage limit has been reached",
-							resets_in_seconds: 3600,
-						},
-					},
-					{ status: 429 },
-				);
-			return new Response('data: {"type":"response.completed","response":{"output":[]}}\n\n', {
-				headers: { "content-type": "text/event-stream" },
-			});
-		}) as typeof fetch;
-		try {
-			for await (const _ of provider.chat({
-				conversationId: "thread",
-				model: "team:gpt-5.5",
-				cwd: ".",
-				content: "hello",
-				history: [],
-				tools: [],
-				toolResults: [],
-				signal: new AbortController().signal,
-			})) {
-				/* consume */
+			if (String(input).endsWith("/oauth/token")) {
+				onRefresh?.();
+				return Response.json({ access_token: "new", refresh_token: "new-rt" });
 			}
-		} finally {
-			globalThis.fetch = realFetch;
+			if (String(input).endsWith("/usage")) return new Response("", { status: 503 });
+			if (!String(input).endsWith("/responses")) throw new Error(`Unexpected URL: ${input}`);
+			sent.push(new Headers(init?.headers).get("chatgpt-account-id"));
+			return (
+				onRequest?.() ??
+				new Response('data: {"type":"response.completed","response":{"output":[]}}\n\n', {
+					headers: { "content-type": "text/event-stream" },
+				})
+			);
+		}) as typeof fetch;
+	});
+
+	afterEach(() => {
+		globalThis.fetch = realFetch;
+		mock.restore();
+		resetUnsupportedParameterMemory();
+	});
+
+	async function chat(prefix: string, useWebSocket = false, options?: Partial<ChatParams>) {
+		const provider = new CodexProvider({ prefix, useWebSocket });
+		manager.setLoadBalancingMode("priority");
+		for await (const _ of provider.chat({
+			conversationId: "thread",
+			model: `${prefix}:gpt-6.2-sol`,
+			cwd: ".",
+			content: "hello",
+			history: [],
+			tools: [],
+			toolResults: [],
+			signal: new AbortController().signal,
+			...options,
+		})) {
+			/* consume */
 		}
-		expect(accounts).toEqual(["acc-home", "acc-spare"]);
+	}
+
+	test("requests carry only the group's accounts, also when one is out of quota", async () => {
+		createCodexAccountGroup({ name: "Team", prefix: "team", credentialIds: ["home", "spare"] });
+		onRequest = () => {
+			if (sent.at(-1) === "acc-spare") return;
+			return Response.json(
+				{
+					error: {
+						type: "usage_limit_reached",
+						message: "The usage limit has been reached",
+						resets_in_seconds: 3600,
+					},
+				},
+				{ status: 429 },
+			);
+		};
+		await chat("team");
+		expect(sent).toEqual(["acc-home", "acc-spare"]);
+	});
+	test("a token refresh cannot bind the built-in group to an account that just left", async () => {
+		(await manager.acquirePinnedContext("work")).credential.expiresAt = Date.now() - 1;
+		onRefresh = () => createCodexAccountGroup({ name: "Moved", credentialIds: ["work"] });
+		await chat("codex");
+		expect(sent).toEqual(["acc-home"]);
+	});
+
+	test("pinned replay cannot follow its account through a token refresh", async () => {
+		const { prefix } = createCodexAccountGroup({ name: "A", credentialIds: ["home", "spare"] });
+		(await manager.acquirePinnedContext("home")).credential.expiresAt = Date.now() - 1;
+		onRefresh = () => moveCodexAccounts(["home"], null);
+		await expect(chat(prefix, false, { replay: { credentialId: "home" } })).rejects.toThrow(
+			"unavailable for replay",
+		);
+		expect(sent).toEqual([]);
+	});
+
+	for (const moved of [true, false]) {
+		test(`WS 101 usage probe: SSE fallback when moved=${moved}`, async () => {
+			const { prefix } = createCodexAccountGroup({ name: "A", credentialIds: ["home"] });
+			spyOn(websocket, "streamCodexResponsesWebSocket").mockImplementation(async function* () {
+				throw new Error("Expected 101 status code");
+			});
+			spyOn(manager, "getUsage").mockImplementation(async (id) => {
+				if (moved) moveCodexAccounts([id], null);
+				return { plan_type: "plus", queriedAt: new Date().toISOString() };
+			});
+			const failure = spyOn(manager, "reportFailure");
+			if (moved) await expect(chat(prefix, true)).rejects.toThrow("left group");
+			else await chat(prefix, true);
+			expect(sent).toEqual(moved ? [] : ["acc-home"]);
+			expect(failure).not.toHaveBeenCalled();
+		});
+	}
+
+	test("a service-tier HTTP retry must not resend after the account leaves", async () => {
+		const { prefix } = createCodexAccountGroup({ name: "A", credentialIds: ["home"] });
+		onRequest = () => {
+			moveCodexAccounts(["home"], null);
+			return Response.json({ detail: "Unsupported parameter: service_tier" }, { status: 400 });
+		};
+		const failure = spyOn(manager, "reportFailure");
+		await expect(chat(prefix, false, { serviceTier: "ultrafast" })).rejects.toThrow("left group");
+		expect(sent).toEqual(["acc-home"]);
+		expect(failure).not.toHaveBeenCalled();
+	});
+
+	test("WebSocket rechecks membership before resending", async () => {
+		const { prefix } = createCodexAccountGroup({ name: "A", credentialIds: ["home"] });
+		spyOn(websocket, "streamCodexResponsesWebSocket").mockImplementation(async function* (opts) {
+			opts.validateBeforeDispatch?.();
+			sent.push(opts.accountId ?? null);
+			moveCodexAccounts(["home"], null);
+			opts.validateBeforeDispatch?.();
+			sent.push(opts.accountId ?? null);
+		});
+		await expect(chat(prefix, true)).rejects.toThrow("left group");
+		expect(sent).toEqual(["acc-home"]);
 	});
 });

@@ -12,6 +12,7 @@ anchors:
   - scripts/build-runtime.ts
   - scripts/lib/runtime-compiler.ts
   - server/lib/embedded-frontend.ts
+  - server/lib/executor-binary-gzip.ts
   - server/lib/embedded-frontend.compiled.test.ts
   - server/lib/local-executor/build.ts
   - server/lib/local-executor/binary.ts
@@ -56,7 +57,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: 6ba3716b2d86536475033d8d58b9c7cb98083a6e
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 构建与打包
 
@@ -67,7 +68,7 @@ verified_at: 6ba3716b2d86536475033d8d58b9c7cb98083a6e
 - `frontend/vite.config.ts:publicRootAssets` 只发布 `frontend/public/` 顶层普通文件，不递归复制本地遗留目录。本地后端构建也只读取顶层文件；嵌入完整前端时，`scripts/lib/build-materials.ts:assetsUnder` 只递归 `assets/`、`plugin-runtime/`、`shiki/`，新增输出目录时同步检查收集范围和 `tests/scripts/build-runtime.test.ts`。
 - `@tanstack/router-utils` 的 Vite 调试日志只用 `diffWords`。根 `overrides` 把它依赖的 `diff` 指向 `frontend/build/router-log-diff`，由 Bun 或 Node 的原生差异接口生成日志。它不是应用的 diff 接口，升级路由工具时要核对调用面。
 - `scripts/lib/build-materials.ts:collectBuildModules` 在 `server/generated/` 下生成：`embedded-frontend.ts`、`embedded-migrations-data.ts`、`embedded-postgres-migrations-data.ts`、`build-info.ts`、`embedded-changelog.ts`、`embedded-licenses.ts`、`embedded-builtin-plugins.ts`、`embedded-executor.ts`（默认 `embeddedExecutor = null`，`renderEmbeddedExecutor`）。有上限：前端资产 ≤20000 个文件、单文件 ≤64MB、总计 ≤512MB。许可证清单有 error 级问题时直接抛错中断构建（见[第三方许可](licenses.md)）。
-- 内嵌前端分两张表：`embeddedAssets`（原样）和 `embeddedGzipAssets`（gzip）。`build-materials.ts:renderEmbeddedAssets` 只压缩子目录里能小一成以上的文件，顶层文件不压，因为首页、清单和图标要由服务端读取或改写。读取一律经 `server/lib/embedded-frontend.ts`（`embeddedAssetResponse` 按 `Accept-Encoding` 直接发 gzip 或流式解压，`embeddedAssetStream` 取原文），不要直接用生成模块里的路径。压缩后的字节在本机构建里只走内存，跨平台构建写到 `server/generated/frontend-packed/`。
+- 内嵌前端分两张表：`embeddedAssets`（原样）和 `embeddedGzipAssets`（gzip）。`build-materials.ts:renderEmbeddedAssets` 只压缩子目录里能小一成以上的文件，顶层文件不压，因为首页、清单和图标要由服务端读取或改写。读取一律经 `server/lib/embedded-frontend.ts`（`embeddedAssetResponse` 按 `Accept-Encoding` 直接发 gzip 或流式解压，`embeddedAssetStream` 取原文），不要直接用生成模块里的路径。`Accept-Encoding` 明确指定的 gzip 权重优先于通配符，与顺序无关。压缩后的字节在本机构建里只走内存，跨平台构建写到 `server/generated/frontend-packed/`。
 - `scripts/build-cross-platform.ts`：先构建前端（`--skip-frontend` 跳过）、下载 `@parcel/watcher` 各平台原生件、生成上述模块，再对每个目标**串行**执行 `bun build ./server/index.ts --target <bun-target> --outfile dist/narrafork-<版本>-<平台>`（因为共享的 `build-info.ts` 要逐平台写入 `platform`）；编译后每个平台在独立 worker 线程里做后处理（`post-process-worker.ts`：签名、SHA-512、zstd 补丁、`latest.yml` 元数据）。worker 入口随 `compiledWorkerBuildEntrypoints()` 一起传给编译器。
 - 目标平台表（`PLATFORMS`）：darwin-arm64、darwin-x64、linux-x64、linux-x64-baseline、linux-arm64、win-x64、win-x64-baseline、win-arm64；`--platform=` 可选其一。`platformId` 须与 `update-service.ts:getPlatform()` 的返回值一致。macOS 目标在 `--release-ci` 下要求原生 macOS 运行器；Windows 目标加 `--windows-hide-console`。
 - `scripts/lib/compiled-build.ts` 是两条编译路径的共用配置：本机 `Bun.build` 用 `splitting: true` 和 `compile.trim: true`，通过 `executablePath: process.execPath` 固定宿主 Bun；跨平台 `compiledBuildArguments` 生成 `--compile --splitting --trim --bytecode --format=esm --bytecode-depth=0` 并合入档位参数，外层另传 `--target`。字节码只编译各模块顶层（`bytecodeDepth: 0`），更深只会加大安装包和补丁。两者均不启用 AOT。代码块内嵌，不额外分发 JS；编译失败不会移除选项重试。

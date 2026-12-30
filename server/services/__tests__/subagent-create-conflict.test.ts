@@ -114,7 +114,7 @@ describe("subagent creation while its parent changes", () => {
 		expect(warnings).toMatchObject([{ fields: ["traits"], retry: true }]);
 	});
 
-	test("a call that stopped meanwhile creates nothing", async () => {
+	async function executingAgent() {
 		const now = new Date().toISOString();
 		const callId = generateId();
 		await db.insert(narratorMessages).values({
@@ -148,6 +148,48 @@ describe("subagent creation while its parent changes", () => {
 			executionSegmentId: `segment-${callId}`,
 			createdAt: now,
 		});
+		return callId;
+	}
+
+	test("a local Agent keeps its admitted directory when the parent switches devices", async () => {
+		const { agentTool } = await import("../../lib/agent/tools/task");
+		const callId = await executingAgent();
+		const attempts = duringCreation((attempt) => {
+			if (attempt === 1) setParent({ defaultDeviceId: "remote-box" });
+		});
+		// Exercise the real tool, runner and insert, but do not start a model run.
+		const insert = narratorService.createSubagent.bind(narratorService);
+		const spy = spyOn(narratorService, "createSubagent").mockImplementation(async (input) => {
+			await insert(input);
+			throw new Error("stop after insert");
+		});
+		restore.push(() => spy.mockRestore());
+		const cwd = process.env.HOME as string;
+		const result = await agentTool.execute(
+			{ title: "Check storage", task: "Look here" },
+			{
+				narratorId: parentId,
+				cwd,
+				currentToolUseId: `use-${callId}`,
+				toolCallBinding: { toolCallId: callId, attempt: 1 },
+				signal: new AbortController().signal,
+				locale: "en",
+				updateExecutionLease: {
+					kind: "ordinary",
+					setNarratorId() {},
+					transfer: () => true,
+					release() {},
+				},
+				requestPermission: async () => ({ behavior: "allow" }),
+			},
+		);
+		expect(result.output).toContain("stop after insert");
+		expect(attempts()).toBe(2);
+		expect(children().map((row) => [row.defaultDeviceId, row.cwd])).toEqual([["local", cwd]]);
+	});
+
+	test("a call that stopped meanwhile creates nothing", async () => {
+		const callId = await executingAgent();
 		duringCreation(() => {
 			db.update(narratorToolCalls)
 				.set({ status: "fail" })

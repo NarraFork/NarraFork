@@ -269,6 +269,28 @@ export function describeBackendConsistency(
 			);
 
 			test(
+				"UTF-16BE line conversion keeps a surrogate pair split at 5 MiB",
+				async () => {
+					const b = backend();
+					const file = at("split.utf16be");
+					const second = "abcdefghi\u{1F600}z";
+					await b.writeFileBytes(
+						file,
+						iconv.encode(`${"a".repeat(2_621_428)}\n${second}`, "utf-16be", { addBOM: true }),
+					);
+					const read = await b.readLines(file, {
+						startLine: 2,
+						maxLines: 1,
+						maxBytes: 64,
+						detectEncoding: true,
+					});
+					expect(read.encoding).toBe("utf-8");
+					expect(text(read.bytes)).toBe(second);
+				},
+				timeout,
+			);
+
+			test(
 				"a line range of a missing file, a directory or another file than expected is an error",
 				async () => {
 					const b = backend();

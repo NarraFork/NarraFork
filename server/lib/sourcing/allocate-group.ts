@@ -31,11 +31,11 @@ export function createGroupAllocator() {
 	}
 
 	return {
-		allocate(preferred: GroupAllocation): GroupAllocation {
+		allocate(preferred: GroupAllocation, firstSuffix = 2): GroupAllocation {
 			let id = preferred.id || generateShortId();
 			while (ids.has(id)) id = generateShortId();
 			let prefix = preferred.prefix;
-			for (let n = 2; prefixes.has(prefix); n++) prefix = `${preferred.prefix}-${n}`;
+			for (let n = firstSuffix; prefixes.has(prefix); n++) prefix = `${preferred.prefix}-${n}`;
 			ids.add(id);
 			prefixes.add(prefix);
 			return { id, prefix };

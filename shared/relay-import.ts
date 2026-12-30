@@ -90,8 +90,8 @@ export function parseRelayImport(text: string): RelayImportResult {
 }
 
 /** The address pattern a browser opens for `web+narrafork:` links once the user allows it. */
-export function relayLinkHandler(origin: string): string {
-	return `${origin}${RELAY_IMPORT_PATH}${RELAY_IMPORT_HASH}%s`;
+export function relayLinkHandler(origin: string, routerBasepath = ""): string {
+	return `${origin}${routerBasepath}${RELAY_IMPORT_PATH}${RELAY_IMPORT_HASH}%s`;
 }
 
 /** What the add page was opened with, or null when it carries no import. */

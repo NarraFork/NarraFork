@@ -35,7 +35,7 @@ keywords:
   - settings.codex.groups
   - Codex 账号分组
 status: draft
-verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # Codex
 
@@ -44,9 +44,9 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 ## 关键规则
 - 配置：`useWebSocket` 缺省 true，`useWebSearch`、`useImageGeneration` 缺省 true，取自 `settings.codex`（`provider.ts` 的 codex 来源）。
 - 账号分组（`settings.codex.groups`，规则在 `lib/codex-groups.ts`）：额外分组是一个模型前缀加一份账号 id，与内置 `codex` 共用一个 `CodexManager`、登录、代理、指纹和各项开关，只是能用的账号不同。每个账号只属于一个组，没列入任何额外分组的属于 `codex`；没有额外分组时行为与原来一致。前缀建好后不可改，已不是分组的前缀匹配不到任何账号，绝不退回别组。
-  - 选账号、换号、自愈、额度概览都带 `codexAccountScope(settings, prefix)`，每次用时读取，账号换组立即生效；粘性键含分组前缀。
+  - 选账号、换号、自愈、额度概览共用 `codexAccountScope(settings, prefix)`；按分组数组引用刷新归属表，因此增删移组要替换数组。取号等令牌刷新后再绑定，HTTP 每次派发（包括 SSE 回退、参数重试）和 WS 握手/重发前复查归属，固定凭证重放不能换号；移组拦截不记凭证失败。粘性键含分组前缀。
   - 判断“是不是内置 Codex”用 `isCodexPrefix` / `codexRouteName`，不要直接比 `"codex"`。`api_requests.provider` 记分组前缀，账号累计用量仍记在 `codex` 名下。
-  - 增删改走 `/api/codex/groups*`（`services/codex-account-groups.ts`），立即生效，不进设置草稿；删除分组清掉指向它的模型设置，删除账号同时从分组移除。
+  - 增删改走 `/api/codex/groups*`（`services/codex-account-groups.ts`），立即生效，不进设置草稿；删组时清除对应默认模型等设置，删除账号同时从分组移除。旧会话只存模型前缀，删除 `codex-N` 会推进 `settings.codex.nextGroupNumber`，留空自动分配不再回填旧号；管理员显式指定空闲前缀仍可复用，旧引用也会随之生效。
 - 传输：WebSocket 传输在 `codex-websocket.ts`；`useWebSocket` 关闭时走 HTTP。
 - 错误归类（`classifyCodexError`）：上游策略违规（`cyber_policy` 等）和辅助请求被模型拒绝（`refusal`）都是对内容的判定，不计凭证失败，也不换号；只有额度耗尽才换号，其余走到归类这一步的错误计一次失败。
 - WebSocket 工具结果与 OpenAI Responses 共用 `expandResponsesToolResults`：先连续回答本批全部 `function_call`，再发送图片及来源标记，不维护另一套图片交错顺序（`codex-provider.ts`）。
@@ -78,7 +78,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 - 改请求身份头：`codex-request.test.ts` 守着窗口 id、turn/lineage 的最小投影和 ASCII 上限；`codex-chat-parity.test.ts`、`codex-provider-request-identity.test.ts` 分别覆盖 HTTP 与默认 WS 的 subagent/side 形态；`nug-codex-request-identity.test.ts` 覆盖真实 NUG 委托。
 - 改错误归类或换号重试：`codex-provider.test.ts`、`codex-provider-policy-violation.test.ts`；换账号逻辑在凭证池节点。
 - 改图片生成开关或错误：同步 `shared/codex-image-generation-error.ts` 与服务端修复，再看 `image-generation*.test.ts`。
-- 改账号分组：`services/codex-account-groups.test.ts` 守着账号隔离、换号不出组、移动与删除。
+- 改账号分组：`services/codex-account-groups.test.ts` 守着跨刷新、WS 回退与重发时的隔离、组内换号和删除重建。
 - 新增 Codex 设置项：`settings.codex`、`provider.ts` 的来源构造与 `CodexSection` 一起改。
 
 ## 相关

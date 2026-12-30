@@ -73,7 +73,6 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 	w := &globWalk{
 		guard:       h.guard,
 		parent:      parent,
-		ctx:         ctx,
 		pattern:     pattern,
 		dot:         dot,
 		includeDirs: includeDirs,
@@ -82,10 +81,10 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 		maxResults:  maxResults,
 		maxBytes:    maxBytes,
 	}
-	if err := w.run(cwd); err != nil {
+	if err := w.run(ctx, cwd); err != nil {
 		return nil, err
 	}
-	if err := w.check(); err != nil {
+	if err := w.check(ctx); err != nil {
 		return nil, err
 	}
 	// Only sort the already-bounded subset, never collect the whole tree first.
@@ -109,11 +108,9 @@ type globDir struct {
 	depth    int
 }
 
-// globListing is one directory's own result, merged later in walk order.
 type globListing struct {
-	matches []globMatch
-	dirs    []globDir
-	err     error
+	dirs []globDir
+	err  error
 }
 
 const globBatch = 64
@@ -123,7 +120,6 @@ const globBatch = 64
 type globWalk struct {
 	guard       *PathGuard
 	parent      context.Context
-	ctx         context.Context
 	pattern     string
 	dot         bool
 	includeDirs bool
@@ -135,7 +131,13 @@ type globWalk struct {
 	truncated   bool
 }
 
-func (w *globWalk) run(cwd string) error {
+func (w *globWalk) run(ctx context.Context, cwd string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var group sync.WaitGroup
+	defer func() {
+		cancel()
+		group.Wait()
+	}()
 	pending := []globDir{{dir: cwd}}
 	// An unreadable directory fails the search only if the limits are never reached,
 	// so the outcome does not depend on which of the two comes first.
@@ -145,21 +147,21 @@ func (w *globWalk) run(cwd string) error {
 		batch := pending[:min(globBatch, len(pending))]
 		pending = pending[len(batch):]
 		listings := make([]globListing, len(batch))
+		streams := make([]chan globMatch, len(batch))
+		for i := range streams {
+			streams[i] = make(chan globMatch)
+		}
 		var next atomic.Int64
-		var group sync.WaitGroup
 		for range min(runtime.GOMAXPROCS(0), 8, len(batch)) {
 			group.Go(func() {
 				for i := next.Add(1) - 1; i < int64(len(batch)); i = next.Add(1) - 1 {
-					listings[i] = w.list(batch[i])
+					listings[i] = w.list(ctx, batch[i], streams[i])
+					close(streams[i])
 				}
 			})
 		}
-		group.Wait()
-		if err := w.check(); err != nil {
-			return err
-		}
-		for _, listing := range listings {
-			for _, m := range listing.matches {
+		for _, stream := range streams {
+			for m := range stream {
 				if int64(len(w.matches)) >= w.maxResults || usedBytes+m.bytes > w.maxBytes {
 					w.truncated = true
 					return nil
@@ -167,6 +169,12 @@ func (w *globWalk) run(cwd string) error {
 				w.matches = append(w.matches, m)
 				usedBytes += m.bytes
 			}
+		}
+		group.Wait()
+		if err := w.check(ctx); err != nil {
+			return err
+		}
+		for _, listing := range listings {
 			if failure == nil {
 				failure = listing.err
 			}
@@ -176,15 +184,15 @@ func (w *globWalk) run(cwd string) error {
 	return failure
 }
 
-func (w *globWalk) check() error {
-	if err := w.parent.Err(); err != nil {
+func (w *globWalk) check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return w.ctx.Err()
+	return w.parent.Err()
 }
 
-func (w *globWalk) list(task globDir) (out globListing) {
-	if out.err = w.check(); out.err != nil {
+func (w *globWalk) list(ctx context.Context, task globDir, matches chan<- globMatch) (out globListing) {
+	if out.err = w.check(ctx); out.err != nil {
 		return out
 	}
 	fail := func(err error) globListing {
@@ -206,12 +214,12 @@ func (w *globWalk) list(task globDir) (out globListing) {
 		return out
 	}
 	for {
-		if out.err = w.check(); out.err != nil {
+		if out.err = w.check(ctx); out.err != nil {
 			return out
 		}
 		entries, readErr := f.ReadDir(128)
 		for _, entry := range entries {
-			if out.err = w.check(); out.err != nil {
+			if out.err = w.check(ctx); out.err != nil {
 				return out
 			}
 			if !w.dot && strings.HasPrefix(entry.Name(), ".") {
@@ -243,9 +251,10 @@ func (w *globWalk) list(task globDir) (out globListing) {
 				if info, err := entry.Info(); err == nil {
 					modTime = info.ModTime().UnixNano()
 				}
-				out.matches = append(out.matches, globMatch{rel, modTime, int64(len(encoded) + 1)})
-				if int64(len(out.matches)) > w.maxResults {
-					// The merge stops at the limit here or earlier, so the rest is not needed.
+				select {
+				case matches <- globMatch{rel, modTime, int64(len(encoded) + 1)}:
+				case <-ctx.Done():
+					out.err = ctx.Err()
 					return out
 				}
 			}

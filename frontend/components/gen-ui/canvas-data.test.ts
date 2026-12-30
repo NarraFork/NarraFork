@@ -190,7 +190,10 @@ function sources(overrides: Partial<CanvasDataDependencies["api"]> = {}) {
 		mayReadToolInputs: async ({ id }: { id: string }) => id !== "hidden",
 	} as unknown as CanvasDataDependencies;
 	const updates: CanvasDataUpdate[] = [];
+	const host = new CanvasDataHost(createCanvasDataSources(deps), (frame) => updates.push(frame));
+	host.setVisible(true);
 	return {
+		host,
 		listeners,
 		connection,
 		watched,
@@ -205,13 +208,83 @@ function sources(overrides: Partial<CanvasDataDependencies["api"]> = {}) {
 		},
 		watch: (query: keyof CanvasDataSources, input: Record<string, unknown>) => {
 			const source = createCanvasDataSources(deps)[query];
-			return source.watch(source.parse(input) as never, (update) => updates.push(update));
+			return source.watch(source.parse(input) as never, (update) => updates.push(update), true);
 		},
 		parse: (query: keyof CanvasDataSources, input: Record<string, unknown>) =>
 			createCanvasDataSources(deps)[query].parse(input),
 		items: () => (updates.at(-1) as { data: { items: Record<string, unknown>[] } }).data.items,
 	};
 }
+
+test("one-time list and detail reads never reattach IDs after releasing their handle", async () => {
+	const { host, watched, listeners, updates } = sources();
+	host.receive(open(1, "narrators.list", {}, false));
+	host.receive(open(2, "narrators.get", { ids: ["b"] }, false));
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(updates).toHaveLength(2);
+	expect(listeners.size).toBe(0);
+	expect(watched).toEqual([[], []]);
+});
+
+test("a branch delays only the one-time answer, not the initial live rows", async () => {
+	const branch = Promise.withResolvers<{ branch: string }>();
+	const { host, updates } = sources({ getNarratorGitSummary: () => branch.promise });
+	const input = { ids: ["a"], branch: true };
+	host.receive(open(1, "narrators.get", input, false));
+	host.receive(open(2, "narrators.get", input, true));
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(updates).toMatchObject([{ id: 2, status: "live" }]);
+	branch.resolve({ branch: "release" });
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(updates[1]).toMatchObject({ id: 1, data: { items: [{ id: "a", branch: "release" }] } });
+	host.dispose();
+});
+
+test("read waits for every visible session's branch and activity snapshot", async () => {
+	const branch = Promise.withResolvers<{ branch: string }>();
+	const fixture = sources({
+		getNarrator: async (id) => {
+			if (id === "denied") throw new ApiError("no", 403);
+			return row(id);
+		},
+		getNarratorGitSummary: async (id) => (id === "a" ? branch.promise : null),
+	});
+	const input = { ids: ["a", "denied", "hidden"], branch: true, recentTools: true };
+	fixture.host.receive(open(1, "narrators.get", input, false));
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(fixture.updates).toEqual([]);
+	fixture.send({ type: "activity_snapshot", narratorId: "a", toolCalls: [] });
+	fixture.send({ type: "title_updated", narratorId: "a", title: "New" });
+	branch.resolve({ branch: "main" });
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(fixture.updates).toEqual([]);
+	const tool = { toolUseId: "t", toolName: "Read", status: "success" };
+	fixture.send({
+		type: "activity_snapshot",
+		narratorId: "hidden",
+		toolCalls: [{ ...tool, inputSummary: { file_path: "/private" } }],
+	});
+	expect(fixture.updates).toHaveLength(1);
+	expect(fixture.items()).toMatchObject([
+		{ id: "a", title: "New", branch: "main", recentTools: [] },
+		{ id: "hidden", branch: null, recentTools: [tool] },
+	]);
+	expect(fixture.items()[1].recentTools).toEqual([tool]);
+	expect(fixture.watched).toEqual([["a", "hidden"], []]);
+	expect(fixture.listeners.size).toBe(0);
+});
+
+test("an unanswered activity snapshot fails a read and releases its subscription", async () => {
+	jest.useFakeTimers();
+	const fixture = sources();
+	fixture.host.receive(open(1, "narrators.get", { ids: ["a"], recentTools: true }, false));
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	fixture.send({ type: "tool_started", narratorId: "a", toolUseId: "t", toolName: "Read" });
+	jest.advanceTimersByTime(60_000);
+	expect(fixture.updates).toMatchObject([{ status: "error", code: "failed" }]);
+	expect(fixture.watched).toEqual([["a"], []]);
+	expect(fixture.listeners.size).toBe(0);
+});
 
 test("input is checked field by field, and an unknown field is refused", () => {
 	const { parse } = sources();

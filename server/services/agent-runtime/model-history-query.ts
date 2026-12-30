@@ -17,7 +17,7 @@ export const MODEL_HISTORY_MAX_BYTES = 128 * 1024 * 1024;
 export interface ModelHistoryQueryOptions {
 	narratorId: string;
 	limit?: number;
-	signal?: AbortSignal;
+	signal?: Pick<AbortSignal, "throwIfAborted">;
 	maxBytes?: number;
 	/** In-memory unit fixtures have no worker identity; reject large inline JSON before decoding. */
 	inlineRowBytes?: number;

@@ -2,7 +2,7 @@
  * Forking a subagent (`subagent-fork.ts`): an independent primary session holding the
  * subagent's conversation up to the chosen message, on its main session's terms.
  */
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { and, asc, eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
@@ -130,24 +130,24 @@ const modelSees = async (id: string) => {
 		.map(text);
 };
 
-const project = (id: string, gitPath: string) =>
+const project = (id: string, gitPath: string, visibility: "public" | "private" = "public") =>
 	db.insert(projects).values({
 		id,
 		name: id,
 		gitPath,
 		ownerUserId: "owner",
-		visibility: "public",
+		visibility,
 		createdAt: now,
 		updatedAt: now,
 	});
-const link = (narratorId: string, projectId: string) =>
+const link = (narratorId: string, projectId: string, directory = `/work/${projectId}`) =>
 	db.insert(narratorProjectLinks).values({
 		narratorId,
 		projectId,
 		role: "primary",
 		source: "cwd",
 		deviceId: "local",
-		directory: `/work/${projectId}`,
+		directory,
 		updatedAt: now,
 	});
 const share = (id: string) =>
@@ -352,6 +352,91 @@ describe("who may open it, and its rules", () => {
 		expect(await canWriteNarrator(fork, member)).toBe(true);
 	});
 
+	test.each(["full", "selected"])(
+		"%s fork keeps named shares behind the cwd gate",
+		async (mode) => {
+			await project("a", "/work/a", "private");
+			await main();
+			await link("main", "a");
+			await share("main");
+			const cwd = "/work/a/packages/one";
+			const sub = await subagent("worker", { cwd });
+			await link(sub, "a", cwd);
+			const messages = await converse(sub);
+			expect(await canReadNarrator(await narratorService.getById(sub), member)).toBe(false);
+
+			const fork =
+				mode === "selected"
+					? await narratorService.forkFromMessages(sub, [messages[0]])
+					: await narratorService.forkNarrator(sub, null, { inheritMode: "full" });
+			expect(await canReadNarrator(fork, member)).toBe(false);
+			expect(await canWriteNarrator(fork, member)).toBe(false);
+			expect(fork.contextProjectId).toBeNull();
+			expect(
+				await db.query.narratorProjectLinks.findFirst({
+					where: eq(narratorProjectLinks.narratorId, fork.id),
+				}),
+			).toMatchObject({ projectId: "a", role: "primary", source: "cwd", directory: cwd });
+			const next = await narratorService.forkNarrator(fork.id, null);
+			expect(await canReadNarrator(next, member)).toBe(false);
+			// The share is still there once the user can enter the project.
+			await db.update(projects).set({ visibility: "public" }).where(eq(projects.id, "a"));
+			expect(await canWriteNarrator(fork, member)).toBe(true);
+		},
+	);
+
+	test.each(["main", "subagent"])(
+		"a changed %s project link invalidates the fork",
+		async (side) => {
+			await project("a", "/work/a", "private");
+			await main();
+			await link("main", "a");
+			await share("main");
+			const sub = await subagent();
+			await link(sub, "a");
+			const reply = await import("../narrator-reply-context");
+			const original = reply.ensureReplyContext;
+			const spy = spyOn(reply, "ensureReplyContext").mockImplementationOnce(async (...args) => {
+				await db
+					.delete(narratorProjectLinks)
+					.where(eq(narratorProjectLinks.narratorId, side === "main" ? "main" : sub));
+				return original(...args);
+			});
+			try {
+				expect(
+					await captureWorkerRejectionThrower(narratorService.forkNarrator(sub, null)),
+				).toThrow("Runtime state changed while reading");
+				expect(await db.select({ id: narrators.id }).from(narrators)).toHaveLength(2);
+			} finally {
+				spy.mockRestore();
+			}
+		},
+	);
+
+	test.each(["b", null])("public write cannot escape a private project into %s", async (target) => {
+		await project("a", "/work/a", "private");
+		await main({ visibility: "public", writeAudience: "public" });
+		await link("main", "a");
+		const sub = await subagent("worker", { cwd: "/work/b" });
+		if (target) {
+			await project(target, "/work/b");
+			await link(sub, target);
+		}
+		expect(await canWriteNarrator(await narratorService.getById(sub), member)).toBe(false);
+		const fork = await narratorService.forkNarrator(sub, null);
+		expect(await canReadNarrator(fork, member)).toBe(true);
+		expect(await canWriteNarrator(fork, member)).toBe(false);
+	});
+
+	test("public write from a projectless main session has no gate to lose", async () => {
+		await main({ visibility: "public", writeAudience: "public" });
+		await project("b", "/work/b");
+		const sub = await subagent("worker", { cwd: "/work/b" });
+		await link(sub, "b");
+		const fork = await narratorService.forkNarrator(sub, null);
+		expect(await canWriteNarrator(fork, member)).toBe(true);
+	});
+
 	test("a private main session gives a private fork", async () => {
 		await main();
 		const sub = await subagent();
@@ -370,7 +455,11 @@ describe("who may open it, and its rules", () => {
 		await link(sub, "b");
 		const fork = await narratorService.forkNarrator(sub, null, { inheritMode: "fresh" });
 		// Its directory puts it in project b, whose members must not gain it.
-		await link(fork.id, "b").catch(() => undefined);
+		expect(
+			await db.query.narratorProjectLinks.findFirst({
+				where: eq(narratorProjectLinks.narratorId, fork.id),
+			}),
+		).toMatchObject({ projectId: "b", role: "primary", source: "cwd" });
 		expect(fork).toMatchObject({ visibility: "private", writeAudience: "owner" });
 		expect(await canReadNarrator(fork, member)).toBe(false);
 		expect(

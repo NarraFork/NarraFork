@@ -3,7 +3,13 @@ import { IS_WINDOWS } from "@server/lib/platform";
 import { settings } from "@server/lib/settings";
 import chardet from "chardet";
 import iconv from "iconv-lite";
-import { CONFIDENCE_THRESHOLD, detectEncoding, isUtf8, normalizeEncoding } from "./encoding-core";
+import {
+	CONFIDENCE_THRESHOLD,
+	detectEncoding,
+	hasJisShift,
+	isUtf8,
+	normalizeEncoding,
+} from "./encoding-core";
 
 // Settings-independent primitives live in encoding-core.ts; re-exported so importers of this
 // module see the same API as before the split.
@@ -48,6 +54,11 @@ export function decodeFileBytes(
 	}
 	const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
 	const encoding = known ?? detectEncoding(buffer);
+	// Earlier executors may have reported 7-bit ISO-2022-JP as UTF-8. iconv-lite cannot
+	// round-trip it, so do not let an edit introduce UTF-8 into a shifted file.
+	if (encoding === "iso-2022-jp" || (known && isUtf8(known) && hasJisShift(buffer))) {
+		throw new Error("Unsupported ISO-2022-JP encoding. Convert the file to UTF-8 first.");
+	}
 	const text = iconv.decode(buffer, encoding);
 	return { text, encoding };
 }

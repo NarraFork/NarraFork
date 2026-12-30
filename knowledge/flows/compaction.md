@@ -29,7 +29,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: 44248a4fa
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 一次上下文压缩
 
@@ -56,7 +56,7 @@ verified_at: 44248a4fa
 7. 分支，成功：在叙述者的变更准入内 `finalizeCompactingMessage` 一个事务里把该引用置 `isCompact = 1`，经 `writeNarratorContextBlobsSync` 把摘要写进侧表 `narrator_context_blobs`（见[表结构](../data/schema.md)），清 `apiConversationId` 与上下文用量快照；随后重置上游会话、标记"历史压缩待应用"，广播 `message_updated`（带压缩后占用估算）与 `compact_done`。标记与摘要状态冲突时报 `COMPACT_FINALIZE_CONFLICT`。
    - 压缩后占用按[上下文构成](../narrator/context.md)的实时数字统计重算：常驻系统提示、工具定义、新摘要及保留历史（包括后台压缩期间新增的消息）。不能拿仍在运行的旧请求的冻结分段或摘要请求自己的占用百分比当结果。区段压缩同样在隐藏原文、写入区段摘要后测量。
 8. 分支，失败 / 取消 / 超时：标记被定为 failed（带原因）或还原，广播 `compact_failed`，`contextSummary` 不变。
-9. 之后的请求怎么读：`model-history-query.ts` 查最近一个 `is_compact = 1` 的 `seq` 作为游标，只读 `seq` 大于它、未被分段压缩隐藏、非 `disp` 的消息；摘要不在消息里，而是随 `contextSummary` 进入 `buildSystemPrompt`。见 [模型历史](../narrator/runtime/model-history.md)、[提示词与注入](../narrator/prompts.md)。
+9. 之后的请求怎么读：`model-history-query.ts` 查最近一个 `is_compact = 1` 的 `seq` 作为游标，只读 `seq` 大于它、未被分段压缩隐藏、非 `disp` 的消息；摘要不在消息里，而是随 `contextSummary` 进入 `buildSystemPrompt`。SQLite 读取在分页间检查取消，取消后不采用部分历史。见 [模型历史](../narrator/runtime/model-history.md)、[提示词与注入](../narrator/prompts.md)。
 10. 运行中的循环：下一次请求前，`rebuildRequestHistory` / `onBeforeTurn` 钩子重建历史与系统提示词（并 `clearActiveHistoryCompactPending`）；本轮已发出的请求不受影响。
    - `orchestrator.ts` 的 `compact-restart` 只续接未完成的 pass，不补写用户输入。若压缩后只剩系统提示中的摘要，`agentLoop` 提供本地化的 `compactContinuation`，由 [Anthropic 适配器](../agent/providers/adapters.md) 在投影为空时补一条仅用于请求的 user 续接，不改变持久历史。
 11. 排队消息：压缩期间用户输入只入队；每次压缩退出（成功、失败、取消、超时）都调 `drainQueuedMessagesAfterCompact` 重查队列并唤醒，见 [一轮对话](turn.md) 的排队分支。

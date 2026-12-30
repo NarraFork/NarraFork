@@ -20,6 +20,11 @@ import { PluginStateStore } from "@server/services/plugin-state-store";
 const PLUGIN_ID = "com.example.idle";
 const IDLE_MS = 1_000;
 const refreshCommand = { id: "refresh", title: "Refresh", handler: "server" };
+const modelProvider = {
+	id: "model",
+	title: "Model",
+	capabilities: { chat: true, listModels: true },
+};
 
 /** Minimal stdio plugin. It calls the host during `activate`, which only works once bound. */
 const PLUGIN_SOURCE = `
@@ -111,12 +116,16 @@ async function eventually(predicate: () => boolean | Promise<boolean>): Promise<
 	}
 }
 
-async function makeHost(contributes: Record<string, unknown>) {
+async function makeHost(contributes: Record<string, unknown>, pauseHandshake = false) {
 	const root = await realpath(await mkdtemp(join(tmpdir(), "narrafork-plugin-idle-")));
 	cleanups.push(() => rm(root, { recursive: true, force: true }));
 	const source = join(root, "source");
 	await mkdir(source);
-	await Bun.write(join(source, "server.js"), PLUGIN_SOURCE);
+	const gate = join(root, "allow-hello");
+	const prelude = pauseHandshake
+		? `while (!(await Bun.file(${JSON.stringify(gate)}).exists())) await Bun.sleep(5);\n`
+		: "";
+	await Bun.write(join(source, "server.js"), prelude + PLUGIN_SOURCE);
 	await Bun.write(
 		join(source, "manifest.json"),
 		JSON.stringify({
@@ -180,6 +189,7 @@ async function makeHost(contributes: Record<string, unknown>) {
 		manager,
 		platform,
 		runtime,
+		releaseHandshake: () => Bun.write(gate, "go"),
 		async status() {
 			const status = await manager.getStatus(PLUGIN_ID);
 			if (!status) throw new Error("Plugin status is missing");
@@ -262,10 +272,48 @@ describe("idle plugin processes", () => {
 		expect(host.runtime().generation).toBe(2);
 	});
 
-	test("come back for a provider, bound to the host before its first request", async () => {
-		const host = await makeHost({
-			providers: [{ id: "model", title: "Model", capabilities: { chat: true, listModels: true } }],
+	test("finish activation alongside a forced provider refresh during handshake", async () => {
+		const host = await makeHost({ commands: [refreshCommand], providers: [modelProvider] }, true);
+		const [entry] = host.platform.providerRegistry.list();
+		expect(entry.catalogStale).toBe(true);
+		const activation = host.manager.activate(PLUGIN_ID);
+		await eventually(() => host.platform.runtimeSupervisor.get(PLUGIN_ID)?.state === "handshaking");
+		const refresh = host.platform.providerCatalogRefresher.refresh(entry.providerInstanceId, {
+			force: true,
 		});
+		const command = runCommand(host);
+		await host.releaseHandshake();
+		const [status, catalog, result] = await Promise.all([activation, refresh, command]);
+		expect(status.runtimeState).toBe("active");
+		expect(catalog).toMatchObject({ stale: false, catalogVersion: "allowed" });
+		expect(result.output).toMatchObject({ host: "allowed" });
+		expect(host.runtime().generation).toBe(1);
+	});
+
+	test("wait for the current host binding even when the process is already active", async () => {
+		const host = await makeHost({ commands: [refreshCommand], providers: [modelProvider] });
+		await host.manager.activate(PLUGIN_ID);
+		await host.idleStop();
+		const { runtimeSupervisor, hostServices, providerRegistry, providerCatalogRefresher } =
+			host.platform;
+		const [entry] = providerRegistry.list();
+		// The supervisor reuses the id; the manager binds the new generation asynchronously.
+		const runtime = await runtimeSupervisor.start(PLUGIN_ID);
+		expect(runtime.state).toBe("active");
+		expect(
+			hostServices.getRuntimeBinding(PLUGIN_ID, runtime.runtimeId)?.plugin.runtimeGeneration,
+		).not.toBe(runtime.generation);
+		const [command, catalog] = await Promise.all([
+			runCommand(host),
+			providerCatalogRefresher.refresh(entry.providerInstanceId, { force: true }),
+		]);
+		expect(command.output).toMatchObject({ host: "allowed" });
+		expect(catalog).toMatchObject({ stale: false, catalogVersion: "allowed" });
+		expect(runtime.generation).toBe(2);
+	});
+
+	test("come back for a provider, bound to the host before its first request", async () => {
+		const host = await makeHost({ providers: [modelProvider] });
 		await host.manager.activate(PLUGIN_ID);
 		await host.idleStop();
 		const [entry] = host.platform.providerRegistry.list();

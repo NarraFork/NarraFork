@@ -386,6 +386,72 @@ describe("provider incremental tool arguments", () => {
 		expect(events.some((event) => event.toolUses)).toBe(false);
 	});
 
+	test.each([
+		["name", { id: "a", function: { arguments: '{"n":1}' } }, { function: { name: "Write" } }],
+		["id", { function: { name: "Write", arguments: '{"n":1}' } }, { id: "a" }],
+	] as const)(
+		"Chat keeps serial calls in order when the first %s is late",
+		async (_, first, late) => {
+			const events = await chat([
+				toolDelta(first),
+				toolDelta({ index: 1, id: "b", function: { name: "Write", arguments: '{"n":2}' } }),
+				{ choices: [{ delta: { content: "waiting" } }] },
+				toolDelta(late),
+				{ choices: [{ delta: { content: "before finish" } }] },
+				chatFinish,
+			]);
+			expect(
+				events.map(
+					({ text, toolUseChunk: chunk }) => text ?? [chunk?.toolUseId, chunk?.input, chunk?.stop],
+				),
+			).toEqual([
+				"waiting",
+				["a", undefined, false],
+				["a", '{"n":1}', false],
+				["a", undefined, true],
+				["b", undefined, false],
+				["b", '{"n":2}', false],
+				["b", undefined, true],
+				"before finish",
+			]);
+		},
+	);
+
+	test("Chat keeps streaming later arguments as soon as earlier identities are known", async () => {
+		const events = await chat([
+			toolDelta({ id: "a", function: { name: "Read", arguments: '{"n":' } }),
+			toolDelta({ index: 1, id: "b", function: { name: "Read", arguments: '{"n":' } }),
+			toolDelta({ index: 1, function: { arguments: "2}" } }),
+			toolDelta({ function: { arguments: "1}" } }),
+			chatFinish,
+		]);
+		const chunks = events.flatMap((event) => event.toolUseChunk ?? []);
+		expect(chunks.filter((chunk) => chunk.input).map((chunk) => chunk.input)).toEqual([
+			'{"n":',
+			'{"n":',
+			"2}",
+			"1}",
+		]);
+		expect(chunks.filter((chunk) => chunk.stop).map((chunk) => chunk.toolUseId)).toEqual([
+			"b",
+			"a",
+		]);
+	});
+
+	test("Chat releases a pending sibling's arguments even if the first name never arrives", async () => {
+		const events = await chat([
+			toolDelta({ id: "nameless", function: { arguments: "{}" } }),
+			toolDelta({ index: 1, id: "b", function: { name: "Write", arguments: '{"n":2}' } }),
+			chatFinish,
+		]);
+		const chunks = events.flatMap((event) => event.toolUseChunk ?? []);
+		expect(chunks.filter((chunk) => chunk.stop).map((chunk) => chunk.toolUseId)).toEqual([
+			"nameless",
+			"b",
+		]);
+		expect(chunkInput(chunks.filter((chunk) => chunk.toolUseId === "b"))).toEqual({ n: 2 });
+	});
+
 	test("Chat keeps interleaved calls apart while their ids are pending", async () => {
 		const at = (index: number, call: Record<string, unknown>) => toolDelta({ ...call, index });
 		const events = await chat([

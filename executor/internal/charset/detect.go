@@ -20,6 +20,19 @@ const UTF8 = "utf-8"
 // confidenceThreshold is CONFIDENCE_THRESHOLD in server/lib/agent/tools/encoding-core.ts.
 const confidenceThreshold = 70
 
+// Match encoding-core.ts:analysisSample. Skip plain-ASCII headers in half-window
+// steps so there is room for text after the first non-ASCII byte or NUL.
+func analysisSample(text []byte) []byte {
+	const limit = 16 * 1024
+	for len(text) > limit {
+		if bytes.IndexFunc(text[:limit/2], func(r rune) bool { return r == 0 || r >= utf8.RuneSelf }) >= 0 {
+			break
+		}
+		text = text[limit/2:]
+	}
+	return text[:min(len(text), limit)]
+}
+
 // Detect returns the encoding of text as a lower-case name. cut says that more of the file
 // follows, so the last character may be incomplete.
 func Detect(text []byte, cut bool) string {
@@ -34,30 +47,35 @@ func Detect(text []byte, cut bool) string {
 	if cut {
 		valid = trimIncomplete(text)
 	}
-	// Text in another encoding is practically never valid UTF-8. chardet alone takes English
-	// for ISO-8859-1, which cannot hold what may be written into the file next. Only UTF-16
-	// and UTF-32 can be both; English in them is full of zeros.
-	if utf8.Valid(valid) {
-		if bytes.IndexByte(text, 0) >= 0 {
-			consider("utf-16be", utf16Confidence(text, true))
-			consider("utf-16le", utf16Confidence(text, false))
-			consider("utf-32be", utf32Confidence(text, true))
-			consider("utf-32le", utf32Confidence(text, false))
+	// Validate before sampling. JIS X 0208 designations are themselves ASCII;
+	// treating them as UTF-8 could introduce mixed encodings on edit.
+	isUTF8 := utf8.Valid(valid)
+	if isUTF8 && bytes.IndexByte(text, 0) < 0 {
+		if bytes.IndexByte(text, 0x1b) >= 0 &&
+			(bytes.Contains(text, []byte("\x1b$B")) || bytes.Contains(text, []byte("\x1b$@"))) &&
+			bytes.IndexFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 {
+			return "iso-2022-jp"
 		}
-		return best
+		return UTF8
 	}
-	consider(UTF8, utf8Confidence(text))
+	text = analysisSample(text)
+	if !isUTF8 {
+		consider(UTF8, utf8Confidence(text))
+	}
 	consider("utf-16be", utf16Confidence(text, true))
 	consider("utf-16le", utf16Confidence(text, false))
 	consider("utf-32be", utf32Confidence(text, true))
 	consider("utf-32le", utf32Confidence(text, false))
+	if isUTF8 {
+		return best
+	}
 	for i := 0; i < len(multiByteCharsets) && confidence < 100; i++ {
 		consider(multiByteCharsets[i].name, multiByteCharsets[i].confidence(text))
 	}
 	if confidence == 100 {
 		return best
 	}
-	// chardet's ISO-2022 recognizers are left out: the server cannot decode those encodings.
+	// iconv-lite cannot decode chardet's other ISO-2022 guesses.
 	c1 := hasC1(text)
 	for i := range singleByteCharsets {
 		s := &singleByteCharsets[i]

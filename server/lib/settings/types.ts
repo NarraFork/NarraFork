@@ -1187,6 +1187,8 @@ export interface NarraForkSettings {
 		extraHeaders?: Record<string, string>;
 		/** Extra account groups with their own model prefix; see `lib/codex-groups.ts`. */
 		groups?: CodexAccountGroup[];
+		/** Automatic codex-N prefixes must not reuse a deleted group's number. */
+		nextGroupNumber?: number;
 	};
 	/**
 	 * Reference prices an older settings.json carried, in USD per 1M tokens, keyed by bare

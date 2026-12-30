@@ -41,6 +41,7 @@ anchors:
   - server/services/local-provider-import.ts
   - shared/local-provider-import.ts
   - shared/relay-import.ts
+  - shared/relay-import.test.ts
 keywords:
   - 添加提供商
   - AddProviderPage
@@ -61,7 +62,7 @@ keywords:
   - CustomApiProviderSection
   - /providers/:id/models
 status: draft
-verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 设置页与路由
 
@@ -80,6 +81,7 @@ verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 - 草稿重放与保存见 `provider-settings-rebase.ts`、`provider-settings-save.ts`、`provider-create-flow.ts`。
 - 本机导入：`/api/provider-import/local/{detect,scan,resolve}`（管理员）扫描本机 claude、codex、opencode、deepseek-harness 的配置，`resolve` 一次最多 32 个 id（`local-provider-import.ts`、`shared/local-provider-import.ts`、`LocalProviderImport.tsx`）。
 - 从中转站导入：中转站给的导入码（`NFP1.` 加 JSON 的 base64url）或 `web+narrafork:` 链接由 `shared/relay-import.ts:parseRelayImport` 解析，只读白名单字段，本机设置（代理、证书、请求头）带不进来。`RelayImport.tsx` 先列出全部地址，管理员确认后才经 `importProviders` 走同一条新建流保存；确认前不连接这些地址。相同协议和地址的来源标“已添加”，默认不选。`prefix` 只是建议，被占用时编号（`AddProviderDraft.suggestedPrefix`）。链接的内容放在 `#import=` 里，`providers.add.tsx` 读取后立即从地址栏清掉。给中转站的说明在 `docs/RELAY_IMPORT.md`。
+- 浏览器注册 `web+narrafork:` 时，`RelayImport` 把 `getRouterBasepath()` 返回的部署前缀传给 `relayLinkHandler`。根部署前缀为空，反代子路径保留在 `/settings/providers/add#import=%s` 之前，导入码仍只在片段里。
 - 模型列表路由：`/api/anthropic|openai|gemini|nug/models` 与 `/providers/:id/models(/refresh)` 缓存各连接发现的模型；其中 `GET /providers/:id/models` 经来源模板过滤缓存（`listCachedTemplateModels`，细节见 [模型目录与来源](../model-catalog/sourcing.md)），各路由文件在加载时用 `registerModelListReader` 登记自己的缓存读取器。刷新 anthropic、openai、gemini 列表时带上该连接设置的 User-Agent 与额外头，解析和推理用同一组函数（`user-agent.ts`）；没设置 User-Agent 时不套推理的默认值。NUG 另有的端点见 [网关类提供商](gateways.md)。
 
 ## 从哪读起

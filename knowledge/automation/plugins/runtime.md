@@ -42,7 +42,7 @@ keywords:
   - plugin-storage
   - Job Object
 status: draft
-verified_at: 7476b143f
+verified_at: 543f951a0
 ---
 # 插件运行时
 
@@ -59,6 +59,7 @@ verified_at: 7476b143f
   - 停下后由下一次使用唤醒：工具、命令、提供商（聊天、目录、搜索）都会重新启动它，见[贡献点](contributions.md)与[提供商插件](providers.md)。
   - 自己干活、没有人会来唤醒的插件不参与（`plugin-manager.ts:worksUnprompted` 设 `keepAlive`）：声明了 `onStartup`、`onSchedule`、事件贡献，或申请了 `event.subscribe*` 授权。事件是插件自己轮询取的，宿主不会为事件启动插件。
 - `restartCount` 只数故障后的恢复；按需启动会产生新的代际，但不算重启。
+- 握手结束时，进程可能已是 `active`，但管理器尚未绑定这一代。命令和提供商的按需唤醒共用 `PluginAgentToolBridge.activatePlugin`，等宿主完成绑定再派发。激活只触发模型目录刷新，不等刷新完成；否则在握手期间发起强刷会造成互等（`plugin-idle-stop.test.ts`）。
 - `local-process` 不提供网络或文件系统隔离；清单里的 `permissions.network/filesystem/process` 在宿主代码里没有任何读取方，只是声明，不是沙箱（`manifest.ts` 注释，全仓搜索确认）。需要隔离用下面的 Podman 运行器。
 - 本地 Bun 插件：编译版用自身可执行文件加 `--plugin-runtime-worker <入口>` 启动，无需系统 Bun；在加载 main 之前分流，不开数据库、不抢实例锁。源码版直接运行 `bun <入口>`（`plugin-manager.ts`）。
 - `runPluginRuntimeWorker` 等入口导入完成就返回。插件注册的 stdin 监听负责保活，宿主收到 hello 后仍能发 initialize；无活跃句柄时进程自然退出。不要强退或让顶层 await 一直挂起，后者会让 Bun 1.5 在事件循环排空时以 13 退出。

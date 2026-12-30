@@ -46,6 +46,7 @@ import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
+	narratorProjectLinks,
 	narrators,
 	narratorToolCalls,
 	narratorWhitelistCmds,
@@ -209,6 +210,7 @@ import {
 	narratorPersistence,
 	snapshotMutableForkMessagesTx,
 } from "./narrator-persistence";
+import { narratorProjectIdColumn } from "./narrator-project";
 import { noteNarratorTombstoned, scheduleNarratorPurge } from "./narrator-purge";
 import {
 	claimNextRefSeq,
@@ -1547,7 +1549,7 @@ function forkPolicySource(parent: NarratorRecord) {
  */
 async function resolveForkOrigin(source: NarratorRecord): Promise<ForkOrigin> {
 	if (!isSubagentVariant(source.variant))
-		return { settings: source, access: source, copyGrants: true, ruleSourceIds: [source.id] };
+		return { settings: source, access: source, projects: null, ruleSourceIds: [source.id] };
 	if (!source.aclRootNarratorId)
 		throw new ValidationError(
 			"Cannot fork this subagent: its main session is not recorded, so who may open the fork is unknown",
@@ -1558,7 +1560,18 @@ async function resolveForkOrigin(source: NarratorRecord): Promise<ForkOrigin> {
 
 /** Refuse a fork whose main session changed after its settings were read. */
 function assertForkAccessUnchanged(tx: NarratorCreationTransaction, origin: ForkOrigin): void {
-	if (origin.access.id === origin.settings.id) return; // asserted with the source itself
+	if (!origin.projects) return;
+	const projectOf = (id: string) =>
+		tx
+			.select({ projectId: narratorProjectIdColumn })
+			.from(narrators)
+			.where(eq(narrators.id, id))
+			.get()?.projectId ?? null;
+	assertNarratorSurfaceObservation(
+		origin.projects,
+		{ sourceProject: projectOf(origin.settings.id), mainProject: projectOf(origin.access.id) },
+		["sourceProject", "mainProject"],
+	);
 	assertNarratorSurfaceObservation(
 		origin.access,
 		decodeNarratorBlobJson(
@@ -1617,7 +1630,27 @@ function copyForkAccessAndRules(
 			state: provenance.state,
 			metadataJson: provenance.metadataJson,
 		});
-	const grants = origin.copyGrants
+	// A cwd-derived gate must be live in the same commit as the shares it guards. Use the
+	// source's directory link (not the main session's); moving the fork can still reindex it.
+	if (!origin.settings.contextProjectId) {
+		const primary = tx
+			.select()
+			.from(narratorProjectLinks)
+			.where(
+				and(
+					eq(narratorProjectLinks.narratorId, origin.settings.id),
+					eq(narratorProjectLinks.role, "primary"),
+				),
+			)
+			.get();
+		if (primary)
+			tx.insert(narratorProjectLinks)
+				.values({ ...primary, narratorId: childId, updatedAt: new Date().toISOString() })
+				.run();
+	}
+	const copyGrants =
+		!origin.projects || origin.projects.sourceProject === origin.projects.mainProject;
+	const grants = copyGrants
 		? copied(
 				tx
 					.select()
@@ -1819,8 +1852,6 @@ async function resolveForkExecutionContext(parent: NarratorRecord) {
 			"Remote workspace is unresolved; select a device directory before forking",
 		);
 	}
-	// Only an explicit project is inherited; a project derived from the directory is
-	// derived again for the fork from the same directory, and follows it if it moves.
 	const contextProjectId = parent.contextProjectId ?? null;
 	return {
 		cwd,
@@ -2504,7 +2535,7 @@ export const narratorService = {
 										input.originToolCallId != null ? "tool" : (input.subagentOriginKind ?? null),
 									cwd: creationWorkspace.cwd,
 									contextProjectId: creationWorkspace.contextProjectId,
-									defaultDeviceId: input.defaultDeviceId ?? parent.defaultDeviceId ?? null,
+									defaultDeviceId: creationWorkspace.defaultDeviceId,
 									...(creationWorkspace.workspaceDirectories && {
 										workspaceDirectories: creationWorkspace.workspaceDirectories,
 									}),

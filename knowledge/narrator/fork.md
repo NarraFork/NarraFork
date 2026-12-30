@@ -8,6 +8,7 @@ anchors:
   - server/lib/agent/fork-narrator-depth.ts
   - server/services/narrator-service.ts
   - server/services/subagent-fork.ts
+  - server/services/__tests__/subagent-fork.test.ts
   - server/services/narrator-prefix-snapshots.ts
   - server/services/narrator-prefix-snapshot-gc.ts
   - server/services/narrator-prefix-state.ts
@@ -38,7 +39,7 @@ keywords:
   - 分叉
   - narrafork.prefix-tools.v1
 status: draft
-verified_at: 6ba3716b2d86536475033d8d58b9c7cb98083a6e
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 分叉与前缀快照
 
@@ -49,7 +50,11 @@ verified_at: 6ba3716b2d86536475033d8d58b9c7cb98083a6e
   - `fresh`：不带历史、不带摘要。
   - `full`：复制父会话的消息引用而不复制消息本体；只取最近压缩点之后、未被分段压缩隐藏、排除未完成压缩的引用，最多 `MAX_INHERITED_FULL_FORK_REFS = 500` 条（超出只保留最近的并记 warn）；继承父的 `contextSummary`；不继承 `apiConversationId`，子会话建立自己的上游会话；普通分叉还会去掉父会话借来的 `prompt-cache-key:` 与 `codex-lineage:` traits（`forkTraits` 依次用 `withPromptCacheKeyTrait(traits, null)`、`withCodexLineageTrait(..., null)` 清理；顺便提问路由随后写入自己的 side 身份）。
   - `compressed`：用 `narratorContext.generateContextSummary` 生成摘要，追加到子会话 system prompt（"Previous Context Summary"），并插入一条已完成的 compact 标记消息（`[Compressed context from parent conversation]`）。摘要没有生成出来（含空结果，`CONTEXT_SUMMARY_FAILED`）时改按 `full` 创建，`ForkNarrator` 的结果会说明；不会建出不带前文的会话。
-- 用户可以从子代理分叉（从此处分叉、为这些消息分叉、`/fork`、顺便提问），结果是独立的主叙述者。`subagent-fork.ts:subagentForkOrigin` 定下来源：历史、模型、目录取自子代理；归属、可见范围、写受众、具名授权、权限规则、工具、系统提示词、模型池和委派上限取自主会话（子代理的读权限本来就按 `aclRootNarratorId` 判断），模板限制不带。跟随主代理的模型和强度换成具体值；不能写文件的子代理若处于自动放行的权限模式，分叉改为 `default`；子代理的项目与主会话不同时，项目范围的可见性收成仅本人，具名授权不复制。子代理自己的权限规则并入，同一条取更严的。没有记录主会话的旧子代理报 `ValidationError`。分叉事务里重核主会话的访问列。`historyPlacement` 随 `forkPolicySource` 带到每个分叉：子代理的开场任务消息挂在派发它的工具调用下，缺了它这条消息会从画面和模型历史里消失。模型自己的 `ForkNarrator`（`forkStandaloneFromTool`）仍不能从子代理分叉。
+- 用户可以从子代理分叉（从此处分叉、为这些消息分叉、`/fork`、顺便提问），结果是独立的主叙述者。`subagent-fork.ts:subagentForkOrigin` 定下来源：历史、模型、目录取自子代理；归属、可见范围、写受众、具名授权、权限规则、工具、系统提示词、模型池和委派上限取自主会话（子代理的读权限本来就按 `aclRootNarratorId` 判断），模板限制不带。跟随主代理的模型和强度换成具体值；不能写文件的子代理若处于自动放行的权限模式，分叉改为 `default`。子代理自己的权限规则并入，同一条取更严的。没有记录主会话的旧子代理报 `ValidationError`。`historyPlacement` 随 `forkPolicySource` 带到每个分叉：子代理的开场任务消息挂在派发它的工具调用下，缺了它这条消息会从画面和模型历史里消失。模型自己的 `ForkNarrator`（`forkStandaloneFromTool`）仍不能从子代理分叉。
+- `forkNarrator` 与 `forkFromMessages` 的项目门禁：
+  - 子代理分叉事务内以 `narratorProjectIdColumn` 重核子代理与主会话的有效项目，也重核主会话的访问列；有冲突则不创建。有效项目相同（含都无项目）时，沿用主会话的受众和具名授权。
+  - 项目不同时不复制具名授权，项目范围的读收为仅本人，公开读不变。项目写收为仅本人；公开写也要过原项目读门禁，所以主会话有项目时同样收为仅本人，主会话本就无项目时保留公开写。
+  - 普通分叉和子代理分叉没有显式项目时，`copyForkAccessAndRules` 与授权同事务复制来源会话的主链接，不复制附加链接，不把目录推导的项目写进 `contextProjectId`；后来换目录仍能随索引更新。
 - 分叉出的叙述者的 trait 去掉 named / scheduled / background / bot / team 后重新加上 standalone，保留执行约束与显式受众（`narrator-service.ts:forkTraits`）；bot 的分叉是普通叙述者，见 [Bot](bot.md)。
 - 顺便提问（`POST /api/narrators/:id/ask-in-passing`，`routes/narrators.ts`）是 `full` 分叉，前缀本来就与源会话一致，但上游的提示缓存按 `prompt_cache_key` 路由，而它默认是自己的会话号，于是不命中。路由同时写两类内部状态：通用 `prompt-cache-key:<key>` 记录源在当前 provider 实际使用的缓存键（`askInPassingPromptCacheKey` 经 `narratorPromptCacheKey` 取源已有通用键，否则取源 `apiConversationId`；普通子代理遗留的旧通用键会被忽略）；`codex-lineage:` 记录 `kind: "side"`、Codex 根 `sessionId`（源 lineage.sessionId，缺省回退到前述通用键）以及 `forkedFromThreadId`（源当前上游会话 id，源尚无此 id 时省略）。子代理本身不写通用 trait，其根 session/cache 在自己的 `codex-lineage.sessionId`；从子代理再发 aside 时，通用键因此是子线程 `apiConversationId`，Codex 根键却仍沿血缘保留。orchestrator 与 narrator-session 把这些值读进 `AgentConfig`：Codex 的 header `session-id` 与 `prompt_cache_key` 取 side lineage.sessionId（缺省再回退通用键或自身），普通 Responses 不投影 lineage、只把通用 `promptCacheKey` 用作缓存键，所以同一二级 aside 可以在 Codex 用根键、在普通 Responses 用子线程键。Codex body `client_metadata.session_id`、`thread-id` 和窗口 id 仍是 aside 自己的会话，turn metadata 标 `thread_source: tui_side_chat` 与 `forked_from_thread_id`。两种 trait 都在 `NARRATOR_INTERNAL_TRAIT_PREFIXES` 里，不发给前端。嵌套 aside 沿用源已有的通用键与 Codex 根键，`forkedFromThreadId` 则取直接源会话。首次凭证 seed 仍取显示宿主（`stickySessionSeed`，见[凭证池与存储](../agent/credentials.md)）。普通 fork 与 promote 都清除借来的缓存键和 side lineage；promote 保持原权限模式，不扩大既有执行策略。借用 Codex 根键的 side 在 promote 后，生产 Codex WS 的握手 `session-id` 变为自身会话，CachedSession 因此丢弃旧 response chain 并重连。
 - 历史详情按当前分叉的读权限和可见引用校验；共享消息的存储归属不能代替当前会话授权。异步读取后仍须重验权限、引用与修订。

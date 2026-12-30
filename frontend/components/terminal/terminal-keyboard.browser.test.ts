@@ -55,6 +55,28 @@ test("双 xterm 只交出已接管的键，Shift+Esc 返回自己的标签，跨
 			page.evaluate(() => document.activeElement?.getAttribute("data-tab-panel-id"));
 		expect(await activeTab()).toBe("other");
 
+		const openPaste = async () => {
+			await page.focus(terminal);
+			await page.keyboard.down("Control");
+			await page.keyboard.press("v");
+			await page.keyboard.up("Control");
+			await page.waitForSelector('button[title="pasteContent"]:focus');
+		};
+		await openPaste();
+		await page.keyboard.press("Escape");
+		expect(await page.$eval(terminal, (el) => el === document.activeElement)).toBe(true);
+		await openPaste();
+		// Keyboard panel navigation moves focus without a mousedown outside the popover.
+		await page.keyboard.down("Control");
+		await page.keyboard.down("Alt");
+		await page.keyboard.press("1");
+		await page.keyboard.up("Alt");
+		await page.keyboard.up("Control");
+		expect(await activeTab()).toBe("other");
+		expect(await page.$('button[title="pasteContent"]')).toBeNull();
+		await page.keyboard.press("Escape");
+		expect(await activeTab()).toBe("other");
+
 		for (const moved of [false, true]) {
 			if (moved)
 				await page.evaluate(() => (window as unknown as FixtureWindow).fixture.mergeTabs());

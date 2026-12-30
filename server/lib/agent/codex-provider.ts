@@ -66,6 +66,8 @@ import type { ToolLoadingTarget } from "./tool-loading";
 import type { ResolvedToolDefinition } from "./types";
 import { orderUserContent } from "./user-content-order";
 
+class CodexGroupChangedError extends Error {}
+
 function getCodexProviderErrorMessage(err: unknown): string {
 	if (err instanceof Error) return err.message;
 	if (typeof err === "string") return err;
@@ -173,6 +175,7 @@ export class CodexProvider implements ProviderAdapter {
 	private context: CallContext | null = null;
 	private contextSessionKey: string | undefined;
 	private readonly prefix: string;
+	private readonly scope: CodexAccountScope;
 	private useWebSocket: boolean;
 	private useWebSearch: boolean;
 	private useImageGeneration: boolean;
@@ -184,14 +187,33 @@ export class CodexProvider implements ProviderAdapter {
 		}
 		this.manager.setTierOrder(settings.codex?.tierOrder);
 		this.prefix = options?.prefix ?? CODEX_PREFIX;
+		this.scope = codexAccountScope(settings, this.prefix);
 		this.useWebSocket = options?.useWebSocket ?? true;
 		this.useWebSearch = options?.useWebSearch ?? true;
 		this.useImageGeneration = options?.useImageGeneration ?? true;
 	}
 
-	/** Read on every use: accounts can move between groups while a session runs. */
-	private get scope(): CodexAccountScope | undefined {
-		return codexAccountScope(settings, this.prefix);
+	private assertInGroup(ctx: CallContext): void {
+		if (!this.scope(ctx.id)) {
+			throw new CodexGroupChangedError(
+				`The Codex account left group "${this.prefix}". Retry with an available account.`,
+			);
+		}
+	}
+
+	/** HTTP calls this immediately before each send, including SSE fallback and parameter retries. */
+	private httpParams(params: ChatParams, ctx: CallContext): ChatParams {
+		return {
+			...params,
+			onRequestStart: (info) => {
+				this.assertInGroup(ctx);
+				params.onRequestStart?.({
+					...info,
+					credentialId: ctx.id,
+					validateCredential: () => this.manager.isCredentialCurrent(ctx.credential, this.scope),
+				});
+			},
+		};
 	}
 
 	/**
@@ -225,7 +247,7 @@ export class CodexProvider implements ProviderAdapter {
 					!cred.disabled &&
 					cred.expiresAt &&
 					cred.expiresAt > Date.now() + 60_000 &&
-					this.scope?.(cred.id) !== false
+					this.scope(cred.id)
 				) {
 					return this.context;
 				}
@@ -365,6 +387,8 @@ export class CodexProvider implements ProviderAdapter {
 		classified: ReturnType<typeof classifyCodexError>;
 		hasMore: boolean;
 	}> {
+		// A local routing change says nothing about credential health.
+		if (err instanceof CodexGroupChangedError) throw err;
 		const classified = classifyCodexError(err);
 		if (classified.type === "policy_violation") {
 			// Content-level violation: the credential is healthy, so never count a
@@ -595,16 +619,7 @@ export class CodexProvider implements ProviderAdapter {
 			const ctx = await this.getContext(params.stickySessionKey, params.stickySessionSeed);
 			this.refreshUsageOnUse(ctx.id);
 			const provider = this.createProvider(ctx);
-			const chatParams: ChatParams = {
-				...params,
-				// The account is the credential; the inner adapter only knows the group.
-				onRequestStart: (info) =>
-					params.onRequestStart?.({
-						...info,
-						credentialId: ctx.id,
-						validateCredential: () => this.manager.isCredentialCurrent(ctx.credential),
-					}),
-			};
+			const chatParams = this.httpParams(params, ctx);
 			let hasStreamedEvents = false;
 			let sawPolicyViolation = false;
 
@@ -673,22 +688,25 @@ export class CodexProvider implements ProviderAdapter {
 			? await this.manager.acquirePinnedContext(anchorCredential, this.scope)
 			: await this.acquire(params.stickySessionKey, params.stickySessionSeed);
 		const fork = params.replay;
-		const validateBeforeDispatch = fork
-			? () => {
-					if (
-						!this.manager.isCredentialCurrent(ctx.credential) ||
-						fork.validateCredential?.() === false
-					) {
-						throw new Error("The parent Codex credential is unavailable for replay");
-					}
-					return true;
+		const validateBeforeDispatch = () => {
+			if (fork) {
+				if (
+					!this.manager.isCredentialCurrent(ctx.credential, this.scope) ||
+					fork.validateCredential?.() === false
+				) {
+					throw new Error("The parent Codex credential is unavailable for replay");
 				}
-			: undefined;
+			} else this.assertInGroup(ctx);
+			return true;
+		};
 		if (!this.useWebSocket) {
 			for await (const event of this.createProvider(ctx).chat({
 				...params,
 				replay: fork && { ...fork, validateCredential: validateBeforeDispatch },
-				onRequestStart: () => params.onRequestStart?.({ credentialId: ctx.id }),
+				onRequestStart: () => {
+					if (!fork) validateBeforeDispatch();
+					params.onRequestStart?.({ credentialId: ctx.id });
+				},
 			}))
 				yield { ...event, credentialId: ctx.id };
 			return;
@@ -735,15 +753,7 @@ export class CodexProvider implements ProviderAdapter {
 			const ctx = await this.getContext(params.stickySessionKey, params.stickySessionSeed);
 			this.refreshUsageOnUse(ctx.id);
 			const provider = this.createProvider(ctx);
-			const chatParams: ChatParams = {
-				...params,
-				onRequestStart: (info) =>
-					params.onRequestStart?.({
-						...info,
-						credentialId: ctx.id,
-						validateCredential: () => this.manager.isCredentialCurrent(ctx.credential),
-					}),
-			};
+			const chatParams = this.httpParams(params, ctx);
 			let hasStreamedEvents = false;
 			let sawPolicyViolation = false;
 
@@ -757,7 +767,7 @@ export class CodexProvider implements ProviderAdapter {
 				params.onRequestStart?.({
 					credentialId: ctx.id,
 					projectedTools: Array.isArray(request.tools) ? request.tools : [],
-					validateCredential: () => this.manager.isCredentialCurrent(ctx.credential),
+					validateCredential: () => this.manager.isCredentialCurrent(ctx.credential, this.scope),
 				});
 				for await (const event of streamCodexResponsesWebSocket({
 					baseUrl: CODEX_BASE_URL,
@@ -774,6 +784,7 @@ export class CodexProvider implements ProviderAdapter {
 					request,
 					signal: params.signal,
 					resetSessionBeforeRequest: params.resetUpstreamSession,
+					validateBeforeDispatch: () => this.assertInGroup(ctx),
 					userAgent: fingerprint.userAgent,
 					extraHeaders: fingerprint.headers,
 					turnMetadata: codexIdentity.turnMetadata,
@@ -816,36 +827,6 @@ export class CodexProvider implements ProviderAdapter {
 				}
 
 				const expected101Decision = await this.resolveExpected101WebSocketFailure(ctx, err);
-				if (expected101Decision === "retry_sse") {
-					try {
-						for await (const event of provider.chat(chatParams)) {
-							hasStreamedEvents ||= shouldTreatCodexStreamEventAsYielded(event);
-							sawPolicyViolation ||= isPolicyViolationCode(event.invalidState?.reason);
-							yield { ...event, credentialId: ctx.id };
-						}
-						if (!sawPolicyViolation) {
-							this.manager.reportSuccess(ctx.id);
-						}
-						return;
-					} catch (fallbackErr) {
-						if (params.signal.aborted) throw fallbackErr;
-						lastError = fallbackErr;
-						attempt++;
-						if (
-							await this.shouldRetryAfterFallbackError(
-								ctx,
-								fallbackErr,
-								hasStreamedEvents,
-								attempt,
-								maxAttempts,
-								"chat",
-							)
-						) {
-							continue;
-						}
-						throw fallbackErr;
-					}
-				}
 				if (expected101Decision === "credential_unavailable") {
 					lastError = err;
 					attempt++;
@@ -862,12 +843,14 @@ export class CodexProvider implements ProviderAdapter {
 					throw err;
 				}
 
-				if (err instanceof CodexWebSocketFallbackError) {
-					logger.warn("Codex Responses WebSocket unavailable, falling back to SSE", {
-						credentialId: ctx.id,
-						status: err.status,
-						error: err.message,
-					});
+				if (expected101Decision === "retry_sse" || err instanceof CodexWebSocketFallbackError) {
+					if (err instanceof CodexWebSocketFallbackError) {
+						logger.warn("Codex Responses WebSocket unavailable, falling back to SSE", {
+							credentialId: ctx.id,
+							status: err.status,
+							error: err.message,
+						});
+					}
 					try {
 						for await (const event of provider.chat(chatParams)) {
 							hasStreamedEvents ||= shouldTreatCodexStreamEventAsYielded(event);

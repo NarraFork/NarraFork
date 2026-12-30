@@ -8,6 +8,8 @@ anchors:
   - server/lib/agent/gemini-provider.ts
   - server/lib/agent/gemini-interactions-provider.ts
   - server/lib/agent/backup-address.ts
+  - server/lib/agent/__tests__/codex-http-turn-state.test.ts
+  - server/lib/agent/__tests__/provider-tool-input-stream.test.ts
   - server/lib/agent/stream-completion.ts
   - server/lib/agent/gemini-media-files.ts
   - server/lib/agent/gemini-tool-schema.ts
@@ -70,7 +72,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 适配器与历史构造
 
@@ -78,6 +80,7 @@ verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
 
 ## 关键规则
 - 备用地址：自定义 API 供应商可填 `backupBaseUrls`（同一家服务、同样的路径结构、同一个密钥，最多 5 个）。四个适配器的 `pfetch` 和各路由刷新模型列表都经 `backup-address.ts:fetchWithBackupAddresses`，没填备用地址时直接发送。只有连不上才换下一个：没有 HTTP 响应，或网关回 502、504、521 至 523、530（与[自动选源](../model-catalog/sourcing.md)的判断相同）；其他回答来自服务本身，照常返回。不走代理时先试 TCP 连接，5 秒不通就跳过，请求不会发给它。换到的地址用 10 分钟，之后再从主地址试起；状态只在内存里。全部连不上时报最后一个地址的错误，这时自动选源才把这个来源计为连不上。Responses WebSocket 不使用备用地址。
+- Codex HTTP 的 `x-codex-turn-state`：`OpenAIProvider.pfetch` 在备用地址选择后才按实际请求 URL 附加令牌。同一轮每个地址只记最终返回给调用方的响应里的首个有效令牌，含触发去参数重试的 400；切换地址不带走令牌，切回原地址可复用。聊天的工具续写共享这份状态，辅助生成只在本次调用重试时共享，见 `codex-http-turn-state.test.ts`。
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
 - `ChatParams.additionalMessages` 是在历史、工具结果和当前输入之后追加的普通用户文本。OpenAI 在 `messages` / `input` 末尾追加，Anthropic 在原缓存断点之后追加文本块，Gemini 两套协议分别追加 `contents` / `user_input`。`textOnly` 与工具声明分开：不允许将禁用执行的 `tool_choice: "none"` 作为可选参数剥离重试。见[缓存前缀分叉](../cached-prefix-fork.md)。
 - Anthropic 从历史提取顶层 `system` 并清理空消息后，若对话为空且有压缩摘要对应的 `compactContinuation`，在计费和缓存断点前补一条 user 续接。追加分叉后缀后 `messages` 仍为空则在本地报 `invalid_request_body`，不序列化也不发请求。HTTP 400 不探测 `/v1` 备用路径；SSE 的通用 `error.type: "error"` 不能覆盖网关给出的具体原因。共享错误诊断单独保留 `category`，使 [Agent Loop](../loop.md) 能区分明确的 `bad_request` 与只报 400 的不透明错误。
@@ -86,7 +89,7 @@ verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
 - OpenAI 的拒绝（Responses 的 `response.refusal.delta/.done` 与 `type: "refusal"` 内容段，Chat 的 `delta.refusal` / `message.refusal`）是模型自己写的回答：HTTP 与 Codex WebSocket 都作为普通文本事件发出，附 `stopReason: "refusal"`；增量为主，完成快照只补缺，单次响应上限 64K 字符。主循环照常落成助手文本并正常结束。标题、摘要、结构化输出、前缀重放等辅助请求则报 `refusal` 错误（不可重试，错误里不带拒绝原文，带已收到的用量），也不据此判定中转站不支持结构化输出。Anthropic 的 `stop_reason: refusal` 没有原文可显示，仍是 `invalidState`。
 - 流式工具参数的两种中转站差异：
   - Anthropic（`parseAnthropicEvent`）：`content_block_start` 里的非空 `input` 只在没有任何增量文本时使用，由 `content_block_stop` 或 `tool_use` / `end_turn` 等正常停止原因以 `finalInput` 交付。被截断、拒绝或直接 EOF 时保持未完成，也不另报错误，由 [Agent Loop](../loop.md) 撤回工具卡并提醒模型。
-  - Chat Completions（`parseSSELine`）：按 `index` 累积，`id` 和 `name` 都到了才向循环公布这个调用并补发已收到的参数。同一 `index` 只认第一个 `id` 和名字；到结束仍缺名字的只带 `id` 交给循环按无名工具处理，缺 `id` 的记日志后丢弃。
+  - Chat Completions（`parseSSELine`）：按 `index` 累积，每个调用只认第一个 `id` 和名字。按下标顺序向循环公布身份，前项补齐后立即补发暂存的参数，不等所有参数或流结束；已公布的调用独立传递参数增量。结束时仍缺名字的只带 `id` 交给循环按无名工具处理，缺 `id` 的记日志后丢弃，被挡住的具名调用随停止事件交付完整参数。
 - `settings/provider.ts:resolveEffectiveModel` 先展开用途引用，`auto:` 按[同款模型的自动来源](../model-catalog/sourcing.md)选路；固定选择保留整个上游 ID（包括渠道）。旧聚合不再是可执行的提供商或模型，历史值只在[迁移边界](../../data/migrations.md)解释。
 - `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。

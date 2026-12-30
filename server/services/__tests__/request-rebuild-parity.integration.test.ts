@@ -14,12 +14,14 @@
  * the network call is scripted.
  */
 
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type MediaRef, mediaRefToContentBlock } from "@shared/media-attachments";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
+import { wavBytes, wavFile, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
 import * as relations from "../../db/relations";
@@ -30,6 +32,7 @@ import { GeminiInteractionsProvider } from "../../lib/agent/gemini-interactions-
 import { GeminiProvider } from "../../lib/agent/gemini-provider";
 import { OpenAIProvider } from "../../lib/agent/openai-provider";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "../../lib/agent/provider";
+import { saveUploadedMedia } from "../../lib/media-uploads";
 import { setUploadsDirForTests } from "../../lib/uploads";
 
 const databaseRoot = mkdtempSync(join(tmpdir(), "nf-parity-database-"));
@@ -53,6 +56,7 @@ const { settings } = await import("../../lib/settings");
 const { startNarratorRun } = await import("../agent-runtime/run");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
+const { narratorService } = await import("../narrator-service");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
 const { clearModelHistorySourceCacheForTest } =
 	await import("../agent-runtime/model-history-source");
@@ -66,6 +70,7 @@ const NARRATOR = "parity";
 
 interface Captured {
 	content: string;
+	media?: ChatParams["media"];
 	history: unknown[];
 	toolResults: unknown[];
 }
@@ -151,10 +156,13 @@ const modes: Array<{ name: string; prefix: string; base: ProviderAdapter }> = [
 ];
 
 let captured: Captured[] = [];
-let script: (index: number) => ParsedStreamEvent[] = () => [{ text: "finished" }];
+let script: (index: number) => ParsedStreamEvent[] | AsyncIterable<ParsedStreamEvent> = () => [
+	{ text: "finished" },
+];
 
 function scripted(base: ProviderAdapter): ProviderAdapter {
 	return {
+		supportsNativeMediaInput: base.supportsNativeMediaInput?.bind(base),
 		formatTools: base.formatTools.bind(base),
 		buildHistory: base.buildHistory.bind(base),
 		injectSystemPrompt: base.injectSystemPrompt.bind(base),
@@ -163,11 +171,12 @@ function scripted(base: ProviderAdapter): ProviderAdapter {
 			captured.push(
 				structuredClone({
 					content: params.content,
+					media: params.media,
 					history: params.history,
 					toolResults: params.toolResults,
 				}),
 			);
-			for (const event of script(captured.length - 1)) yield event;
+			yield* script(captured.length - 1);
 		},
 		generate: async () => "",
 		generateWithMeta: async () => ({ text: "" }),
@@ -229,7 +238,7 @@ function call(id: string, value: string): ParsedStreamEvent {
 	return { toolUses: [{ toolUseId: id, name: TOOL, input: { value }, outputIndex: 1 }] };
 }
 
-async function run(prefix: string): Promise<void> {
+async function run(prefix: string, media?: MediaRef[]): Promise<void> {
 	db.insert(narrators)
 		.values({
 			id: NARRATOR,
@@ -243,10 +252,21 @@ async function run(prefix: string): Promise<void> {
 			updatedAt: NOW,
 		})
 		.run();
+	const text = "inspect both values";
+	if (media) {
+		await narratorService.persistUserMessage(
+			NARRATOR,
+			text,
+			[{ type: "text", text }, ...media.map((ref) => mediaRefToContentBlock(ref, NARRATOR))],
+			undefined,
+			"owner",
+		);
+	}
 	const handle = await startNarratorRun({
 		narratorId: NARRATOR,
 		locale: "en",
-		text: "inspect both values",
+		text,
+		media,
 		principal: "owner",
 	});
 	expect(handle.started).toBe(true);
@@ -275,6 +295,69 @@ async function expectRebuiltRequests(prefix: string): Promise<void> {
 	const last = captured.at(-1)?.history.slice(1) ?? [];
 	expect(rebuilt.history.slice(0, last.length)).toEqual(last);
 }
+
+test.each(["first request", "tool continuation", "invalidState", "throw"])(
+	"413 on %s rebuilds from persisted input and settled tools only",
+	async (failure) => {
+		const video = webmBytes([1]);
+		const media = await Promise.all([
+			saveUploadedMedia(NARRATOR, wavFile()),
+			saveUploadedMedia(
+				NARRATOR,
+				new File([new Uint8Array(video)], "clip.webm", { type: "video/webm" }),
+			),
+		]);
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const probe = toolRegistry.get(TOOL);
+		if (!probe) throw new Error("Missing probe");
+		const execute = spyOn(probe, "execute").mockImplementation(async () => {
+			started.resolve();
+			await release.promise;
+			return { output: "probe completed" };
+		});
+		const refusedIndex = failure === "tool continuation" ? 1 : 0;
+		script = async function* (index) {
+			if (index === 0 && failure !== "first request") {
+				yield call("probe", "a");
+				// The side effect has started, but its result cannot beat the stream error.
+				await started.promise;
+				setImmediate(() => release.resolve());
+				if (failure === "tool continuation") return;
+			}
+			if (index === refusedIndex) {
+				const message = "413 Request body too large";
+				if (failure === "throw") throw Object.assign(new Error(message), { status: 413 });
+				yield { invalidState: { reason: "request_too_large", message } };
+				return;
+			}
+			yield { text: "finished" };
+		};
+		try {
+			await run("parity-gemini", media);
+			expect(captured).toHaveLength(refusedIndex + 2);
+			const retry = captured[refusedIndex + 1];
+			const history = JSON.stringify(retry.history);
+			if (failure !== "first request") {
+				expect(execute).toHaveBeenCalledTimes(1);
+				const rows = await narratorService.getModelHistorySinceLastCompact(NARRATOR);
+				expect(rows.flatMap((row) => row.toolCalls ?? [])).toMatchObject([
+					{ toolUseId: "probe", status: "success", outputJson: "probe completed" },
+				]);
+				expect(history.split("probe completed")).toHaveLength(2);
+			}
+			const audio = wavBytes().toString("base64");
+			expect(JSON.stringify(captured[refusedIndex].history)).toContain(audio);
+			expect(history).not.toContain(audio);
+			expect(history.split(video.toString("base64"))).toHaveLength(2);
+			expect(history.split("inspect both values")).toHaveLength(2);
+			expect({ text: retry.content, media: retry.media }).toEqual({ text: "", media: undefined });
+		} finally {
+			release.resolve();
+			execute.mockRestore();
+		}
+	},
+);
 
 const IMAGE_RESULT_PROTOCOLS = new Set([
 	"parity-relay",

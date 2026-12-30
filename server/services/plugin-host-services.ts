@@ -557,6 +557,18 @@ export class PluginHostServices {
 		return this.bindings.has(bindingKey(pluginId, runtimeId));
 	}
 
+	/** A reused runtime id or the provisional `starting` binding cannot serve host calls. */
+	hasActiveRuntimeBinding(
+		runtime: Pick<RuntimeDiagnostics, "pluginId" | "runtimeId" | "generation" | "state">,
+	): boolean {
+		if (!["active", "degraded"].includes(runtime.state)) return false;
+		const bound = this.bindings.get(bindingKey(runtime.pluginId, runtime.runtimeId));
+		return (
+			bound?.plugin.runtimeGeneration === runtime.generation &&
+			(bound.binding.runtimeState === "active" || bound.binding.runtimeState === "degraded")
+		);
+	}
+
 	revokeRuntime(pluginId: string, runtimeId?: string, runtimeGeneration?: number): number {
 		let revoked = 0;
 		if (runtimeId) {

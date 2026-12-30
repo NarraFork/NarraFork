@@ -643,7 +643,7 @@ describe("provider balance probes the credential a request would use", () => {
 		for (const cleanup of cleanups.splice(0)) cleanup();
 	});
 
-	function credentialFixture() {
+	function credentialFixture(otherProviders: CustomApiProviderConfig[] = []) {
 		const config: CustomApiProviderConfig = {
 			...provider(`balance-selected-key-${crypto.randomUUID()}`),
 			proxy: { mode: "custom", url: "http://provider.proxy.invalid:8080" },
@@ -653,7 +653,7 @@ describe("provider balance probes the credential a request would use", () => {
 			tlsRejectUnauthorized: false,
 		};
 		const store = getProviderKeyStore();
-		let providers = [config];
+		let providers = [...otherProviders, config];
 		let respond = async (_url: string) => Response.json(wallet());
 		const fetch = mock(async (...args: Parameters<typeof outboundFetch>) =>
 			respond(String(args[0])),
@@ -688,6 +688,33 @@ describe("provider balance probes the credential a request would use", () => {
 				respond = value;
 			},
 		};
+	}
+
+	for (const change of ["disabled", "deleted", "rotated"] as const) {
+		test(`a queued probe never sends a key ${change} while all four slots are busy`, async () => {
+			const busy = Array.from({ length: 4 }, (_, i) => provider(`busy-${i}`));
+			const f = credentialFixture(busy);
+			const key = f.store.add(f.config.id, { apiKey: "queued-key" });
+			if (change !== "rotated") f.store.add(f.config.id, { apiKey: "new-key" });
+			const release = deferred<void>();
+			f.respond(async () => {
+				await release.promise;
+				return Response.json(wallet());
+			});
+			const active = busy.map(({ id }) => f.cache.request(id));
+			const queued = f.cache.request(f.config.id);
+			expect(f.fetch).toHaveBeenCalledTimes(4);
+
+			if (change === "disabled") f.store.update(key.id, { disabled: true });
+			else if (change === "deleted") f.store.remove(key.id);
+			else f.store.update(key.id, { apiKey: "new-key" });
+			release.resolve();
+			await Promise.all(active);
+			expect(await queued).toBeNull();
+			expect(await f.cache.request(f.config.id)).toMatchObject({ status: "supported" });
+			expect(f.request(4).headers.get("authorization")).toBe("Bearer new-key");
+			expect(f.fetch).toHaveBeenCalledTimes(5);
+		});
 	}
 
 	test("the first selected key applies its network even when settings exposes the same secret", async () => {

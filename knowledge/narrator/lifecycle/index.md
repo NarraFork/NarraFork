@@ -13,7 +13,7 @@ keywords:
   - 会话生命周期
   - ActiveNarrator
 status: draft
-verified_at: e172e541789f2cf90631a05a27a11d030e499fff
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 会话生命周期
 
@@ -27,7 +27,7 @@ verified_at: e172e541789f2cf90631a05a27a11d030e499fff
 - `workspace-context-service` 与 `narrator-cwd`：会话在哪个目录、哪台设备上执行。
 
 ## 怎么配合（按时间顺序）
-1. 创建：`narratorService.create` 组装并插入一行（状态 idle），提交后才发创建事件。
+1. 创建：`narratorService.create` 组装并插入一行（状态 idle），提交后才发创建事件。[子代理委派](../../flows/subagent.md)在重试时保留选定的执行设备与目录；[分叉](../fork.md)在同一事务中保留项目门禁与授权。
 2. 用户消息到达：`acceptUserMessage` 先把输入放进缓冲邮箱；空闲则认领并开跑，忙则按 `queueMode` 排队。开跑时状态置 `working`。[定时任务](../../automation/scheduled.md) 复用同一入口，另由宿主传入任务来源。
 3. 一轮执行：`executeAgentLoop` 消费 agent loop 事件，经 `processEvent` 落库、广播；结果归类后由 session 层决定重试、压缩或收尾。权限请求使状态进入 `waiting`。
 4. 收尾或失败：回到 `idle`；异常中断的会话带 `substatus: ["error"]` 回到 `idle`。

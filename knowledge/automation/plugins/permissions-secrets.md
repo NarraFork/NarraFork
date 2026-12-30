@@ -37,7 +37,7 @@ keywords:
   - 授权
   - 密钥
 status: draft
-verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
+verified_at: 543f951a0
 ---
 # 插件授权与密钥
 
@@ -47,6 +47,7 @@ verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 - 没有信任分级：安装由管理员完成就是信任决定（`lib/plugins/permissions.ts` 头注释已写明移除 T0–T3，运行时代码里也没有对应判断）。能力名是开放字符串，`CAPABILITIES` 只是已知名单，不做准入。
 - 安装时 `seedGrantsFromManifest` 把清单 `permissions.host` 里有规范适配器的能力写成初始授权；已有授权列表（含撤销）不再被改写。升级时新清单多出的能力不会自动授予，而是排成待审批请求（`requestUndeclaredManifestCapabilities`），旧授权继续有效。
 - `CapabilityBroker.authorize` 的判定顺序：上下文与绑定身份 → 生命周期（未启用 409、不兼容 409、`quarantine` 423、运行时非 active/degraded 503，`validateLifecycle`）→ 期限 → 插件被撤销 → 调用域（用户调用不得越权到别的 userId，`SCOPE_ESCALATION`）→ 授权列表里须有该能力的授权（没有就拒绝，并触发待审批请求；缺授权被当作“被收回”的状态信号）→ 过期与约束（路径、方法、字节数、速率）→ 内核授权（单例以 `kernelEnforcement: true` 构造）。`effectiveCapabilities` 只是报告，不再参与放行；结果缓存 1s，审计保留最近 1000 条。
+- `PluginHostServices.hasActiveRuntimeBinding` 检查进程与宿主绑定都为 active/degraded，且同一个 `runtimeId` 对应的代际一致。握手用的 `starting` 绑定和闲置重启前的旧绑定都不能用于派发命令或建立提供商客户端。
 - 授权存储（`PluginPermissionStore`，`<narrafork-home>/plugins/permissions.json`）：按 pluginId + installationId（稳定 UUID，升级不变）存授权、待审批请求、永久拒绝；文件上限 4MiB，每安装各类条目 ≤512，每插件最多 32 个安装，待审批默认 ≤20；已决请求只留最近 100 条，防止触顶——加载时超限的文件会被当作损坏重置，连授权一并清空。
 - 管理面（`routes/plugins.ts`，均要求管理员）：读写授权、撤销、待审批列表与批准/拒绝、永久拒绝移除、授权检查/修复/重置；安装与生命周期接口在插件系统关闭时返回 503 `PLUGINS_DISABLED`。
 - 密钥值保管（`PluginSecretVault`）：`<narrafork-home>/plugins/secrets.json`，创建即 0600、临时文件加 rename 原子写、不加密；值不进日志和错误；读失败当作“无密钥”。提供商声明过的密钥字段改存 `credentials.json`（见 [提供商插件](providers.md)）。

@@ -979,23 +979,13 @@ export class CodexManager {
 				: undefined;
 
 		while (triedIds.size < total) {
-			const entry = this.selectEntry(triedIds, stickyId, scope);
-			if (!entry) {
-				if (this.trySelfHeal(scope)) {
-					const healed = this.selectEntry(triedIds, undefined, scope);
-					if (healed) {
-						const ctx = await this.tryEnsureToken(healed);
-						if (ctx) {
-							if (stickyEnabled && sessionKey) this.bindSession(sessionKey, ctx.id);
-							return ctx;
-						}
-					}
-				}
-				break;
-			}
+			let entry = this.selectEntry(triedIds, stickyId, scope);
+			if (!entry && this.trySelfHeal(scope)) entry = this.selectEntry(triedIds, undefined, scope);
+			if (!entry) break;
 
+			// A refresh can outlive the account's membership. Never bind it before checking again.
 			const ctx = await this.tryEnsureToken(entry);
-			if (ctx) {
+			if (ctx && this.isCredentialCurrent(ctx.credential, scope)) {
 				if (stickyEnabled && sessionKey) this.bindSession(sessionKey, ctx.id);
 				return ctx;
 			}
@@ -1016,16 +1006,17 @@ export class CodexManager {
 	): Promise<CallContext> {
 		const entry = this.poolIn(scope).find((entry) => entry.id === credentialId);
 		const context = entry && !entry.disabled ? await this.tryEnsureToken(entry) : null;
-		if (!context || !this.isCredentialCurrent(context.credential)) {
+		if (!context || !this.isCredentialCurrent(context.credential, scope)) {
 			throw new Error("The parent Codex credential is unavailable for replay");
 		}
 		return context;
 	}
 
-	isCredentialCurrent(credential: CodexCredential): boolean {
+	isCredentialCurrent(credential: CodexCredential, scope?: CodexAccountScope): boolean {
 		return (
 			!credential.disabled &&
 			!isArchivedCodexCredential(credential) &&
+			scope?.(credential.id) !== false &&
 			this.entries.includes(credential)
 		);
 	}

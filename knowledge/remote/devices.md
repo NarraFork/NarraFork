@@ -99,7 +99,7 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: cb9a74f9567a4a4b789ba6e888f0d09595025331
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 设备与远程执行
 
@@ -145,6 +145,7 @@ verified_at: cb9a74f9567a4a4b789ba6e888f0d09595025331
 ## 从哪读起
 - `server/services/device-connection-service.ts`：连接、握手、`sendRpc`。发送前就拒绝的调用（离线、连接代数不符、缺特性、并发上限、写帧失败）在错误上做标记（`lib/device-rpc-not-sent.ts:markRpcNotSent`），调用方用 `wasRpcNotSent` 把它们和飞行中被断开打断的调用分开（两者都可能是 `DeviceOfflineError`）：前者设备不可能做过，后者可能做过。
 - `server/services/executor-backend.ts`（`ExecutorBackend`，原 `device-remote-backend.ts` 的 `RemoteBackend`）：把工具调用翻译成 RPC，对任何执行器端点都一样；`device-connection-service.ts:executorBackendFor(端点 ID)` 按连接的 hello 造它，设备的经 `setExecutorBackendResolver` 接入 `lib/agent/execution/registry.ts`（本地执行器端点返回 null）。
+- `ExecutorBackend.readLines` 分开协商 `fs.read.lines.v1` 和 `fs.read.encoding.v1`：只支持前者时，开启旧编码探测也能读取大文件后段的单字节换行文本。服务端探测、宽字符文件和更旧设备的限制见[执行后端](../agent/execution.md)。
 - `executor/internal/rpc`、`internal/handlers`：Go 侧分发与各方法实现；`executor/README.md` 是安装说明（线索，未逐条核实）。
 - `server/routes/devices.ts`：管理 API。
 - `server/lib/agent/tools/transfer-file.ts`：`TransferFile` 工具（可后台运行，重启后可恢复）；`transfer-progress.ts` 是进度与完成摘要的纯格式化。

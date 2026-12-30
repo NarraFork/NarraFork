@@ -74,12 +74,22 @@ export async function scanEncodedLineRange(
 	};
 	if (!/^utf-(16|32)/.test(encoding)) return { ...(await scanLineRange(next, opts)), encoding };
 
-	const decoder = iconv.getDecoder(encoding);
+	// iconv-lite's UTF-16BE decoder can emit a high surrogate before its low
+	// surrogate arrives. TextDecoder keeps the pair together across chunks.
+	const decoder = encoding.startsWith("utf-16")
+		? new TextDecoder(encoding)
+		: iconv.getDecoder(encoding);
 	const converted = async () => {
 		while (true) {
 			const chunk = await next();
-			const text = chunk.byteLength > 0 ? decoder.write(Buffer.from(chunk)) : decoder.end();
-			if (text || chunk.byteLength === 0) return Buffer.from(text ?? "");
+			const eof = chunk.byteLength === 0;
+			const text =
+				decoder instanceof TextDecoder
+					? decoder.decode(chunk, { stream: !eof })
+					: eof
+						? decoder.end()
+						: decoder.write(Buffer.from(chunk));
+			if (text || eof) return Buffer.from(text ?? "");
 		}
 	};
 	return { ...(await scanLineRange(converted, opts)), encoding: "utf-8" };

@@ -21,6 +21,15 @@ const relay: RelayImport = {
 };
 const code = encodeRelayImport(relay);
 
+test("the registered relay link opens the add page under the router mount", () => {
+	expect(relayLinkHandler("https://nf.example", "")).toBe(
+		"https://nf.example/settings/providers/add#import=%s",
+	);
+	expect(relayLinkHandler("https://nf.example", "/proxy/7778")).toBe(
+		"https://nf.example/proxy/7778/settings/providers/add#import=%s",
+	);
+});
+
 test("a code survives a round trip, wrapping by a chat app, and being inside a link", () => {
 	const wrapped = `${code.slice(0, 40)}\n  ${code.slice(40)}\n`;
 	const opened = relayImportFromHash(

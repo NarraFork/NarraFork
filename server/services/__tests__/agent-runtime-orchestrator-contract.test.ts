@@ -604,6 +604,8 @@ describe("request body too large", () => {
 			const result = await h.run("next");
 			expect(result.hasError).toBe(false);
 			expect(h.calls.map(images)).toEqual([4, 2, 1]);
+			// No step was accepted, so the unpersisted prompt is still needed on retry.
+			for (const call of h.calls) expect(call.userText).toContain("next");
 			const text = JSON.stringify(h.calls[2].history);
 			expect(text).toContain("Not delivered to you");
 			expect(text).toContain("three.png");
