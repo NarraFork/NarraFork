@@ -316,6 +316,42 @@ describe("PluginUiHost", () => {
 		}
 	});
 
+	test("delivers events for the sessions the user works with", async () => {
+		const event = (eventId: string, narratorId?: string) =>
+			({
+				eventId,
+				data: narratorId ? { narratorId } : {},
+				...(narratorId ? { resource: { type: "narrator", id: narratorId, narratorId } } : {}),
+			}) as never;
+		const asked: string[][] = [];
+		const host = new PluginUiHost({
+			capabilityBroker: { authorize: async () => ({ allowed: true }) as never },
+			eventGateway: {
+				subscribe: async () => subscriptionResult("subscription-1"),
+				unsubscribe: () => true,
+				poll: () => [event("mine", "n-mine"), event("theirs", "n-theirs"), event("overflow")],
+			},
+			readableNarratorIds: async (ids) => {
+				asked.push([...ids]);
+				return new Set(["n-mine"]);
+			},
+		});
+		const poll = async (userRole: "admin" | "user") => {
+			const input = { session: makeSession(), principalId: "user-1", userRole };
+			await host.dispatch({ ...input, request: request("subscribe", "events.subscribe", {}) });
+			const response = await host.dispatch({
+				...input,
+				request: request("poll", "events.poll", { subscriptionId: "subscription-1" }),
+			});
+			return (response as unknown as { result: Array<{ eventId: string }> }).result.map(
+				(item) => item.eventId,
+			);
+		};
+		expect(await poll("user")).toEqual(["mine", "overflow"]);
+		expect(await poll("admin")).toEqual(["mine", "theirs", "overflow"]);
+		expect(asked).toEqual([["n-mine", "n-theirs"]]);
+	});
+
 	test("revokes gateway subscriptions and forgets session ownership idempotently", async () => {
 		const active = new Set<string>();
 		const revokedSessions: string[] = [];

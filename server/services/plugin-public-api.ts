@@ -6,11 +6,13 @@ import { readQuery } from "../db/worker-read";
 import { BOOLEAN_OVERRIDE_VALUES, type BooleanOverride } from "../lib/boolean-override";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { RESOURCE_SCOPE_FIELD_BY_TYPE, scopeContains } from "../lib/integrations/resource-scope";
+import { logger } from "../lib/logger";
 import { pluginIdSchema } from "../lib/plugins/manifest";
 import type { Capability } from "../lib/plugins/permissions";
 import type { JsonValue, PublicErrorCode } from "../lib/plugins/protocol";
 import { EXTERNAL_V1_MAX_MESSAGE_CHARS } from "../lib/validators/external";
 import { listIntegrationProjects } from "./integration-resource-service";
+import { narratorReadableWhere } from "./narrator-acl";
 import { narratorProjectIdColumn } from "./narrator-project";
 import { messageCountOf } from "./narrator-runtime-counters";
 import { narratorService } from "./narrator-service";
@@ -41,6 +43,11 @@ import {
 } from "./plugin-capability-broker";
 import type { PluginManager, PluginManagerStatus } from "./plugin-manager";
 import { noteSpecCompatCall, type SpecCompatCommand } from "./plugin-spec-compat-telemetry";
+import {
+	assertPluginUserNarratorAccess,
+	type PluginNarratorNeed,
+	pluginUserPrincipal,
+} from "./plugin-user-access";
 
 export type { HostCallContext, InvocationPrincipal, InvocationScope, PluginPrincipal };
 export { hostCallContextSchema, invocationPrincipalSchema, pluginPrincipalSchema };
@@ -449,6 +456,8 @@ export interface CommandDefinition<TInput = unknown, TOutput extends JsonValue =
 	sideEffect: CommandSideEffect;
 	idempotency?: "none" | "optional" | "required";
 	requiresAdmin?: boolean;
+	/** What the calling user needs on the session it names (default `write`). */
+	narratorNeed?: PluginNarratorNeed;
 	resource?: (input: TInput, context: HostCallContext) => PublicResource | undefined;
 	handler: (
 		input: TInput,
@@ -1423,6 +1432,8 @@ export interface PluginPublicApiAdapters {
 	narrators?: NarratorQueryAdapter;
 	narratorCommands?: NarratorCommandAdapter;
 	narratorTasks?: NarratorTaskAdapter;
+	/** Throws unless the user may do `need` with the session (see `plugin-user-access.ts`). */
+	narratorAccess?: typeof assertPluginUserNarratorAccess;
 }
 
 const listInputBase = {
@@ -2050,10 +2061,20 @@ export class PluginPublicApi {
 				redaction: "user_scoped",
 				sideEffect: "non_idempotent",
 				idempotency: "optional",
-				// The narrator does not exist yet; the capability grant is the gate.
+				// The narrator does not exist yet, so there is no resource to check; a subagent's
+				// parent does, and creating one there drives it.
 				resource: () => undefined,
 				handler: async (input, call) => {
 					const adapter = requireAdapter(this.adapters.narratorCommands, "Narrator commands");
+					if (input.parentNarratorId) {
+						const denied = await this.narratorAccessError(
+							call.host,
+							{ type: "narrator", id: input.parentNarratorId },
+							"write",
+							call.signal,
+						);
+						if (denied) throw denied;
+					}
 					const created = await adapter.createNarrator({
 						title: input.title,
 						model: input.model,
@@ -2096,6 +2117,7 @@ export class PluginPublicApi {
 			this.commands.register({
 				commandId: "narrafork.narrator.spec_tasks_get",
 				capability: "command.narrator.spec_tasks_get",
+				narratorNeed: "read",
 				inputSchema: narratorSpecTasksGetInputSchema,
 				redaction: "user_scoped",
 				sideEffect: "non_idempotent",
@@ -2191,6 +2213,7 @@ export class PluginPublicApi {
 			this.commands.register({
 				commandId: "narrafork.narrator.tasks_read",
 				capability: "command.narrator.tasks_read",
+				narratorNeed: "read",
 				inputSchema: narratorTasksReadInputSchema,
 				redaction: "user_scoped",
 				sideEffect: "none",
@@ -2332,6 +2355,7 @@ export class PluginPublicApi {
 			this.commands.register({
 				commandId: "narrafork.narrator.interrupt",
 				capability: "command.narrator.interrupt",
+				narratorNeed: "stop",
 				inputSchema: narratorInterruptInputSchema,
 				redaction: "user_scoped",
 				sideEffect: "idempotent",
@@ -2481,6 +2505,12 @@ export class PluginPublicApi {
 				publicError("NOT_FOUND_OR_DENIED", "The resource is outside the bound invocation scope"),
 				definition.redaction,
 			);
+			await this.audit(context, definition, resource, result, startedAt, request, false);
+			return result;
+		}
+		const denied = await this.narratorAccessError(context, resource, "read");
+		if (denied) {
+			const result = this.queryErrorResult(request, definition, denied, authorization.diagnostics);
 			await this.audit(context, definition, resource, result, startedAt, request, false);
 			return result;
 		}
@@ -2728,6 +2758,21 @@ export class PluginPublicApi {
 			await this.audit(context, definition, resource, result, startedAt, request, false);
 			return result;
 		}
+		const denied = await this.narratorAccessError(
+			context,
+			resource,
+			definition.narratorNeed ?? "write",
+		);
+		if (denied) {
+			const result = failedCommand(
+				request,
+				"failed",
+				publicError(denied.code, denied.message),
+				definition.redaction,
+			);
+			await this.audit(context, definition, resource, result, startedAt, request, false);
+			return result;
+		}
 		if (definition.idempotency === "required" && !request.idempotencyKey) {
 			const result = failedCommand(
 				request,
@@ -2784,6 +2829,50 @@ export class PluginPublicApi {
 		const result = await resultPromise;
 		await this.audit(context, definition, resource, result, startedAt, request, false, note);
 		return result;
+	}
+
+	/**
+	 * The error for a user call whose session is not available to that user, or `undefined`. Asked
+	 * per call, because sharing can change while a panel is open.
+	 */
+	private async narratorAccessError(
+		context: HostCallContext,
+		resource: PublicResource | undefined,
+		need: PluginNarratorNeed,
+		signal?: AbortSignal,
+	): Promise<PluginPublicApiError | undefined> {
+		if (resource?.type !== "narrator") return undefined;
+		const principal = pluginUserPrincipal(context);
+		// Admins may use every session; whether this one exists is the adapter's answer.
+		if (!principal || principal.isAdmin) return undefined;
+		try {
+			await requireAdapter(this.adapters.narratorAccess, "Narrator access")(
+				resource.id,
+				principal,
+				need,
+				signal,
+			);
+			return undefined;
+		} catch (error) {
+			if (error instanceof PluginPublicApiError) return error;
+			if (error instanceof NotFoundError)
+				return new PluginPublicApiError(
+					"NOT_FOUND_OR_DENIED",
+					"The session does not exist or is not available to this user",
+				);
+			if (error instanceof AppError && error.statusCode === 403)
+				return new PluginPublicApiError("PERMISSION_DENIED", error.message);
+			logger.warn("Checking a plugin caller's session access failed", {
+				pluginId: context.plugin.pluginId,
+				correlationId: context.correlationId,
+				narratorId: resource.id,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return new PluginPublicApiError(
+				"INTERNAL_ERROR",
+				"Checking the user's access to this session failed",
+			);
+		}
 	}
 
 	private async runCommandHandler(
@@ -3336,6 +3425,7 @@ export function createCorePluginPublicApiAdapters(options: {
 						after: input.after ? { primary: input.after.updatedAt, id: input.after.id } : undefined,
 						projectId: input.projectId,
 						statuses: input.status,
+						readableBy: pluginUserPrincipal(input.context) ?? undefined,
 					},
 					db,
 				);
@@ -3358,6 +3448,7 @@ export function createCorePluginPublicApiAdapters(options: {
 				return pluginStatusSource(await pluginManager.disable(pluginId));
 			},
 		},
+		narratorAccess: assertPluginUserNarratorAccess,
 		narrators: {
 			async list(input) {
 				if (input.signal.aborted)
@@ -3373,6 +3464,10 @@ export function createCorePluginPublicApiAdapters(options: {
 				}
 				// The narrator's primary project, resolved the one way every caller must.
 				if (input.projectId) predicates.push(eq(narratorProjectIdColumn, input.projectId));
+				// Same list predicate as the session pages.
+				const principal = pluginUserPrincipal(input.context);
+				const readable = principal ? narratorReadableWhere(principal) : undefined;
+				if (readable) predicates.push(readable);
 				const rows = await readQuery(
 					db
 						.select({
@@ -3498,6 +3593,8 @@ export function createCorePluginPublicApiAdapters(options: {
 						type: input.type,
 						subagentType: input.subagentType,
 						parentNarratorId: input.parentNarratorId,
+						// A session a user creates from a panel is theirs, as from the page.
+						ownerUserId: pluginUserPrincipal(input.context)?.userId,
 					});
 					return result;
 				} catch (error) {

@@ -8,6 +8,7 @@ import {
 	type PermissionGrant,
 	permissionGrantSchema,
 } from "@server/lib/plugins/permissions";
+import { requireProjectAccess } from "@server/lib/project-access";
 import { requireSessionAuth } from "@server/middleware/auth";
 import {
 	CapabilityBroker,
@@ -805,12 +806,12 @@ export function createPluginUiRoutes(options: PluginUiRouteOptions = {}): Hono {
 			const body = sessionInputSchema.safeParse(await c.req.json().catch(() => undefined));
 			if (!body.success) throw zodValidationError(body.error);
 			assertSurfaceScope(body.data);
-			// A narrator-scoped panel reads that narrator's context through the UI host,
-			// so the session may only be created by someone who can read the narrator.
-			// Checked at creation rather than per dispatch: the session is the capability.
-			if (body.data.surfaceScope === "narrator" && body.data.scope?.narratorId) {
+			// Resolve what the panel is bound to on every surface; queries and commands resolve
+			// the user's access per call.
+			if (body.data.scope?.narratorId)
 				await requireNarratorAccess(c, body.data.scope.narratorId, "read");
-			}
+			if (body.data.scope?.projectId)
+				await requireProjectAccess(c, body.data.scope.projectId, "read");
 			// Called for its lifecycle gate, not its value: a session must not be created for a
 			// plugin that is disabled, uninstalled or superseded.
 			await assertEnabled(manager, body.data.pluginId, body.data.version, body.data.hash);

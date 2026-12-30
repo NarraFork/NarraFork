@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, inArray, lt, or, type SQL } from "drizzle-orm";
 import { db as defaultDb } from "../db";
 import { projects, type remoteDevices } from "../db/schema";
 import { ValidationError } from "../lib/errors";
+import { type ProjectPrincipal, projectReadableWhere } from "./project-acl";
 
 export interface IntegrationProjectSummary {
 	id: string;
@@ -41,6 +42,8 @@ export interface ListIntegrationProjectsInput {
 	allowedProjectIds?: readonly string[];
 	projectId?: string;
 	statuses?: readonly ("active" | "archived")[];
+	/** Only the projects this user may read. Absent for callers scoped another way. */
+	readableBy?: ProjectPrincipal;
 }
 
 function normalizeLimit(limit: number): number {
@@ -114,6 +117,8 @@ export async function listIntegrationProjects(
 		predicates.push(inArray(projects.id, [...new Set(input.allowedProjectIds)]));
 	}
 	if (input.projectId) predicates.push(eq(projects.id, input.projectId));
+	const readable = input.readableBy ? projectReadableWhere(input.readableBy) : undefined;
+	if (readable) predicates.push(readable);
 	if (input.statuses?.length) predicates.push(inArray(projects.status, [...input.statuses]));
 	if (input.after) {
 		const afterPredicate =

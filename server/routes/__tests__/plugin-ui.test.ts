@@ -189,6 +189,28 @@ describe("plugin UI routes", () => {
 		expect(create.status).toBe(400);
 	});
 
+	test.each([
+		["narratorId", { narratorId: "unknown-session" }],
+		["projectId", { projectId: "unknown-project" }],
+	])("resolves the %s in a panel scope", async (_key, bound) => {
+		const routes = await makeRoutes();
+		const create = await routes.request("http://localhost/ui/sessions", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				pluginId,
+				version,
+				hash,
+				contributionId: "panel",
+				panelInstanceId: "panel-bound",
+				surface: "workspace",
+				surfaceScope: "workspace",
+				scope: { workspaceId: "workspace-1", ...bound },
+			}),
+		});
+		expect(create.status).toBe(404);
+	});
+
 	test("creates a bound session, returns bootstrap metadata, and serves immutable shell assets", async () => {
 		const routes = await makeRoutes();
 		const create = await routes.request("http://localhost/ui/sessions", {

@@ -8,10 +8,12 @@ import {
 	type JsonValue,
 	jsonValueSchema,
 	NARRAFORK_UI_PROTOCOL,
+	type PublicEvent,
 	type UiRpcRequest,
 	uiRpcRequestSchema,
 	type UiRpcResponse,
 } from "../lib/plugins/protocol";
+import { readableNarratorIds } from "./narrator-acl";
 import {
 	type CapabilityBroker,
 	capabilityBroker as defaultCapabilityBroker,
@@ -39,6 +41,7 @@ import {
 	resolvePluginStorage,
 } from "./plugin-storage";
 import type { PluginUiSession } from "./plugin-ui-session";
+import { pluginUserPrincipal } from "./plugin-user-access";
 
 export const PLUGIN_UI_HOST_REQUEST_MAX_BYTES = 5 * 1024 * 1024;
 export const PLUGIN_UI_HOST_RESPONSE_MAX_BYTES = 1024 * 1024;
@@ -84,6 +87,8 @@ export interface PluginUiHostOptions {
 	eventGateway?: Pick<PluginEventGateway, "subscribe" | "unsubscribe" | "poll"> &
 		Partial<Pick<PluginEventGateway, "revokeSession">>;
 	storageFactory?: PluginStorageFactoryLike;
+	/** The sessions among these that the user can open. */
+	readableNarratorIds?: typeof readableNarratorIds;
 	/** Own non-secret config for `config.get`; secret fields must already be stripped. */
 	providerConfigReader?: (pluginId: string) => Promise<JsonValue> | JsonValue;
 	/** Secret key names for `secrets.list`, without values. */
@@ -251,6 +256,9 @@ function publicErrorToHostError(error: PublicApiError | undefined): PluginUiHost
 		"INCOMPATIBLE",
 		"INTERNAL_ERROR",
 	]);
+	// The iframe protocol has one code for "not there or not yours".
+	if (error.code === "NOT_FOUND_OR_DENIED")
+		return new PluginUiHostError("NOT_FOUND", error.message, { retryable: error.retryable });
 	const code = supported.has(error.code)
 		? (error.code as PluginUiHostError["code"])
 		: "INTERNAL_ERROR";
@@ -285,6 +293,12 @@ function hostError(error: unknown): PluginUiHostError {
 		}
 	}
 	return new PluginUiHostError("INTERNAL_ERROR", "Plugin UI request failed");
+}
+
+/** The session an event is about, if it is about one. */
+function eventNarratorId(event: PublicEvent): string | undefined {
+	const id = event.resource?.narratorId ?? event.data.narratorId;
+	return typeof id === "string" ? id : undefined;
 }
 
 function scopeForStorage(scope: PluginStorageScope): InvocationScope {
@@ -328,6 +342,7 @@ export class PluginUiHost {
 	private readonly eventGateway: Pick<PluginEventGateway, "subscribe" | "unsubscribe" | "poll"> &
 		Partial<Pick<PluginEventGateway, "revokeSession">>;
 	private readonly storageFactory: PluginStorageFactoryLike;
+	private readonly readableNarratorIds: typeof readableNarratorIds;
 	private readonly subscriptions = new Map<string, string>();
 	private readonly inFlightSessionRequests = new Map<string, Set<PluginUiSessionRequestFence>>();
 	private readonly now: () => Date;
@@ -344,6 +359,7 @@ export class PluginUiHost {
 		this.pluginCommands = options.pluginCommands;
 		this.eventGateway = options.eventGateway ?? pluginEventGateway;
 		this.storageFactory = options.storageFactory ?? pluginStorageFactory;
+		this.readableNarratorIds = options.readableNarratorIds ?? readableNarratorIds;
 		this.now = options.now ?? (() => new Date());
 		this.timeoutMs = Math.max(1, Math.min(options.timeoutMs ?? PLUGIN_UI_HOST_TIMEOUT_MS, 60_000));
 	}
@@ -438,7 +454,7 @@ export class PluginUiHost {
 			case "events.unsubscribe":
 				return this.unsubscribeEvents(input);
 			case "events.poll":
-				return this.pollEvents(input);
+				return this.pollEvents(context, input);
 			case "storage.get":
 				return this.storage("get", context, input.request.params, input.signal, fence);
 			case "storage.set":
@@ -783,7 +799,14 @@ export class PluginUiHost {
 		return this.eventGateway.unsubscribe(parsed.data.subscriptionId);
 	}
 
-	private pollEvents(input: PluginUiHostRequest): JsonValue {
+	/**
+	 * Deliver queued events for the sessions this user works with, resolved on delivery so a change
+	 * in sharing applies to the next poll.
+	 */
+	private async pollEvents(
+		context: HostCallContext,
+		input: PluginUiHostRequest,
+	): Promise<JsonValue> {
 		const parsed = z
 			.object({
 				subscriptionId: z.string().trim().min(1).max(128),
@@ -795,10 +818,16 @@ export class PluginUiHost {
 			throw new PluginUiHostError("INVALID_PARAMS", "Invalid event poll parameters");
 		if (this.subscriptions.get(parsed.data.subscriptionId) !== input.session.sessionId)
 			throw new PluginUiHostError("NOT_FOUND", "Event subscription was not found");
-		return this.eventGateway.poll(
-			parsed.data.subscriptionId,
-			parsed.data.limit ?? 100,
-		) as unknown as JsonValue;
+		const events = this.eventGateway.poll(parsed.data.subscriptionId, parsed.data.limit ?? 100);
+		const principal = pluginUserPrincipal(context);
+		if (!principal || principal.isAdmin) return events as unknown as JsonValue;
+		const narratorIds = new Set(events.map(eventNarratorId).filter((id) => id !== undefined));
+		if (narratorIds.size === 0) return events as unknown as JsonValue;
+		const readable = await this.readableNarratorIds([...narratorIds], principal);
+		return events.filter((event) => {
+			const narratorId = eventNarratorId(event);
+			return narratorId === undefined || readable.has(narratorId);
+		}) as unknown as JsonValue;
 	}
 
 	private async storage(
