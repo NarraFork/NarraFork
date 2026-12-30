@@ -120,6 +120,7 @@ export interface InstanceSettingsState {
 	pipelineUnusedToolCallThreshold: number;
 	behaviorFenceInterval: number;
 	tasksReminderInterval: number;
+	remindEmptyTasks: boolean;
 	behaviorFenceAttachTasks: boolean;
 	retryBackoffCeilMs: number;
 	firstTokenTimeoutMs: number;
@@ -438,6 +439,7 @@ function makeDefaults(): InstanceSettingsState {
 		pipelineUnusedToolCallThreshold: 10,
 		behaviorFenceInterval: -1,
 		tasksReminderInterval: 15,
+		remindEmptyTasks: true,
 		behaviorFenceAttachTasks: true,
 		retryBackoffCeilMs: 20000,
 		firstTokenTimeoutMs: 300000,
@@ -520,6 +522,7 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		pipelineUnusedToolCallThreshold: settings.agent?.pipelineUnusedToolCallThreshold ?? 10,
 		behaviorFenceInterval: settings.agent?.behaviorFenceInterval ?? -1,
 		tasksReminderInterval: settings.agent?.tasksReminderInterval ?? 15,
+		remindEmptyTasks: settings.agent?.remindEmptyTasks ?? true,
 		behaviorFenceAttachTasks: settings.agent?.behaviorFenceAttachTasks ?? true,
 		retryBackoffCeilMs: settings.agent?.retryBackoffCeilMs ?? 20000,
 		firstTokenTimeoutMs: settings.agent?.firstTokenTimeoutMs ?? 300000,
@@ -599,6 +602,7 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			autoContinuationMode: state.autoContinuationMode,
 			behaviorFenceInterval: state.behaviorFenceInterval,
 			tasksReminderInterval: state.tasksReminderInterval,
+			remindEmptyTasks: state.remindEmptyTasks,
 			behaviorFenceAttachTasks: state.behaviorFenceAttachTasks,
 			// "" is meaningful here ("auto"): the server drops the stored tier.
 			defaultReasoningEffort: state.agentDefaultReasoningEffort,

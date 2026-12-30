@@ -879,7 +879,7 @@ describe("the turn-end note", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("the cadence drain", () => {
-	async function drain(id: string) {
+	async function drain(id: string, overrides: Partial<ActiveNarrator> = {}) {
 		const { drainInjectionsIntoHistory } = await import("../../narrator-session");
 		const { tryClaimExecution } = await import("../../agent-runtime/ownership");
 		const owner = tryClaimExecution(id, "run");
@@ -893,6 +893,7 @@ describe("the cadence drain", () => {
 				_tasksReminderInterval: 15,
 				_fenceInterval: -1,
 				_fenceAttach: true,
+				...overrides,
 			} as unknown as ActiveNarrator;
 			await drainInjectionsIntoHistory(active, "en");
 		} finally {
@@ -935,6 +936,26 @@ describe("the cadence drain", () => {
 		await writeSpecFile(id, "spec://behavior_fence", "Never force-push.", { actor: "user" });
 		expect(await drain(id)).toEqual(["living_work_spec", "behavior_fence"]);
 	});
+
+	test("with empty-list reminders off, a list without a task raises only the fence", async () => {
+		const id = await session({ backend: "spec" });
+		await writeSpecFile(id, "spec://behavior_fence", "Never force-push.", { actor: "user" });
+		expect(await drain(id, { _remindEmptyTasks: false })).toEqual(["behavior_fence"]);
+	});
+
+	test.each(["doing", "done"])(
+		"with empty-list reminders off, a list whose task is %s is still reminded about",
+		async (status) => {
+			const id = await session({ backend: "spec" });
+			await writeSpecFile(
+				id,
+				"spec://tasks.json",
+				JSON.stringify({ tasks: [{ text: "Write the parser", status }] }),
+				{ actor: "user" },
+			);
+			expect(await drain(id, { _remindEmptyTasks: false })).toEqual(["living_work_spec"]);
+		},
+	);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

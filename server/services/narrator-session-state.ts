@@ -285,6 +285,8 @@ export interface ActiveNarrator {
 	/** Resolved tasks.json reminder injection interval for this turn. null/undefined = follow default;
 	 *  -1 = disabled; >0 = inject every N completed tool calls. */
 	_tasksReminderInterval?: number;
+	/** Whether an empty task list is still reminded about this turn. undefined = yes. */
+	_remindEmptyTasks?: boolean;
 	/** Resolved behavior-fence injection interval for this turn. null/undefined = follow default;
 	 *  -1 = disabled; >0 = inject every N completed tool calls. */
 	_fenceInterval?: number;

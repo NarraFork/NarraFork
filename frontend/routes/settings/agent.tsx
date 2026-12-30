@@ -73,6 +73,8 @@ function SettingsAgentPage() {
 				setBehaviorFenceInterval={is.setBehaviorFenceInterval}
 				tasksReminderInterval={is.tasksReminderInterval}
 				setTasksReminderInterval={is.setTasksReminderInterval}
+				remindEmptyTasks={is.remindEmptyTasks}
+				setRemindEmptyTasks={is.setRemindEmptyTasks}
 				behaviorFenceAttachTasks={is.behaviorFenceAttachTasks}
 				setBehaviorFenceAttachTasks={is.setBehaviorFenceAttachTasks}
 				retryBackoffCeilMs={is.retryBackoffCeilMs}

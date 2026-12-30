@@ -923,6 +923,8 @@ export interface NarraForkSettings {
 		behaviorFenceInterval: number;
 		/** Global default for tasks.json reminder periodic injection interval (completed tool calls). -1 = disabled. */
 		tasksReminderInterval: number;
+		/** Whether that reminder also goes out while no task was ever created, nudging the model to create some. */
+		remindEmptyTasks: boolean;
 		/** Global default for whether the behavior fence rides along with the tasks.json reminder. */
 		behaviorFenceAttachTasks: boolean;
 		/** Maximum backoff delay (ms) for transient-error retries. Default 20000 (20s). */
