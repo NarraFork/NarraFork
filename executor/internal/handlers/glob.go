@@ -6,10 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -21,8 +26,6 @@ import (
 func (h *Handlers) Glob(params map[string]any) (any, error) {
 	return h.GlobContext(context.Background(), params)
 }
-
-var errGlobLimit = errors.New("glob result limit")
 
 // GlobContext bounds work even when nothing matches: cancellation is checked during
 // enumeration, not only in a matching-file callback. ReadDir batches bound memory
@@ -67,95 +70,230 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 	dot := p.Dot
 	includeDirs := p.IncludeDirectories
 	query := strings.ToLower(p.Query)
-	type match struct {
-		path    string
-		modTime int64
+	w := &globWalk{
+		guard:       h.guard,
+		parent:      parent,
+		ctx:         ctx,
+		pattern:     pattern,
+		dot:         dot,
+		includeDirs: includeDirs,
+		query:       query,
+		canDescend:  globDirectoryMatcher(pattern),
+		maxResults:  maxResults,
+		maxBytes:    maxBytes,
 	}
-	matches := make([]match, 0)
-	var usedBytes int64 = 2
-	check := func() error {
-		if err := parent.Err(); err != nil {
-			return err
-		}
-		return ctx.Err()
+	if err := w.run(cwd); err != nil {
+		return nil, err
 	}
-	canDescend := globDirectoryMatcher(pattern)
-	var walk func(string, string, int) error
-	walk = func(dir, relative string, depth int) error {
-		if err := check(); err != nil {
-			return err
-		}
-		f, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		for {
-			if err := check(); err != nil {
-				return err
-			}
-			entries, readErr := f.ReadDir(128)
-			for _, entry := range entries {
-				if err := check(); err != nil {
-					return err
-				}
-				if !dot && strings.HasPrefix(entry.Name(), ".") {
-					continue
-				}
-				rel := entry.Name()
-				if relative != "" {
-					rel = relative + "/" + rel
-				}
-				abs := filepath.Join(dir, entry.Name())
-				// Executor-side deny rules also prune subtrees and candidate metadata.
-				if _, err := h.guard.CheckExisting(abs); err != nil {
-					continue
-				}
-				matched, err := doublestar.Match(pattern, rel)
-				if err != nil {
-					return err
-				}
-				if matched && (includeDirs || !entry.IsDir()) && (query == "" || strings.Contains(strings.ToLower(rel), query)) {
-					encoded, _ := json.Marshal(rel)
-					size := int64(len(encoded) + 1)
-					if int64(len(matches)) >= maxResults || usedBytes+size > maxBytes {
-						return errGlobLimit
-					}
-					var mt int64
-					if info, err := entry.Info(); err == nil {
-						mt = info.ModTime().UnixNano()
-					}
-					matches = append(matches, match{rel, mt})
-					usedBytes += size
-				}
-				if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && canDescend(entry.Name(), depth) {
-					if err := walk(abs, rel, depth+1); err != nil {
-						return err
-					}
-				}
-			}
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
-					return nil
-				}
-				return readErr
-			}
-		}
-	}
-	walkErr := walk(cwd, "", 0)
-	if walkErr != nil && !errors.Is(walkErr, errGlobLimit) {
-		return nil, walkErr
-	}
-	if err := check(); err != nil {
+	if err := w.check(); err != nil {
 		return nil, err
 	}
 	// Only sort the already-bounded subset, never collect the whole tree first.
-	sort.SliceStable(matches, func(i, j int) bool { return matches[i].modTime > matches[j].modTime })
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
+	sort.SliceStable(w.matches, func(i, j int) bool { return w.matches[i].modTime > w.matches[j].modTime })
+	out := make([]string, 0, len(w.matches))
+	for _, m := range w.matches {
 		out = append(out, m.path)
 	}
-	return map[string]any{"matches": out, "truncated": errors.Is(walkErr, errGlobLimit)}, nil
+	return map[string]any{"matches": out, "truncated": w.truncated}, nil
+}
+
+type globMatch struct {
+	path    string
+	modTime int64
+	bytes   int64
+}
+
+type globDir struct {
+	dir      string
+	relative string
+	depth    int
+}
+
+// globListing is one directory's own result, merged later in walk order.
+type globListing struct {
+	matches []globMatch
+	dirs    []globDir
+	err     error
+}
+
+const globBatch = 64
+
+// globWalk visits directories breadth first. Each batch is listed concurrently,
+// then merged in queue order, so limits and ties never depend on scheduling.
+type globWalk struct {
+	guard       *PathGuard
+	parent      context.Context
+	ctx         context.Context
+	pattern     string
+	dot         bool
+	includeDirs bool
+	query       string
+	canDescend  func(string, int) bool
+	maxResults  int64
+	maxBytes    int64
+	matches     []globMatch
+	truncated   bool
+}
+
+func (w *globWalk) run(cwd string) error {
+	pending := []globDir{{dir: cwd}}
+	// An unreadable directory fails the search only if the limits are never reached,
+	// so the outcome does not depend on which of the two comes first.
+	var failure error
+	var usedBytes int64 = 2
+	for len(pending) > 0 {
+		batch := pending[:min(globBatch, len(pending))]
+		pending = pending[len(batch):]
+		listings := make([]globListing, len(batch))
+		var next atomic.Int64
+		var group sync.WaitGroup
+		for range min(runtime.GOMAXPROCS(0), 8, len(batch)) {
+			group.Go(func() {
+				for i := next.Add(1) - 1; i < int64(len(batch)); i = next.Add(1) - 1 {
+					listings[i] = w.list(batch[i])
+				}
+			})
+		}
+		group.Wait()
+		if err := w.check(); err != nil {
+			return err
+		}
+		for _, listing := range listings {
+			for _, m := range listing.matches {
+				if int64(len(w.matches)) >= w.maxResults || usedBytes+m.bytes > w.maxBytes {
+					w.truncated = true
+					return nil
+				}
+				w.matches = append(w.matches, m)
+				usedBytes += m.bytes
+			}
+			if failure == nil {
+				failure = listing.err
+			}
+			pending = append(pending, listing.dirs...)
+		}
+	}
+	return failure
+}
+
+func (w *globWalk) check() error {
+	if err := w.parent.Err(); err != nil {
+		return err
+	}
+	return w.ctx.Err()
+}
+
+func (w *globWalk) list(task globDir) (out globListing) {
+	if out.err = w.check(); out.err != nil {
+		return out
+	}
+	fail := func(err error) globListing {
+		if task.depth == 0 || !w.canSkip(task.dir, err) {
+			out.err = err
+		}
+		return out
+	}
+	f, err := os.Open(task.dir)
+	if err != nil {
+		return fail(err)
+	}
+	defer f.Close()
+	dir, err := w.resolveOpened(f, task.dir)
+	if err != nil {
+		if task.depth == 0 {
+			out.err = err
+		}
+		return out
+	}
+	for {
+		if out.err = w.check(); out.err != nil {
+			return out
+		}
+		entries, readErr := f.ReadDir(128)
+		for _, entry := range entries {
+			if out.err = w.check(); out.err != nil {
+				return out
+			}
+			if !w.dot && strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			rel := entry.Name()
+			if task.relative != "" {
+				rel = task.relative + "/" + rel
+			}
+			abs := filepath.Join(dir, entry.Name())
+			// Deny rules also prune subtrees and candidate metadata. A plain entry of a
+			// resolved directory is already resolved; links and special entries are not.
+			entryType := entry.Type()
+			if (entryType == 0 || entryType == os.ModeDir) && lexicalPathIsCanonical(abs) {
+				if _, err := w.guard.checkResolved(abs); err != nil {
+					continue
+				}
+			} else if _, err := w.guard.CheckExisting(abs); err != nil {
+				continue
+			}
+			matched, err := doublestar.Match(w.pattern, rel)
+			if err != nil {
+				out.err = err
+				return out
+			}
+			if matched && (w.includeDirs || !entry.IsDir()) && (w.query == "" || strings.Contains(strings.ToLower(rel), w.query)) {
+				encoded, _ := json.Marshal(rel)
+				var modTime int64
+				if info, err := entry.Info(); err == nil {
+					modTime = info.ModTime().UnixNano()
+				}
+				out.matches = append(out.matches, globMatch{rel, modTime, int64(len(encoded) + 1)})
+				if int64(len(out.matches)) > w.maxResults {
+					// The merge stops at the limit here or earlier, so the rest is not needed.
+					return out
+				}
+			}
+			if entry.IsDir() && entryType&os.ModeSymlink == 0 && w.canDescend(entry.Name(), task.depth) {
+				out.dirs = append(out.dirs, globDir{dir: abs, relative: rel, depth: task.depth + 1})
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return out
+			}
+			return fail(readErr)
+		}
+	}
+}
+
+// resolveOpened returns the canonical, authorized path of the opened directory f.
+func (w *globWalk) resolveOpened(f *os.File, dir string) (string, error) {
+	canonical, err := canonicalGuardPath(dir)
+	if err != nil {
+		return "", err
+	}
+	if canonical, err = w.guard.checkResolved(filepath.Clean(canonical)); err != nil {
+		return "", err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	current, err := os.Lstat(canonical)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(opened, current) {
+		return "", fmt.Errorf("directory %q changed while it was opened", dir)
+	}
+	return canonical, nil
+}
+
+// canSkip reports whether a subdirectory that failed to list may be left out: it
+// disappeared, was replaced by a file, or its path can no longer be resolved. A
+// reachable directory that cannot be read still fails the search.
+func (w *globWalk) canSkip(dir string, err error) bool {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return true
+	}
+	_, resolveErr := w.guard.CheckExisting(dir)
+	return resolveErr != nil
 }
 
 // globDirectoryMatcher only descends through directory segments that can still

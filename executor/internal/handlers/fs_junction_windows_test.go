@@ -149,3 +149,45 @@ func TestWindowsGuardLossyDOSNamespace(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsJunctionNotTraversedOrListedByGlob(t *testing.T) {
+	base := t.TempDir()
+	root, outside := filepath.Join(base, "root"), filepath.Join(base, "outside")
+	for _, dir := range []string{root, outside} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "visible.go"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.go"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requireWindowsJunction(t, outside, filepath.Join(root, "junction"))
+	h := New(NewPathGuard([]string{root}), 64*1024)
+	result, err := h.GlobContext(context.Background(), map[string]any{"cwd": root, "pattern": "**/*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertGlobMatches(t, result, []string{"visible.go"})
+}
+
+func TestWindowsLexicalPathCanonicality(t *testing.T) {
+	for _, path := range []string{`C:\allowed\file.txt`, `C:\allowed\dir\file.txt`, `\\server\share\file.txt`} {
+		if !lexicalPathIsCanonical(path) {
+			t.Fatalf("regular path %q rejected for lexical check", path)
+		}
+	}
+	for _, path := range []string{
+		`C:\allowed\secret.txt.`,
+		`C:\allowed\secret.txt `,
+		`C:\allowed\NUL`,
+		`C:\allowed\COM1`,
+		`C:\allowed\dir.\file.txt`,
+	} {
+		if lexicalPathIsCanonical(path) {
+			t.Fatalf("alias name %q accepted for lexical check", path)
+		}
+	}
+}

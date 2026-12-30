@@ -56,7 +56,7 @@ func (h *Handlers) FsReadLines(parent context.Context, params map[string]any) (a
 	var lines lineRange
 	var encoding string
 	opened, err := h.guardedRead(parent, guardedReadRequest{p.Path, p.ExpectedResolvedPath, p.TimeoutMs},
-		func(_ context.Context, f *os.File, check func() error) (err error) {
+		func(_ context.Context, f *os.File, _ int64, check func() error) (err error) {
 			text := io.Reader(f)
 			if p.DetectEncoding {
 				if text, encoding, err = detectEncoding(f); err != nil {
