@@ -411,6 +411,42 @@ test("a folded Agent can submit feedback without moving the next row", async () 
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("split approvals: Tab to a message owns Enter; the button row and empty composer decide only their panel", async () => {
+	if (!page) throw new Error("no page");
+	const current = page;
+	const decisions = () =>
+		current.evaluate(
+			() => (window as unknown as FixtureWindow).fixture.keyboardApprovals().decisions,
+		);
+	await current.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.mountKeyboardApprovals(true),
+	);
+	await current.focus('[data-narrator-panel="a"] [data-composer]');
+	await current.keyboard.press("Tab");
+	expect(await current.$('[data-narrator-panel="b"] [data-content-block]:focus')).not.toBeNull();
+	await current.keyboard.press("Enter");
+	expect(await decisions()).toEqual([]);
+	await current.focus('[data-narrator-panel="b"] [data-perm-button-bar="active"] button');
+	await current.keyboard.press("ArrowLeft");
+	await current.keyboard.press("Enter");
+	expect(await decisions()).toEqual(["b:req-inline:deny"]);
+	// The next request opens in a portal, outside B's panel. A must still ignore Enter.
+	await current.focus('[data-narrator-panel="b"] [data-composer]');
+	await current.keyboard.press("Enter");
+	await current.waitForSelector("[data-vlist-subagent-permission]:focus-within");
+	await current.keyboard.press("Enter");
+	await current.waitForSelector("[data-vlist-subagent-permission]", { hidden: true });
+	expect(await decisions()).toEqual(["b:req-inline:deny", "b:req-agent:allow"]);
+	await current.focus('[data-narrator-panel="a"] [data-composer]');
+	await current.keyboard.press("Enter");
+	expect(await decisions()).toEqual([
+		"b:req-inline:deny",
+		"b:req-agent:allow",
+		"a:req-inline:allow",
+	]);
+	expect(errors).toEqual([]);
+});
+
 test("Enter opens a waiting Agent's approval, then decides it, and never repeats an earlier decision", async () => {
 	if (!page) throw new Error("no page");
 	const current = page;

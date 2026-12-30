@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -50,7 +50,7 @@ keywords:
 - `NarratorPanel.tsx`（约 4000 行）：用 `useNarratorPanelWS`（再经 `hooks/useNarratorWS.ts`、`lib/narrator-ws-manager.ts` 订阅）取得实时状态，向下装配：
   - 头部与工具栏：`header/HeaderToolbar`、`NarratorHeaderLayout`（见[会话外框](session-chrome.md)）。
   - 消息区：`vlist/PretextExactMessageList`，用 `lazy()` 动态加载，并在文件里预加载（见[消息列表](message-list.md)）。
-  - 输入区：`NarratorInteractionArea` → `composer/` + `interaction/`（见[输入框与交互](composer.md)）。
+  - 输入区：`NarratorInteractionArea` → `composer/` + `interaction/`，会话快捷键和权限审批共用 `panelRootRef` 判断焦点归属（见[输入框与交互](composer.md)）。
   - 权限与提问：Git 栏上方的会话待处理栏只展示当前项；消息列表按可见工具行取问卷摘要并挂原位答题控件（见[工具卡片](tool-cards.md)）。待处理栏定位原文会把消息与工具行 ID 一起交给列表处理。
   - 侧面板：详情、Spec、文件面板等同样 `lazy()` 加载；`REMOTE_BUILD` 下被替换为 `RemoteUnsupported`（`remote-ui-panels.tsx`、`remote-ui-contexts.tsx` 提供构建别名），不加载这些模块（见[文件面板](file-panels.md)、[会话外框](session-chrome.md)）。
 - 同一个叙述者可以出现在 dock（桌面）、工作区预览、抽屉（手机/分离窗口）等不同宿主，面板通过 `NarratorDockContext` 等上下文与兄弟面板协作，无 Provider 时回退为旧的 prop 回调。

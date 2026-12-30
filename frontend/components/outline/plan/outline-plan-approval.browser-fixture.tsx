@@ -72,23 +72,27 @@ function KeyboardHost({
 		ownsTextarea: (el: unknown) => el === textarea.current,
 		isTextEmpty: () => !textarea.current?.value,
 	} as unknown as NarratorComposerHandle);
+	const panelRootRef = useRef<HTMLDivElement>(null);
 	const { permEnterHintCtxValue } = usePermissionFocusNav({
 		pendingPermissionId: permission.id,
 		pendingPermissionToolName: permission.toolName,
 		composerSendable: false,
+		panelRootRef,
 		composerRef,
 	});
 	return (
 		<PermEnterHintCtx.Provider value={permEnterHintCtxValue}>
-			{children}
-			<textarea
-				ref={textarea}
-				data-testid="composer"
-				aria-label="composer"
-				onKeyDown={(e) => {
-					if (e.key === "Enter" && !e.shiftKey && !e.currentTarget.value) e.preventDefault();
-				}}
-			/>
+			<div data-narrator-panel ref={panelRootRef}>
+				{children}
+				<textarea
+					ref={textarea}
+					data-testid="composer"
+					aria-label="composer"
+					onKeyDown={(e) => {
+						if (e.key === "Enter" && !e.shiftKey && !e.currentTarget.value) e.preventDefault();
+					}}
+				/>
+			</div>
 		</PermEnterHintCtx.Provider>
 	);
 }

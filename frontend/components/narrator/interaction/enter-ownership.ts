@@ -69,7 +69,10 @@ export function keepEnterAfterSubmit(ms = 1_000): void {
 /** Whether Enter at `target` belongs to it (or a modal dialog is open), not to a shortcut. */
 export function enterOwnedByTarget(target: EventTarget | null | undefined, doc: Document): boolean {
 	if (performance.now() < keptUntil) return true;
-	const owner = asElement(target)?.closest(ENTER_OWNER_SELECTOR);
+	const element = asElement(target);
+	// A tabbed-to message is not the bare page, even if it contains an approval form.
+	if (element?.matches('[data-content-block][tabindex="0"]')) return true;
+	const owner = element?.closest(ENTER_OWNER_SELECTOR);
 	if (owner && !showsActivePermission(owner)) return true;
 	return otherModalOpen(doc);
 }

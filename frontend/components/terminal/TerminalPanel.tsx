@@ -851,20 +851,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 				if (pastePopoverRef.current?.contains(e.target as Node)) return;
 				setPastePopover(null);
 			};
-			const onKeyDown = (e: KeyboardEvent) => {
-				if (e.key === "Escape") {
-					e.preventDefault();
-					e.stopPropagation();
-					setPastePopover(null);
-					termRef.current?.focus();
-				}
-			};
 			document.addEventListener("mousedown", onMouseDown);
-			document.addEventListener("keydown", onKeyDown);
 			return () => {
 				if (focusRaf !== null) cancelAnimationFrame(focusRaf);
 				document.removeEventListener("mousedown", onMouseDown);
-				document.removeEventListener("keydown", onKeyDown);
 			};
 		}, [pastePopover]);
 
@@ -934,6 +924,17 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 					<Portal>
 						<Paper
 							ref={pastePopoverRef}
+							onBlur={(e) => {
+								if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget))
+									setPastePopover(null);
+							}}
+							onKeyDown={(e) => {
+								if (e.key !== "Escape") return;
+								e.preventDefault();
+								e.stopPropagation();
+								setPastePopover(null);
+								termRef.current?.focus();
+							}}
 							shadow="md"
 							radius="md"
 							px={4}
