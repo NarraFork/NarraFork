@@ -2,8 +2,7 @@ import type { DockviewApi } from "dockview-react";
 import { type RefObject, useEffect } from "react";
 
 export type DockviewPanelSwitchIntent =
-	| { kind: "cycle"; delta: -1 | 1 }
-	| { kind: "index"; index: number };
+	{ kind: "cycle"; delta: -1 | 1 } | { kind: "index"; index: number };
 
 export type DockviewPanelSwitchKeyEvent = Pick<
 	KeyboardEvent,

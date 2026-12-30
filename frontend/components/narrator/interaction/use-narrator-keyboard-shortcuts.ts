@@ -17,8 +17,8 @@ export type NarratorShortcutKeyEvent = Pick<
 
 export function isMacPlatform(
 	nav:
-		| { userAgentData?: { platform?: string }; platform?: string }
-		| undefined = typeof navigator !== "undefined"
+		{ userAgentData?: { platform?: string }; platform?: string } | undefined = typeof navigator !==
+	"undefined"
 		? (navigator as Navigator & { userAgentData?: { platform?: string } })
 		: undefined,
 ): boolean {
