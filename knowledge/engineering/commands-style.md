@@ -37,7 +37,7 @@ keywords:
   - 41221
   - static-checks
 status: draft
-verified_at: 06c0ad18740b2fc5b7d71dac4290494bdc4744a7
+verified_at: e975a8c1596a458638c7c233efe4a51706369f95
 ---
 # 开发命令与代码规范
 
