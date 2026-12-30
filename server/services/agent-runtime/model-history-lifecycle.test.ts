@@ -764,23 +764,53 @@ test("WAL snapshot survives concurrent writes between ACK pages and is released 
 	expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
 });
 
-test("cancelling after a real page releases the SQLite snapshot before the next read", async () => {
-	for (let index = 1; index < 205; index++) insert(index);
-	const controller = new AbortController();
-	intercept((RealWorker, args) => {
-		const worker = new RealWorker(...args);
-		worker.addEventListener("message", (event) => {
-			if (event.data.type === "page") {
+test.each(["page", "reuseBodies"])(
+	"cancelling after the first SQLite %s stops subsequent pages and releases the snapshot",
+	async (pageType) => {
+		for (let index = 1; index < 405; index++) insert(index);
+		const controller = new AbortController();
+		// Pause the real worker inside its first post until abort has fired, without yielding to
+		// its message loop. This fixes the ordering even on a busy host or with a tiny fixture.
+		const source = `
+			import ${JSON.stringify(new URL("./model-history-worker.ts", import.meta.url).href)};
+			const post = postMessage.bind(self);
+			const gate = new Int32Array(new SharedArrayBuffer(4));
+			self.postMessage = message => {
+				if (message.type !== ${JSON.stringify(pageType)}) return post(message);
+				post({ ...message, gate });
+				Atomics.wait(gate, 0, 0, 2000);
+			};`;
+		const url = URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
+		urls.push(url);
+		let pages = 0;
+		let closed = false;
+		intercept((RealWorker) => {
+			const worker = new RealWorker(url);
+			worker.addEventListener("message", ({ data }) => {
+				if (data.closed) closed = true;
+				if (data.type !== pageType || ++pages !== 1) return;
 				db.run("UPDATE narrators SET title='changed' WHERE id='owner'");
 				controller.abort();
-			}
+				Atomics.store(data.gate, 0, 1);
+				Atomics.notify(data.gate, 0);
+			});
+			return worker;
 		});
-		return worker;
-	});
-	await expect(load(controller.signal)).rejects.toThrow("cancelled");
-	noSlots();
-	expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
-});
+		if (pageType === "reuseBodies") {
+			await load();
+			insert(405);
+		}
+		await expect(load(controller.signal)).rejects.toThrow("cancelled");
+		expect(pages).toBe(1);
+		expect(closed).toBe(true);
+		expect(modelHistorySourceStats()).toMatchObject({
+			workers: 0,
+			queued: 0,
+			cacheEntries: pageType === "reuseBodies" ? 1 : 0,
+		});
+		expect(db.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({ busy: 0 });
+	},
+);
 
 test("a SQLite read never waits for the parent while it holds its WAL snapshot", async () => {
 	// Waiting for an ack between pages kept the read transaction open for as long as the main

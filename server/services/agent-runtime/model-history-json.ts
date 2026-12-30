@@ -10,7 +10,7 @@ export class ModelHistoryBudget {
 
 	constructor(
 		readonly maxBytes: number,
-		private readonly signal?: AbortSignal,
+		private readonly signal?: Pick<AbortSignal, "throwIfAborted">,
 	) {}
 
 	check = (): void => {

@@ -26,7 +26,10 @@ declare const self: Worker;
 type Request = Omit<ModelHistoryQueryOptions, "signal"> & {
 	previous?: ModelHistoryManifest;
 	previousCatalogIdentity?: string;
-} & ({ backend: "sqlite"; path: string } | { backend: "postgres"; url: string });
+} & (
+		| { backend: "sqlite"; path: string; cancelled?: Int32Array }
+		| { backend: "postgres"; url: string }
+	);
 /**
  * The pool reuses this thread for later steps, so it keeps ONE read-only connection between
  * requests: the SQLite file (pinned to the inode it opened) or the PostgreSQL URL it last
@@ -146,12 +149,21 @@ self.onmessage = async (event: MessageEvent<Request | { type: "ack" | "close" }>
 				? pin(readSqliteModelHistorySignature(connection, request.narratorId))
 				: undefined;
 			const query = sqliteHistoryQuery(connection);
+			const options: ModelHistoryQueryOptions = {
+				...request,
+				signal: {
+					throwIfAborted() {
+						if (request.cancelled && Atomics.load(request.cancelled, 0))
+							throw new Error("Model history preparation cancelled");
+					},
+				},
+			};
 			completed = {
 				...(request.previous
-					? await queryModelHistoryDelta(query, request, request.previous, postPage)
+					? await queryModelHistoryDelta(query, options, request.previous, postPage)
 					: await queryModelHistory(
 							query,
-							request,
+							options,
 							(rows) => postPage({ type: "page", rows }),
 							(rows) => postPage({ type: "tools", rows }),
 						)),

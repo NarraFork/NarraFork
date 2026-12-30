@@ -549,6 +549,10 @@ async function streamHistory(
 		source: ModelHistorySource;
 		signature?: ModelHistorySignature;
 	}>((resolve, reject) => {
+		// SQLite's synchronous queries chain microtasks, so a close message alone can sit behind
+		// the entire read. Signal this request directly, then retire via the normal close handshake.
+		const cancelled =
+			backend.backend === "sqlite" ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
 		const messages: ModelSourceRowBuilder[] = [];
 		const byId = new Map<string, ModelSourceRowBuilder>();
 		const previousById = new Map(previous?.source.messages.map((row) => [row.id, row]));
@@ -571,9 +575,10 @@ async function streamHistory(
 			worker.onerror = null;
 			worker.removeEventListener("close", onClose);
 			worker.removeEventListener("messageerror", onMessageError);
-			if (error || !counters)
+			if (error || !counters) {
+				if (cancelled) Atomics.store(cancelled, 0, 1);
 				reject(error ?? new AppError("Model history worker did not complete"));
-			else {
+			} else {
 				// Call order, not random-id order: a call only kept in the ledger is
 				// replayed where it was made, and renames follow the same sequence.
 				for (const row of messages) row.toolCalls.sort(compareToolRows);
@@ -690,7 +695,7 @@ async function streamHistory(
 				previous: previous ? modelHistoryManifest(previous.source) : undefined,
 				previousCatalogIdentity: previous?.catalogIdentity,
 				...(backend.backend === "sqlite"
-					? { backend: "sqlite", path: backend.sqlite.filename }
+					? { backend: "sqlite", path: backend.sqlite.filename, cancelled }
 					: { backend: "postgres", url: backend.url }),
 			});
 		try {
