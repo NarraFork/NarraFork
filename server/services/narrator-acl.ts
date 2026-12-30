@@ -1023,11 +1023,21 @@ export async function filterReadableNarrators<T extends NarratorAclRow>(
 	principal: NarratorPrincipal,
 ): Promise<T[]> {
 	if (principal.isAdmin) return rows;
-	if (rows.length === 0) return rows;
+	const readableIds = await readableNarratorIds(
+		rows.map((row) => row.id),
+		principal,
+	);
+	return rows.filter((row) => readableIds.has(row.id));
+}
 
+/** {@link filterReadableNarrators} for a caller that holds ids only. */
+export async function readableNarratorIds(
+	narratorIds: readonly string[],
+	principal: NarratorPrincipal,
+): Promise<Set<string>> {
 	const readableIds = new Set<string>();
-	for (let offset = 0; offset < rows.length; offset += READABLE_FILTER_CHUNK_SIZE) {
-		const ids = rows.slice(offset, offset + READABLE_FILTER_CHUNK_SIZE).map((row) => row.id);
+	for (let offset = 0; offset < narratorIds.length; offset += READABLE_FILTER_CHUNK_SIZE) {
+		const ids = narratorIds.slice(offset, offset + READABLE_FILTER_CHUNK_SIZE);
 		const readable = await readQuery(
 			db
 				.select({ id: narrators.id })
@@ -1042,8 +1052,7 @@ export async function filterReadableNarrators<T extends NarratorAclRow>(
 		);
 		for (const row of readable) readableIds.add(row.id);
 	}
-
-	return rows.filter((row) => readableIds.has(row.id));
+	return readableIds;
 }
 
 /**

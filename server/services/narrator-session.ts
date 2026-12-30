@@ -4782,6 +4782,8 @@ export interface CreateNarratorForPluginInput {
 	type?: "primary" | "subagent";
 	subagentType?: string;
 	parentNarratorId?: string;
+	/** The user who asked for a primary session; absent when the plugin itself creates it. */
+	ownerUserId?: string;
 }
 
 export interface CreateNarratorForPluginResult {
@@ -4833,6 +4835,7 @@ export async function createNarratorForPlugin(
 		cwd: input.cwd,
 		permissionMode: input.permissionMode,
 		planReflectionAutoApproveOverride: input.planReflectionAutoApproveOverride,
+		ownerUserId: input.ownerUserId,
 		// The recruiting plugin drives its members through the Dynamic Spec commands (dispatch,
 		// read, write); members stay spec (D27d), as OAuth-provisioned sessions do. Since outline P2
 		// PR 12a those commands work on outline sessions too (converted). A member starts in
