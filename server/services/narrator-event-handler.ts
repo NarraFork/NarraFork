@@ -6,7 +6,7 @@ import {
 	toolOutputImagePreview,
 	type ToolOutputImageRef,
 } from "@shared/agent-protocol/tool-output";
-import { type ContextUsageSnapshot, withContextWindow } from "@shared/context-usage";
+import type { ContextUsageSnapshot } from "@shared/context-usage";
 import type { ErrorMessageCode, ErrorMessageParams } from "@shared/error-catalog";
 import type { FileReferenceContext } from "@shared/file-reference";
 import { isNugPaymentContext } from "@shared/nug-payment";
@@ -40,7 +40,7 @@ import {
 	cleanupPartialImageGenerationResults,
 	saveImageGenerationResult,
 } from "../lib/agent/image-generation";
-import { requestContextWindow } from "../lib/agent/request-context-window";
+import { usageInCurrentWindow } from "../lib/agent/request-context-window";
 import {
 	type ApiRequestHandle,
 	finishApiRequest,
@@ -671,7 +671,7 @@ export interface EventHooks {
 	/** Completed tool result, after persistence and broadcast. */
 	onToolResult?: (event: Extract<AgentEvent, { type: "tool_result" }>) => Promise<void> | void;
 	/** Context usage event (compact trigger) */
-	onContextUsage?: (percentage: number) => void;
+	onContextUsage?: (percentage: number, compactStart: number) => void;
 	/** Error cleanup (partial message removal, orphaned tool calls) */
 	onErrorCleanup?: (
 		message: string,
@@ -1646,16 +1646,25 @@ function translateReasoningBlock(
 	})();
 }
 
-/**
- * A request keeps the window it started with, but its occupancy is about the next one: what is
- * shown and whether to compact follow the window saved now, not one replaced meanwhile.
- */
-function inCurrentWindow(
+function broadcastContextUsage(
 	ctx: EventHandlerContext,
-	snapshot: ContextUsageSnapshot,
-): ContextUsageSnapshot {
-	if (!ctx.model || !ctx.provider) return snapshot;
-	return withContextWindow(snapshot, requestContextWindow(ctx.model, ctx.provider));
+	usage: Omit<
+		Extract<NarratorServerMessage, { type: "context_usage" }>,
+		"type" | "narratorId" | "isSubagent" | "compactStart"
+	>,
+): number {
+	const { compactStart } = contextThresholdsForWindow(
+		usage.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+	);
+	const data = { ...usage, compactStart };
+	dualBroadcast(ctx, {
+		type: "context_usage",
+		narratorId: ctx.broadcastTargetId,
+		...data,
+		...(ctx.parentToolUseId && { isSubagent: true }),
+	});
+	ctx.sseEmitter?.emit("event", { type: "context_usage", data });
+	return compactStart;
 }
 
 // === Unified event processor ===
@@ -3219,7 +3228,7 @@ export async function processEvent(
 		case "context_usage": {
 			const previousUsage = ctx.getTokenUsage() ?? {};
 			const requestSnapshot = boundedContextSnapshot(event.snapshot);
-			const snapshot = requestSnapshot && inCurrentWindow(ctx, requestSnapshot);
+			const snapshot = usageInCurrentWindow(requestSnapshot, ctx.model, ctx.provider);
 			const percentage =
 				snapshot?.percentage != null ? Math.min(snapshot.percentage, 100) : event.percentage;
 			const contextWindow = snapshot?.contextWindow ?? event.contextWindow;
@@ -3248,38 +3257,15 @@ export async function processEvent(
 				...(contextWindow != null && { contextWindow }),
 			});
 
-			const { compactStart } = contextThresholdsForWindow(contextWindow ?? DEFAULT_CONTEXT_WINDOW);
-
-			const isSubagent = !!ctx.parentToolUseId;
-			dualBroadcast(ctx, {
-				type: "context_usage",
-				narratorId: broadcastTargetId,
+			const compactStart = broadcastContextUsage(ctx, {
 				source: event.source,
-				snapshot: snapshot ?? undefined,
+				snapshot,
 				percentage,
-				...(event.promptTokens != null && { promptTokens: event.promptTokens }),
-				...(contextWindow != null && { contextWindow }),
+				promptTokens: snapshot?.occupiedTokens ?? event.promptTokens,
+				contextWindow,
 				isEstimated: event.isEstimated === true,
-				...(isSubagent && { isSubagent: true }),
-				compactStart,
 			});
-			ctx.sseEmitter?.emit("event", {
-				type: "context_usage",
-				data: {
-					source: event.source,
-					snapshot: snapshot ?? undefined,
-					percentage,
-					...(event.promptTokens != null && { promptTokens: event.promptTokens }),
-					...(contextWindow != null && { contextWindow }),
-					isEstimated: event.isEstimated === true,
-					compactStart,
-				},
-			});
-
-			// Main narrator: compact trigger
-			if (hooks?.onContextUsage) {
-				hooks.onContextUsage(percentage);
-			}
+			hooks?.onContextUsage?.(percentage, compactStart);
 			return null;
 		}
 
@@ -3691,7 +3677,7 @@ export async function processEvent(
 				ctx.setTokenUsage({ ...ctx.getTokenUsage(), decodeMs: event.decodeMs });
 			}
 			const requestSnapshot = boundedContextSnapshot(event.contextSnapshot);
-			const snapshot = requestSnapshot && inCurrentWindow(ctx, requestSnapshot);
+			const snapshot = usageInCurrentWindow(requestSnapshot, ctx.model, ctx.provider);
 			// The request's one usage write: its last snapshot, or what it held.
 			if (!snapshot) await flushNarratorContextUsage(narratorId);
 			if (snapshot) {
@@ -3700,30 +3686,18 @@ export async function processEvent(
 					...ctx.getTokenUsage(),
 					contextSnapshot: snapshot,
 					...(event.usage ?? {}),
+					contextWindow: snapshot.contextWindow ?? undefined,
 					...(event.usage ? { isEstimated: false } : {}),
 				});
 				if (snapshot.percentage != null) {
-					dualBroadcast(ctx, {
-						type: "context_usage",
-						narratorId: broadcastTargetId,
+					ctx.setContextUsagePct(Math.min(snapshot.percentage, 100));
+					broadcastContextUsage(ctx, {
 						percentage: snapshot.percentage,
 						source: snapshot.source,
 						snapshot,
 						promptTokens: snapshot.occupiedTokens ?? undefined,
 						contextWindow: snapshot.contextWindow ?? undefined,
 						isEstimated: snapshot.source !== "usage",
-						...(ctx.parentToolUseId ? { isSubagent: true } : {}),
-					});
-					ctx.sseEmitter?.emit("event", {
-						type: "context_usage",
-						data: {
-							percentage: snapshot.percentage,
-							source: snapshot.source,
-							snapshot,
-							promptTokens: snapshot.occupiedTokens ?? undefined,
-							contextWindow: snapshot.contextWindow ?? undefined,
-							isEstimated: snapshot.source !== "usage",
-						},
 					});
 				}
 			}

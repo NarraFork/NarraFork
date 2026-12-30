@@ -10,6 +10,7 @@ import { wavBytes, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import { insertToolCalls } from "../../../tests/tool-output";
 import {
+	apiRequests,
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
@@ -470,6 +471,89 @@ describe("context overflow recovery cancellation", () => {
 			expect(emitted.some((event) => event.type === "error")).toBe(false);
 		});
 	}
+});
+
+describe("automatic compaction uses the current effective window", () => {
+	test.each([
+		{ edit: "after usage", reported: false, promptTokens: 200_000, compact: false },
+		{ edit: "after request end", reported: false, promptTokens: 200_000, compact: false },
+		{ edit: "before usage", reported: true, promptTokens: 200_000, compact: false },
+		{ edit: "before usage", reported: true, promptTokens: 240_000, compact: true },
+	])(
+		"$edit, reported=$reported, prompt=$promptTokens",
+		async ({ edit, reported, promptTokens, compact }) => {
+			const { setModelOverride } = await import("../../lib/model-catalog");
+			const compaction = await import("../narrator-compact");
+			const mid = spyOn(compaction, "triggerMidTurnCompact").mockImplementation(() => {});
+			const post = spyOn(compaction, "runCustomCompact").mockResolvedValue(true);
+			spyOn(narratorService, "getCompactBoundaryMessage").mockResolvedValue("boundary");
+			const enlarge = () => setModelOverride("connection", MODEL, { contextWindow: 1_000_000 });
+			spyOn(adapter, "chat").mockImplementation(async function* (params) {
+				params.onRequestStart?.();
+				if (edit === "before usage") enlarge();
+				yield {
+					usage: {
+						promptTokens,
+						...(reported && { contextWindow: 250_000, contextWindowReported: true }),
+					},
+				};
+				if (edit === "after usage") enlarge();
+				yield { text: "finished" };
+			});
+			const execute = executor.executeAgentLoop;
+			const h = fixture(profiles[0], [
+				async (options) => {
+					const result = await execute(options);
+					if (edit === "after request end") enlarge();
+					return { ...result, shouldUpdateTitle: false };
+				},
+			]);
+			const events: { type: string; data: unknown }[] = [];
+			h.session.events.on("event", (event) => events.push(event));
+			try {
+				setModelOverride("connection", MODEL, { contextWindow: 250_000 });
+				const result = await h.run();
+				expect(result.hasError).toBe(false);
+				if (compact) expect(mid).toHaveBeenCalled();
+				else expect([mid.mock.calls.length, post.mock.calls.length]).toEqual([0, 0]);
+				const finalUsage = events.findLast((event) => event.type === "context_usage")?.data;
+				const enlarged = edit === "after usage";
+				expect(finalUsage).toMatchObject({
+					contextWindow: enlarged ? 1_000_000 : 250_000,
+					compactStart: enlarged ? 75 : 95,
+					promptTokens,
+				});
+				if (enlarged) {
+					const request = db
+						.select({
+							percentage: apiRequests.contextPercent,
+							snapshot: apiRequests.contextUsageSnapshotJson,
+						})
+						.from(apiRequests)
+						.where(eq(apiRequests.narratorId, h.session.narratorId))
+						.get();
+					expect(request).toMatchObject({
+						percentage: 80,
+						snapshot: { contextWindow: 250_000, percentage: 80 },
+					});
+					const reply = db
+						.select({
+							percentage: narratorMessages.contextPercent,
+							usage: narratorMessages.turnUsageJson,
+						})
+						.from(narratorMessages)
+						.where(eq(narratorMessages.role, "assistant"))
+						.get();
+					expect(reply).toMatchObject({
+						percentage: 20,
+						usage: { context_window: 1_000_000, context_snapshot: { percentage: 20 } },
+					});
+				}
+			} finally {
+				setModelOverride("connection", MODEL, null);
+			}
+		},
+	);
 });
 
 describe("request body too large", () => {

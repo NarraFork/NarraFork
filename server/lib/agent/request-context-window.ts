@@ -1,3 +1,5 @@
+import { type ContextUsageSnapshot, withContextWindow } from "@shared/context-usage";
+import { withoutModelMetadataSnapshot } from "../model-catalog";
 import {
 	getAnthropicProviderConfig,
 	getModelContextWindow,
@@ -13,4 +15,15 @@ export function requestContextWindow(model: string, provider: string): number | 
 	return anthropic
 		? getAnthropicEffectiveContextWindow(model, anthropic)
 		: getModelContextWindow(model, provider);
+}
+
+/** Compaction concerns the next request. Leave the running attempt's metadata and API row frozen. */
+export function usageInCurrentWindow(
+	snapshot: ContextUsageSnapshot | null | undefined,
+	model: string | undefined,
+	provider: string | undefined,
+): ContextUsageSnapshot | undefined {
+	if (!snapshot || !model || !provider) return snapshot ?? undefined;
+	const window = withoutModelMetadataSnapshot(() => requestContextWindow(model, provider));
+	return withContextWindow(snapshot, window);
 }

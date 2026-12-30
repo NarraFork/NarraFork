@@ -26,6 +26,7 @@ import {
 	acknowledgePipelineExitConfirmation,
 	clearPipelineStateIfActive,
 } from "../../lib/agent/pipeline-state";
+import { usageInCurrentWindow } from "../../lib/agent/request-context-window";
 import { detectShell } from "../../lib/agent/shell";
 import { toolRegistry } from "../../lib/agent/tool-registry";
 import {
@@ -94,6 +95,7 @@ import {
 import { shouldUseNativeSearch } from "../../lib/search/native";
 import { hasUsableFunctionSearchChannelFor } from "../../lib/search/router";
 import {
+	contextThresholdsForWindow,
 	FOLLOW_DEFAULT_MODEL,
 	getAutoCompactKeepPairs,
 	getContextThresholds,
@@ -3517,12 +3519,10 @@ export async function runAgentLoopUnlocked(
 			// This is a fallback — the mid-turn context_usage handler may have already started
 			// a background compact.
 			// [continuation-source: post-turn-compact]
-			const { model: postModel, provider: postProvider } = resolveProviderAndModel(
-				active.model,
-				active.provider,
-			);
-			const postTurnThresholds = getContextThresholds(postModel, postProvider);
-			if (active._contextUsagePct != null && hasPendingHistoryCompact(narratorId)) {
+			if (
+				active._contextUsagePct != null &&
+				(compactDoneFlag || hasPendingHistoryCompact(narratorId))
+			) {
 				logger.debug("Dropping stale post-turn context usage: prior compact not yet applied", {
 					narratorId,
 					contextPct: active._contextUsagePct,
@@ -3530,10 +3530,21 @@ export async function runAgentLoopUnlocked(
 				active._contextUsagePct = undefined;
 			}
 			if (active._contextUsagePct != null && !compactLocks.has(narratorId)) {
-				const postTurnContextPct = active._contextUsagePct;
+				// Settings may have changed since request end. Recompute both sides from one window.
+				const { model, provider } = resolveProviderAndModel(active.model, active.provider);
+				const snapshot = usageInCurrentWindow(
+					active._lastTokenUsage?.contextSnapshot,
+					model,
+					provider,
+				);
+				const postTurnContextPct = snapshot ? snapshot.percentage : active._contextUsagePct;
+				const { compactStart } =
+					snapshot?.contextWindow != null
+						? contextThresholdsForWindow(snapshot.contextWindow)
+						: getContextThresholds(model, provider);
 				active._contextUsagePct = undefined;
 
-				if (postTurnContextPct >= postTurnThresholds.compactStart) {
+				if (postTurnContextPct != null && postTurnContextPct >= compactStart) {
 					const boundaryMessageId = await narratorService.getCompactBoundaryMessage(
 						narratorId,
 						getAutoCompactKeepPairs(),
@@ -3544,7 +3555,7 @@ export async function runAgentLoopUnlocked(
 							narratorId,
 							boundaryMessageId,
 							contextPct: postTurnContextPct,
-							threshold: postTurnThresholds.compactStart,
+							threshold: compactStart,
 						});
 
 						// Fire-and-forget: compact runs in the background.

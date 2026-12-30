@@ -1206,6 +1206,7 @@ function NarratorPanelBody({
 		reportedContextSnapshot,
 		modelSummary,
 		activeCompactStart,
+		settingsData?.agent?.contextThresholds,
 	);
 	const contextPercent = contextSnapshot?.percentage ?? null;
 	const promptTokens = contextSnapshot?.occupiedTokens ?? null;

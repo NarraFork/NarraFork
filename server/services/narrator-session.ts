@@ -125,7 +125,6 @@ import {
 import {
 	FOLLOW_DEFAULT_MODEL,
 	getAutoCompactKeepPairs,
-	getContextThresholds,
 	getSettingsRevision,
 	resolveDefaultReasoningEffort,
 	resolveProvider,
@@ -3539,7 +3538,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 		rebuildSystemPrompt,
 	} = opts;
 
-	const onContextUsage = (percentage: number) => {
+	const onContextUsage: NonNullable<EventHooks["onContextUsage"]> = (percentage, compactStart) => {
 		// If a history compact has completed but the active loop has not yet
 		// rebuilt its in-memory history from the new summary, this percentage is
 		// still measured against the stale (pre-compact) context. Acting on it
@@ -3560,8 +3559,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 			});
 			return;
 		}
-		const thresholds = getContextThresholds(getModel(), getProvider());
-		if (percentage >= thresholds.compactStart && !compactLocks.has(narratorId)) {
+		if (percentage >= compactStart && !compactLocks.has(narratorId)) {
 			triggerMidTurnCompact(narratorId, locale, onCompactDone, "background", percentage);
 		}
 	};

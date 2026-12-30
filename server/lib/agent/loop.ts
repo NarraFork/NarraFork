@@ -119,6 +119,7 @@ import {
 	type PersistedRecoveryGate,
 	recoveryReflection,
 } from "./recovery-gate";
+import { usageInCurrentWindow } from "./request-context-window";
 import { ApiRequestDumpCollector } from "./request-dump";
 import { detectShell } from "./shell";
 import { isToolCallStopReason } from "./stream-completion";
@@ -4775,12 +4776,8 @@ async function* agentLoopInMetadataSnapshot(
 				requestDump.pin("malformed");
 			};
 
-			function getEstimatedUpstreamPromptTokens(): number | undefined {
-				const contextWindow =
-					requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
-				return upstreamContextPercent !== undefined && contextWindow
-					? Math.round((upstreamContextPercent / 100) * contextWindow)
-					: undefined;
+			function attemptContextWindow(): number | null {
+				return requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
 			}
 
 			function imageTerminalStatus(
@@ -4917,9 +4914,8 @@ async function* agentLoopInMetadataSnapshot(
 				requestDump?.finish({ error: errorMessage, status: errorMessage ? "error" : "completed" });
 				if (activeRequestDump === requestDump) activeRequestDump = undefined;
 				if (!contextSnapshot && upstreamContextPercent !== undefined) {
-					const window =
-						requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
-					const occupied = getEstimatedUpstreamPromptTokens();
+					const window = attemptContextWindow();
+					const occupied = window ? Math.round((upstreamContextPercent / 100) * window) : undefined;
 					yield {
 						type: "context_usage",
 						percentage: upstreamContextPercent,
@@ -4936,7 +4932,7 @@ async function* agentLoopInMetadataSnapshot(
 					};
 				}
 				if (!contextSnapshot) {
-					const window = getModelContextWindow(effectiveModel, effectiveProvider);
+					const window = attemptContextWindow();
 					if (window && inputCharacters) {
 						const occupied = Math.ceil(inputCharacters.totalChars * 0.3);
 						const percentage = (occupied / window) * 100;
@@ -4960,13 +4956,7 @@ async function* agentLoopInMetadataSnapshot(
 					// Billing counters are never synthesized from occupancy.
 					usage: requestUsage,
 					contextSnapshot:
-						contextSnapshot ??
-						snapshotContext(
-							"estimate",
-							null,
-							getModelContextWindow(effectiveModel, effectiveProvider) ?? null,
-							null,
-						),
+						contextSnapshot ?? snapshotContext("estimate", null, attemptContextWindow(), null),
 					ttftMs: requestTtftMs,
 					durationMs: Date.now() - requestStartTime,
 					...(requestFirstContentAt !== undefined
@@ -6498,10 +6488,7 @@ async function* agentLoopInMetadataSnapshot(
 										? true
 										: (parsed.usage.cacheReported ?? previousUsage?.cacheReported),
 							};
-							const contextWindow =
-								parsed.usage.contextWindow ??
-								requestRawContextWindow ??
-								getModelContextWindow(effectiveModel, effectiveProvider);
+							const contextWindow = attemptContextWindow();
 							if (requestCachedPrefixAnchor) {
 								noteCachedPrefixAnchorUsage(config.narratorId, requestCachedPrefixAnchor, {
 									promptTokens: parsed.usage.promptTokens,
@@ -7932,15 +7919,15 @@ async function* agentLoopInMetadataSnapshot(
 						return;
 					}
 
-					// Measured usage wins; otherwise an explicit gateway occupancy, including
-					// zero; otherwise the caller's last known occupancy.
-					const callerContextUsagePercentage = config.getContextUsagePercentage?.();
-					const contextUsagePercentage = requestMeasuredOccupancy
-						? requestContextPercent
-						: (upstreamContextPercent ??
-							(requestContextPercent != null && requestContextPercent > 0
-								? requestContextPercent
-								: (callerContextUsagePercentage ?? requestContextPercent)));
+					// finishRequest already chose measured tokens over a gateway percentage (even zero)
+					// and estimates. Evaluate that occupancy against the next attempt's window.
+					const retryPercentage =
+						usageInCurrentWindow(contextSnapshot, effectiveModel, effectiveProvider)?.percentage ??
+						requestContextPercent;
+					const contextUsagePercentage =
+						retryPercentage != null
+							? Math.min(retryPercentage, 100)
+							: config.getContextUsagePercentage?.();
 					let compactReplacement: AgentHistoryReplacement | null = null;
 					if (
 						!reasoningOnlyCompactAttempted &&
