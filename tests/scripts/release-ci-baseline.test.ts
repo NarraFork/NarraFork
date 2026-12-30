@@ -14,7 +14,9 @@ import {
 	selectGitHubBaselines,
 	validateBaselineMetadata,
 } from "../../scripts/lib/github-release-baseline";
+import { REMOTE_PEER_NATIVE_CONTRACT } from "../../scripts/lib/remote-peer-release-inputs";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
+import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
 
 function plan(version = "2.0.0"): Omit<CiReleasePlan, "baselines"> {
 	return {
@@ -188,6 +190,34 @@ describe("CI GitHub baseline selection", () => {
 				.update(f.contents.get(first?.metadataAsset.id ?? 0) ?? "")
 				.digest("hex"),
 		);
+	});
+	test("an explicitly deferred build requests only its seven platform baselines", async () => {
+		const f = fixture();
+		const release = f.release("0.11.2", CI_RELEASE_TARGETS, false, false);
+		const target = plan("0.11.3");
+		target.channel = "stable";
+		target.changelog.channel = "stable";
+		target.defaultBranch = "main";
+		target.commit = "10f671afb3b656415428efbe82cd33995955642e";
+		target.deferDarwinArm64 = true;
+		target.remoteFrontend = REMOTE_FRONTEND_CAPABILITY;
+		target.remotePeer = {
+			action: "reuse",
+			version: "0.2.0-alpha.6",
+			protocolVersion: 2,
+			tag: "remote-peer-v0.2.0-alpha.6",
+			sourceCommit: "bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb",
+			inputsSha256: "8d0432a9aac472584db3f76474fa49432933fba8e4ee430cd3dedc064bdabd3b",
+			manifestSha256: "3a1cc787dcb0f48151015b5c5ac185f3525158837917af6d041f24b23867e8ad",
+			nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
+		};
+		const selected = await selectGitHubBaselines(target, { run: f.run });
+		expect(selected.map((item) => item.platform)).toEqual(
+			CI_RELEASE_TARGETS.filter((t) => t.target !== "darwin-arm64").map((t) => t.platform),
+		);
+		const mac = f.assets.get(release)?.find((a) => a.name.endsWith("macos-arm64.metadata.json"));
+		expect(mac).toBeDefined();
+		expect(f.calls.some((args) => args[1]?.endsWith(`/releases/assets/${mac?.id}`))).toBe(false);
 	});
 	test("a newer beta does not displace a promoted stable patch baseline", async () => {
 		const f = fixture();

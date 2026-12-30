@@ -34,7 +34,9 @@ import {
 	type CiReleaseManifest,
 	type CiReleasePlan,
 	type CiReleaseSmokeResult,
+	DEFERRED_MAC_FRESH,
 } from "../../scripts/lib/ci-release-types";
+import { REMOTE_PEER_NATIVE_CONTRACT } from "../../scripts/lib/remote-peer-release-inputs";
 import { generateZstdPatchToFile } from "../../server/lib/zstd-patch";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
@@ -1077,6 +1079,49 @@ describe("immutable helper dependencies in release bundles", () => {
 		});
 		await expect(verifyReleaseBundle(f.options.bundleDir)).rejects.toThrow("declaration mismatch");
 	});
+});
+
+test("a fresh v0.11.3 seal binds its seven targets, frozen peer, remote assets and explicit flag", async () => {
+	const f = await fixture(false, DEFERRED_MAC_FRESH);
+	const { plan, options } = f;
+	plan.changelog.channel = "stable";
+	plan.deferDarwinArm64 = true;
+	plan.remoteFrontend = REMOTE_FRONTEND_CAPABILITY;
+	plan.remotePeer = {
+		action: "reuse",
+		version: "0.2.0-alpha.6",
+		protocolVersion: 2,
+		tag: "remote-peer-v0.2.0-alpha.6",
+		sourceCommit: "bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb",
+		inputsSha256: "c".repeat(64),
+		manifestSha256: "e".repeat(64),
+		nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
+	};
+	options.remoteFrontendDir = (await remoteReleaseFixture(f.root, plan)).directory;
+	await expect(assembleReleaseBundle(options)).rejects.toThrow("build platforms");
+	await rm(join(options.platformsDir, "darwin-arm64"), { recursive: true });
+	await expect(assembleReleaseBundle(options)).rejects.toThrow("smoke platforms");
+	await rm(join(options.smokeDir, "darwin-arm64"), { recursive: true });
+	const excluded = CI_RELEASE_TARGETS.find(({ target }) => target === "darwin-arm64");
+	if (!excluded) throw new Error("fixture missing darwin-arm64");
+	plan.baselines = [baselineAsset(excluded, 0, "0.11.2").base];
+	await expect(assembleReleaseBundle(options)).rejects.toThrow("baseline identity");
+	plan.baselines = [];
+	const sealed = await assembleReleaseBundle(options);
+	expect(sealed.smoke.map(({ target }) => target)).toEqual(
+		CI_RELEASE_TARGETS.map(({ target }) => target).filter((target) => target !== "darwin-arm64"),
+	);
+	expect(sealed.files).toHaveLength(18);
+	expect(sealed.plan).toEqual(plan);
+	await expect(
+		verifyReleaseBundle(options.bundleDir, { ...plan, deferDarwinArm64: undefined }),
+	).rejects.toThrow("deferDarwinArm64");
+	await expect(
+		verifyReleaseBundle(options.bundleDir, {
+			...plan,
+			remotePeer: { ...plan.remotePeer, manifestSha256: "f".repeat(64) },
+		}),
+	).rejects.toThrow("remotePeer");
 });
 
 describe("v0.11.0 seven-platform recovery", () => {

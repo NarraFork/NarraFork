@@ -154,10 +154,11 @@ bundle artifact 命名为 `release-bundle-<runId>-<runAttempt>`，保留 30 天�
 
 失败恢复请**新建一次 dispatch，传原始构建的 `source_run_id`**，不要依赖 Re-run failed jobs 混合不同 attempt 的 artifact。恢复会验证原 run 的仓库、默认分支 workflow、逐项 job 结果、精确 artifact ID/digest 和完整文件内容；源 run 的发布步骤失败不妨碍恢复已验收的 bundle。恢复不重新编译、签名、选基线或生成 checksum。artifact 过期、证据不完整或内容不一致即失败，不自动重编替代。失败 draft 保留；公开版本不可覆盖、补传或删除。
 
-**官方主程序的 macOS ARM64 分批发布**：`release.yml` 只对下列原始构建开放七平台重验。传对应的 `tag`、`build_run_id` 和 `build_run_attempt=1`。仓库、源码、控制器及控制包摘要必须匹配。恢复同次远程前端，除 `darwin-arm64` 外的七个平台都要通过原生验收。新构建和其他来源仍要求八平台；排队失败本身不授权缩减平台。Apple Silicon 用户在对应平台补齐前请保留原版，更新检查可能提示该平台暂不可用。
+**官方 v0.11.3 的七平台首发**：从 `main` 触发 `release.yml`，指定 `tag=v0.11.3`、`defer_darwin_arm64=true`、`publish=false`。该选项只适用于源码 `10f671afb3b656415428efbe82cd33995955642e` 的新构建。仍须完整源 CI、同次远程前端、已公开的 Remote Peer `0.2.0-alpha.6`、Linux 和 Windows 各三平台以及 Intel Mac 的构建、原生验收和封存。默认新构建仍为八平台，失败不会自动缩减范围。
 
-- `v0.11.3` 用 `52751311259/1`，沿用已发布的 Remote Peer `0.2.0-alpha.6`。主程序公开前仍要核实完整的 `executor-v0.11.3`。七平台封存成功后若上传中断，用七平台重验运行的 `source_run_id` 恢复，不要重建。下述 `v0.11.0` 的补发命令不适用于本版。
-- `v0.11.0` 用 `51799935674/1`，恢复原运行的完整六平台 Peer。仅此版本已有以下固定来源的补发步骤。
+确认 `executor-v0.11.3` 已完整公开后，指定 `tag=v0.11.3`、`source_run_id=<七平台封存运行号>`、`publish=true`，不再传分批选项。发布前重验该次完整证据并等待 `release` 审批。不允许用分批选项恢复别的包、修复索引、晋升或做单平台诊断。Apple Silicon 用户在平台补齐前请保留原版，更新检查可能提示该平台暂不可用。以下历史补发命令不适用于 v0.11.3。
+
+**仅官方 v0.11.0 的历史恢复**：保留原标签。在 `release.yml` 传 `build_run_id=51799935674`、`build_run_attempt=1`，控制包摘要、源码及控制器身份完全命中才按除 `darwin-arm64` 外的七平台重验；恢复同次原始远程前端和完整六平台 Peer。
 
 七平台正式发布成功并完成首轮镜像后，从 `main` 手动 dispatch `release-darwin-arm64.yml`，`main_run_id` 指上一步**成功发布**的运行号，默认只读，显式 `publish=true` 另经 `release` 审批。该工作流使用独立并发组，自运行创建起 24 小时（包括排队、审批、重跑）后拒绝发布；短作业另有超时，GitHub 审批页面可能仍显示等待。它只读恢复 `51788994457/1` 已签名且原生验收、补丁还原通过的完整封存包，校验固定 SHA-256；不需要再次申请 Mac 运行器。仅补齐四个缺失的 Mac 文件，更新下载表，并原子追加索引平台；不替换原七平台、两个七平台校验报告、远程前端或标签，Mac 摘要见其 `.metadata.json` 和权威索引。中断后用相同主发布运行号恢复，已上传文件必须完全一致。完成后另行 dispatch `update-server-mirror.yml`，`kind=main`、`tag=v0.11.0`（非晋升），核验完整目标的新一代镜像。不要重放七平台旧回执。
 

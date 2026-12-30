@@ -37,7 +37,7 @@ import {
 	type CiReleasePlan,
 	ciReleaseTargets,
 	DEFERRED_MAC,
-	DEFERRED_MAC_BUILDS,
+	DEFERRED_MAC_FRESH,
 } from "../../scripts/lib/ci-release-types";
 import { REMOTE_PEER_NATIVE_CONTRACT } from "../../scripts/lib/remote-peer-release-inputs";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
@@ -86,7 +86,7 @@ function contents(value: unknown) {
 }
 function fixture(
 	releasePlan: CiReleasePlan = plan,
-	declareHelpers = false,
+	executorVersion?: string,
 	targets: readonly (typeof CI_RELEASE_TARGETS)[number][] = CI_RELEASE_TARGETS,
 ) {
 	const { commit } = releasePlan;
@@ -111,8 +111,8 @@ function fixture(
 				? {}
 				: { repository: releasePlan.repository }),
 			buildDate: "2026-10-08T00:00:00.000Z",
-			...(declareHelpers
-				? { helperDistribution: createHelperDistributionDependencies("0.9.1") }
+			...(executorVersion
+				? { helperDistribution: createHelperDistributionDependencies(executorVersion) }
 				: {}),
 		});
 		entries.set(name, bytes);
@@ -149,8 +149,8 @@ function fixture(
 	const manifest: CiReleaseManifest = {
 		schemaVersion: 1,
 		plan: structuredClone(releasePlan),
-		...(declareHelpers
-			? { helperDistribution: createHelperDistributionDependencies("0.9.1") }
+		...(executorVersion
+			? { helperDistribution: createHelperDistributionDependencies(executorVersion) }
 			: {}),
 		smoke,
 		files: [...entries].map(([name, bytes]) => ({
@@ -166,8 +166,8 @@ function fixture(
 		root,
 		bundle,
 		manifest,
-		componentVersions: (declareHelpers
-			? { executor: { version: "0.9.1", protocolVersion: 1 } }
+		componentVersions: (executorVersion
+			? { executor: { version: executorVersion, protocolVersion: 1 } }
 			: undefined) as unknown,
 		archive: Buffer.alloc(0),
 		calls: [] as string[][],
@@ -355,7 +355,7 @@ describe("remote pair retained in source_run_id bundle", () => {
 
 describe("CI immutable release bundle restoration", () => {
 	test("restores independently pinned build-only bundle bytes without inventing publication evidence", async () => {
-		const state = fixture(plan, true);
+		const state = fixture(plan, "0.9.1");
 		const before = readFileSync(join(state.bundle, "manifest.json"));
 		const restored = await restoreCiReleaseBundle(options(state));
 		expect(restored.plan.componentEvidence).toBeUndefined();
@@ -372,7 +372,7 @@ describe("CI immutable release bundle restoration", () => {
 			{ executor: { version: "0.9.2", protocolVersion: 1 } },
 			{ executor: { version: "0.9.1", protocolVersion: 2 } },
 		]) {
-			const state = fixture(plan, true);
+			const state = fixture(plan, "0.9.1");
 			state.componentVersions = componentVersions;
 			await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow(
 				"target component configuration",
@@ -383,7 +383,7 @@ describe("CI immutable release bundle restoration", () => {
 		await expect(restoreCiReleaseBundle(options(missing))).rejects.toThrow(
 			"target component configuration",
 		);
-		const legacy = fixture(plan, true);
+		const legacy = fixture(plan, "0.9.1");
 		legacy.componentVersions = undefined;
 		await expect(restoreCiReleaseBundle(options(legacy))).rejects.toThrow("Legacy target");
 	});
@@ -625,6 +625,142 @@ describe("CI immutable release bundle restoration", () => {
 	});
 });
 
+describe("v0.11.3 fresh seven-platform source_run_id", () => {
+	const fresh: CiReleasePlan = {
+		...plan,
+		...DEFERRED_MAC_FRESH,
+		defaultBranch: "main",
+		changelog: { ...plan.changelog, version: "0.11.3", channel: "stable" },
+		deferDarwinArm64: true,
+		remoteFrontend: REMOTE_FRONTEND_CAPABILITY,
+		remotePeer: {
+			action: "reuse",
+			version: "0.2.0-alpha.6",
+			protocolVersion: 2,
+			tag: "remote-peer-v0.2.0-alpha.6",
+			sourceCommit: DEFERRED_MAC.commit,
+			manifestSha256: "e".repeat(64),
+			inputsSha256: "c".repeat(64),
+			nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
+		},
+	};
+	const targets = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
+	function freshFixture() {
+		const state = fixture(fresh, "0.11.3", targets);
+		state.source.conclusion = "success";
+		state.jobs = [
+			"Release preflight",
+			"Verify release source / Static checks",
+			"Verify release source / Build and typecheck",
+			...[1, 2, 3, 4].map((n) => `Verify release source / Tests (${n}/4)`),
+			"Verify release source / CI Gate",
+			...targets.flatMap(({ target }) => [`Build (${target})`, `Smoke (${target})`]),
+			"Assemble release bundle",
+		].map((name, i) => ({ ...state.jobs[0], id: i + 1, name }));
+		const build = state.jobs.find(
+			({ name }) => name === "Verify release source / Build and typecheck",
+		);
+		if (!build) throw new Error("Missing source build fixture");
+		const steps = [
+			"Build frontend",
+			"Build declared remote frontend",
+			"Upload remote frontend",
+		].map((name) => ({ name, status: "completed", conclusion: "success" }));
+		Object.assign(build, { steps });
+		return { state, steps };
+	}
+	test("restores only the sealed build-only attempt, including the peer decision and remote assets", async () => {
+		const { state } = freshFixture();
+		state.jobs.push({
+			...state.jobs[0],
+			id: 101,
+			name: "Restore original platform ()",
+			conclusion: "skipped",
+		});
+		state.jobs.push({ ...state.jobs[0], id: 102, name: "Peer Build ()", conclusion: "skipped" });
+		await addRemoteAssets(state);
+		const restored = await restoreCiReleaseBundle(options(state));
+		expect(restored.plan).toEqual(fresh);
+		expect(state.downloads).toBe(1);
+		expect(readFileSync(join(restored.destination, "manifest.json"))).toEqual(
+			readFileSync(join(state.bundle, "manifest.json")),
+		);
+		for (const file of state.manifest.files)
+			expect(readFileSync(join(restored.destination, "dist", file.name))).toEqual(
+				readFileSync(join(state.bundle, "dist", file.name)),
+			);
+	});
+	test("rejects skipped jobs, missing frontend proof and mixed attempts before downloading", async () => {
+		const { state, steps } = freshFixture();
+		for (const item of [...state.jobs, ...steps]) {
+			item.conclusion = "skipped";
+			await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow("Source job");
+			item.conclusion = "success";
+		}
+		const step = steps.pop();
+		if (!step) throw new Error("Missing frontend step fixture");
+		await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow("Source job");
+		steps.push(step);
+		steps.push({ ...steps[0] });
+		await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow("Source job");
+		steps.pop();
+		state.jobs[0].run_attempt = 1;
+		await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow("provenance");
+		expect(state.downloads).toBe(0);
+	});
+	test("rejects duplicate, extra and substituted native jobs, and mixed recovery jobs", async () => {
+		const { state } = freshFixture();
+		for (const name of [
+			"Build (linux-x64)",
+			"Build (darwin-arm64)",
+			"Smoke (darwin-arm64)",
+			"Smoke (unknown)",
+			"Restore original platform (linux-x64)",
+			"Restore original remote frontend",
+			"Peer Build (darwin-arm64)",
+		]) {
+			state.jobs.push({ ...state.jobs[0], id: 101, name });
+			await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow("Source job");
+			state.jobs.pop();
+		}
+		for (const job of state.jobs) job.name = job.name.replace("darwin-x64", "darwin-arm64");
+		await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow("Source job");
+		expect(state.downloads).toBe(0);
+	});
+	test("the seven- and eight-platform job sets cannot qualify each other's valid bundles", async () => {
+		const { state: seven } = freshFixture();
+		const eight = fixture({ ...fresh, deferDarwinArm64: undefined }, "0.11.3");
+		await addRemoteAssets(seven);
+		await addRemoteAssets(eight);
+		eight.jobs = [...seven.jobs];
+		for (const kind of ["Build", "Smoke"]) {
+			seven.jobs.push({
+				...seven.jobs[0],
+				id: seven.jobs.length + 200,
+				name: `${kind} (darwin-arm64)`,
+			});
+		}
+		for (const state of [seven, eight]) {
+			await expect(restoreCiReleaseBundle(options(state))).rejects.toThrow(
+				"source CI and build proof",
+			);
+			expect(existsSync(options(state).destination)).toBe(false);
+		}
+	});
+	test("build_run_id cannot reuse a fresh seven-platform control even for one target", async () => {
+		const { originalPlan, options } = reverifiedFixture({ ...fresh, runId: 51 });
+		const prepare = (target: string) =>
+			prepareCiReleaseBuild({
+				...options,
+				sourceRunId: originalPlan.runId,
+				sourceRunAttempt: originalPlan.runAttempt,
+				target,
+				publish: false,
+			});
+		await expect(prepare("all")).rejects.toThrow("Build (darwin-arm64)");
+		await expect(prepare("linux-x64")).rejects.toThrow("source_run_id");
+	});
+});
 /** Three distinct runs: original build 51, full re-verification 101, publisher 102. */
 function reverifiedFixture(deferred?: CiReleasePlan) {
 	const originalPlan: CiReleasePlan = deferred ?? {
@@ -640,7 +776,7 @@ function reverifiedFixture(deferred?: CiReleasePlan) {
 		: CI_RELEASE_TARGETS;
 	const state = fixture(
 		{ ...originalPlan, runId: 101, runAttempt: 2, workflowCommit },
-		false,
+		undefined,
 		targets,
 	);
 	const controlPath = join(state.root, "original-control.zip");
@@ -710,7 +846,7 @@ function reverifiedFixture(deferred?: CiReleasePlan) {
 		? [
 				...REQUIRED_RELEASE_REVERIFY_JOBS.filter((name) => !name.endsWith("(darwin-arm64)")),
 				"Restore original remote frontend",
-				...(deferred.remotePeer?.action === "build" ? ["Restore original peer bundle"] : []),
+				"Restore original peer bundle",
 			]
 		: REQUIRED_RELEASE_REVERIFY_JOBS;
 	if (deferred) {
@@ -782,11 +918,8 @@ function reverifiedFixture(deferred?: CiReleasePlan) {
 	};
 }
 
-function deferredFixture(
-	build: (typeof DEFERRED_MAC_BUILDS)[number],
-	reuse = build.tag === "v0.11.3",
-) {
-	const { tag, version, commit, runId, runAttempt, workflowCommit } = build;
+function deferredFixture(reuse = false) {
+	const { tag, version, commit, runId, runAttempt, workflowCommit } = DEFERRED_MAC;
 	const baselines = CI_RELEASE_TARGETS.map(({ target, platform, suffix }, index) => {
 		const name = `narrafork-0.10.1-${suffix}`;
 		const metadata = computeBinaryMetadataFromBuffer(name, Buffer.from("old"), {
@@ -822,7 +955,7 @@ function deferredFixture(
 			version: "0.2.0-alpha.6",
 			protocolVersion: 2,
 			tag: "remote-peer-v0.2.0-alpha.6",
-			sourceCommit: reuse ? DEFERRED_MAC.commit : commit,
+			sourceCommit: commit,
 			...(reuse ? { manifestSha256: "e".repeat(64) } : {}),
 			inputsSha256: "c".repeat(64),
 			nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
@@ -831,9 +964,9 @@ function deferredFixture(
 	});
 }
 
-describe.each(DEFERRED_MAC_BUILDS)("$tag deferred macOS provenance", (build) => {
+describe("v0.11.0 deferred macOS provenance", () => {
 	test("projects only the pinned original build and verifies the same frozen bytes in a later publisher", async () => {
-		const { state, originalPlan, originalJobs, artifacts, options } = deferredFixture(build);
+		const { state, originalPlan, originalJobs, artifacts, options } = deferredFixture();
 		const prepare = (target?: string) =>
 			prepareCiReleaseBuild({
 				...options,
@@ -845,10 +978,10 @@ describe.each(DEFERRED_MAC_BUILDS)("$tag deferred macOS provenance", (build) => 
 			});
 		// This synthetic control has all the pinned identities but cannot match the real digest.
 		await expect(prepare()).rejects.toThrow("control digest mismatch");
-		const { controlDigest } = build;
+		const { controlDigest } = DEFERRED_MAC;
 		try {
 			// Pin the fixture ZIP only for this isolated test. Download/hash checks remain real.
-			Object.assign(build, { controlDigest: artifacts[0].digest });
+			Object.assign(DEFERRED_MAC, { controlDigest: artifacts[0].digest });
 			const prepared = await prepare();
 			const targets = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
 			expect(prepared.buildSource?.platforms.map(({ target }) => target)).toEqual(
@@ -858,27 +991,17 @@ describe.each(DEFERRED_MAC_BUILDS)("$tag deferred macOS provenance", (build) => 
 				targets.map(({ platform }) => platform),
 			);
 			expect(prepared.buildSource?.remoteFrontend?.id).toBe(810);
-			if (originalPlan.remotePeer?.action === "reuse") {
-				expect(prepared.remotePeer).toEqual(originalPlan.remotePeer);
-				state.jobs.push({
-					...state.jobs[0],
-					id: 999,
-					name: "Restore original peer bundle",
-					conclusion: "skipped",
-				});
-			} else {
-				if (originalPlan.remotePeer?.action !== "build")
-					throw new Error("Missing original peer build");
-				expect(prepared.remotePeer).toEqual({
-					...originalPlan.remotePeer,
-					action: "restore",
-					buildSource: {
-						runId: originalPlan.runId,
-						runAttempt: originalPlan.runAttempt,
-						workflowCommit: originalPlan.workflowCommit,
-					},
-				});
-			}
+			if (originalPlan.remotePeer?.action !== "build")
+				throw new Error("Missing original peer build");
+			expect(prepared.remotePeer).toEqual({
+				...originalPlan.remotePeer,
+				action: "restore",
+				buildSource: {
+					runId: originalPlan.runId,
+					runAttempt: originalPlan.runAttempt,
+					workflowCommit: originalPlan.workflowCommit,
+				},
+			});
 			const diagnostic = await prepare("linux-arm64");
 			expect(diagnostic.buildSource?.platforms).toHaveLength(1);
 			expect(diagnostic.baselines).toEqual(originalPlan.baselines);
@@ -899,46 +1022,36 @@ describe.each(DEFERRED_MAC_BUILDS)("$tag deferred macOS provenance", (build) => 
 			job.conclusion = "success";
 			state.manifest.plan = prepared;
 			await addRemoteAssets(state);
-			if (prepared.remotePeer?.action === "reuse") {
-				state.manifest.plan = {
-					...prepared,
-					remotePeer: { ...prepared.remotePeer, manifestSha256: "f".repeat(64) },
-				};
-				state.repack();
-				await expect(restoreCiReleaseBundle(options)).rejects.toThrow("peer build identity");
-				state.manifest.plan = prepared;
-				state.repack();
-			}
 			const restored = await restoreCiReleaseBundle(options);
 			expect(restored.plan).toEqual(prepared);
 			expect(readFileSync(join(restored.destination, "manifest.json"))).toEqual(
 				readFileSync(join(state.bundle, "manifest.json")),
 			);
 		} finally {
-			Object.assign(build, { controlDigest });
+			Object.assign(DEFERRED_MAC, { controlDigest });
 		}
 	});
 
-	test("rejects a pinned control with the other release's peer action", async () => {
-		const { options, artifacts } = deferredFixture(build, build.tag !== "v0.11.3");
-		const { controlDigest } = build;
+	test("rejects a pinned control that reuses a peer instead of building one", async () => {
+		const { options, artifacts } = deferredFixture(true);
+		const { controlDigest } = DEFERRED_MAC;
 		try {
-			Object.assign(build, { controlDigest: artifacts[0].digest });
+			Object.assign(DEFERRED_MAC, { controlDigest: artifacts[0].digest });
 			await expect(
 				prepareCiReleaseBuild({
 					...options,
-					sourceRunId: build.runId,
-					sourceRunAttempt: build.runAttempt,
+					sourceRunId: DEFERRED_MAC.runId,
+					sourceRunAttempt: DEFERRED_MAC.runAttempt,
 					publish: false,
 				}),
 			).rejects.toThrow(/peer/i);
 		} finally {
-			Object.assign(build, { controlDigest });
+			Object.assign(DEFERRED_MAC, { controlDigest });
 		}
 	});
 
 	test("rejects incomplete, wrong-platform and unrelated seven-job sets before downloading", async () => {
-		const { state, options } = deferredFixture(build);
+		const { state, options } = deferredFixture();
 		for (const job of state.jobs) {
 			job.conclusion = "skipped";
 			await expect(restoreCiReleaseBundle(options)).rejects.toThrow("Source job");
@@ -956,7 +1069,7 @@ describe.each(DEFERRED_MAC_BUILDS)("$tag deferred macOS provenance", (build) => 
 	});
 
 	test("seven native job pairs alone cannot qualify an eight-platform manifest", async () => {
-		const { state, options } = deferredFixture(build);
+		const { state, options } = deferredFixture();
 		delete state.manifest.plan.buildSource;
 		state.repack();
 		await expect(restoreCiReleaseBundle(options)).rejects.toThrow("source CI and build proof");

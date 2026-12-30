@@ -8,7 +8,12 @@ import { MAX_RELEASE_BINARY_BYTES, RELEASE_SHA512_RE } from "../../shared/releas
 import { compareReleaseVersions, isValidReleaseVersion } from "../../shared/release-version";
 import type { BinaryMetadata } from "./binary-metadata";
 import { CI_METADATA_LIMIT, CI_TEXT_LIMIT, runCiGh } from "./ci-release-io";
-import { CI_RELEASE_TARGETS, type CiReleaseBaseline, type CiReleasePlan } from "./ci-release-types";
+import {
+	CI_RELEASE_TARGETS,
+	type CiReleaseBaseline,
+	type CiReleasePlan,
+	ciReleaseTargets,
+} from "./ci-release-types";
 import { type GhRunner, releaseChannel } from "./github-release";
 import { type GitHubReleaseSummary, listGitHubReleaseSummaries } from "./github-release-summary";
 
@@ -128,6 +133,7 @@ export async function selectGitHubBaselines(
 		candidates.push(release);
 	}
 	candidates.sort((a, b) => compareReleaseVersions(b.tagName.slice(1), a.tagName.slice(1)));
+	const targets = ciReleaseTargets({ ...plan, baselines: [] });
 	const nearest = new Set<string>();
 	const stable = new Set<string>();
 	const result: CiReleaseBaseline[] = [];
@@ -136,7 +142,7 @@ export async function selectGitHubBaselines(
 		const version = release.tagName.slice(1);
 		// Historical releases can be promoted without changing their patch version.
 		const isStable = !release.prerelease;
-		const needed = CI_RELEASE_TARGETS.filter(
+		const needed = targets.filter(
 			({ platform }) =>
 				!nearest.has(platform) || (plan.channel === "stable" && isStable && !stable.has(platform)),
 		);
@@ -202,8 +208,8 @@ export async function selectGitHubBaselines(
 			if (isStable) stable.add(target.platform);
 		}
 		if (
-			nearest.size === CI_RELEASE_TARGETS.length &&
-			(plan.channel !== "stable" || stable.size === CI_RELEASE_TARGETS.length)
+			nearest.size === targets.length &&
+			(plan.channel !== "stable" || stable.size === targets.length)
 		)
 			break;
 	}

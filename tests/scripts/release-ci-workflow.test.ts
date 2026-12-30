@@ -429,6 +429,7 @@ describe("release workflow safety", () => {
 		expect(Object.keys(release.on.workflow_dispatch?.inputs ?? {}).sort()).toEqual([
 			"build_run_attempt",
 			"build_run_id",
+			"defer_darwin_arm64",
 			"index_only",
 			"promote",
 			"publish",
@@ -691,6 +692,34 @@ test("CLI rejects unknown commands, flags and duplicates rather than changing mo
 		["preflight", "v0.9.0"],
 	])
 		expect(() => parseCiReleaseArgs(argv)).toThrow();
+});
+
+test("Apple Silicon deferral is explicit and cannot turn a recovery into a new build", () => {
+	expect(release.on.workflow_dispatch.inputs?.defer_darwin_arm64).toMatchObject({
+		type: "boolean",
+		default: false,
+	});
+	const step = release.jobs.preflight.steps?.find(
+		(item) => item.name === "Resolve immutable release plan",
+	);
+	expect(step?.env?.DEFER_DARWIN_ARM64).toBe(expression("inputs.defer_darwin_arm64"));
+	expect(step?.run).toContain('--defer-apple-silicon="$DEFER_DARWIN_ARM64"');
+	const fresh = ["preflight", "--tag=v0.11.3", "--defer-apple-silicon=true"];
+	expect(parseCiReleaseArgs(fresh).values["defer-apple-silicon"]).toBe("true");
+	for (const flag of [
+		"source-run-id=42",
+		"build-run-id=43",
+		"build-run-attempt=1",
+		"index-only=true",
+		"promote=true",
+		"smoke-target=linux-x64",
+	])
+		expect(() => parseCiReleaseArgs([...fresh, `--${flag}`])).toThrow();
+	expect(() => parseCiReleaseArgs(["preflight", "--defer-apple-silicon=1"])).toThrow();
+	expect(() => parseCiReleaseArgs(["restore", "--defer-apple-silicon=true"])).toThrow();
+	expect(() =>
+		parseCiReleaseArgs(["preflight", "--source-run-id=42", "--defer-apple-silicon=false"]),
+	).not.toThrow();
 });
 
 test("matrix normalization accepts only the exact attempt's eight platform directories", async () => {

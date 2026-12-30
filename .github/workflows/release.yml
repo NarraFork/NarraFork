@@ -13,6 +13,11 @@ on:
         required: true
         type: boolean
         default: false
+      defer_darwin_arm64:
+        description: Build the official v0.11.3 for seven platforms, deferring Apple Silicon (new builds only)
+        required: false
+        type: boolean
+        default: false
       promote:
         description: Promote an existing Beta to Latest and stable, reusing mirrored assets (no builds or uploads)
         required: false
@@ -115,10 +120,12 @@ jobs:
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           BUILD_RUN_ATTEMPT: ${{ inputs.build_run_attempt }}
           SMOKE_TARGET: ${{ inputs.smoke_target }}
+          DEFER_DARWIN_ARM64: ${{ inputs.defer_darwin_arm64 }}
         run: >-
           bun scripts/ci-release.ts preflight --tag="$RELEASE_TAG"
           --publish="$PUBLISH_REQUESTED" --source-run-id="$SOURCE_RUN_ID" --index-only="$INDEX_ONLY"
           --promote="$PROMOTE"
+          --defer-apple-silicon="$DEFER_DARWIN_ARM64"
           --build-run-id="$BUILD_RUN_ID" --build-run-attempt="$BUILD_RUN_ATTEMPT" --smoke-target="$SMOKE_TARGET"
           --plan=.ci-release/control/plan.json
       - name: Bundle trusted control code for jobs without dependency installation
