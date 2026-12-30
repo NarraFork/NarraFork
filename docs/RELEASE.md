@@ -154,7 +154,11 @@ bundle artifact 命名为 `release-bundle-<runId>-<runAttempt>`，保留 30 天�
 
 失败恢复请**新建一次 dispatch，传原始构建的 `source_run_id`**，不要依赖 Re-run failed jobs 混合不同 attempt 的 artifact。恢复会验证原 run 的仓库、默认分支 workflow、逐项 job 结果、精确 artifact ID/digest 和完整文件内容；源 run 的发布步骤失败不妨碍恢复已验收的 bundle。恢复不重新编译、签名、选基线或生成 checksum。artifact 过期、证据不完整或内容不一致即失败，不自动重编替代。失败 draft 保留；公开版本不可覆盖、补传或删除。
 
-**仅官方 v0.11.0 的 macOS ARM64 容量例外**：保留原标签。在 `release.yml` 传 `build_run_id=51799935674`、`build_run_attempt=1`，控制包摘要、源码及控制器身份完全命中才按除 `darwin-arm64` 外的七平台重验；恢复同次原始远程前端和完整六平台 Peer。新构建、其他版本和其他恢复仍要求八平台。七平台分别验收，审批后发布；补齐前 Apple Silicon 的旧客户端可能提示平台暂不可用。
+**官方 v0.11.3 的七平台首发**：从 `main` 触发 `release.yml`，指定 `tag=v0.11.3`、`defer_darwin_arm64=true`、`publish=false`。该选项只适用于源码 `10f671afb3b656415428efbe82cd33995955642e` 的新构建。仍须完整源 CI、同次远程前端、已公开的 Remote Peer `0.2.0-alpha.6`、Linux 和 Windows 各三平台以及 Intel Mac 的构建、原生验收和封存。默认新构建仍为八平台，失败不会自动缩减范围。
+
+确认 `executor-v0.11.3` 已完整公开后，指定 `tag=v0.11.3`、`source_run_id=<七平台封存运行号>`、`publish=true`，不再传分批选项。发布前重验该次完整证据并等待 `release` 审批。不允许用分批选项恢复别的包、修复索引、晋升或做单平台诊断。Apple Silicon 用户在平台补齐前请保留原版，更新检查可能提示该平台暂不可用。以下历史补发命令不适用于 v0.11.3。
+
+**仅官方 v0.11.0 的历史恢复**：保留原标签。在 `release.yml` 传 `build_run_id=51799935674`、`build_run_attempt=1`，控制包摘要、源码及控制器身份完全命中才按除 `darwin-arm64` 外的七平台重验；恢复同次原始远程前端和完整六平台 Peer。
 
 七平台正式发布成功并完成首轮镜像后，从 `main` 手动 dispatch `release-darwin-arm64.yml`，`main_run_id` 指上一步**成功发布**的运行号，默认只读，显式 `publish=true` 另经 `release` 审批。该工作流使用独立并发组，自运行创建起 24 小时（包括排队、审批、重跑）后拒绝发布；短作业另有超时，GitHub 审批页面可能仍显示等待。它只读恢复 `51788994457/1` 已签名且原生验收、补丁还原通过的完整封存包，校验固定 SHA-256；不需要再次申请 Mac 运行器。仅补齐四个缺失的 Mac 文件，更新下载表，并原子追加索引平台；不替换原七平台、两个七平台校验报告、远程前端或标签，Mac 摘要见其 `.metadata.json` 和权威索引。中断后用相同主发布运行号恢复，已上传文件必须完全一致。完成后另行 dispatch `update-server-mirror.yml`，`kind=main`、`tag=v0.11.0`（非晋升），核验完整目标的新一代镜像。不要重放七平台旧回执。
 
@@ -265,6 +269,8 @@ runner 清理只在**该日期桶次日 UTC 零点 +7 天 +24 小时宽限 +10 �
 - 新 build-info/sidecar/bundle 带 `helperDistribution` 依赖声明，构建开始时冻结，八平台必须一致；正常主程序 publisher 在远端写入前只读核验对应 helpers 和 executor 公开资产的完整集合、hash/size、许可及组件版本/协议。含独立组件配置的新目标还要比较实际 executor 构建输入，源码、依赖、生产嵌入资源、构建参数或固定 Go 工具链发生变化但未升级组件 pin 时拒绝复用；仅主程序、文档或纯测试变化不触发组件发布。build-only/dry-run 不因此联网或发布，旧 bundle 无声明时不凭当前代码编造新依赖；恢复原始 bundle 不采用控制脚本的当前 pin 改写旧产物。
 
 `.github/workflows/helpers-release.yml` 独立、手动运行。维护者在组件实际变化时先显式升级组件配置，再创建并推送精确源码 tag：helpers 使用 `helpers-v1.0.0`，executor 使用与该提交组件配置一致的 `executor-v<组件版本>`，不要求与该提交的应用版本相等；tag 须在当前仓库真实默认分支祖先链。无新配置的历史 tag/封存包保留原身份校验与恢复规则。默认 `publish=false` 完成六平台 native build/smoke 后只上传不可变 Actions bundle；`publish=true` 仍需 `release` Environment 审批，只有 publisher 有写权限。不会因为 push main/tag 或应用版本增长自动发布。
+
+仅官方 `executor-v0.11.3` 可在 `helpers-release.yml` 选择 `kind=executor`、`reuse_executor_0113=true`，留空 `source_run_id`，复用 `52719392222/1` 的六份原始构建，不用旧验收回执代替新验收。六个平台仍须实际执行对应程序并核实版本、提交和协议。只有新运行完成封存后，才能用新运行号作为 `source_run_id` 恢复该封存包。主程序七平台先发不改变执行器清单，少一个平台会使所有主机都拒绝清单。
 
 示例（`main` 替换为实际默认分支；这些命令会触发远端任务，需维护者显式执行）：
 

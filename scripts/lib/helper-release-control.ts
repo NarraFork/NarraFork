@@ -51,6 +51,14 @@ import {
 	smokeHelperPlatform,
 } from "./helper-build";
 import {
+	assertExecutor0113Binary,
+	assertExecutor0113Identity,
+	EXECUTOR_0113_BUILDS,
+	EXECUTOR_0113_DOWNLOAD,
+	EXECUTOR_0113_RUN,
+	verifyExecutor0113Source,
+} from "./helper-executor-0113";
+import {
 	helperFileIdentity,
 	helperReleaseIsPrerelease,
 	type HelperReleaseKind,
@@ -102,6 +110,7 @@ export interface HelperReleasePlan {
 	version: string;
 	protocolVersion: number;
 	sourceRunId: string;
+	reuseExecutor0113?: true;
 	publish: boolean;
 }
 interface HelperControlOptions {
@@ -174,6 +183,7 @@ export async function planHelperRelease(
 	sourceRunId = "",
 	options: HelperControlOptions & {
 		publish?: boolean;
+		reuseExecutor0113?: boolean;
 	} = {},
 ): Promise<HelperReleasePlan> {
 	const environment = options.environment ?? process.env;
@@ -193,6 +203,8 @@ export async function planHelperRelease(
 		throw new Error("Invalid restore run ID");
 	if (options.publish !== undefined && typeof options.publish !== "boolean")
 		throw new Error("Invalid helper publish intent");
+	if (options.reuseExecutor0113 && sourceRunId)
+		throw new Error("Cannot combine executor-v0.11.3 build reuse with source_run_id");
 	const defaultBranch = await resolveHelperRepositoryContext(repository, options);
 	if (options.publish === true) await assertReleaseEnvironment(run, repository, defaultBranch);
 	const commit = readGit(root, ["rev-parse", `refs/tags/${tag}^{commit}`]);
@@ -270,7 +282,7 @@ export async function planHelperRelease(
 			throw new Error("Legacy executor tag must match the source application version");
 		}
 	}
-	return {
+	const plan: HelperReleasePlan = {
 		schemaVersion: 1,
 		repository,
 		defaultBranch,
@@ -283,6 +295,12 @@ export async function planHelperRelease(
 		sourceRunId,
 		publish: options.publish === true,
 	};
+	if (options.reuseExecutor0113) {
+		assertExecutor0113Identity(plan);
+		await verifyExecutor0113Source(run, options.signal);
+		plan.reuseExecutor0113 = true;
+	}
+	return plan;
 }
 export async function writeHelperReleasePlan(path: string, plan: HelperReleasePlan): Promise<void> {
 	await mkdir(resolve(path, ".."), { recursive: true });
@@ -292,6 +310,12 @@ export async function writeHelperReleasePlan(path: string, plan: HelperReleasePl
 			process.env.GITHUB_OUTPUT,
 			`commit=${plan.commit}\nkind=${plan.kind}\nversion=${plan.version}\nsource-run-id=${plan.sourceRunId}\n`,
 		);
+	if (plan.reuseExecutor0113 && process.env.GITHUB_OUTPUT) {
+		const ids = Object.fromEntries(
+			HELPER_PLATFORMS.map((platform) => [platform, EXECUTOR_0113_BUILDS[platform].id]),
+		);
+		await appendFile(process.env.GITHUB_OUTPUT, `executor-build-ids=${JSON.stringify(ids)}\n`);
+	}
 }
 export async function readHelperReleasePlan(path: string): Promise<HelperReleasePlan> {
 	const value = JSON.parse(await readFile(path, "utf8")) as HelperReleasePlan;
@@ -314,6 +338,11 @@ export async function readHelperReleasePlan(path: string): Promise<HelperRelease
 		throw new Error("Helper plan repository mismatch");
 	if (value.sourceRunId && !/^[1-9]\d{0,15}$/.test(value.sourceRunId))
 		throw new Error("Invalid helper source run ID");
+	if (value.reuseExecutor0113 !== undefined) {
+		if (value.reuseExecutor0113 !== true || value.sourceRunId !== "")
+			throw new Error("Invalid executor-v0.11.3 build reuse plan");
+		assertExecutor0113Identity(value);
+	}
 
 	return value;
 }
@@ -325,6 +354,7 @@ export async function buildHelperReleasePlatform(
 	output: string,
 	signal?: AbortSignal,
 ): Promise<void> {
+	if (plan.reuseExecutor0113) throw new Error("Original executor builds must not be rebuilt");
 	if (
 		!releasePlatforms(plan.kind).includes(platform) ||
 		git(root, ["rev-parse", "HEAD"]) !== plan.commit
@@ -361,6 +391,10 @@ async function smokeExecutor(
 		output,
 		executorPublishedFilename(plan.version, executorPlatform(platform)),
 	);
+	if (plan.reuseExecutor0113) {
+		if ((await readdir(output)).length !== 1) throw new Error("Unexpected original executor files");
+		assertExecutor0113Binary(platform, (await helperFileIdentity(binary)).sha256);
+	}
 	await chmod(binary, 0o755);
 	const reported = Bun.spawnSync([binary, "--version"], {
 		timeout: 10_000,
@@ -492,6 +526,8 @@ export async function assembleHelperReleaseBundle(
 			throw new Error("Unexpected native artifact set");
 		for (const name of names) {
 			const actual = await helperFileIdentity(join(dir, name));
+			if (plan.reuseExecutor0113)
+				assertExecutor0113Binary(platform as HelperPlatform, actual.sha256);
 			const recorded = receipt.files.find((entry: { name: string }) => entry.name === name);
 			if (!recorded || recorded.size !== actual.size || recorded.sha256 !== actual.sha256)
 				throw new Error("Native artifact digest mismatch");
@@ -611,10 +647,23 @@ export function validateHelperSourceRun(
 		throw new Error("Untrusted helper source run");
 	return run;
 }
-export function validateHelperSourceJobs(value: unknown, source: HelperSourceRun): void {
+export function validateHelperSourceJobs(
+	value: unknown,
+	source: HelperSourceRun,
+	plan?: HelperReleasePlan,
+	attempt = source.run_attempt,
+) {
 	const response = value as {
 		total_count: number;
-		jobs: { name: string; conclusion: string; run_id: number; head_sha: string }[];
+		jobs: {
+			name: string;
+			conclusion: string;
+			run_id: number;
+			head_sha: string;
+			run_attempt: number;
+			labels?: string[];
+			steps?: { name: string; conclusion: string }[];
+		}[];
 	};
 	if (
 		!response ||
@@ -628,24 +677,64 @@ export function validateHelperSourceJobs(value: unknown, source: HelperSourceRun
 	const peer = source.path === helperReleaseWorkflowPath("remote-peer");
 	if (!peer && source.path !== helperReleaseWorkflowPath("helpers"))
 		throw new Error("Untrusted auxiliary source workflow");
-	const required = [
-		peer ? "Remote peer preflight" : "Helper preflight",
-		peer ? "Assemble exact remote peer bundle" : "Assemble exact helper bundle",
-		...(peer ? REMOTE_PEER_PLATFORMS : HELPER_PLATFORMS).flatMap((platform) => [
-			`Build (${platform})`,
-			`Native smoke (${platform})`,
-		]),
-	];
-	for (const name of required) {
+	// A later source_run_id restore has no reuse input. Only the successful pinned download
+	// steps in the sealing attempt can identify this alternate build provenance.
+	const reusedExecutor0113 =
+		plan?.reuseExecutor0113 === true ||
+		response.jobs.some((job) =>
+			job.steps?.some(
+				(step) => step.name === EXECUTOR_0113_DOWNLOAD && step.conclusion === "success",
+			),
+		);
+	if (reusedExecutor0113) {
+		if (
+			!plan ||
+			peer ||
+			source.id === EXECUTOR_0113_RUN ||
+			response.jobs.some((job) => job.name.startsWith("Build (") && job.conclusion !== "skipped")
+		)
+			throw new Error("Unexpected executor-v0.11.3 build provenance");
+		assertExecutor0113Identity(plan);
+	}
+	function requireJob(name: string, ...steps: string[]) {
 		const matches = response.jobs.filter((job) => job.name === name);
+		const job = matches[0];
 		if (
 			matches.length !== 1 ||
-			matches[0]?.conclusion !== "success" ||
-			matches[0]?.run_id !== source.id ||
-			matches[0]?.head_sha !== source.head_sha
+			job?.conclusion !== "success" ||
+			job.run_id !== source.id ||
+			job.head_sha !== source.head_sha ||
+			(reusedExecutor0113 && job.run_attempt !== attempt)
 		)
 			throw new Error(`Missing successful original helper job: ${name}`);
+		if (reusedExecutor0113) {
+			for (const step of steps) {
+				const found = job.steps?.filter((s) => s.name === step);
+				if (found?.length !== 1 || found[0]?.conclusion !== "success")
+					throw new Error(`Missing successful executor-v0.11.3 step: ${name} / ${step}`);
+			}
+		}
+		return job;
 	}
+	requireJob(
+		peer ? "Remote peer preflight" : "Helper preflight",
+		"Freeze exact existing tag and source",
+	);
+	requireJob(
+		peer ? "Assemble exact remote peer bundle" : "Assemble exact helper bundle",
+		"Bind smoke receipts, binaries and real license texts",
+	);
+	for (const platform of peer ? REMOTE_PEER_PLATFORMS : HELPER_PLATFORMS) {
+		if (!reusedExecutor0113) requireJob(`Build (${platform})`);
+		const smoke = requireJob(
+			`Native smoke (${platform})`,
+			EXECUTOR_0113_DOWNLOAD,
+			"Execute real binaries on their native platform",
+		);
+		if (reusedExecutor0113 && platform === "darwin-arm64" && !smoke.labels?.includes("macos-15"))
+			throw new Error("Missing native macos-15 executor-v0.11.3 smoke");
+	}
+	return { attempt, reusedExecutor0113 };
 }
 export function validateHelperBundleArtifact(
 	plan: HelperReleasePlan,
@@ -716,9 +805,16 @@ export async function restoreHelperReleaseBundle(
 		run.head_sha,
 		`refs/remotes/origin/${plan.defaultBranch}`,
 	]);
-	let originalAttemptVerified = false;
-	let originalAttempt = 0;
-	for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+	if (
+		plan.reuseExecutor0113 &&
+		(plan.sourceRunId !== environment.GITHUB_RUN_ID ||
+			run.head_sha !== plan.controlCommit ||
+			String(run.run_attempt) !== environment.GITHUB_RUN_ATTEMPT)
+	)
+		throw new Error("Executor-v0.11.3 recheck must seal this workflow attempt");
+	let proof: ReturnType<typeof validateHelperSourceJobs> | undefined;
+	const firstAttempt = plan.reuseExecutor0113 ? run.run_attempt : 1;
+	for (let attempt = firstAttempt; attempt <= run.run_attempt; attempt++) {
 		const jobs = JSON.parse(
 			await query([
 				"api",
@@ -726,15 +822,14 @@ export async function restoreHelperReleaseBundle(
 			]),
 		);
 		try {
-			validateHelperSourceJobs(jobs, run);
-			originalAttemptVerified = true;
-			originalAttempt = attempt;
+			proof = validateHelperSourceJobs(jobs, run, plan, attempt);
 			break;
-		} catch {
+		} catch (error) {
+			if (plan.reuseExecutor0113) throw error;
 			/* A later publisher-only retry must not hide the successful original build. */
 		}
 	}
-	if (!originalAttemptVerified) throw new Error("Missing complete successful original helper jobs");
+	if (!proof) throw new Error("Missing complete successful original helper jobs");
 	const listing = JSON.parse(
 		await query([
 			"api",
@@ -810,9 +905,15 @@ export async function restoreHelperReleaseBundle(
 			timeoutMs: 30_000,
 			maximumOutputBytes: 64 * 1024,
 		});
-		await validateHelperReleaseBundle({ ...plan, bundleDir: output });
+		const bundle = await validateHelperReleaseBundle({ ...plan, bundleDir: output });
+		if (proof.reusedExecutor0113) {
+			for (const platform of HELPER_PLATFORMS) {
+				const [name] = releaseAssetNames(plan, platform);
+				assertExecutor0113Binary(platform, bundle.files.find((file) => file.name === name)?.sha256);
+			}
+		}
 		signal?.throwIfAborted();
-		return { sourceRunAttempt: originalAttempt, artifactId: artifact.id };
+		return { sourceRunAttempt: proof.attempt, artifactId: artifact.id };
 	} catch (error) {
 		if (ownsOutput) await rm(output, { recursive: true, force: true });
 		throw error;
@@ -959,7 +1060,7 @@ export async function verifyPublicHelperRelease(
 			throw new Error("Public helper asset identity mismatch");
 	}
 }
-export function assertHelperReleaseGate(env: NodeJS.ProcessEnv) {
+export function assertHelperReleaseGate(env: NodeJS.ProcessEnv, plan?: HelperReleasePlan) {
 	if (
 		env.SOURCE_RUN_ID === undefined ||
 		(env.SOURCE_RUN_ID !== "" && !/^[1-9]\d*$/.test(env.SOURCE_RUN_ID))
@@ -967,7 +1068,15 @@ export function assertHelperReleaseGate(env: NodeJS.ProcessEnv) {
 		throw new Error("Invalid helper source run mode");
 	if (env.PREFLIGHT_RESULT !== "success") throw new Error("Helper preflight failed");
 	const restore = env.SOURCE_RUN_ID !== "";
-	for (const key of ["BUILD_RESULT", "SMOKE_RESULT", "ASSEMBLE_RESULT"])
+	const reuse = env.REUSE_EXECUTOR_0113 === "true";
+	if (reuse) {
+		if (restore || !plan?.reuseExecutor0113 || plan.sourceRunId !== "")
+			throw new Error("Missing frozen executor-v0.11.3 build reuse plan");
+		assertExecutor0113Identity(plan);
+	}
+	if (env.BUILD_RESULT !== (restore || reuse ? "skipped" : "success"))
+		throw new Error("Unexpected helper BUILD_RESULT");
+	for (const key of ["SMOKE_RESULT", "ASSEMBLE_RESULT"])
 		if (env[key] !== (restore ? "skipped" : "success")) throw new Error(`Unexpected helper ${key}`);
 	if (env.RESTORE_RESULT !== (restore ? "success" : "skipped"))
 		throw new Error("Helper restore failed");

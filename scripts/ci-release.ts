@@ -64,6 +64,7 @@ const FLAGS: Record<string, readonly string[]> = {
 		"build-run-id",
 		"build-run-attempt",
 		"smoke-target",
+		"defer-apple-silicon",
 	],
 	"restore-platform": ["plan", "target", "platform-dir"],
 	"restore-remote-frontend": ["plan", "output"],
@@ -116,6 +117,18 @@ export function parseCiReleaseArgs(argv: string[]) {
 			throw new Error("Promotion cannot be combined with recovery or diagnostic inputs");
 		if (command === "preflight") values["index-only"] = "true";
 	}
+	const defer = values["defer-apple-silicon"];
+	if (defer !== undefined && defer !== "true" && defer !== "false")
+		throw new Error("defer-apple-silicon must be true or false");
+	if (
+		defer === "true" &&
+		(values["source-run-id"] ||
+			values["build-run-id"] ||
+			values["build-run-attempt"] ||
+			values["smoke-target"] ||
+			values["index-only"] === "true")
+	)
+		throw new Error("Apple Silicon deferral is only available for a new release build");
 	return { command, values };
 }
 
@@ -430,11 +443,13 @@ export async function runCiRelease(argv: string[]) {
 							run,
 							signal,
 						});
+						if (values["defer-apple-silicon"] === "true") plan.deferDarwinArm64 = true;
 						if (plan.remotePeer.action === "build")
 							await verifyMainPeerBuildInputs(root, plan, signal);
 						plan.baselines = await selectGitHubBaselines(plan, { signal });
 					}
 					validateCiReleasePlan(plan);
+					const matrix = releaseMatrix(plan);
 					const path = resolve(required(values, "plan"));
 					await mkdir(dirname(path), { recursive: true });
 					await writeFile(path, `${JSON.stringify(plan, null, 2)}\n`, { flag: "wx" });
@@ -443,7 +458,7 @@ export async function runCiRelease(argv: string[]) {
 						version: plan.version,
 						repository: plan.repository,
 						"default-branch": plan.defaultBranch ?? "main",
-						matrix: JSON.stringify(releaseMatrix(plan)),
+						matrix: JSON.stringify(matrix),
 						"peer-action":
 							indexOnly === "true" || recovery.smokeTarget
 								? "absent"
@@ -466,7 +481,7 @@ export async function runCiRelease(argv: string[]) {
 								: String(plan.runId),
 					});
 					await summary(
-						`Release ${plan.repository}@${plan.tag}; source ${plan.commit}; control ${plan.workflowCommit}; promote=${values.promote ?? "false"}; index-only=${indexOnly}; publish=${publish}.`,
+						`Release ${plan.repository}@${plan.tag}; source ${plan.commit}; control ${plan.workflowCommit}; promote=${values.promote ?? "false"}; index-only=${indexOnly}; publish=${publish}; targets=${matrix.include.map(({ target }) => target).join(",")}.`,
 					);
 					return;
 				}

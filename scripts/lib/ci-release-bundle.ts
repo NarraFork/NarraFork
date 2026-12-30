@@ -369,6 +369,7 @@ async function verifyBundleContents(
 			"runId",
 			"runAttempt",
 			"baselines",
+			"deferDarwinArm64",
 			"buildSource",
 			"componentEvidence",
 			"remoteFrontend",

@@ -18,6 +18,7 @@ import {
 	ciReleaseTargets,
 	DEFERRED_MAC,
 } from "../../scripts/lib/ci-release-types";
+import { REMOTE_PEER_NATIVE_CONTRACT } from "../../scripts/lib/remote-peer-release-inputs";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { MAX_RELEASE_BINARY_BYTES } from "../../shared/release-patch";
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
@@ -903,6 +904,101 @@ describe("CI release plan trust boundary", () => {
 	});
 });
 
+describe("v0.11.3 fresh seven-platform release", () => {
+	const version = "0.11.3";
+	const peer = {
+		action: "reuse" as const,
+		version: "0.2.0-alpha.6",
+		protocolVersion: 2,
+		tag: "remote-peer-v0.2.0-alpha.6",
+		sourceCommit: "bdc1daaa4a7fd95b937427d0ed561e2fe6ee36bb",
+		inputsSha256: "c".repeat(64),
+		manifestSha256: "e".repeat(64),
+		nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
+	};
+	const plan: CiReleasePlan = {
+		schemaVersion: 1,
+		repository: "NarraFork/NarraFork",
+		defaultBranch: "main",
+		tag: "v0.11.3",
+		version,
+		commit: "10f671afb3b656415428efbe82cd33995955642e",
+		workflowCommit,
+		bunVersion: CI_RELEASE_BUN,
+		channel: "stable",
+		changelog: { ...changelog, version, channel: "stable" },
+		runId: 123,
+		runAttempt: 1,
+		baselines: [],
+		remoteFrontend: REMOTE_FRONTEND_CAPABILITY,
+		remotePeer: peer,
+	};
+	const marked = { ...plan, deferDarwinArm64: true as const };
+	const seven = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
+	test("requires an explicit true flag; ordinary builds still include darwin-arm64", () => {
+		expect(ciReleaseTargets(validateCiReleasePlan(plan))).toEqual(CI_RELEASE_TARGETS);
+		expect(ciReleaseTargets(validateCiReleasePlan(marked))).toEqual(seven);
+		for (const value of [false, null, 1, "true"])
+			expect(() => validateCiReleasePlan({ ...plan, deferDarwinArm64: value })).toThrow();
+	});
+	test("rejects other identities, missing remote frontend or an unfrozen peer", () => {
+		const changes: Partial<CiReleasePlan>[] = [
+			{ repository: "Fork/NarraFork" },
+			{ defaultBranch: "release" },
+			{ defaultBranch: undefined },
+			{ tag: "v0.11.4", version: "0.11.4", changelog: { ...plan.changelog, version: "0.11.4" } },
+			{ commit },
+			{ channel: "beta", changelog: { ...changelog, version } },
+			{ remoteFrontend: undefined },
+			{ remotePeer: undefined },
+			{ remotePeer: { action: "absent" } },
+			{
+				remotePeer: {
+					...peer,
+					action: "build",
+					sourceCommit: plan.commit,
+					manifestSha256: undefined,
+				},
+			},
+			{ remotePeer: { ...peer, version: "0.2.0-alpha.7", tag: "remote-peer-v0.2.0-alpha.7" } },
+			{ remotePeer: { ...peer, protocolVersion: 1 } },
+			{ remotePeer: { ...peer, tag: "remote-peer-v0.2.0-alpha.7" } },
+			{ remotePeer: { ...peer, buildSource: { runId: 52, runAttempt: 1, workflowCommit } } },
+			{ remotePeer: { ...peer, manifestSha256: undefined } },
+		];
+		for (const change of changes) {
+			const invalid = { ...marked, ...change };
+			expect(ciReleaseTargets(invalid)).toEqual(CI_RELEASE_TARGETS);
+			expect(() => validateCiReleasePlan(invalid)).toThrow();
+		}
+	});
+	test("neither the old failed verify attempt nor a diagnostic can authorize seven targets", () => {
+		const source = {
+			runId: 52751311259,
+			runAttempt: 1,
+			workflowCommit: plan.commit,
+			controlArtifact: {
+				id: 1,
+				digest: "sha256:fbbe4eb4afb00622d13e927d81f62efb0c5e48c459ac8d83c0f53145ae6a64da",
+				size: 100,
+			},
+			remoteFrontend: { id: 2, digest: `sha256:${"b".repeat(64)}`, size: 100 },
+			platforms: seven.map(({ target }, index) => ({
+				target,
+				artifact: { id: 10 + index, digest: `sha256:${"a".repeat(64)}`, size: 100 },
+			})),
+		};
+		for (const invalid of [
+			{ ...plan, buildSource: source },
+			{ ...marked, buildSource: source },
+			{ ...marked, buildSource: { ...source, platforms: source.platforms.slice(0, 1) } },
+		]) {
+			expect(ciReleaseTargets(invalid)).toEqual(CI_RELEASE_TARGETS);
+			expect(() => validateCiReleasePlan(invalid)).toThrow();
+		}
+	});
+});
+
 describe("original build provenance plan contract", () => {
 	test("only the exact official source identity and seven specific targets qualify", () => {
 		const { tag, version, runId, runAttempt, workflowCommit: origin, controlDigest } = DEFERRED_MAC;
@@ -927,7 +1023,7 @@ describe("original build provenance plan contract", () => {
 			workflowCommit,
 			bunVersion: CI_RELEASE_BUN,
 			channel: "stable",
-			changelog: { ...changelog, version },
+			changelog: { ...changelog, version, channel: "stable" },
 			runId: 123,
 			runAttempt: 1,
 			baselines: [],

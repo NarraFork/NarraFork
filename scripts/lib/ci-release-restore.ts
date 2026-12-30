@@ -4,7 +4,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { MAX_RELEASE_BINARY_BYTES, MAX_RELEASE_PATCH_BYTES } from "../../shared/release-patch";
 import { runPublicationProcess as runBridgeProcess } from "./ci-publication-runtime";
-import { validateCiReleaseBuildSource } from "./ci-release-build-restore";
+import {
+	ciReleaseJobSchema,
+	REQUIRED_RELEASE_BUILD_SOURCE_CHECKS,
+	validateCiReleaseBuildSource,
+} from "./ci-release-build-restore";
 import { verifyReleaseBundle } from "./ci-release-bundle";
 import { CI_BUNDLE_LIMIT, CI_DISK_RESERVE, readReleaseText } from "./ci-release-io";
 import {
@@ -24,6 +28,7 @@ import {
 	CI_RELEASE_WORKFLOW,
 	ciReleaseTargets,
 	DEFERRED_MAC,
+	DEFERRED_MAC_FRESH,
 	DEFERRED_MAC_TARGETS,
 } from "./ci-release-types";
 import type { GhRunner } from "./github-release";
@@ -64,15 +69,16 @@ const artifactSchema = z.object({
 	}),
 });
 
-export const REQUIRED_RELEASE_SOURCE_JOBS = [
-	"Verify release source / Static checks",
-	"Verify release source / Build and typecheck",
-	...Array.from({ length: 4 }, (_, index) => `Verify release source / Tests (${index + 1}/4)`),
-	"Verify release source / CI Gate",
-	...CI_RELEASE_TARGETS.map(({ target }) => `Build (${target})`),
-	...CI_RELEASE_TARGETS.map(({ target }) => `Smoke (${target})`),
-	"Assemble release bundle",
-];
+function requiredBuildJobs(targets: readonly (typeof CI_RELEASE_TARGETS)[number][]) {
+	return [
+		...REQUIRED_RELEASE_BUILD_SOURCE_CHECKS,
+		...targets.map(({ target }) => `Build (${target})`),
+		...targets.map(({ target }) => `Smoke (${target})`),
+		"Assemble release bundle",
+	];
+}
+export const REQUIRED_RELEASE_SOURCE_JOBS = requiredBuildJobs(CI_RELEASE_TARGETS);
+const DEFERRED_BUILD_JOBS = ["Release preflight", ...requiredBuildJobs(DEFERRED_MAC_TARGETS)];
 function requiredReverifyJobs(targets: readonly (typeof CI_RELEASE_TARGETS)[number][]) {
 	return [
 		"Release preflight",
@@ -316,17 +322,7 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 	if (workflow.id !== source.workflow_id) throw new Error("Source workflow ID mismatch");
 	await assertCiMainAncestor(run, source.head_sha, repository, defaultBranch);
 	const jobs = z
-		.array(
-			z.object({
-				id,
-				run_id: id,
-				run_attempt: id,
-				name: z.string(),
-				status: z.string(),
-				conclusion: z.string().nullable(),
-				head_sha: sha,
-			}),
-		)
+		.array(ciReleaseJobSchema)
 		.parse(
 			await ciApiList(
 				run,
@@ -349,9 +345,8 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 	}
 	const originalBuildJobs = successfulSourceJobs(jobs, REQUIRED_RELEASE_SOURCE_JOBS);
 	const reverifyJobs = successfulSourceJobs(jobs, REQUIRED_RELEASE_REVERIFY_JOBS);
-	// Before downloading, admit only a complete proof for a known matrix. The manifest
-	// and the original control archive below must then independently authorize that matrix.
-	const deferredJobs =
+	// Admit only complete job sets before downloading. The sealed plan must select the same set.
+	const deferredReverifyJobs =
 		repository === CI_RELEASE_REPOSITORY &&
 		options.tag === DEFERRED_MAC.tag &&
 		!jobs.some(
@@ -360,7 +355,26 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 				!DEFERRED_REVERIFY_JOBS.includes(name),
 		) &&
 		successfulSourceJobs(jobs, DEFERRED_REVERIFY_JOBS);
-	if (!originalBuildJobs && !reverifyJobs && !deferredJobs)
+	const deferredBuildJobs =
+		repository === CI_RELEASE_REPOSITORY &&
+		defaultBranch === "main" &&
+		options.tag === DEFERRED_MAC_FRESH.tag &&
+		!jobs.some(({ name, conclusion }) => {
+			if (name.startsWith("Build (") || name.startsWith("Smoke ("))
+				return !DEFERRED_BUILD_JOBS.includes(name);
+			return (
+				conclusion !== "skipped" &&
+				(name.startsWith("Restore original ") ||
+					name.startsWith("Peer ") ||
+					name === "Verify original release bundle")
+			);
+		}) &&
+		successfulSourceJobs(jobs, DEFERRED_BUILD_JOBS) &&
+		successfulSourceJobs(
+			jobs.find(({ name }) => name === "Verify release source / Build and typecheck")?.steps ?? [],
+			["Build frontend", "Build declared remote frontend", "Upload remote frontend"],
+		);
+	if (!originalBuildJobs && !reverifyJobs && !deferredReverifyJobs && !deferredBuildJobs)
 		throw new Error("Source job missing, duplicate or unsuccessful; no complete release proof");
 	const name = `release-bundle-${sourceRunId}-${source.run_attempt}`;
 	const artifacts = await ciApiList(
@@ -439,7 +453,8 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 			throw new Error("Remote frontend restore proof missing from source attempt");
 		if (plan.buildSource) {
 			const targets = ciReleaseTargets(plan);
-			const hasProof = targets.length === DEFERRED_MAC_TARGETS.length ? deferredJobs : reverifyJobs;
+			const hasProof =
+				targets.length === DEFERRED_MAC_TARGETS.length ? deferredReverifyJobs : reverifyJobs;
 			if (!hasProof || plan.buildSource.platforms.length !== targets.length)
 				throw new Error("Re-verification bundle lacks this attempt's complete native proof");
 			await validateCiReleaseBuildSource(plan, {
@@ -449,8 +464,10 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 				fetch: options.fetch,
 				signal: options.signal,
 			});
-		} else if (!originalBuildJobs) {
-			throw new Error("Original release bundle lacks complete source CI and build proof");
+		} else {
+			const hasProof = plan.deferDarwinArm64 ? deferredBuildJobs : originalBuildJobs;
+			if (!hasProof)
+				throw new Error("Original release bundle lacks complete source CI and build proof");
 		}
 		const verified = await verifyReleaseBundle(extracted, plan);
 		await revalidateCiReleasePlan(plan, {

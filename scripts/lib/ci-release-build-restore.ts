@@ -74,7 +74,7 @@ const artifactSchema = z.object({
 		head_sha: sha,
 	}),
 });
-const jobSchema = z.object({
+export const ciReleaseJobSchema = z.object({
 	id,
 	run_id: id,
 	run_attempt: id,
@@ -337,7 +337,7 @@ async function readSource(
 	await assertCiMainAncestor(run, source.head_sha, repository, defaultBranch);
 	await assertCiMainAncestor(run, dispatch.workflowCommit, repository, defaultBranch);
 	const jobs = z
-		.array(jobSchema)
+		.array(ciReleaseJobSchema)
 		.parse(
 			await ciApiList(
 				run,
@@ -462,6 +462,8 @@ async function readSource(
 		original = validateCiReleasePlan(
 			JSON.parse(await readReleaseText(join(extracted, "plan.json"))),
 		);
+		if (original.deferDarwinArm64)
+			throw new Error("Fresh seven-platform builds require the sealed bundle via source_run_id");
 		if (
 			original.buildSource ||
 			original.runId !== sourceRunId ||
@@ -477,6 +479,12 @@ async function readSource(
 	}
 	// Both preparation and frozen-source rechecks compare the same projected baselines.
 	if (deferred) {
+		if (
+			original.tag !== DEFERRED_MAC.tag ||
+			original.version !== DEFERRED_MAC.version ||
+			original.commit !== DEFERRED_MAC.commit
+		)
+			throw new Error("Deferred macOS original control plan identity mismatch");
 		if (!original.remoteFrontend || original.remotePeer?.action !== "build")
 			throw new Error("Deferred macOS build lacks original peer or remote frontend proof");
 		original = {

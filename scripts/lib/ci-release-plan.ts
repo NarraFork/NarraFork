@@ -136,6 +136,7 @@ const planSchema = z
 		changelog: changelogSchema,
 		runId: id,
 		runAttempt: id,
+		deferDarwinArm64: z.literal(true).optional(),
 		buildSource: buildSourceSchema.optional(),
 		componentEvidence: componentEvidenceSchema.optional(),
 		remotePeer: remotePeerReleasePlanSchema.optional(),
@@ -290,6 +291,10 @@ export function validateCiReleasePlan(value: unknown): CiReleasePlan {
 			throw new Error("Invalid component evidence version/tag identity");
 	}
 	const releaseTargets = ciReleaseTargets(plan);
+	if (plan.deferDarwinArm64 && releaseTargets.some(({ target }) => target === "darwin-arm64"))
+		throw new Error(
+			"Only a fresh official stable v0.11.3 build on main with the pinned source, remote frontend and reused peer may defer darwin-arm64",
+		);
 	if (plan.buildSource) {
 		const source = plan.buildSource;
 		const targets = new Set(source.platforms.map(({ target }) => target));
