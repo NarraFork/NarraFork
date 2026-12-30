@@ -19,7 +19,7 @@ import { FOLLOW_DEFAULT_MODEL } from "../lib/settings";
 import { isRuntimeToolAllowed } from "./agent-runtime/policy";
 import { executionPolicyRepository } from "./execution-policy/repository";
 import type { NarratorRecord } from "./narrator-context-blobs";
-import { resolveProjectIdForNarratorId } from "./narrator-project";
+import { resolveNarratorProjectId } from "./narrator-project";
 import { resolveSubagentModelForRun, subagentRunReasoningEffort } from "./subagent-model";
 import { resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
@@ -28,8 +28,8 @@ export interface ForkOrigin {
 	settings: NarratorRecord;
 	/** The session whose access decisions and access rows the fork takes. */
 	access: NarratorRecord;
-	/** False when the source works in another project than `access`: its named shares stay behind. */
-	copyGrants: boolean;
+	/** Effective gates compared before a subagent fork; the index can change without a row edit. */
+	projects: { sourceProject: string | null; mainProject: string | null } | null;
 	/** Sessions whose permission rules apply to the source, `access` first. */
 	ruleSourceIds: string[];
 }
@@ -41,8 +41,8 @@ export async function subagentForkOrigin(
 	const [policy, rules, sourceProject, mainProject] = await Promise.all([
 		resolveNarratorRuntimePolicy(source.id),
 		executionPolicyRepository.load(source.id),
-		resolveProjectIdForNarratorId(source.id),
-		resolveProjectIdForNarratorId(main.id),
+		resolveNarratorProjectId(source),
+		resolveNarratorProjectId(main),
 	]);
 	// A following subagent stores neither model nor effort; a primary has nobody to follow.
 	const followed =
@@ -60,9 +60,12 @@ export async function subagentForkOrigin(
 			...source,
 			ownerUserId: main.ownerUserId,
 			visibility: !sameProject && main.visibility === "project" ? "private" : main.visibility,
+			// Even public writes require access to the main project; public reads do not.
 			writeAudience:
-				!sameProject && main.writeAudience === "project" ? "owner" : main.writeAudience,
-			contextProjectId: sameProject ? main.contextProjectId : source.contextProjectId,
+				sameProject || (mainProject === null && main.writeAudience === "public")
+					? main.writeAudience
+					: "owner",
+			contextProjectId: source.contextProjectId ?? (sameProject ? main.contextProjectId : null),
 			aclRootNarratorId: main.aclRootNarratorId,
 			oauthPolicySnapshotJson: main.oauthPolicySnapshotJson,
 			isAskInPassing: main.isAskInPassing,
@@ -94,7 +97,7 @@ export async function subagentForkOrigin(
 					: source.permissionMode,
 		},
 		access: main,
-		copyGrants: sameProject,
+		projects: { sourceProject, mainProject },
 		ruleSourceIds: [main.id, ...delegates],
 	};
 }

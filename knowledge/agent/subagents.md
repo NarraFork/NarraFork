@@ -5,6 +5,7 @@ summary: Agent 的默认能力继承、可选模板、动态修改与用户锁�
 anchors:
   - server/lib/agent/tools/team-status.ts
   - server/lib/agent/tools/task.ts
+  - server/lib/agent/tools/__tests__/task.test.ts
   - server/lib/agent/tools/task.txt
   - server/services/agent-capabilities.ts
   - server/lib/validators/agent-capabilities.ts
@@ -92,7 +93,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 051f6fc09cb7cb1cf01bb566d21ab7eddb79b935
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 子代理
 
@@ -107,6 +108,7 @@ verified_at: 051f6fc09cb7cb1cf01bb566d21ab7eddb79b935
 - 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，YAML 文件头加 markdown 正文（读写走 `lib/frontmatter.ts`，其他格式的文件头会被跳过并记日志）；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
 - Agent 工具参数：创建时必填 `title`（会话标题，由派活的模型起；漏填或只有空白时不创建，报错提示补上再调，且在审批之前就退回（`validateBeforePermission`）。更新、归档、恢复不带它。schema 不能按操作标必填，所以由校验把关，说明写在字段描述和 `task.txt` 里）；可选 `template`、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由标题生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
 - `description` 已退役，传了就报错并指向 `title`。旧调用的记录不改写：显示标题的地方（工具卡、子代理活动、时间线、执行日志、回忆、外部 API、网关）都先读 `title`，没有再读 `description`。
+- 本机委派：`task.ts` 把 `deviceId: "local"` 与解析好的 `cwd` 一起传给 `runSubagent`。本机目录直接用准入后的 `cwd`，不另外写设备目录映射；即使创建重试时父会话已把默认设备改到远程，子代理仍在本机执行。
 - 远程设备上的会话：子代理的目录属于那台设备。`execution/subagent-directory.ts:resolveRemoteSubagentDirectory` 以会话后端绑定的设备目录为基准、按设备的路径语法解析 `workdir`（与 Bash 的 `workdir` 相同），设备目录未知时要求绝对路径，设备不可用时报错而不回退本机。`runSubagent` 的 `device` 把设备目录和父会话的本机目录一起写进子代理的 `workspaceDirectories`，并以该设备为子代理的 `defaultDeviceId`；没有这份记录时子代理会落到设备默认目录，Windows 服务器还会把 `/srv/app` 解析成 `C:/srv/app`。团队工作项的 worktree 在服务器本机：协调者的会话在远程设备上时，工人以服务器（`local`）为默认设备、在该 worktree 里运行；会话不许在服务器执行（`allowLocalExecution` 为 false）时，`Agent` 拒绝建立或进入工作项。审批同样按设备目录比较，见[审批流程](../security/tool-permissions/flow.md)。
 - `Agent` 把宿主提供的定时来源及执行主体传给 `runSubagent`，登记在子代理运行绑定中。委派不会新增 Recall 权限；已准入的定时跨会话读取仍检查任务创建者及父会话受众，见 [定时任务](../automation/scheduled.md)。
 - 委派血缘来自 `ToolContext.turnId` / `rootTurnId`，不是模型入参：`task.ts` 将其作为 `parentTurnId` / `rootTurnId` 传给 `runSubagent` 和 `createSubagent`。创建行用内部 `codex-lineage:` trait 保存 `sessionId`（根 session/cache，依次取父 lineage.sessionId、父通用缓存键、父 `apiConversationId`）、直接父 thread/turn、根 turn 与 agent path；子代理不再写 `prompt-cache-key:` trait，那个通用缓存键只用于 full-prefix aside。`codexLineage` 只由 Codex 模式投影，非 Codex provider 不把它变成上游身份。子代理的 `stickySessionKey` 仍是自己的 narratorId，`stickySessionSeed` 只从直接父会话开始。内部 traits 不下发前端，运行时如何恢复见[调度与执行](../narrator/runtime/orchestrator.md)。

@@ -2,6 +2,7 @@ import type { AgentCapabilityChanges } from "@shared/agent-capabilities";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import { withDeviceDirectory, type WorkspacePathFlavor } from "@shared/workspace-directories";
 import { resolveOptionalExecutionTimeout } from "../lib/agent/execution-timeout";
+import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import type { ToolCallBinding, ToolUpdateExecutionLease } from "../lib/agent/types";
 import { ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
@@ -106,18 +107,18 @@ export interface RunSubagentInput {
 	appendix?: string;
 	cwd: string;
 	/**
-	 * Set when the parent runs on a remote device: `cwd` is then the directory on `deviceId`
-	 * (in its own grammar) and `localCwd` the directory on this server. Both are recorded on
-	 * the child so it runs where the parent asked, not in the device default. A team worker's
-	 * `deviceId` is the server itself, where its work item's worktree lives.
+	 * The Agent tool pins the device chosen for `cwd`, including local launches and team
+	 * worktrees. On a remote device, also keep the parent's server-side directory.
 	 */
-	device?: {
-		deviceId: string;
-		cwd: string;
-		pathFlavor: WorkspacePathFlavor;
-		localCwd: string;
-		localPathFlavor: WorkspacePathFlavor;
-	};
+	device?:
+		| { deviceId: typeof LOCAL_DEVICE_ID }
+		| {
+				deviceId: string;
+				cwd: string;
+				pathFlavor: WorkspacePathFlavor;
+				localCwd: string;
+				localPathFlavor: WorkspacePathFlavor;
+		  };
 	title?: string;
 	signal: AbortSignal;
 	locale: string;
@@ -250,17 +251,19 @@ async function launch(input: RunSubagentInput): Promise<string> {
 			subagentType,
 			title,
 			cwd,
-			...(input.device && {
-				defaultDeviceId: input.device.deviceId,
-				workspaceDirectories: withDeviceDirectory(
-					withDeviceDirectory({}, "local", {
-						cwd: input.device.localCwd,
-						pathFlavor: input.device.localPathFlavor,
-					}),
-					input.device.deviceId,
-					{ cwd: input.device.cwd, pathFlavor: input.device.pathFlavor },
-				),
-			}),
+			defaultDeviceId: input.device?.deviceId,
+			// Only remote parents supply a directory map. Local launches use the admitted cwd.
+			...(input.device &&
+				"localCwd" in input.device && {
+					workspaceDirectories: withDeviceDirectory(
+						withDeviceDirectory({}, LOCAL_DEVICE_ID, {
+							cwd: input.device.localCwd,
+							pathFlavor: input.device.localPathFlavor,
+						}),
+						input.device.deviceId,
+						{ cwd: input.device.cwd, pathFlavor: input.device.pathFlavor },
+					),
+				}),
 			systemPrompt,
 			model: choice.storedModel,
 			reasoningEffort: effort,

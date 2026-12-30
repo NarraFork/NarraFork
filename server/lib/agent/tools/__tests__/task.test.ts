@@ -354,7 +354,7 @@ describe("Agent task tool", () => {
 		}
 	});
 
-	test("a local session's subagent records no device directory", async () => {
+	test("a local session's subagent explicitly targets the server", async () => {
 		runCalls.length = 0;
 		const ctx: ToolContext = {
 			narratorId: "parent-narrator",
@@ -377,8 +377,7 @@ describe("Agent task tool", () => {
 			ctx,
 		);
 
-		expect(runCalls[0]).toMatchObject({ cwd: "/worktree" });
-		expect(runCalls[0]).not.toHaveProperty("device");
+		expect(runCalls[0]).toMatchObject({ cwd: "/worktree", device: { deviceId: "local" } });
 	});
 });
 
