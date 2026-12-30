@@ -149,6 +149,7 @@ remote-peer/dist/
 !scripts/lib/helper-artifact.ts
 !scripts/lib/helper-release.ts
 !scripts/lib/helper-release-control.ts
+!scripts/lib/helper-executor-0113.ts
 # Shared read-only component pin/source verification must survive a fresh clone.
 !scripts/lib/component-release-inputs.ts
 .helper-release/

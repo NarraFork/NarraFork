@@ -18,6 +18,10 @@ on:
         required: true
         type: boolean
         default: false
+      reuse_executor_0113:
+        description: Recheck all six executor-v0.11.3 builds from 52719392222/1 (no source_run_id)
+        type: boolean
+        default: false
       source_run_id:
         description: Restore the exact original successful bundle; never rebuild
         required: false
@@ -47,6 +51,7 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       kind: ${{ steps.plan.outputs.kind }}
       source-run-id: ${{ steps.plan.outputs.source-run-id }}
+      executor-build-ids: ${{ steps.plan.outputs.executor-build-ids }}
     steps:
       - name: Require trusted default-branch dispatch
         env:
@@ -76,10 +81,12 @@ jobs:
           RELEASE_KIND: ${{ inputs.kind }}
           RELEASE_TAG: ${{ inputs.tag }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          REUSE_EXECUTOR_0113: ${{ inputs.reuse_executor_0113 }}
           PUBLISH_REQUESTED: ${{ inputs.publish }}
         run: >-
           bun scripts/release-helpers.ts preflight
           --kind="$RELEASE_KIND" --tag="$RELEASE_TAG" --source-run-id="$SOURCE_RUN_ID"
+          --reuse-executor-0113="$REUSE_EXECUTOR_0113"
           --publish="$PUBLISH_REQUESTED"
       - name: Bundle trusted control code
         run: bun build scripts/release-helpers.ts --target=bun --outfile=.helper-release/control/control.js
@@ -94,7 +101,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: preflight
-    if: ${{ needs.preflight.outputs.source-run-id == '' }}
+    if: ${{ needs.preflight.outputs.source-run-id == '' && !inputs.reuse_executor_0113 }}
     runs-on: ${{ matrix.buildRunner }}
     timeout-minutes: 30
     strategy:
@@ -145,7 +152,14 @@ jobs:
   smoke:
     name: Native smoke (${{ matrix.platform }})
     needs: [preflight, build]
-    runs-on: ${{ matrix.runner }}
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.source-run-id == '' &&
+      ((!inputs.reuse_executor_0113 && needs.build.result == 'success') ||
+      (inputs.reuse_executor_0113 && needs.build.result == 'skipped' && needs.preflight.outputs.executor-build-ids != '')) }}
+    runs-on: ${{ inputs.reuse_executor_0113 && matrix.platform == 'darwin-arm64' && 'macos-15' || matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -165,9 +179,19 @@ jobs:
         with:
           name: helper-control-${{ github.run_id }}-${{ github.run_attempt }}
           path: .helper-release/control/
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - if: ${{ !inputs.reuse_executor_0113 }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: helper-build-${{ matrix.platform }}
+          path: .helper-release/binaries/
+      - name: Download executor-v0.11.3 from 52719392222/1
+        if: ${{ inputs.reuse_executor_0113 }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52719392222
+          artifact-ids: ${{ fromJSON(needs.preflight.outputs.executor-build-ids)[matrix.platform] }}
+          merge-multiple: true
           path: .helper-release/binaries/
       - name: Execute real binaries on their native platform
         env:
@@ -184,6 +208,7 @@ jobs:
   assemble:
     name: Assemble exact helper bundle
     needs: [preflight, smoke]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.smoke.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -316,6 +341,7 @@ jobs:
         env:
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          REUSE_EXECUTOR_0113: ${{ inputs.reuse_executor_0113 }}
           PUBLISH_REQUESTED: ${{ inputs.publish }}
           BUILD_RESULT: ${{ needs.build.result }}
           SMOKE_RESULT: ${{ needs.smoke.result }}

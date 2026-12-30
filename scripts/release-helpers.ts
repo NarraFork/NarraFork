@@ -44,7 +44,7 @@ const COMMANDS = [
 ] as const;
 type HelperControllerCommand = (typeof COMMANDS)[number];
 const COMMAND_OPTIONS: Record<HelperControllerCommand, readonly string[]> = {
-	preflight: ["root", "plan", "kind", "tag", "source-run-id", "publish"],
+	preflight: ["root", "plan", "kind", "tag", "source-run-id", "publish", "reuse-executor-0113"],
 	build: ["root", "plan", "output", "cache", "platform"],
 	smoke: ["root", "plan", "output", "platform"],
 	assemble: ["root", "plan", "output", "native"],
@@ -112,6 +112,14 @@ export function parseHelperReleaseArguments(args: string[]): {
 				: !new RegExp(`^${kind}-v\\d+\\.\\d+\\.\\d+(?:-[A-Za-z0-9._-]+)?$`).test(tag))
 		)
 			throw new Error("preflight requires a valid fixed --tag");
+		const reuse = options.get("reuse-executor-0113") ?? "false";
+		if (reuse !== "false" && reuse !== "true")
+			throw new Error("Expected --reuse-executor-0113=true|false");
+		if (
+			reuse === "true" &&
+			(kind !== "executor" || tag !== "executor-v0.11.3" || options.get("source-run-id"))
+		)
+			throw new Error("--reuse-executor-0113 requires executor-v0.11.3 without --source-run-id");
 	}
 	if (
 		(command === "build" || command === "smoke") &&
@@ -167,19 +175,25 @@ export async function runHelperReleaseController(args: string[]): Promise<void> 
 async function runHelperReleaseCommand(args: string[], signal: AbortSignal): Promise<void> {
 	const parsed = parseHelperReleaseArguments(args);
 	const { command } = parsed;
-	if (command === "gate") {
-		assertHelperReleaseGate(process.env);
-		return;
-	}
 	const option = (name: string, fallback = "") => parsed.options.get(name) ?? fallback;
 	const root = resolve(option("root", "."));
 	const planPath = resolve(root, option("plan", ".helper-release/control/plan.json"));
 	const output = resolve(root, option("output", ".helper-release/bundle"));
+	if (command === "gate") {
+		assertHelperReleaseGate(
+			process.env,
+			process.env.REUSE_EXECUTOR_0113 === "true"
+				? await readHelperReleasePlan(planPath)
+				: undefined,
+		);
+		return;
+	}
 	if (command === "preflight") {
 		await writeHelperReleasePlan(
 			planPath,
 			await planHelperRelease(root, option("kind"), option("tag"), option("source-run-id"), {
 				publish: option("publish", "false") === "true",
+				reuseExecutor0113: option("reuse-executor-0113") === "true",
 				signal,
 			}),
 		);
