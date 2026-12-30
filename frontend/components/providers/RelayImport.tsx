@@ -20,6 +20,7 @@ import {
 import type { AddProviderType } from "@shared/sourcing/presets";
 import { type Ref, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { getRouterBasepath } from "../../lib/base-path";
 import { importProviders } from "./import-providers";
 import type { AddProviderDraft } from "./provider-add-draft";
 
@@ -219,7 +220,7 @@ export function RelayImport({
 							onClick={() => {
 								navigator.registerProtocolHandler(
 									RELAY_LINK_SCHEME,
-									relayLinkHandler(window.location.origin),
+									relayLinkHandler(window.location.origin, getRouterBasepath()),
 								);
 								setLinksRequested(true);
 							}}

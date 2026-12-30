@@ -131,7 +131,7 @@ keywords:
   - manualSources
   - inputLimited
 status: draft
-verified_at: c0169812699377b89bea4924a5f117a0785e1999
+verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 ---
 # 来源组与模型列表
 
@@ -139,7 +139,7 @@ verified_at: c0169812699377b89bea4924a5f117a0785e1999
 
 ## 关键规则
 - 来源组（`sourcing/source-groups.ts`，入口，锚在总览节点）是旧 settings 数组派生的只读视图：Codex、TokenDance、Command Code 三个单例，加 Codex 的额外账号分组（`settings.codex.groups`，模板仍是 `codex`），加自定义 API、NUG 与可执行插件提供商；settings 或插件注册表修订号变化才重建；重复 id/前缀保留先出现者。
-- `sourcing/allocate-group.ts:createGroupAllocator` 在数据导入与凭证导入时统一分配 id 和前缀，避开宿主保留前缀，冲突时前缀加 `-2`、`-3`。
+- `sourcing/allocate-group.ts:createGroupAllocator` 在数据导入与凭证导入时统一分配 id 和前缀，避开宿主保留前缀，冲突时前缀默认从 `-2` 起递增；[Codex 分组](../providers/codex.md)可指定起始序号，防止自动分配回填已删除的分组前缀。
 - 缓存模型列表经模板读取（`sourcing/templates.ts:listCachedTemplateModels`，`sourcing/model-list-readers.ts`）：各目录持有者用 `registerModelListReader(来源, 读取函数)` 注册同步读取器（只读已有缓存，不触发刷新、不应用 agent 的隐藏/禁用过滤），重新注册会替换旧读取器，旧持有者的注销函数不会删掉替换者。`readTemplateModelList` 选读取器的分支，每条一行：
   - 模板是 `codex`、`tokendance`、`command-code`、`nug`、`plugin`：用同名单例读取器（`singletonSources`）。
   - 其余：按连接实际协议（`group.endpoint.protocol`）选，缺省 `completions-compatible`；同一已识别服务（如 Kimi）可有多种协议，由协议而非服务决定目录持有者。

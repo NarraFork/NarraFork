@@ -57,11 +57,14 @@ export function codexGroupOwners(source: CodexSettings): ReadonlyMap<string, str
  * The accounts behind a prefix. A prefix that is no longer a group matches nothing, so a
  * running session never falls back to another group's accounts.
  */
-export function codexAccountScope(
-	source: CodexSettings,
-	prefix: string,
-): CodexAccountScope | undefined {
-	const owners = codexGroupOwners(source);
-	if (prefix === CODEX_PREFIX && owners.size === 0) return undefined;
-	return (credentialId) => (owners.get(credentialId) ?? CODEX_PREFIX) === prefix;
+export function codexAccountScope(source: CodexSettings, prefix: string): CodexAccountScope {
+	let indexedGroups = source.codex?.groups;
+	let owners = codexGroupOwners(source);
+	return (credentialId) => {
+		if (indexedGroups !== source.codex?.groups) {
+			indexedGroups = source.codex?.groups;
+			owners = codexGroupOwners(source);
+		}
+		return (owners.get(credentialId) ?? CODEX_PREFIX) === prefix;
+	};
 }

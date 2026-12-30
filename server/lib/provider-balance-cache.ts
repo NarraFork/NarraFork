@@ -779,6 +779,8 @@ export class ProviderBalanceCache {
 			return this.entries.get(entry.credentialId) === entry;
 		};
 		try {
+			// The credential may have changed while another relay held the slot.
+			if (!current()) return;
 			this.update(entry, {
 				status: mode === "probe" ? "probing" : "supported",
 				attemptedAt: this.now(),
