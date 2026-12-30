@@ -28,11 +28,17 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+	SortableContext,
+	sortableKeyboardCoordinates,
+	useSortable,
+	verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis } from "@frontend/lib/dnd-modifiers";
 import {
@@ -108,9 +114,16 @@ function SortableRow({
 	onToggleExpanded?: () => void;
 	expandLabel?: string;
 }) {
-	const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-		id,
-	});
+	const { t } = useTranslation("narrator");
+	const {
+		attributes,
+		listeners,
+		setNodeRef,
+		setActivatorNodeRef,
+		transform,
+		transition,
+		isDragging,
+	} = useSortable({ id });
 	const def = narratorToolbarItem(id);
 	if (!def) return null;
 	const Icon = def.icon;
@@ -137,7 +150,6 @@ function SortableRow({
 			 * the rows still render and nothing errors.
 			 */}
 			<Group
-				{...attributes}
 				{...listeners}
 				gap={6}
 				wrap="nowrap"
@@ -149,13 +161,20 @@ function SortableRow({
 					cursor: isDragging ? "grabbing" : undefined,
 				}}
 			>
-				<span style={{ display: "flex", color: "var(--mantine-color-dimmed)" }}>
+				<UnstyledButton
+					ref={setActivatorNodeRef}
+					{...attributes}
+					aria-label={`${t("spec.reorderHint")}: ${label}`}
+					style={{ display: "flex", color: "var(--mantine-color-dimmed)", cursor: "grab" }}
+				>
 					<IconGripVertical size={14} />
-				</span>
-				<Group
-					gap={6}
-					wrap="nowrap"
+				</UnstyledButton>
+				<UnstyledButton
+					component={onActivate ? "button" : "div"}
 					style={{
+						display: "flex",
+						gap: 6,
+						alignItems: "center",
 						flex: 1,
 						minWidth: 0,
 						cursor: onActivate ? "pointer" : "default",
@@ -171,7 +190,7 @@ function SortableRow({
 							{badgeLabel}
 						</Badge>
 					) : null}
-				</Group>
+				</UnstyledButton>
 				{hasInlineOptions ? (
 					<UnstyledButton
 						aria-label={expandLabel}
@@ -330,6 +349,7 @@ export function NarratorToolbarOverflowMenu({
 	const { t } = useTranslation("narrator");
 	const { t: tp } = useTranslation("projects");
 	const [menuOpen, setMenuOpen] = useState(false);
+	const [dragging, setDragging] = useState(false);
 	/**
 	 * At most one expansion at a time, and never across an open/close cycle: a
 	 * dropdown that reopens mid-scroll with a 260px list already unfolded hides the
@@ -338,7 +358,10 @@ export function NarratorToolbarOverflowMenu({
 	const [expandedId, setExpandedId] = useState<string | null>(null);
 	// A press must travel ≥6px to become a drag, so a plain tap still activates
 	// the row (important on touch, where every tap has some jitter).
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+	);
 
 	/**
 	 * Only entries this host can present take part. Dropping the others keeps the
@@ -365,15 +388,22 @@ export function NarratorToolbarOverflowMenu({
 
 	const handleMenuChange = useCallback((opened: boolean) => {
 		setMenuOpen(opened);
-		if (!opened) setExpandedId(null);
+		if (!opened) {
+			setExpandedId(null);
+			setDragging(false);
+		}
 	}, []);
 
 	// An unfolded list would ride along with the sortable transform and make the
 	// drop position hard to read, so collapse before the move starts.
-	const handleDragStart = useCallback(() => setExpandedId(null), []);
+	const handleDragStart = useCallback(() => {
+		setExpandedId(null);
+		setDragging(true);
+	}, []);
 
 	const handleDragEnd = useCallback(
 		(event: DragEndEvent) => {
+			setDragging(false);
 			const { active, over } = event;
 			if (!over || active.id === over.id) return;
 			// Move within the FULL saved list. Entries unavailable on this host keep
@@ -419,6 +449,7 @@ export function NarratorToolbarOverflowMenu({
 			withinPortal
 			// The menu is the drop target — a click on a row must not close it.
 			closeOnItemClick={false}
+			closeOnEscape={!dragging}
 			shadow="md"
 			width={240}
 		>
@@ -455,7 +486,13 @@ export function NarratorToolbarOverflowMenu({
 					</Indicator>
 				</Tooltip>
 			</Menu.Target>
-			<Menu.Dropdown>
+			<Menu.Dropdown
+				onKeyDown={(event) => {
+					// Keep arrow focus on the grip; dnd-kit listens on document.
+					if (dragging && (event.key === "ArrowUp" || event.key === "ArrowDown"))
+						event.preventDefault();
+				}}
+			>
 				{onOpenAgentCapabilities && (
 					<>
 						<Menu.Item
@@ -475,6 +512,7 @@ export function NarratorToolbarOverflowMenu({
 					collisionDetection={closestCenter}
 					modifiers={[restrictToVerticalAxis]}
 					onDragStart={handleDragStart}
+					onDragCancel={() => setDragging(false)}
 					onDragEnd={handleDragEnd}
 				>
 					<SortableContext items={flatIds} strategy={verticalListSortingStrategy}>

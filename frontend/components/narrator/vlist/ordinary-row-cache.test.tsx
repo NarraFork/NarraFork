@@ -48,6 +48,8 @@ interface Input {
 	handlers: VListRowHandlers;
 	/** Bookmarked rounds; omitted → a list without a round index (chat, shared page). */
 	favorites?: ReadonlySet<string>;
+	messageSelectedIds?: ReadonlySet<string>;
+	onToggleMessageSelect?: (id: string, opts: { shiftKey: boolean }) => void;
 }
 const useBindings = new Function(...Object.keys(dependencies), `${code}\nreturn useBindings;`)(
 	...Object.values(dependencies),
@@ -64,7 +66,14 @@ const Row = memo(({ id, payload }: { id: string; payload: RowInteraction }) => {
 	renders.set(id, (renders.get(id) ?? 0) + 1);
 	return <span data-row={id}>{payload.copyText}</span>;
 });
-function Probe({ narratorId, messages, handlers, favorites }: Input) {
+function Probe({
+	narratorId,
+	messages,
+	handlers,
+	favorites,
+	messageSelectedIds,
+	onToggleMessageSelect,
+}: Input) {
 	const renderItems = messages.map((message) => ({
 		spec: {
 			key: `${message.id}-b0`,
@@ -88,6 +97,8 @@ function Probe({ narratorId, messages, handlers, favorites }: Input) {
 		roundIndexEnabled: favorites !== undefined,
 		roundFavorites: favorites,
 		toggleRoundFavorite,
+		messageSelectedIds,
+		onToggleMessageSelect,
 	});
 	return [...bindings].map(([id, payload]) => <Row key={id} id={id} payload={payload} />);
 }
@@ -206,6 +217,31 @@ describe("ordinary row semantic cache", () => {
 		expect(oldControls.onEdit).not.toHaveBeenCalled();
 		await render(messages.slice(1), handlers);
 		expect(bindings.has("old-b0")).toBe(false);
+	});
+
+	test("an unselected chat row tracks entering and leaving message selection", async () => {
+		const messages = [message("a", "first"), message("b", "second")];
+		const onToggleMessageSelect = mock((_id: string, _opts: { shiftKey: boolean }) => {});
+		const show = (ids: string[]) =>
+			act(async () =>
+				root.render(
+					<Probe
+						narratorId="room"
+						messages={messages}
+						handlers={{}}
+						messageSelectedIds={new Set(ids)}
+						onToggleMessageSelect={onToggleMessageSelect}
+					/>,
+				),
+			);
+		await show([]);
+		expect(bindings.get("b-b0")?.messageSelectionMode).toBe(false);
+		await show(["a"]);
+		expect(bindings.get("b-b0")).toMatchObject({ selected: false, messageSelectionMode: true });
+		bindings.get("b-b0")?.onToggleSelect?.({ shiftKey: true });
+		expect(onToggleMessageSelect).toHaveBeenCalledWith("b", { shiftKey: true });
+		await show([]);
+		expect(bindings.get("b-b0")?.messageSelectionMode).toBe(false);
 	});
 
 	test("only a round's first message offers the bookmark, and toggling repaints that row alone", async () => {

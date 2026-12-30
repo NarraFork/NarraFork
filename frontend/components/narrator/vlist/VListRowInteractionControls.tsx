@@ -50,7 +50,7 @@ const FIXED_MENU_TRANSITION_PROPS = { duration: 0 };
 
 type VListRowInteractionControlsProps = Omit<
 	VListRowInteractionProps,
-	"children" | "blockId" | "messageId" | "selected" | "onToggleSelect"
+	"children" | "blockId" | "messageId" | "selected" | "messageSelectionMode" | "onToggleSelect"
 > & {
 	swipe: ReturnType<typeof useSwipeMenu>;
 	/** File behind this row's context-menu gesture (file links only). */
@@ -467,6 +467,11 @@ export function VListRowInteractionControls({
 				<Menu
 					opened={swipe.ctxMenuOpened}
 					onChange={swipe.setCtxMenuOpened}
+					returnFocus={false}
+					onDismiss={(reason) => {
+						// The fixed-position Menu.Target is a placeholder, not the trigger.
+						if (reason === "escape-key") swipe.swipeBoxRef.current?.focus({ preventScroll: true });
+					}}
 					position="bottom-start"
 					withinPortal
 					transitionProps={FIXED_MENU_TRANSITION_PROPS}

@@ -243,12 +243,14 @@ mock.module("@dnd-kit/core", () => ({
 	closestCenter: () => null,
 	DndContext: box,
 	DragOverlay: box,
+	KeyboardSensor: class {},
 	PointerSensor: class {},
 	useSensor: () => ({}),
 	useSensors: () => [],
 }));
 mock.module("@dnd-kit/sortable", () => ({
 	SortableContext: box,
+	sortableKeyboardCoordinates: () => ({ x: 0, y: 0 }),
 	useSortable: () => ({
 		attributes: {},
 		listeners: {},

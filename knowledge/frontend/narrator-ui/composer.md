@@ -65,13 +65,16 @@ keywords:
   - 顺便提问
   - narrafork_selection_buttons
 status: draft
-verified_at: 70a6175fb
+verified_at: f090656e0
 ---
 # 输入框与交互
 
 面板底部的输入区：`NarratorInteractionArea` 把排队消息面板、他人 Agent 待处理消息面板、上传进度、状态栏（权限模式/模型/快速模式/反思开关等）和 `NarratorComposerRow` 拼在一起。输入框编辑器内核是基于 ProseMirror（`@tiptap/pm`）的 `InlineComposerEditor`，内容模型是 `@shared/composer-document` 的 `ComposerDocument`。
 
 ## 关键规则
+
+- Ctrl+Shift+L 聚焦输入区，Ctrl+. 中断当前运行，Apple 键盘用 Cmd。焦点在会话内时由该会话处理；焦点在侧栏或标签上时，Dockview 中只有活动面板的会话能响应。预览和不可见会话不响应，模态框与输入法组合期间也不响应。
+- 桌面权限和推理强度菜单用按钮打开。`useInputMenu` 在指针操作时保留编辑器焦点，键盘打开时把焦点交给菜单。
 - `NarratorInteractionArea` 在发送队列和 Git 栏之间挂 `SessionQuestionInbox`；无 Git 时在状态栏上方。只读、隐藏和工作区预览不主动取详情。待办与输入框独立，新问题不抢焦点或改变发送条件。当前项显示题干与控件，多项可前后切换和弹出摘要列表；复杂审核在 Dockview 或移动全屏，画布导航直达原资源。列表清空不留高度。详见[通知与注意力](../../collaboration/notifications.md)。
 - 快速模式：状态栏和[首页](../dashboard.md)按 `runtimeFastModeTiers` 判断是否提供闪电按钮，不能用上次渠道代替 Auto 的可选档位。单击固定快速/关闭，悬停或长按可恢复跟随、选择极速（Ultra Fast）。已有会话显示服务端解析出的 `effectiveFastModeTier`，子代理可跟随主代理，不读取查看者的默认值来猜状态。
 - 草稿以服务端为准：`NarratorComposer.tsx` 在输入后防抖 800ms（`INPUT_DRAFT_SYNC_DEBOUNCE_MS`）调 `api.updateNarratorDraft`；若富文档与当前文本、引用范围匹配，但占位符使投影超过 `MAX_NARRATOR_DRAFT_CHARS`（200000，`shared/narrator-limits.ts`），草稿用 `legacyComposerDocumentText` 的文本和对应引用范围同步，保留完整富文档，发送时再按实际位置投影。仍超限则拒绝同步；账号/叙述者作用域不符或尚未从服务端读到修订号时也抛错。

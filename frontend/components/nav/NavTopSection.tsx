@@ -20,6 +20,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useMobileViewport } from "../../hooks/useMobileViewport";
+import { IS_MAC, listenForAppShortcut } from "../../lib/app-shortcuts";
 import { REMOTE_BUILD } from "../../lib/build-target";
 import { requestDashboardComposerFocus } from "../../lib/dashboard-composer-focus";
 import { requestSearchPageFocus } from "../../lib/search-page-focus";
@@ -29,19 +30,6 @@ import { NotificationBell } from "../notifications/NotificationBell";
 import { HeaderPullToRefresh } from "./HeaderPullToRefresh";
 import { useNavRender } from "./nav-render-context";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
-
-/**
- * Apple keyboards say ⌘, everything else Ctrl. `userAgentData.platform` where the browser
- * has it; `navigator.platform` (deprecated, still everywhere) otherwise.
- */
-const IS_MAC = (() => {
-	if (typeof navigator === "undefined") return false;
-	const platform =
-		(navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ??
-		navigator.platform ??
-		"";
-	return /mac|iphone|ipad/i.test(platform);
-})();
 
 /** The search page, scoped to the project page the reader is on, if any. */
 function useSearchTarget() {
@@ -234,8 +222,7 @@ function useNavShortcuts() {
 				navigate({ to: "/" });
 			}
 		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
+		return listenForAppShortcut(onKeyDown);
 	}, [navigate, onSearchPage]);
 }
 

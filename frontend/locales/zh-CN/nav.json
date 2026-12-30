@@ -245,5 +245,6 @@
 	"pinToSidebarFailed": "固定到侧栏失败",
 	"unpinFromSidebarFailed": "从侧栏取消固定失败",
 	"recentTabCoordinatorLabel": "协调者",
-	"teamTabWaiting": "{{count}} 项等你处理"
+	"teamTabWaiting": "{{count}} 项等你处理",
+	"skipToMainContent": "跳转到主要内容"
 }

@@ -2,12 +2,17 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	PointerSensor,
 	TouchSensor,
 	useSensor,
 	useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+	SortableContext,
+	sortableKeyboardCoordinates,
+	verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { restrictToVerticalAxis } from "@frontend/lib/dnd-modifiers";
 import { ActionIcon, Button, Group, Menu, Stack, Text } from "@mantine/core";
 import { IconChevronDown, IconChevronUp, IconDotsVertical } from "@tabler/icons-react";
@@ -54,6 +59,7 @@ export function QueuedMessagesPanel(props: QueuedMessagesPanelProps) {
 	const sensors = useSensors(
 		useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
 		useSensor(TouchSensor, { activationConstraint: { delay: 100, tolerance: 5 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
 	);
 	const mutationsDisabled =
 		props.queueMutationsDisabled ??

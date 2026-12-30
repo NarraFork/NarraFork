@@ -2,6 +2,7 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
@@ -9,12 +10,13 @@ import {
 import {
 	arrayMove,
 	SortableContext,
+	sortableKeyboardCoordinates,
 	useSortable,
 	verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis } from "@frontend/lib/dnd-modifiers";
-import { ActionIcon, Badge, Group, Menu, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Group, Menu, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { IconDots, IconGripVertical } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ComponentType, useCallback, useMemo, useState } from "react";
@@ -56,9 +58,15 @@ function SortableRow({
 	badgeLabel?: string;
 }) {
 	const { t } = useTranslation("nav");
-	const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-		id,
-	});
+	const {
+		attributes,
+		listeners,
+		setNodeRef,
+		setActivatorNodeRef,
+		transform,
+		transition,
+		isDragging,
+	} = useSortable({ id });
 	const def = ITEM_DEF_MAP.get(id);
 	if (!def) return null;
 	const Icon = def.icon;
@@ -66,7 +74,6 @@ function SortableRow({
 	return (
 		<div
 			ref={setNodeRef}
-			{...attributes}
 			{...listeners}
 			style={{
 				transform: CSS.Transform.toString(transform),
@@ -87,13 +94,16 @@ function SortableRow({
 			}}
 		>
 			<Group gap={6} wrap="nowrap" px={8} py={6}>
-				<span style={{ display: "flex", color: "var(--mantine-color-dimmed)" }}>
+				<UnstyledButton
+					ref={setActivatorNodeRef}
+					{...attributes}
+					aria-label={`${t("dragToReorder")}: ${t(def.labelKey)}`}
+					style={{ display: "flex", color: "var(--mantine-color-dimmed)", cursor: "grab" }}
+				>
 					<IconGripVertical size={14} />
-				</span>
-				<Group
-					gap={6}
-					wrap="nowrap"
-					style={{ flex: 1, minWidth: 0, cursor: "pointer" }}
+				</UnstyledButton>
+				<UnstyledButton
+					style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}
 					onClick={onNavigate}
 				>
 					<Icon size={14} />
@@ -105,7 +115,7 @@ function SortableRow({
 							{badgeLabel}
 						</Badge>
 					) : null}
-				</Group>
+				</UnstyledButton>
 			</Group>
 		</div>
 	);
@@ -147,16 +157,21 @@ export function NavOverflowMenu({
 	const { t } = useTranslation("nav");
 	const navigate = useNavigate();
 	const [menuOpen, setMenuOpen] = useState(false);
+	const [dragging, setDragging] = useState(false);
 	// Reads the same cached query the sidebar badge uses — no extra request.
 	const resolveBadge = useNavBadges();
 	// Distance constraint: a press must move ≥6px to become a drag, so plain
 	// clicks still work (navigation) and never accidentally start a drag.
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+	);
 
 	const flatIds = useMemo(() => entries.map(entryId), [entries]);
 
 	const handleDragEnd = useCallback(
 		(event: DragEndEvent) => {
+			setDragging(false);
 			const { active, over } = event;
 			if (!over || active.id === over.id || active.id === NAV_DIVIDER_ID) return;
 
@@ -190,11 +205,15 @@ export function NavOverflowMenu({
 	return (
 		<Menu
 			opened={menuOpen}
-			onChange={setMenuOpen}
+			onChange={(opened) => {
+				setMenuOpen(opened);
+				if (!opened) setDragging(false);
+			}}
 			position="top-end"
 			withArrow
 			// The menu itself is the drop target — don't close on item click.
 			closeOnItemClick={false}
+			closeOnEscape={!dragging}
 			shadow="md"
 			width={220}
 		>
@@ -211,7 +230,13 @@ export function NavOverflowMenu({
 					</ActionIcon>
 				</Tooltip>
 			</Menu.Target>
-			<Menu.Dropdown>
+			<Menu.Dropdown
+				onKeyDown={(event) => {
+					// Keep arrow focus on the grip; dnd-kit listens on document.
+					if (dragging && (event.key === "ArrowUp" || event.key === "ArrowDown"))
+						event.preventDefault();
+				}}
+			>
 				{overflowLinks.length > 0 && (
 					<>
 						{overflowLinks.map((link) => {
@@ -236,6 +261,8 @@ export function NavOverflowMenu({
 					sensors={sensors}
 					collisionDetection={closestCenter}
 					modifiers={[restrictToVerticalAxis]}
+					onDragStart={() => setDragging(true)}
+					onDragCancel={() => setDragging(false)}
 					onDragEnd={handleDragEnd}
 				>
 					<SortableContext items={flatIds} strategy={verticalListSortingStrategy}>

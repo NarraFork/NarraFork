@@ -274,6 +274,90 @@ async function touchRow(page: Page, key: string) {
 	return { x: box.x + box.width / 2, y: box.y + box.height / 2, top: box.y };
 }
 
+test("row buttons keep Enter and Space; keyboard sorting advances by row without a pointer", async () => {
+	const page = await open("#touch");
+	try {
+		const folder = '[data-tab-sort-id="folder:folder-id"] button';
+		await page.focus(folder);
+		await page.keyboard.press("Enter");
+		expect(await page.$(`${folder}[aria-expanded="false"]:focus`)).not.toBeNull();
+		await page.keyboard.press("Space");
+		expect(await page.$(`${folder}[aria-expanded="true"]:focus`)).not.toBeNull();
+
+		const row = '[data-tab-sort-id="narrator:recent-session"]';
+		await page.focus(`${row} button`);
+		await page.keyboard.press("Enter");
+		expect((await snapshot(page)).fallbacks).toEqual(["navigate"]);
+		await page.focus(row);
+		const lift = async () => {
+			await page.keyboard.press("Space");
+			await page.waitForSelector(`${row}[aria-pressed="true"]`);
+			// KeyboardSensor attaches its document listener on the next task.
+			await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+		};
+		await lift();
+		await page.keyboard.press("ArrowDown");
+		await page.waitForSelector('[data-drop-indicator="after"]');
+		await page.keyboard.press("Escape");
+		expect((await snapshot(page)).moves).toEqual([]);
+		expect(await page.$(`${row}:focus`)).not.toBeNull();
+
+		await lift();
+		await page.mouse.move(300, 300);
+		for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("Enter");
+		const state = await snapshot(page);
+		expect(state.moves).toEqual([
+			{ key: "narrator:recent-session", target: { afterKey: "project:project-id" } },
+		]);
+		expect(state.fallbacks).toEqual(["navigate"]);
+		expect(state.drag).toBeNull();
+	} finally {
+		await close(page);
+	}
+}, 15000);
+
+test("keyboard context menus own focus and return it on dismissal, not over the next dialog", async () => {
+	const page = await open("#touch");
+	try {
+		const row = '[data-tab-sort-id="narrator:recent-session"]';
+		const menu = '[data-nav-keep-open][role="menu"]';
+		const index = () =>
+			page.$$eval(`${menu} button`, (items) =>
+				items.findIndex((item) => item === document.activeElement),
+			);
+		await page.click(`${row} button`, { button: "right" });
+		await page.waitForSelector(menu);
+		expect(await index()).toBe(-1);
+		await page.mouse.click(380, 790);
+		await page.waitForSelector(menu, { hidden: true });
+		await page.focus(row);
+		await page.keyboard.down("Shift");
+		await page.keyboard.press("F10");
+		await page.keyboard.up("Shift");
+		expect(await index()).toBe(0);
+		await page.keyboard.press("ArrowDown");
+		expect(await index()).toBe(1);
+		await page.keyboard.press("Escape");
+		expect(await page.$(menu)).toBeNull();
+		expect(await page.$(`${row}:focus`)).not.toBeNull();
+
+		const folder = '[data-tab-sort-id="folder:folder-id"] button';
+		await page.focus(folder);
+		await page.keyboard.press("ContextMenu");
+		expect(await index()).toBe(0);
+		await page.keyboard.press("Tab");
+		expect(await page.$(menu)).toBeNull();
+		expect(await page.$(`${folder}:focus`)).not.toBeNull();
+		await page.keyboard.press("ContextMenu");
+		await page.keyboard.press("Enter");
+		await page.waitForSelector('[role="dialog"] input:focus');
+		expect(await page.$(menu)).toBeNull();
+	} finally {
+		await close(page);
+	}
+}, 15000);
+
 test("a long press keeps its drop point through compatibility mouse events", async () => {
 	const page = await open("#touch");
 	try {

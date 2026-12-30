@@ -4,11 +4,17 @@ import {
 	type DragEndEvent,
 	DragOverlay,
 	type DragStartEvent,
+	KeyboardSensor,
 	PointerSensor,
 	useSensor,
 	useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+	SortableContext,
+	sortableKeyboardCoordinates,
+	useSortable,
+	verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis } from "@frontend/lib/dnd-modifiers";
 import {
@@ -240,7 +246,7 @@ function FavoriteNavContent({
 		<NavLink
 			label={label}
 			leftSection={
-				<span style={{ display: "flex", cursor: "grab" }} {...dragHandleProps}>
+				<span aria-label={label} style={{ display: "flex", cursor: "grab" }} {...dragHandleProps}>
 					<IconGripVertical size={12} color="var(--mantine-color-dimmed)" />
 				</span>
 			}
@@ -284,11 +290,12 @@ function SortableFavoriteNav({
 	const style = {
 		transform: CSS.Transform.toString(transform),
 		transition,
-		visibility: isDragging ? ("hidden" as const) : undefined,
+		// The overlay draws the moving row; visibility:hidden would blur its keyboard handle.
+		opacity: isDragging ? 0 : undefined,
 	};
 
 	return (
-		<div ref={setNodeRef} style={style}>
+		<div ref={setNodeRef} style={style} data-mantine-stop-propagation={isDragging || undefined}>
 			<FavoriteNavContent
 				fav={fav}
 				label={label}
@@ -361,7 +368,10 @@ export function DirectoryBrowser({
 	const removeFavorite = useDeleteFavoriteDirectory();
 	const reorderFavorites = useReorderFavoriteDirectories();
 
-	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+	const sensors = useSensors(
+		useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+	);
 	const [activeFavId, setActiveFavId] = useState<string | null>(null);
 	// dynamic JSON structure
 	const activeFav = activeFavId ? favorites.find((f: any) => f.id === activeFavId) : null;
@@ -578,7 +588,11 @@ export function DirectoryBrowser({
 			gap={0}
 			style={DIRECTORY_BROWSER_ROOT_STYLE}
 			ref={typeahead.containerRef}
-			onKeyDown={typeahead.onKeyDown}
+			onKeyDown={(event) => {
+				// The first Enter is consumed by the grip; following keys go to dnd-kit's
+				// document listener, not the directory cursor or its double-click action.
+				if (!event.defaultPrevented && !activeFavId) typeahead.onKeyDown(event);
+			}}
 			role="group"
 			aria-label={t("directoryList")}
 			tabIndex={0}

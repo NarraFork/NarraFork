@@ -60,6 +60,10 @@ import {
 	IconUsersGroup,
 } from "@tabler/icons-react";
 import { type MouseEvent, type ReactNode, useMemo } from "react";
+import {
+	shouldIgnoreMessageBlockSelection,
+	TOOL_HEADER_SELECT_ATTR,
+} from "../../message/MessageSelectionCtx";
 import { layoutTextLines, lineJoinProps } from "../line-join";
 import {
 	BUTTON_COMPACT_XS,
@@ -80,7 +84,7 @@ import {
 } from "../measure/measure-system-text";
 import type { MeasuredElement, PreparedCodeBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
-import { swallowSelectionClick } from "./key-activate";
+import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { SoftHyphen } from "./line-fragments";
 
 /** Matches the original SYSTEM_MESSAGE_BG in MessageBubble.tsx (copied, not imported). */
@@ -872,10 +876,21 @@ const NOWRAP_ELLIPSIS = {
 	minWidth: 0,
 } as const;
 
-/** A click on a link or a button inside the heading does its own thing, not the fold. */
-function fromControl(event: MouseEvent<HTMLElement>): boolean {
-	const target = event.target as HTMLElement | null;
-	return !!target?.closest?.("a,button");
+// A modified click belongs to block selection, and nested controls own their clicks.
+function noticeHeaderProps(toggle: (() => void) | undefined, expanded: boolean) {
+	if (!toggle) return;
+	const onClick = swallowSelectionClick(toggle);
+	return {
+		[TOOL_HEADER_SELECT_ATTR]: "",
+		role: "button",
+		tabIndex: 0,
+		"aria-expanded": expanded,
+		onKeyDown: activateOnKey(toggle),
+		onClick: (event: MouseEvent<HTMLElement>) => {
+			if (shouldIgnoreMessageBlockSelection(event.target)) return;
+			onClick(event);
+		},
+	};
 }
 
 /**
@@ -955,19 +970,9 @@ function TaskNoticeCard({
 				overflow: "hidden",
 			}}
 		>
-			{/* The whole heading is a pointer shortcut for the chevron button at its end, which is
-			    the keyboard / assistive-technology control (it carries aria-expanded). */}
-			{/* the chevron button is the accessible control */}
-			{/* the chevron button is the accessible control */}
 			<div
 				data-task-notice-head=""
-				onClick={
-					toggle
-						? (event: MouseEvent<HTMLDivElement>) => {
-								if (!fromControl(event)) toggle();
-							}
-						: undefined
-				}
+				{...noticeHeaderProps(toggle, expanded)}
 				style={{
 					display: "flex",
 					alignItems: "center",
@@ -1061,10 +1066,7 @@ function TaskNoticeCard({
 						aria-label={data.title}
 						data-task-notice-toggle=""
 						style={{ flexShrink: 0, height: line, minHeight: line }}
-						onClick={(event) => {
-							event.stopPropagation();
-							toggle();
-						}}
+						onClick={swallowSelectionClick(toggle)}
 					>
 						<Chevron size={12} />
 					</ActionIcon>
@@ -1129,18 +1131,9 @@ function TeamStatusCard({
 				overflow: "hidden",
 			}}
 		>
-			{/* The heading is a pointer shortcut for the chevron button (the accessible control). */}
-			{/* the chevron button is the accessible control */}
-			{/* the chevron button is the accessible control */}
 			<div
 				data-team-status-head=""
-				onClick={
-					toggle
-						? (event: MouseEvent<HTMLDivElement>) => {
-								if (!fromControl(event)) toggle();
-							}
-						: undefined
-				}
+				{...noticeHeaderProps(toggle, expanded)}
 				style={{
 					display: "flex",
 					alignItems: "center",
@@ -1221,10 +1214,7 @@ function TeamStatusCard({
 						}
 						data-team-status-toggle=""
 						style={{ flexShrink: 0, height: line, minHeight: line }}
-						onClick={(event) => {
-							event.stopPropagation();
-							toggle();
-						}}
+						onClick={swallowSelectionClick(toggle)}
 					>
 						<Chevron size={12} />
 					</ActionIcon>

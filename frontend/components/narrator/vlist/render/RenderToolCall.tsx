@@ -3012,12 +3012,16 @@ export function RenderToolCallGroup({
 				// Selectable surface: a modified click selects the block (handled by the
 				// row's interaction wrapper), only a plain click toggles the group.
 				{...{ [TOOL_HEADER_SELECT_ATTR]: "" }}
+				role={onToggle ? "button" : undefined}
+				tabIndex={onToggle ? 0 : undefined}
+				aria-expanded={onToggle ? expanded : undefined}
 				style={{
 					height: headerHeight,
 					cursor: onToggle ? "pointer" : "default",
 					userSelect: "none",
 				}}
 				onClick={onToggle ? swallowSelectionClick(onToggle) : undefined}
+				onKeyDown={onToggle ? activateOnKey(onToggle) : undefined}
 			>
 				<ThemeIcon size={16} variant="light" color={groupColor} radius="sm">
 					<Icon size={10} />

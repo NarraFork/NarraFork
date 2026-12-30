@@ -31,13 +31,15 @@ keywords:
   - 引用按钮
   - narrafork_selection_buttons
 status: draft
-verified_at: b9ad4d55a30a99c1501ac65cc1fa69dc94ce1903
+verified_at: f090656e0
 ---
 # 文件面板
 
 会话旁边的文件相关面板：左侧文件树、点击文件后在 dock 里打开的文件面板（文本走编辑器，其他走查看器），以及工具调用“查看此文件”的预览弹窗。文件面板由 dock 打开（见[会话外框](session-chrome.md)），路由入口 `file-panel/FilePanelContent.tsx`。
 
 ## 关键规则
+
+- 文件树由 Mantine 管理方向键和可 Tab 到达的树项。`FileTreeContent` 在捕获阶段处理 Enter 与空格，目录切换展开，文件打开。对文件按 Shift+F10 或菜单键时记录发起行；取消菜单后还焦，不覆盖重命名框的焦点。
 - 面板路由（`FilePanelContent.tsx:FilePanelBody`），按分支：
   - 本地设备、有 narratorId、无行选择、且是 zip 族归档（`archive-viewable.ts`）：只读归档浏览器 `ArchiveViewerContent`。
   - 文本文件（`getFilePreviewType === "text"`）：`LargeFileGate` 包住 `FileEditorContent`，外层 `EditorRecoveryBoundary`。

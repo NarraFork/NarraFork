@@ -251,5 +251,6 @@
 	"pinToSidebarFailed": "Could not pin it to the sidebar",
 	"unpinFromSidebarFailed": "Could not unpin it from the sidebar",
 	"recentTabCoordinatorLabel": "coordinator",
-	"teamTabWaiting": "{{count}} waiting on you"
+	"teamTabWaiting": "{{count}} waiting on you",
+	"skipToMainContent": "Skip to main content"
 }

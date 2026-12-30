@@ -2,6 +2,7 @@ import {
 	closestCenter,
 	DndContext,
 	type DragEndEvent,
+	KeyboardSensor,
 	MouseSensor,
 	TouchSensor,
 	useSensor,
@@ -11,6 +12,7 @@ import {
 	arrayMove,
 	horizontalListSortingStrategy,
 	SortableContext,
+	sortableKeyboardCoordinates,
 	useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -18,6 +20,7 @@ import { Box, Group, Menu, Portal, UnstyledButton } from "@mantine/core";
 import {
 	IconChecklist,
 	IconFileText,
+	IconGripVertical,
 	IconLock,
 	IconPin,
 	IconPinFilled,
@@ -118,15 +121,23 @@ function SortableChip({
 	onSelect: () => void;
 	onOpenMenu: (x: number, y: number) => void;
 }) {
-	const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-		id: chip.uri,
-	});
+	const { t } = useTranslation("narrator");
+	const {
+		attributes,
+		listeners,
+		setNodeRef,
+		setActivatorNodeRef,
+		transform,
+		transition,
+		isDragging,
+	} = useSortable({ id: chip.uri });
+	// Keep the full pointer drag target. KeyboardSensor only starts on the registered grip.
 	return (
-		<UnstyledButton
+		<Group
 			ref={setNodeRef}
-			{...attributes}
+			gap={4}
+			wrap="nowrap"
 			{...listeners}
-			onClick={onSelect}
 			onContextMenu={(event) => {
 				event.preventDefault();
 				event.stopPropagation();
@@ -134,12 +145,23 @@ function SortableChip({
 			}}
 			style={{
 				...chipStyle(active, isDragging),
+				padding: 0,
 				transform: CSS.Transform.toString(transform),
 				transition,
 			}}
 		>
-			{chipLabel(chip)}
-		</UnstyledButton>
+			<UnstyledButton onClick={onSelect} style={{ padding: "2px 0 2px 6px", font: "inherit" }}>
+				{chipLabel(chip)}
+			</UnstyledButton>
+			<UnstyledButton
+				ref={setActivatorNodeRef}
+				{...attributes}
+				aria-label={`${t("spec.reorderHint")}: ${chip.label}`}
+				style={{ display: "flex", cursor: "grab", padding: "2px 4px 2px 0" }}
+			>
+				<IconGripVertical size={12} />
+			</UnstyledButton>
+		</Group>
 	);
 }
 
@@ -162,6 +184,7 @@ export function SpecFileTabStrip({
 	const sensors = useSensors(
 		useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
 		useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
+		useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
 	);
 
 	// 隐藏滚动条后仍可用滚轮横向浏览溢出的标签。

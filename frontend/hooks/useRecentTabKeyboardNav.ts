@@ -10,6 +10,7 @@ import {
 	nextNavRow,
 	readNavRows,
 } from "../components/nav/recent-tab-keyboard-nav";
+import { isTerminalInput, listenForAppShortcut } from "../lib/app-shortcuts";
 import { recentTabNavigation } from "./recent-tabs-utils";
 
 const DEBOUNCE_MS = 400;
@@ -56,6 +57,7 @@ function cancelDebounce() {
 /** Inside a text field: the arrows and Enter are the field's. */
 function isTyping(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;
+	if (isTerminalInput(target)) return false;
 	return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
 }
 
@@ -165,9 +167,9 @@ export function useRecentTabKeyboardNav() {
 			}, DEBOUNCE_MS);
 		};
 
-		document.addEventListener("keydown", onKeyDown);
+		const unsubscribe = listenForAppShortcut(onKeyDown);
 		return () => {
-			document.removeEventListener("keydown", onKeyDown);
+			unsubscribe();
 			cancelDebounce();
 		};
 	}, []);

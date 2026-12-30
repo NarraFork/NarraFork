@@ -7,6 +7,9 @@ anchors:
   - frontend/App.tsx
   - frontend/components/AppRootLayout.tsx
   - frontend/components/AuthenticatedAppLayout.tsx
+  - frontend/components/skip-link.test.tsx
+  - frontend/styles/skip-link.css
+  - frontend/lib/app-shortcuts.ts
   - frontend/components/nav/nav-items.tsx
   - shared/nav-layout.ts
   - frontend/components/nav/HeaderPullToRefresh.tsx
@@ -77,13 +80,16 @@ keywords:
   - 设置导航
   - settings-nav
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: f090656e0
 ---
 # 应用框架与路由
 
 前端是 Vite 构建的单页应用：`main.tsx` 只做启动副作用，React 树在 `App.tsx`，路由由 TanStack Router 按 `frontend/routes/` 文件生成，登录后的界面包在 Mantine `AppShell`（侧栏 + 主区）里。
 
 ## 关键规则
+
+- 登录后的第一个链接把焦点移到 `#nf-app-main`，不改变 URL。链接只在获得焦点时可见。
+- `listenForAppShortcut` 对普通控件在冒泡时处理快捷键，让编辑器优先。xterm 会在目标元素收到按键时写入 PTY，因此只有它的输入框走捕获阶段。处理方执行动作时才调用 `preventDefault()`，没有可用处理方时按键仍归终端。
 - 启动顺序（`frontend/main.tsx:bootstrap`）：先装旧浏览器 polyfill（必须是第一个 import），再在首帧前写入插件主题、调色板、壁纸属性（公开分享页跳过），安装编辑器宿主桥与捏合缩放守卫，创建 browser history，`await initI18n` 只等 `common`/`errors`，最后 `createRoot` 渲染 `<App history>`。
 - React 组件不放进 `main.tsx`：入口有模块级副作用，不能当 Fast Refresh 边界。`App.tsx` 的导出必须全是组件，由 `frontend/lib/app-hmr-boundary.test.ts`（`app-hmr-boundary.test.ts`）守着。
 - 路由器在 `App.tsx:createAppRouter` 创建：`basepath` 取自 `getRouterBasepath()`（支持反向代理子路径）、每条路由默认带 `RouteChunkErrorBoundary`（叶子路由出错不卸载侧栏）、`defaultPreload: "intent"`、挂起 400ms 后显示 `RoutePendingIndicator`。

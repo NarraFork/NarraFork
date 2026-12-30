@@ -109,7 +109,11 @@
 }
 
 .action:not(:disabled):hover > :first-child,
-.restore:hover {
+.action:not(:disabled):focus-visible > :first-child,
+.action:not(:disabled):focus-within > :first-child,
+.restore:hover,
+.restore:focus-visible,
+.restore:focus-within {
 	text-decoration: underline;
 }
 
@@ -129,7 +133,11 @@
 
 .entry[aria-current],
 .entry:hover,
-.counter:hover {
+.entry:focus-visible,
+.entry:focus-within,
+.counter:hover,
+.counter:focus-visible,
+.counter:focus-within {
 	background: var(--mantine-color-default-hover);
 }
 

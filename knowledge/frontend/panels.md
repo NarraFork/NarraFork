@@ -56,13 +56,17 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: f090656e0
 ---
 # 面板与布局
 
 界面里的多面板并排都建在 dockview-react 上。`components/dockview/` 是通用封装，叙述者页（单会话 dock）和工作区页（多叙述者）各自带上自己的面板注册表与布局持久化。终端面板是其中一种面板。
 
 ## 关键规则
+
+- `defaultRenderer="always"` 把面板正文放在标签组外。`DockviewSurfaceApiContext` 提供表面的 API 引用，单会话页的 `FocusChatHost` 也把它传给独立挂载的会话。不能靠正文的 `.dv-groupview` 祖先判断活动面板。
+- 工作区用 Ctrl+Alt+左右键循环或 Ctrl+Alt+1 至 9 切换面板。`setActive()` 只激活面板，切换后还要聚焦目标标签。导演布局、模态框和输入法组合期间不切换。
+- 终端用 Shift+Esc 返回所属标签。没有可聚焦的标签时，跳过所有 xterm，避免输入落入另一个 PTY。标签移动后 Dockview 会重建 `.dv-tab`，`SurfaceTab` 随之重绑菜单键。
 - `dockview/DockviewSurface.tsx:DockviewSurface` 统一提供主题（`DOCKVIEW_THEME_CLASS`，显式传入自有 theme 以免 dockview 默认暗色主题的变量盖掉 `theme.css`）、拖放和标签菜单；面板组件表、外部拖入的落点处理（`onDropSubject`/`onDidDrop`）、布局存取都由调用方注入。
 - 三个 dock 都用 `defaultRenderer="always"`：切走的标签页不卸载，dockview 只在它的 `.dv-render-overlay` 上写行内 `visibility: hidden`。`theme.css` 据此再加 `content-visibility: hidden`，后台面板不参与布局，里面的 `ResizeObserver` 与 `IntersectionObserver` 也不触发，切回来那一帧一次补上。面板需要按尺寸更新时照常用 `ResizeObserver`，不必自己判断是否在后台。
 - 拖放分三区（`dockview/drop-intent.ts`）：中心小方块 `swap`（`panel-swap.ts:swapPanels` 互换两个面板的网格位置），四周 `merge`（并入目标组标签），外缘带 `left/right/above/below` 分割；默认 `edge: 0.2`、`swapHalf: 0.14`，`allowedSplits` 可限制方向（移动端抽屉只允许上下，`NarratorDock` 的 `thresholds` 属性透传）。

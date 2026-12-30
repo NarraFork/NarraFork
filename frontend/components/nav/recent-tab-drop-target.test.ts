@@ -14,6 +14,7 @@ import {
 	type RecentTabDropRow,
 	type RecentTabDropSource,
 	resolveRecentTabDropTarget,
+	resolveRecentTabKeyboardDrop,
 } from "./recent-tab-drop-target";
 
 const H = 40;
@@ -56,6 +57,31 @@ function folderRows(): RecentTabDropRow[] {
 	];
 }
 
+test("keyboard order keeps folders intact, respects the pin divider and ignores removed anchors", () => {
+	const rows = folderRows();
+	rows[0].pinned = true;
+	const step = (source: string, anchor: string, delta: -1 | 1) =>
+		resolveRecentTabKeyboardDrop(rows, source, anchor, delta)?.target;
+	expect(step("narrator:a", "narrator:a", 1)).toEqual({
+		kind: "after",
+		key: "folder:f",
+		pinned: false,
+	});
+	expect(step("narrator:a", "folder:f", -1)).toBeNull();
+	expect(step("narrator:b", "narrator:b", -1)).toEqual({ kind: "before", key: "folder:f" });
+	expect(step("folder:f", "folder:f", -1)).toEqual({
+		kind: "before",
+		key: "narrator:a",
+		pinned: true,
+	});
+	expect(step("narrator:m2", "narrator:m2", 1)).toBeNull();
+	expect(step("narrator:m2", "narrator:m2", -1)).toEqual({
+		kind: "member-before",
+		key: "narrator:m1",
+		folderId: "f",
+	});
+	expect(resolveRecentTabKeyboardDrop(rows, "narrator:a", "narrator:removed")).toBeNull();
+});
 describe("resolveRecentTabDropTarget", () => {
 	test("edges of a tab place before/after, the middle merges", () => {
 		const rows = [row(0, "narrator:a"), row(1, "narrator:b")];

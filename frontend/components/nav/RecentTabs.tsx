@@ -96,7 +96,13 @@ import { createRecentTabHoverStore, type RecentTabHoverStore } from "./recent-ta
  * `invalidate … ("autoScrollAllowedForPointer" export is incompatible)` and a full page
  * reload. Importers must reach the logic module directly.
  */
-import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
+import {
+	handleRecentTabRowKeyDown,
+	type RecentTabContextMenuEvent,
+	recentTabMenuKey,
+	recentTabMenuTarget,
+	useRecentTabMenuTarget,
+} from "./recent-tab-menu-target";
 import {
 	newSessionTargetFor,
 	type TabSessionDirectory,
@@ -774,10 +780,8 @@ function ScopedRecentTabList({
 	);
 
 	const handleContextMenu = useCallback(
-		(e: React.MouseEvent, tab: RecentTab) => {
-			e.preventDefault();
-			e.stopPropagation();
-			setCtxMenu({ x: e.clientX, y: e.clientY, key: recentTabMenuKey(tab) });
+		(e: RecentTabContextMenuEvent, tab: RecentTab) => {
+			setCtxMenu(recentTabMenuTarget(e, tab));
 		},
 		[setCtxMenu],
 	);
@@ -1485,6 +1489,8 @@ function ScopedRecentTabList({
 							<TabContextMenu
 								x={ctxMenu.x}
 								y={ctxMenu.y}
+								keyboardTrigger={ctxMenu.keyboardTrigger}
+								label={ctxTab.title}
 								onClose={() => setCtxMenu(null)}
 								onMoveToTop={handleMoveToTop}
 								onPin={handlePin}
@@ -1769,7 +1775,7 @@ interface TabItemBodyProps {
 	 */
 	onSwipeMenu?: (tab: RecentTab, x: number, y: number) => void;
 	onNavigate?: () => void;
-	onContextMenu: (e: React.MouseEvent, tab: RecentTab) => void;
+	onContextMenu: (e: RecentTabContextMenuEvent, tab: RecentTab) => void;
 	onPrefetch?: (tab: RecentTab) => void;
 	/** True while dnd-kit is dragging this row — suppresses the swipe-to-close gesture. */
 	isDragging?: boolean;
@@ -1889,6 +1895,10 @@ function TabItemBody({
 		<div
 			ref={outerRef}
 			{...dragProps}
+			onKeyDown={(e) => {
+				if (!isDragging) handleRecentTabRowKeyDown(e, tab, onContextMenu, dragProps?.onKeyDown);
+			}}
+			aria-keyshortcuts="Shift+F10"
 			style={{
 				...outerStyle,
 				overflow: "hidden",
@@ -1903,9 +1913,12 @@ function TabItemBody({
 			<SwipeMenuHint swipeX={swipe.swipeX} label={t("swipeMenu")} />
 			<div style={swipe.style}>
 				<NavLink
+					component="button"
+					type="button"
 					className="nf-nav-recent"
 					py={6}
 					active={active}
+					aria-keyshortcuts="Shift+F10"
 					onClick={handleClick}
 					onPointerEnter={handlePointerEnter}
 					onPointerLeave={handlePointerLeave}

@@ -49,12 +49,14 @@ mock.module("@dnd-kit/core", () => ({
 	closestCenter: () => {},
 	DndContext: Wrapper,
 	DragOverlay: Wrapper,
+	KeyboardSensor: class {},
 	PointerSensor: class {},
 	useSensor: () => ({}),
 	useSensors: () => [],
 }));
 mock.module("@dnd-kit/sortable", () => ({
 	SortableContext: Wrapper,
+	sortableKeyboardCoordinates: () => ({ x: 0, y: 0 }),
 	useSortable: () => ({}),
 	verticalListSortingStrategy: {},
 }));

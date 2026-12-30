@@ -25,6 +25,8 @@ anchors:
   - frontend/components/nav/narrator-status-icon-logic.ts
   - frontend/components/nav/recent-tab-drag-model.ts
   - frontend/components/nav/recent-tab-drop-target.ts
+  - frontend/components/nav/recent-tab-drop-target.test.ts
+  - frontend/components/nav/recent-tab-keyboard-context-menu.test.tsx
   - frontend/components/nav/recent-tab-folder-icons.ts
   - frontend/components/nav/recent-tab-hover.ts
   - frontend/components/nav/recent-tab-keyboard-nav.ts
@@ -70,13 +72,16 @@ keywords:
   - pendingApprovalCount
   - project_id
 status: draft
-verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
+verified_at: f090656e0
 ---
 # 最近标签页
 
 侧栏里每个用户自己的一份标签列表（叙述者、子代理、用户手建的文件夹，以及从项目页、团队徽标弹层固定进来的项目与团队），存在 `user_recent_tabs` 表，每个标签一行。除了侧栏，它还是「谁在关注某个叙述者」的索引：通知、IM 提醒、会话重命名等都靠它找人；团队标签不进这个索引。
 
 ## 关键规则
+
+- 拖动外层行时，上下键按相邻行的键确定插入位置。键盘排序不依赖指针坐标，不合并文件夹；成员仅在所属文件夹内移动。内层按钮的 Enter 和空格仍执行导航或展开。
+- Shift+F10 和菜单键打开行菜单，定位完成后聚焦第一个可用操作。方向键、Home 和 End 移动焦点，Esc 或 Tab 关闭并回到触发行。鼠标打开不抢焦点。
 - 一用户最多 500 行（`RECENT_TABS_STORAGE_LIMIT`）。超限从列表底部（最久没动的一端）逐个淘汰：先淘汰未置顶的游离子代理，再是未置顶的普通标签或文件夹成员，最后连置顶也可淘汰；正在写入的那个单元不会被淘汰（`recent-tabs-service.ts:trimTabsAtomic`）。
 - 类型 `narrator/subagent/project/folder/team` 在使用；`chapter/group/workspace` 是旧数据，读取时排除或已迁移。文件夹不嵌套，成员紧跟文件夹头（`regroupFolders`）；只有 `narrator/subagent` 能进文件夹（`canJoinFolder`），项目与团队只在顶层。
 - 分区：现在每个标签都写在 `work`（侧栏唯一的列表，`tabSection`）。`projects` 是项目标签旧的分区，侧栏早已不渲染它；每个用户首次读写时在锁内转换一次（`convertLegacyProjectSectionLocked`，探测是一条走索引的 `LIMIT 1`）：

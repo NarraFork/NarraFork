@@ -26,7 +26,9 @@ import { I18nextProvider } from "react-i18next";
 import type { PretextDocumentPageResult, TreeMessage } from "../../../lib/api/types";
 import { onPanelDragEnd, onPanelDragMove } from "../../../lib/panel-drag";
 import narratorTranslations from "../../../locales/en/narrators.json";
+import { DockviewSurfaceApiContext } from "../../dockview/surface-api";
 import { ToolPanelShell } from "../dock/panels";
+import { useNarratorKeyboardShortcuts } from "../interaction/use-narrator-keyboard-shortcuts";
 import {
 	DockviewNarratorPanelVisibilityProvider,
 	useNarratorPanelVisible,
@@ -36,6 +38,7 @@ import { usePretextDocument } from "../vlist/usePretextDocument";
 import { hasVisibleVListGeometry } from "../vlist/vlist-visible-viewport";
 import { DEFAULT_DIRECTOR_STATE, serializeWorkspaceLayout } from "./dockview-layout";
 import type { WorkspacePanelParams } from "./panel-types";
+import { useDockviewPanelKeyboardSwitch } from "./use-dockview-panel-keyboard-switch";
 import {
 	createWorkspaceDockStore,
 	WorkspaceDockProvider,
@@ -423,6 +426,26 @@ export function consumeHeaderPointerDown(id: string, consume: boolean) {
 	else consumedHeaders.delete(id);
 }
 
+const interrupts: string[] = [];
+function SessionProbe({ id, children }: { id: string; children: ReactNode }) {
+	const panelRootRef = useRef<HTMLDivElement>(null);
+	const composerRef = useRef<HTMLDivElement>(null);
+	useNarratorKeyboardShortcuts({
+		panelRootRef,
+		composerRef,
+		canFocusComposer: true,
+		canInterrupt: true,
+		onInterrupt: () => interrupts.push(id),
+		isMac: false,
+	});
+	return (
+		<div data-narrator-panel ref={panelRootRef}>
+			<div data-composer={id} tabIndex={-1} ref={composerRef}>
+				{children}
+			</div>
+		</div>
+	);
+}
 function MockPanel(props: IDockviewPanelProps<WorkspacePanelParams>) {
 	const { api, params } = props;
 	const [instance] = useState(() => ++nextInstance);
@@ -529,7 +552,7 @@ function MockPanel(props: IDockviewPanelProps<WorkspacePanelParams>) {
 						<MessageDocumentProbe panelId={api.id} narratorId={params.narratorId} />
 					</DockviewNarratorPanelVisibilityProvider>
 				) : (
-					body
+					<SessionProbe id={api.id}>{body}</SessionProbe>
 				)
 			) : (
 				<WorkspaceResourceFrame props={props}>
@@ -565,6 +588,7 @@ const components = { narrator: MockPanel, "narrator-tool": MockPanel, subagent: 
 const tabComponents = { "workspace-resource": ResourceHeader };
 function Harness() {
 	const director = useSyncExternalStore(store.subscribeDirector, store.getDirectorActive);
+	useDockviewPanelKeyboardSwitch(apiRef, !director);
 	const surfaceRoot = useRef<HTMLDivElement | null>(null);
 	useEffect(() => {
 		const root = surfaceRoot.current;
@@ -678,7 +702,9 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 		<QueryClientProvider client={client}>
 			<I18nextProvider i18n={i18n}>
 				<WorkspaceDockProvider store={store} workspaceId="browser-fixture">
-					<Harness />
+					<DockviewSurfaceApiContext value={apiRef}>
+						<Harness />
+					</DockviewSurfaceApiContext>
 				</WorkspaceDockProvider>
 			</I18nextProvider>
 		</QueryClientProvider>
@@ -689,6 +715,7 @@ export function snapshot() {
 	const api = apiRef.current;
 	return {
 		ready,
+		interrupts: [...interrupts],
 		director: store.getDirectorActive(),
 		reveals,
 		normalDragMoves,

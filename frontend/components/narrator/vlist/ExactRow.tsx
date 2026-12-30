@@ -1007,6 +1007,7 @@ export const ExactRow = memo(
 						onToggleRoundFavorite={interaction.onToggleRoundFavorite}
 						inspectContent={interaction.inspectContent}
 						selected={interaction.selected}
+						messageSelectionMode={interaction.messageSelectionMode}
 						onToggleSelect={interaction.onToggleSelect}
 						onOpenFullscreen={
 							menuViewTarget && viewControls
