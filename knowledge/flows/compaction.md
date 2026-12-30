@@ -29,7 +29,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: 816b6f59b
+verified_at: 44248a4fa
 ---
 # 一次上下文压缩
 
@@ -38,9 +38,9 @@ verified_at: 816b6f59b
 ## 路径
 1. 触发，四个来源：
    - 用户手动：`POST /api/narrators/:id/compact`（`routes/narrators.ts`），已有压缩在跑返回 409 `compact_in_progress`，否则 fire-and-forget 调 `runCustomCompact`；
-   - 轮内用量：`narrator-session.ts:buildContextManagementHooks` 的 `onContextUsage`，占用百分比（按当前保存的窗口算）≥ `getContextThresholds(model, provider).compactStart`（`lib/settings/provider.ts`，按上下文窗口分 large / standard 两档，可被 `settings.agent.contextThresholds` 覆盖）且没有压缩锁，则 `triggerMidTurnCompact`（background 模式）；
-   - 一轮结束后：`orchestrator.ts` 对 `_contextUsagePct` 做同样判断，直接 `runCustomCompact(..., { mode: "background" })`；
-   - 错误恢复：上下文超长时 `narrator-recovery.ts:handleContextOverflow` 做紧急压缩（见 [中断与恢复](../narrator/recovery.md)）；只推理不出内容且占用高时 `onReasoningOnlyHighContext` 做阻塞压缩。
+   - 轮内用量：`narrator-event-handler.ts` 按当前有效窗口同时计算占比和 `compactStart`。上游明确给出的窗口优先。`onContextUsage` 收到的占比达到阈值且没有压缩锁时，调用 `triggerMidTurnCompact` 启动后台压缩。
+   - 一轮结束后：若用量仍然有效且没有压缩锁，`orchestrator.ts` 按此时的窗口重算上次占比与阈值。达到阈值且找到边界才调用 `runCustomCompact`。这样在最后一次用量上报后调大窗口也不会误压缩。
+   - 错误恢复：上下文超长时 `narrator-recovery.ts:handleContextOverflow` 做紧急压缩（见[中断与恢复](../narrator/recovery.md)）。只返回推理而没有正文时，按当前窗口判断是否超过 95%，超过才用 `onReasoningOnlyHighContext` 做阻塞压缩。
 2. 前一次压缩的结果还没被循环应用时（`hasPendingHistoryCompact` 或 `isCompactDone`），用量触发被跳过，避免对即将缩小的上下文再压一次。
 3. 选边界：`narratorService.getCompactBoundaryMessage(narratorId, getAutoCompactKeepPairs())` 找出保留最近若干对消息之外的压缩边界（保留对数限制在 1–25）；找不到边界就不压缩。手动压缩可带 `beforeMessageId`。
 4. 加锁：`compactLocks` 每个叙述者一把；已有压缩时 blocking 请求等待它并把后台升级为 blocking，`triggerMidTurnCompact` 直接跳过。见 [上下文与压缩](../narrator/context.md)。
@@ -69,7 +69,7 @@ verified_at: 816b6f59b
 - 准备失败或期间依赖变化时明确失败，不留下部分标记/序号移动；子 fork 不继承父会话后来插入的清除标记或新消息。对应准备/复核沿用 `narrator-refs-backfill.ts`，不让 Recall 读路径代为物化历史。
 
 ## 改它时
-- 改触发条件：阈值在 `provider.ts:getContextThresholds`，三个自动触发点（轮内、轮后、错误恢复）各有自己的判断，别只改其一；跳过逻辑（步骤 2）同时防止重复压缩。
+- 改触发条件：`shared/context-thresholds.ts:compactStartForWindow` 负责轮内和轮后分档。纯推理重试单独比较 `REASONING_ONLY_COMPACT_THRESHOLD`。回归看 `agent-runtime-orchestrator-contract.test.ts`、`loop-settings-next-request.test.ts` 和步骤 2 的重复压缩保护。
 - 改"压缩点之后读什么"：`model-history-query.ts` 的游标与 `narrator-messages.ts` 的 `lastCompactRow` 系列查询、消息分页要保持同一语义（压缩点 = `isCompact = 1` 的最大 seq）。
 - 展示合并不改变模型压缩语义：`ExitPlanMode` 与对应的 plan compact 可在首次同批展示时合并，不能因为后续翻页或补拉收到标记而撤掉已展示的工具卡。
 - 新增一种压缩：参照 `runSegmentCompact` / `runPlanCompact`，要同时处理锁、标记状态、watchdog、退出时排空队列、分叉对摘要的继承（[分叉](../narrator/fork.md)）。

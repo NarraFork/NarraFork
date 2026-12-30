@@ -71,6 +71,7 @@ const self = { onmessage: undefined };
 const postMessage = (message) => parentPort.postMessage(message);
 parentPort.on("message", data => self.onmessage?.({data}));
 self.onmessage = ({data}) => {
+  if(data.type === "shutdown") postMessage({closed:true});
   if(data.type !== "task") return;
   const {requestId,params} = data;
   postMessage({type:"progress",requestId,tableName:"fixture",done:0,total:1});

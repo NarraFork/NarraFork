@@ -71,6 +71,7 @@ describe("owned ephemeral readers", () => {
 		const exit = Promise.withResolvers<number>();
 		class DelayedExitWorker extends EventEmitter {
 			postMessage(message: DbWorkerInbound) {
+				if (message.type === "shutdown") this.emit("message", { closed: true });
 				// A failed stream retires its pooled reader; the caller waits for that thread's exit.
 				if (message.type === "task")
 					queueMicrotask(() =>
@@ -126,6 +127,7 @@ describe("owned ephemeral readers", () => {
 		let terminated = 0;
 		class ReusableWorker extends EventEmitter {
 			postMessage(message: DbWorkerInbound) {
+				if (message.type === "shutdown") this.emit("message", { closed: true });
 				if (message.type !== "task") return;
 				tasks++;
 				queueMicrotask(() =>
@@ -170,6 +172,7 @@ describe("owned ephemeral readers", () => {
 		const workers: { exit: () => void; terminated: boolean; reply?: () => void }[] = [];
 		class HeldWorker extends EventEmitter {
 			postMessage(message: DbWorkerInbound) {
+				if (message.type === "shutdown") this.emit("message", { closed: true });
 				if (message.type !== "task") return;
 				workers.at(-1)!.reply = () =>
 					this.emit("message", {
@@ -228,6 +231,7 @@ describe("owned ephemeral readers", () => {
 			let terminated = 0;
 			class FaultyWorker extends EventEmitter {
 				postMessage(message: DbWorkerInbound) {
+					if (message.type === "shutdown") this.emit("message", { closed: true });
 					if (message.type !== "task") return;
 					const first = tasks++ === 0;
 					const clean = { metadata: { kind: "missing" }, bytes: 0, chunks: 0 };

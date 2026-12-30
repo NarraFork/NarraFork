@@ -55,6 +55,18 @@ test("the saved window shows at once and does not flicker while settings are rea
 		expect(await show("b", { ...reported, contextWindowReported: true }, large, 80)).toEqual([
 			400_000, 50, 80,
 		]);
+		const upstream = {
+			...reported,
+			contextWindow: 800_000,
+			percentage: 25,
+			contextWindowReported: true as const,
+		};
+		expect(await show("reloaded", upstream, large, null)).toEqual([800_000, 25, 75]);
+		const custom = { standard: { compactStart: 88 }, large: { compactStart: 64 } };
+		expect(await show("reloaded", upstream, {}, null, custom)).toEqual([800_000, 25, 64]);
+		expect(
+			await show("b", { ...reported, contextWindowReported: true }, large, 80, custom),
+		).toEqual([400_000, 50, 88]);
 	} finally {
 		await act(async () => root.unmount());
 		for (const [key, descriptor] of Object.entries(previous))

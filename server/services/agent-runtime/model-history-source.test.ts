@@ -667,7 +667,7 @@ describe("complete bounded model source", () => {
 				const send = instance.postMessage.bind(instance);
 				const terminate = instance.terminate.bind(instance);
 				spyOn(instance, "postMessage").mockImplementation((message) => {
-					if ((message.type === "ack") === (phase === "ack")) {
+					if (message.type !== "close" && (message.type === "ack") === (phase === "ack")) {
 						failedDispatches++;
 						throw new Error("fixture dispatch failure");
 					}

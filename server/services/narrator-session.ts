@@ -125,7 +125,6 @@ import {
 import {
 	FOLLOW_DEFAULT_MODEL,
 	getAutoCompactKeepPairs,
-	getContextThresholds,
 	getSettingsRevision,
 	resolveDefaultReasoningEffort,
 	resolveProvider,
@@ -3216,7 +3215,13 @@ export async function drainInjectionsIntoHistory(
 	const tasksBody = atTasksCadence
 		? await (await getTaskSource()).taskDigest().catch(() => null)
 		: null;
-	if (tasksBody) {
+	// With `agent.remindEmptyTasks` off, a list that never had a task raises no reminder. Its
+	// body still counts below: the behavior fence rides on the cadence, not on what it says.
+	const muteEmptyTasks =
+		active._remindEmptyTasks === false &&
+		tasksBody?.kind === "tasks" &&
+		tasksBody.variant === "emptyNever";
+	if (tasksBody && !muteEmptyTasks) {
 		// Stamp the cadence that raised this digest so the reader-facing header can say
 		// "每 N 次工具调用", distinguishing a routine digest from a turn-end
 		// continuation (which lists the same tasks but for a different reason).
@@ -3539,7 +3544,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 		rebuildSystemPrompt,
 	} = opts;
 
-	const onContextUsage = (percentage: number) => {
+	const onContextUsage: NonNullable<EventHooks["onContextUsage"]> = (percentage, compactStart) => {
 		// If a history compact has completed but the active loop has not yet
 		// rebuilt its in-memory history from the new summary, this percentage is
 		// still measured against the stale (pre-compact) context. Acting on it
@@ -3560,8 +3565,7 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 			});
 			return;
 		}
-		const thresholds = getContextThresholds(getModel(), getProvider());
-		if (percentage >= thresholds.compactStart && !compactLocks.has(narratorId)) {
+		if (percentage >= compactStart && !compactLocks.has(narratorId)) {
 			triggerMidTurnCompact(narratorId, locale, onCompactDone, "background", percentage);
 		}
 	};

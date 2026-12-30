@@ -26,6 +26,7 @@ import {
 	acknowledgePipelineExitConfirmation,
 	clearPipelineStateIfActive,
 } from "../../lib/agent/pipeline-state";
+import { usageInCurrentWindow } from "../../lib/agent/request-context-window";
 import { detectShell } from "../../lib/agent/shell";
 import { toolRegistry } from "../../lib/agent/tool-registry";
 import {
@@ -94,6 +95,7 @@ import {
 import { shouldUseNativeSearch } from "../../lib/search/native";
 import { hasUsableFunctionSearchChannelFor } from "../../lib/search/router";
 import {
+	contextThresholdsForWindow,
 	FOLLOW_DEFAULT_MODEL,
 	getAutoCompactKeepPairs,
 	getContextThresholds,
@@ -260,6 +262,10 @@ import {
 	outlinePersonHourRunning,
 } from "../outline/lease-keeper";
 import { resolvePlanApprovalAttribution } from "../plan-approval-attribution";
+import {
+	omitMediaFromOversizedRequest,
+	REQUEST_BODY_TOO_LARGE,
+} from "../request-too-large-recovery";
 import { isMcpToolAllowedForNarrator, runtimeToolFilter } from "../subagent-tools";
 import { resolveTaskBackend, type TaskBackend, taskSourceForNarrator } from "../task-source";
 import { writeTeamStatusAtPass } from "../teams/team-status";
@@ -1334,6 +1340,7 @@ export async function runAgentLoopUnlocked(
 				tasksReminderIntervalOverride == null
 					? settings.agent.tasksReminderInterval
 					: tasksReminderIntervalOverride;
+			active._remindEmptyTasks = settings.agent.remindEmptyTasks;
 
 			// A manual plan-mode toggle only needs to override the CURRENT pass, whose
 			// AgentConfig captured `freshNarrator` above. This pass just re-read the DB, so
@@ -2853,6 +2860,7 @@ export async function runAgentLoopUnlocked(
 					!result.aborted &&
 					!result.interrupted &&
 					!result.contextLengthExceeded &&
+					!result.requestTooLarge &&
 					!result.silentDisconnect &&
 					!result.paymentRequired &&
 					!result.modelUnavailable &&
@@ -2864,6 +2872,7 @@ export async function runAgentLoopUnlocked(
 					const message =
 						result.paymentRequired?.message ||
 						result.modelUnavailable?.message ||
+						result.requestTooLarge?.message ||
 						result.retryableError ||
 						(result.hasError && !result.maxTurnsExceeded ? result.finalText : "") ||
 						(result.silentDisconnect ? "Codex WebSocket silent disconnect" : "") ||
@@ -2875,6 +2884,7 @@ export async function runAgentLoopUnlocked(
 						: (result.retryableErrorCode ?? result.errorCode);
 					const diagnostics =
 						result.modelUnavailable?.diagnostics ??
+						result.requestTooLarge?.diagnostics ??
 						result.retryableDiagnostics ??
 						result.errorDiagnostics;
 					runState.hadError = true;
@@ -3130,6 +3140,47 @@ export async function runAgentLoopUnlocked(
 					data: { message: failure.message, errorCode: failure.errorCode },
 				});
 				runState.finalText = failure.message;
+				runState.hadError = true;
+				break;
+			}
+
+			// --- Request body too large: leave the oldest media out, then send again ---
+			// [continuation-source: request-too-large]
+			if (recovery.kind === "request-too-large" && active.alive) {
+				const partialId = active._partialMessageId;
+				active._partialMessageId = undefined;
+				if (partialId) await finalizeOrCleanupPartialMessage(partialId, narratorId);
+				const outcome = await omitMediaFromOversizedRequest({
+					narratorId,
+					resolved,
+					locale,
+					undeliveredOmissions: runState.recovery.undeliveredMediaOmissions,
+				});
+				if (active.abortController.signal.aborted) {
+					await finalizeInterruptedRun(active, narratorId, undefined);
+					runState.wasInterrupted = true;
+					break;
+				}
+				if (outcome.action === "retry") {
+					if (outcome.undelivered) runState.recovery.undeliveredMediaOmissions += 1;
+					// The sent prefix changed, so a stateful upstream cannot continue from it.
+					active._resetUpstreamSessionOnNextRequest = true;
+					runState.recovery.transientRetries = 0;
+					continue;
+				}
+				const { message, diagnostics } = recovery.refusal;
+				await updateTerminalStatus({
+					substatus: ["error"],
+					errorCode: REQUEST_BODY_TOO_LARGE,
+					// The payload survives a page reload, which the error code does not.
+					errorMessage: JSON.stringify({ type: REQUEST_BODY_TOO_LARGE, message }),
+					diagnostics,
+				});
+				active.events.emit("event", {
+					type: "error",
+					data: { message, errorCode: REQUEST_BODY_TOO_LARGE, diagnostics },
+				});
+				runState.finalText = message;
 				runState.hadError = true;
 				break;
 			}
@@ -3469,12 +3520,10 @@ export async function runAgentLoopUnlocked(
 			// This is a fallback — the mid-turn context_usage handler may have already started
 			// a background compact.
 			// [continuation-source: post-turn-compact]
-			const { model: postModel, provider: postProvider } = resolveProviderAndModel(
-				active.model,
-				active.provider,
-			);
-			const postTurnThresholds = getContextThresholds(postModel, postProvider);
-			if (active._contextUsagePct != null && hasPendingHistoryCompact(narratorId)) {
+			if (
+				active._contextUsagePct != null &&
+				(compactDoneFlag || hasPendingHistoryCompact(narratorId))
+			) {
 				logger.debug("Dropping stale post-turn context usage: prior compact not yet applied", {
 					narratorId,
 					contextPct: active._contextUsagePct,
@@ -3482,10 +3531,21 @@ export async function runAgentLoopUnlocked(
 				active._contextUsagePct = undefined;
 			}
 			if (active._contextUsagePct != null && !compactLocks.has(narratorId)) {
-				const postTurnContextPct = active._contextUsagePct;
+				// Settings may have changed since request end. Recompute both sides from one window.
+				const { model, provider } = resolveProviderAndModel(active.model, active.provider);
+				const snapshot = usageInCurrentWindow(
+					active._lastTokenUsage?.contextSnapshot,
+					model,
+					provider,
+				);
+				const postTurnContextPct = snapshot ? snapshot.percentage : active._contextUsagePct;
+				const { compactStart } =
+					snapshot?.contextWindow != null
+						? contextThresholdsForWindow(snapshot.contextWindow)
+						: getContextThresholds(model, provider);
 				active._contextUsagePct = undefined;
 
-				if (postTurnContextPct >= postTurnThresholds.compactStart) {
+				if (postTurnContextPct != null && postTurnContextPct >= compactStart) {
 					const boundaryMessageId = await narratorService.getCompactBoundaryMessage(
 						narratorId,
 						getAutoCompactKeepPairs(),
@@ -3496,7 +3556,7 @@ export async function runAgentLoopUnlocked(
 							narratorId,
 							boundaryMessageId,
 							contextPct: postTurnContextPct,
-							threshold: postTurnThresholds.compactStart,
+							threshold: compactStart,
 						});
 
 						// Fire-and-forget: compact runs in the background.

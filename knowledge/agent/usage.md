@@ -79,13 +79,14 @@ keywords:
   - ModelRouting.history
   - listModelRoutingHistory
 status: draft
-verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
+verified_at: 44248a4fa
 ---
 # 用量与费用
 
 每次模型请求在 `api_requests` 留一行明细（token 分桶、费用、耗时、提供商/凭证/模型、归属），同时在同一事务里累加两个汇总：按用户的终身合计 `user_usage_totals` 和按日汇总 `usage_daily`。明细可以被清理，汇总不依赖明细存活。
 
 ## 关键规则
+- `api_request_end` 写入 `api_requests` 的是请求当时的窗口和占比。若请求中途改窗口，回复元数据与[自动压缩](../flows/compaction.md)按当前有效窗口计算，不回写历史请求。
 - [主请求发起](loop.md)的 `api_request_start` 经 `narrator-event-handler.ts` 传给 `startApiRequest`。只有 `kind=narrator` 接纳经 `modelRouteSnapshotSchema` 筛选的 `startedAt`、可选 `selection` 和 `routeReason`。`finishApiRequest` 把 `modelRoute` 随本次尝试写进既有 `api_requests.diagnostics_json`，无需另建历史表。
   - 有错误诊断：合并后按 16 KiB 预算缩减诊断文本，保留路由证据。用量详情剥除 `modelRoute`，不把它当作错误内容。
   - 只有路由快照：用 `narrafork.model-route.v1` 标记，`usage-history-service.ts` 列表与详情均不算作有错误诊断。

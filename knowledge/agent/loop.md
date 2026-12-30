@@ -59,7 +59,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: 816b6f59b
+verified_at: b0c8aa173
 ---
 # Agent Loop
 
@@ -69,7 +69,7 @@ verified_at: 816b6f59b
 - `tool-executor.ts` 构造通用工具钩子参数时在截断之前保护 Canvas 的 `request`：前后钩子收到动作名而不见表单，后钩子不传该动作的创建回执。`Question` 的前后钩子入参只给路由字段，后钩子收到的结果先按结构移除表单记录、答案与备注，再截取前 2000 个字符。既有审批、前钩子的阻断权和模型实际收到的工具结果不变。
 - 轮数上限取 `min(config.maxTurns ?? settings.agent.maxTurns, 搜索执行域剩余轮数)`，默认设置为 1000（`loop.ts:agentLoopInMetadataSnapshot`、`settings/defaults.ts`）。外层 `turnLoop` 每轮先检查 abort 和 guidance 信号。
 - 运行中改的模型、思考强度、速度和模型参数都从下一个请求起生效，不打断当前请求：模型与强度经 `config.getRuntimeSettingsOverride`，速度经 `resolveServiceTier`，窗口等模型参数经[请求快照](model-catalog/catalog.md)刷新。快照在首次尝试前变了，这次尝试会重建历史再发。
-- 上下文占用：实测 promptTokens（除以本地生效窗口）优先于网关的 `contextUsagePercentage`；网关百分比只在没有实测时于 `finishRequest` 发出一次（细节见[上下文与压缩](../narrator/context.md)）。
+- 上下文占用：实测 `promptTokens` 除以请求窗口，优先于网关的 `contextUsagePercentage`。没有实测时，`finishRequest` 才发网关百分比。上游自报窗口也用于字符估算。纯推理重试前按当前有效窗口判断是否压缩，不改写刚结束的请求快照。见[上下文与压缩](../narrator/context.md)。
 - 每个请求的历史都由 `history-build.ts:buildAdapterHistory` 构造：先对行做仅供模型的投影（AskUserQuestion、计划正文替换为路径引用、剥离引用标记、文件引用展开、原生媒体投影、发送者标注、tool_use id 去重、工具加载投影），都在内存副本上，数据库行不变；再交给适配器的 `buildHistory`。投影之间会按约 8ms 让出事件循环。
 - 没有宿主的循环（反思、搜索探测）用 `loop-transcript.ts:LoopTranscript` 在内存里维护同样形状的行，请求同样走 `buildAdapterHistory`，没有第二套构造方式。
 - 工具调用分组：同一轮内的 tool_use 按提供商顺序分组，连续的并行安全工具并发，其余各自成组形成串行屏障（`shared/tool-parallel-groups.ts:groupToolExecutions`）。Bash 默认串行，仅 `parallel: true` 且无 `strict_serial` 才可并行；Agent 之后的 Watch/Send、Send 之后的 Watch 开新组。流式过程中可以提前启动已成形的调用（`tool-execution-groups.ts:selectStreamingToolExecutions`），参数流没有形成合法输入的调用不会被执行（`loop.ts:shouldEagerExecuteTool`）。
@@ -86,6 +86,7 @@ verified_at: 816b6f59b
 - 自定义输出重试规则（`match: "output"`）：`error-handling.ts:matchOutputRetryRule` 用 `keyword` 对 `outputContent.finalizeText().text` 去除内部引用后的可见文本做大小写不敏感子串匹配，已有原生搜索事件时不重放；`matchesCustomRetryRules` 跳过 output 规则，避免它把 API 错误判成可重试。命中仅在非反思循环、无错误事件、`completionLimitMessage == null`、无半截工具输入且 `canReplayInPlace()`（无工具调用/已执行副作用/生图）时生效：发 `retrying`，`abandonAttemptForReplay(message, { retireEmptyStep: true })` 发出带 `retireEmptyStep` 的 `attempt_discarded` 丢弃这次回复，再 `queueLoopNotice("output_rule_retry", { keyword })` + `flushLoopInjections()` 写入侧车提示行，并把交付的 part 移入当前轮 `currentInputParts`；宿主提供 `rebuildRequestHistory` 时同时 `applyHistoryReplacement` 让新注入行进入请求历史，然后退避重试。`retireEmptyStep` 让宿主在写提示前经 `narratorStore.retireDiscardedStep` 删除已空的 partial assistant 行并清空 `partialMessageId`（保留仍有内容/已执行工具的步骤走普通截断），使持久化顺序保持用户输入 → 侧车提示 → 重新生成的回复。上限 `MAX_OUTPUT_RULE_RETRIES`（3），`outputRuleRetryCount` 仅在成功 turn 后复位，切换模型共享本步预算；用尽后再命中会丢弃回复并发出 `invalid_state`（reason `output_rule_exhausted`，前端 `error-localization.ts` 映射 `outputRuleExhausted`）。侧车文案键为 `noticeOutputRuleRetry`（`shared/sidecar-body.ts`、`lib/sidecar-templates.ts`、`lib/i18n.ts`、`useVListLabels.ts`）。
 - 空响应：默认最多重放 3 次；上游已确认服务过的 `usage_only` / `stop_without_content` 只重放 1 次（`loop.ts:maxEmptyResponseRetriesFor`）。OpenAI 协议的拒绝原文算正文，不走这里。
 - HTTP 400 默认不进入普通重试。无状态请求收到不透明的 `REQUEST_BODY_INVALID` 或 `Improperly formed request.` 时，即使 HTTP 或 SSE 诊断状态为 400，也可在没有可见输出和已启动工具时专门重放最多 2 次（`MAX_MALFORMED_REPLAYS`）。`isPermanentBadRequest` 在此路径只按明确拒绝（`bad_request`、`invalid_request_body` 或 `retryable: false`）否决重放；可续传故障也不原地重放。重放被拒或额度用尽均不再进入普通重试，即使命中自定义规则且上限为 -1。上下文溢出和输出上限仍走各自的处理路径。回归见 `loop-provider-invalid-state.test.ts`。
+- 请求体过大：`error-handling.ts:isRequestTooLargeError` 认 HTTP 413 和各家已知措辞（`request_too_large`、`request body too large` 等）；上下文溢出、欠费、拒答，或文案谈的是 token 时都不算。循环在任何重试规则之前发 `request_too_large` 并结束，不原样重发；换掉旧图后重发由[调度与执行](../narrator/runtime/orchestrator.md)负责。回归见 `error-handling.test.ts`、`loop-provider-invalid-state.test.ts`。
 - 按需计划反思：`executeToolAfterReflections` 在 ExitPlanMode 走「本次不反思」分支（且非反思循环内）时，把 `createPendingPlanReflectionRunner` 生成的运行器按 narrator + tool_use 注册到 `pending-plan-reflection.ts`，审批等待结束即注销（闭包持有本轮 `config`/`rows`）。
 - 运行器 `runPendingExitPlanReflection`：只用审批卡已解析的输入；无法形成决策时交回人工（`handOverExitPlanReflection`），不 fail-closed 驳回；等待先被人工决定或本轮中止时，`discardExitPlanReflection` 丢弃合成 gate、不落库覆盖真实记录；登记的 gate 带 `onDemand: true`，审查过程不写 `narrator_tool_calls` 行（那一行仍是人的待批审批），结论只经 `resolvePermission` 落到该行，详见[反思门](../security/tool-permissions/reflection.md)。
 - 请求准入（`config.beforeProviderRequest`）：每次实际 provider 请求（含重试）前调用，抛错即不发送；返回 `{ reprepare }` 表示这份请求准备于一次并发历史写入之前，循环以 `rebuildRequestHistory` 重建并强制新上游会话后再问，最多 `MAX_ADMISSION_REPREPARES`（3）次，无重建钩子或用尽则抛出 `reprepare`（编排器放的是原始身份冲突错误）。任何重建的 replacement 带 `resetUpstreamSession` 时，`applyHistoryReplacement` 同样强制新上游会话（来源见[上下文与压缩](../narrator/context.md)的对话身份）。

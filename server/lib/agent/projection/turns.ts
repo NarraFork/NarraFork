@@ -22,6 +22,12 @@ import {
 import { isClearedToolOutput } from "@shared/storage-retention";
 import { logger } from "../../logger";
 import { isValidToolName, normalizeToolName } from "../tool-name";
+import {
+	omittedGeneratedImageNote,
+	omittedInputNote,
+	type OmittedMedia,
+	omittedToolResultNote,
+} from "./omitted-media";
 
 /** What the request targets; everything here can change the projected bytes. */
 export interface ProjectionTarget {
@@ -51,6 +57,8 @@ export interface ProjectionAssets {
 	/** Original media bytes, resolved only for the request's supported native modalities. */
 	inputMedia?: ReadonlyMap<string, readonly NativeMediaInput[]>;
 	toolResultMedia?: ReadonlyMap<string, readonly NativeMediaInput[]>;
+	/** Media the request leaves out; a text takes its place. */
+	omitted?: OmittedMedia;
 }
 
 export const NO_ASSETS: ProjectionAssets = {
@@ -229,6 +237,16 @@ function assistantItems(
 						const result = record(block.providerMeta?.result);
 						const status = typeof result.status === "string" ? result.status : undefined;
 						const successful = status === "completed" || (!status && block.phase === "done");
+						if (successful && assets.omitted?.has(block.wireId)) {
+							items.push({
+								kind: "text",
+								blockId: block.id,
+								text: omittedGeneratedImageNote(
+									typeof result.savedPath === "string" ? result.savedPath : undefined,
+								),
+							});
+							break;
+						}
 						const bytes = successful
 							? (assets.generatedImages.get(block.id) ??
 								(typeof result.result === "string" && result.result.trim()
@@ -297,11 +315,14 @@ function toolResults(
 		if (!output || block.payload.payloadCleared || isClearedToolOutput(output.output)) continue;
 		const appendix = block.payload.result?.appendix;
 		const text = outputToText(output.output);
+		const note = assets.omitted
+			? omittedToolResultNote(block.payload.result?.parts ?? [], assets.omitted)
+			: "";
 		results.push({
 			wireId: block.wireId,
 			name: wireToolName(block.subtype),
 			isError: output.status === "fail",
-			text: appendix ? `${text}${appendix}` : text,
+			text: `${text}${appendix ?? ""}${note && `${text || appendix ? "\n" : ""}${note}`}`,
 			images: [...(assets.toolResultImages.get(block.id) ?? [])],
 			...(assets.toolResultMedia?.get(block.id)?.length
 				? { media: assets.toolResultMedia.get(block.id) }
@@ -368,10 +389,15 @@ export function toTurns(
 		const block = envelope.blocks[0];
 		if (!block || !isModelVisible(block)) continue;
 		if (block.kind !== "input" && block.kind !== "context") continue;
+		const text = block.modelText ?? "";
+		const note =
+			block.kind === "input" && assets.omitted
+				? omittedInputNote(block.payload.parts, assets.omitted, envelope.narratorId)
+				: "";
 		const item: NeutralInputItem = {
 			envelopeId: envelope.id,
 			role: envelope.role,
-			text: block.modelText ?? "",
+			text: note ? (text ? `${text}\n\n${note}` : note) : text,
 			images: block.kind === "input" ? (assets.inputImages.get(block.id) ?? []) : [],
 			...(block.kind === "input" && assets.inputMedia?.get(block.id)?.length
 				? { media: assets.inputMedia.get(block.id) }

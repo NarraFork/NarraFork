@@ -9,6 +9,11 @@
  * Ordinary errors do not count: an answer from the source, whatever it says, proves it is there.
  */
 import { diagnosticsFromError } from "@shared/agent-protocol/error-diagnostics";
+import {
+	classifyNetworkError,
+	NetworkRequestError,
+	serializeDiagnosticError,
+} from "../agent/diagnostic-fetch";
 import { logger } from "../logger";
 
 /** Failures in a row before a source is set aside. With the loop's backoff, about 15 seconds. */
@@ -40,6 +45,19 @@ interface Failures {
 /** By prefix when the host is unreachable, by full binding when only its gateway answered. */
 const failures = new Map<string, Failures>();
 
+export function isUnreachableStatus(status: number): boolean {
+	return UNREACHABLE_STATUSES.has(status);
+}
+
+/** No HTTP response came back, whether or not the error went through the diagnostic layer. */
+export function isUnreachableError(err: unknown): boolean {
+	return UNREACHABLE_CATEGORIES.has(
+		err instanceof NetworkRequestError
+			? err.category
+			: classifyNetworkError(serializeDiagnosticError(err)),
+	);
+}
+
 /** What the failure says is out of reach: the host, one model behind it, or nothing. */
 export function unreachableScope(err: unknown): "source" | "model" | null {
 	let current = err;
@@ -52,7 +70,7 @@ export function unreachableScope(err: unknown): "source" | "model" | null {
 	const obj = (err && typeof err === "object" ? err : {}) as Record<string, unknown>;
 	// `httpStatus` is what the upstream really answered; a page that is not JSON reports 502 itself.
 	const status = obj.httpStatus ?? obj.status ?? diagnosticsFromError(err)?.statusCode;
-	return UNREACHABLE_STATUSES.has(Number(status)) ? "model" : null;
+	return isUnreachableStatus(Number(status)) ? "model" : null;
 }
 
 function isHostUnknown(err: unknown): boolean {

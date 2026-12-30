@@ -77,6 +77,7 @@ import {
 	useIsDirty,
 	useProvidersDispatch,
 } from "../../components/providers/providers-reducer";
+import { relayProviderKey } from "../../components/providers/RelayImport";
 import {
 	claimTokenDanceDraft,
 	clearTokenDanceFlow,
@@ -138,6 +139,9 @@ function prepareProviderSettingsSave(state: ProvidersState) {
 	const normalizedCustomApiProviders = state.customApiProviders.map((provider) => ({
 		...provider,
 		baseUrl: normalizeUrlProtocol(provider.baseUrl) ?? "",
+		backupBaseUrls: (provider.backupBaseUrls ?? []).flatMap(
+			(url) => normalizeUrlProtocol(url) ?? [],
+		),
 	}));
 	const normalizedNugProviders = state.nugProviders.map((provider) => ({
 		...provider,
@@ -756,11 +760,16 @@ function SettingsProvidersPage() {
 		gcTime: 60_000,
 		retry: false,
 	});
+	const configuredProviders = useMemo(
+		() => new Set(savedProviderSnapshot.customApiProviders.map(relayProviderKey)),
+		[savedProviderSnapshot.customApiProviders],
+	);
 	const importContext = useMemo(
 		() =>
 			canImport
 				? {
 						importProvider: handleImportProvider,
+						configured: configuredProviders,
 						detectedSources: localDetect.data?.sources,
 						detecting: localDetect.isPending && localDetect.fetchStatus !== "idle",
 					}
@@ -768,6 +777,7 @@ function SettingsProvidersPage() {
 		[
 			canImport,
 			handleImportProvider,
+			configuredProviders,
 			localDetect.data,
 			localDetect.isPending,
 			localDetect.fetchStatus,

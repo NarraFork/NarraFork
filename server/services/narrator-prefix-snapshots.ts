@@ -192,9 +192,12 @@ async function createPrefixWorker(
 		close() {
 			invalid = true;
 			// This thread retires after every idle spell and has the main database attached.
-			closing ??= closeConnectionBeforeExit(worker, handle, {
-				action: "close",
-			} satisfies PrefixSnapshotControl).then(() => handle.close());
+			closing ??= closeConnectionBeforeExit(
+				worker,
+				handle,
+				{ action: "close" } satisfies PrefixSnapshotControl,
+				"prefix-snapshots",
+			);
 			return closing;
 		},
 		run({ operation, value }, task) {

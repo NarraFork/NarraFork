@@ -233,9 +233,11 @@ port.on("message", async (message: DbWorkerInbound) => {
 	}
 	if (message.type === "shutdown") {
 		for (const task of activeTasks.values()) task.abort();
+		// See lib/worker-runtime/close-connection.ts: ending with one open, or with a statement
+		// left over, would take the main database's write lock.
 		for (const db of connections.values()) {
 			try {
-				db.close();
+				db.close(true);
 			} catch {
 				/* Native exit remains the release confirmation. */
 			}

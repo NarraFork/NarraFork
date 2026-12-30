@@ -10,6 +10,7 @@ import { historyInputMessageIds } from "@shared/native-injection";
 import type { DbMessage } from "../provider";
 import { toolLoadingChangeOf } from "../tool-loading";
 import { resolveProjectionAssets } from "./assets";
+import { omittedMediaOf } from "./omitted-media";
 import { type NeutralHistory, type ProjectionTarget, toTurns } from "./turns";
 
 export * from "./turns";
@@ -35,7 +36,7 @@ export async function projectHistory(
 	// Release the event loop after a wide decode before walking the neutral blocks again.
 	if (performance.now() - phaseStarted >= 8)
 		await new Promise<void>((resolve) => setTimeout(resolve, 0));
-	const assets = await resolveProjectionAssets(envelopes, narratorId);
+	const assets = await resolveProjectionAssets(envelopes, narratorId, omittedMediaOf(rows));
 	const projected = toTurns(envelopes, target, assets);
 	const emitted = new Set(projected.emittedInputIds);
 	return {

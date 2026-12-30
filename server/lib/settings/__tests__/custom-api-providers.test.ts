@@ -591,3 +591,42 @@ describe("custom API provider migration", () => {
 		).toThrow("conflicting custom model");
 	});
 });
+
+test("backup addresses survive the split into protocol lists and back", () => {
+	const backupBaseUrls = ["https://b.example.com/v1"];
+	for (const protocol of [
+		"anthropic-messages",
+		"openai-responses",
+		"completions-compatible",
+		"gemini-compatible",
+	] as const) {
+		const settings = {
+			...structuredClone(DEFAULTS),
+			customApiProviders: [
+				normalizeCustomApiProvider({
+					id: "relay",
+					name: "Relay",
+					prefix: "relay",
+					apiKey: "k",
+					baseUrl: "https://a.example.com/v1",
+					backupBaseUrls,
+					defaultModel: "m",
+					protocol,
+				}),
+			],
+		} as NarraForkSettings;
+		normalizeCustomApiProviderSettings(settings);
+		const split = [
+			...(settings.openaiProviders ?? []),
+			...(settings.anthropicProviders ?? []),
+			...(settings.geminiProviders ?? []),
+		];
+		expect(split.map((provider) => provider.backupBaseUrls)).toEqual([backupBaseUrls]);
+		const [derived] = deriveCustomApiProvidersFromLegacy(
+			settings.openaiProviders,
+			settings.anthropicProviders,
+			settings.geminiProviders,
+		);
+		expect(derived.backupBaseUrls).toEqual(backupBaseUrls);
+	}
+});

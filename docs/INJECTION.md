@@ -190,7 +190,7 @@ setInjectionScheduler({ requestSoftStop, wakeIfIdle })
 
 | source | body kind | schedule | 触发 |
 |---|---|---|---|
-| `living_work_spec` | `tasks` | `onNextTurn` | cadence（默认每 15 个完成工具调用） |
+| `living_work_spec` | `tasks` | `onNextTurn` | cadence（默认每 15 个完成工具调用）；`agent.remindEmptyTasks` 关掉后，还没建过任务时不发 |
 | `behavior_fence` | `prose` | `onNextTurn` | cadence（默认关闭，`-1`） |
 | `bg_agent` | `tasksDone` (agent) | `onNextTurn` | 后台子代理完成 + `background_agents_completed` extraBlock |
 | `bg_bash` | `tasksDone` (bash) | `onNextTurn` | 后台 bash 任务完成 |
@@ -304,6 +304,14 @@ loop 自己抬起的提醒进 `pendingLoopInjections` 队列，在 turn 边界�
 子代理的排队用户消息**不走** `deliverInjection`：行由 `persistSubagentUserMessage` 作为真正的 `role: "user"` turn 写入（它本来就是——用户打的字），再注入一次会重复。文本仍需要，因为 loop 在 pass 开始时就建好了内存历史。
 
 `persistSubagentUserMessage` 现在**共用** `persistUserMessage` 的 insert 路径（传 `{ parentToolUseId }` 落位），只保留三件通用入口不该做的决定：向投递注册表认领归属（`claimAgentMessageOrigin`，consume-once，只能在真正投递 agent-to-agent 消息的路由上做）、AI 撰写时扣留 creator（`createdBy` 仍作审计留在行里）、以及附件 block 与 `[user sent image(s)]` 占位。
+
+### 5.3.1 请求体过大后的换图（`request-too-large-recovery.ts`）
+
+| source | body kind | schedule | 触发 |
+|---|---|---|---|
+| `media_omitted` | `mediaOmitted` | `none` | 上游以 413 等拒绝请求体；编排器写行后立即重发 |
+
+这一行同时就是记录：历史投影按 `body.items[].id` 决定不再发送哪些图片和音视频（`server/lib/agent/projection/omitted-media.ts`）。
 
 ### 5.4 cadence 抽象（`server/lib/injection-cadence.ts`）
 

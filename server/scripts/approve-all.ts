@@ -92,12 +92,12 @@ function openAdminSession(): { token: string; revoke: () => void } {
 				} catch {
 					// Best effort: the session expires on its own within minutes.
 				} finally {
-					db?.close();
+					db?.close(true);
 				}
 			},
 		};
 	} finally {
-		sqlite.close();
+		sqlite.close(true);
 	}
 }
 
@@ -106,7 +106,7 @@ function queryPending(): { id: string; narrator_id: string; tool_name: string }[
 	const rows = sqlite
 		.prepare("SELECT id, narrator_id, tool_name FROM narrator_tool_calls WHERE status = 'pending'")
 		.all() as { id: string; narrator_id: string; tool_name: string }[];
-	sqlite.close();
+	sqlite.close(true);
 	return rows;
 }
 

@@ -7,12 +7,14 @@ anchors:
   - server/lib/agent/openai-provider.ts
   - server/lib/agent/gemini-provider.ts
   - server/lib/agent/gemini-interactions-provider.ts
+  - server/lib/agent/backup-address.ts
   - server/lib/agent/stream-completion.ts
   - server/lib/agent/gemini-media-files.ts
   - server/lib/agent/gemini-tool-schema.ts
   - server/lib/agent/native-media.ts
   - server/lib/agent/attachment-projection.ts
   - server/lib/agent/projection/
+  - server/lib/agent/__tests__/omitted-media.test.ts
   - shared/agent-protocol/
   - shared/tool-result-images.ts
   - server/lib/agent/protocol-override.ts
@@ -41,6 +43,8 @@ anchors:
   - frontend/hooks/useFastModeUpdates.ts
   - frontend/hooks/useFastModeUpdates.test.ts
 keywords:
+  - 备用地址
+  - backupBaseUrls
   - ProviderAdapter
   - buildHistory
   - formatTools
@@ -66,13 +70,14 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
+verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
 ---
 # 适配器与历史构造
 
 每个提供商实现 `ProviderAdapter`（`server/lib/agent/provider.ts`）：`formatTools`、`buildHistory`（DB 行转为该协议的历史）、`injectSystemPrompt`、流式 `chat`（产出 `ParsedStreamEvent`）、`generate`，以及可选的图片生成、工具加载目标等。循环只面向这个接口。本节讲通用的三大协议适配器与它们共享的历史构造、协议切换、降级；Codex 与网关类各有单独节点。
 
 ## 关键规则
+- 备用地址：自定义 API 供应商可填 `backupBaseUrls`（同一家服务、同样的路径结构、同一个密钥，最多 5 个）。四个适配器的 `pfetch` 和各路由刷新模型列表都经 `backup-address.ts:fetchWithBackupAddresses`，没填备用地址时直接发送。只有连不上才换下一个：没有 HTTP 响应，或网关回 502、504、521 至 523、530（与[自动选源](../model-catalog/sourcing.md)的判断相同）；其他回答来自服务本身，照常返回。不走代理时先试 TCP 连接，5 秒不通就跳过，请求不会发给它。换到的地址用 10 分钟，之后再从主地址试起；状态只在内存里。全部连不上时报最后一个地址的错误，这时自动选源才把这个来源计为连不上。Responses WebSocket 不使用备用地址。
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
 - `ChatParams.additionalMessages` 是在历史、工具结果和当前输入之后追加的普通用户文本。OpenAI 在 `messages` / `input` 末尾追加，Anthropic 在原缓存断点之后追加文本块，Gemini 两套协议分别追加 `contents` / `user_input`。`textOnly` 与工具声明分开：不允许将禁用执行的 `tool_choice: "none"` 作为可选参数剥离重试。见[缓存前缀分叉](../cached-prefix-fork.md)。
 - Anthropic 从历史提取顶层 `system` 并清理空消息后，若对话为空且有压缩摘要对应的 `compactContinuation`，在计费和缓存断点前补一条 user 续接。追加分叉后缀后 `messages` 仍为空则在本地报 `invalid_request_body`，不序列化也不发请求。HTTP 400 不探测 `/v1` 备用路径；SSE 的通用 `error.type: "error"` 不能覆盖网关给出的具体原因。共享错误诊断单独保留 `category`，使 [Agent Loop](../loop.md) 能区分明确的 `bad_request` 与只报 400 的不透明错误。
@@ -86,6 +91,8 @@ verified_at: 7476b143fbb0d8bbb548d59510f2f688e5c600ed
 - `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。
 - 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。历史里的工具名在投影阶段按提供商共享字母表规范化：存储行可能持有当前声明之外的名称（集成自带的 `agy:update_steps`、旧提供商遗留的名称），原样重放会让提供商拒绝整个请求且无法靠重试恢复，重写只作用于模型侧，调用与结果按 id 配对不受影响（`projection/turns.ts`）。
+- 请求体过大后不再发送的图片和音视频：`projection/omitted-media.ts` 只从宿主写的 `media_omitted` 行读出 id，投影时不读这些字节，并在原位置附上说明（怎么再看一眼、模型是否收到过）；用户图片仍占编号。决定只存在对话里，重启、分叉、换模型后的请求都沿用，且每次字节相同，不会反复打断缓存。存储的历史和界面里的图片不变。新增会重放媒体的位置时，要同时在投影和 `listProjectedMedia` 里处理。测试见 `omitted-media.test.ts`。
+- Anthropic 的 `/v1` 路径回退不处理 400 和 413：两者拒绝的是请求本身，不是路径。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。
 - Responses 工具结果统一经 `expandResponsesToolResults` 展开：先连续输出本批全部 `function_call_output`，再追加图片和原生媒体 user 项；并行图片附带来源 `call_id`，避免兼容上游把被 user 图片消息打断的调用判为缺失输出（`openai-provider.ts`）。
 - `openai-provider.ts:buildResponsesInput` 会把常规 system / developer 指令提到前缀。危险反思例外：仅当宿主传入 `ChatParams.dangerReflection`，在历史转换完成后用受限字符集的请求号和本地化固定模板追加一条 developer 消息。不能从正文推断反思，也不能将待审参数或补充背景加入该消息。Chat Completions 不追加。

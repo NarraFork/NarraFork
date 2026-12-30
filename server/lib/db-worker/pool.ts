@@ -26,6 +26,7 @@ import {
 } from "../read-fanout-diagnostics";
 import { RUNTIME_BUILD_ID } from "../runtime-target";
 import { currentSqlTraceSpan } from "../sql-trace";
+import { closeConnectionBeforeExit } from "../worker-runtime/close-connection";
 import { WorkerCleanupError, WorkerHandle } from "../worker-runtime/lifecycle";
 import {
 	type PoolWorker,
@@ -54,6 +55,7 @@ import {
 	DB_WORKER_POOL_READY_TIMEOUT_MS,
 	DB_WORKER_READY_TIMEOUT_MS,
 	type DbReadTaskParams,
+	type DbWorkerInbound,
 	type DbWorkerOutbound,
 	SELECT_ROWS_MAX_BYTES,
 	SELECT_ROWS_MAX_ROWS,
@@ -837,12 +839,12 @@ class ReadWorker implements PoolWorker<ReadRequest, unknown>, ReaderOwner {
 					active.cancel(new WorkersUnavailableError("pool_shutdown"));
 					await active.done;
 				}
-				try {
-					this.worker.postMessage({ type: "shutdown" });
-				} catch {
-					/* already gone */
-				}
-				await this.handle.close();
+				await closeConnectionBeforeExit(
+					this.worker,
+					this.handle,
+					{ type: "shutdown" } satisfies DbWorkerInbound,
+					"db-reader",
+				);
 				logReadSqlDiagnostic(
 					"close-complete",
 					diagnostic,

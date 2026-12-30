@@ -130,6 +130,7 @@ export const DEFAULTS: NarraForkSettings = {
 		pipelineUnusedToolCallThreshold: 10,
 		behaviorFenceInterval: -1,
 		tasksReminderInterval: 15,
+		remindEmptyTasks: true,
 		behaviorFenceAttachTasks: true,
 		defaultReasoningEffort: "max",
 		reasoningEffortBlocklist: [],
@@ -764,6 +765,11 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "大纲（tasks.json）定期注入的全局默认间隔：每隔 N 个已完成工具调用，通过 sidecar 注入一次大纲内容。-1 表示关闭。叙述者可单独覆盖此默认值。",
 		type: "number",
 		valid: "-1 = 关闭，或 5-1000，默认 15",
+	},
+	"agent.remindEmptyTasks": {
+		desc: "还没建立任务时，任务提醒是否照常注入，提示模型建立任务。关闭后空任务列表不再提醒；任务全部完成时的下一阶段提醒和附着的行为护栏不受影响。",
+		type: "boolean",
+		valid: "true / false，默认 true",
 	},
 	"agent.behaviorFenceAttachTasks": {
 		desc: "行为护栏是否附着到 tasks.json 提醒的全局默认值：开启后，每当 tasks.json 任务提醒注入时一并注入行为护栏内容（护栏内容为空时不注入）。叙述者可单独覆盖此默认值。",

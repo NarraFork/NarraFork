@@ -38,7 +38,7 @@ keywords:
   - rewindHistoryForRetry
   - keepMessageIds
 status: draft
-verified_at: e3ed3f4eb
+verified_at: 213af1d2f2413d75bb58e82fc6c9bd57e76f0920
 ---
 # 中断与恢复
 
@@ -49,6 +49,7 @@ verified_at: e3ed3f4eb
 - 上下文超长：`narrator-recovery.ts:handleContextOverflow` 分两阶段。阶段 A：若已有更新的压缩（`getLatestCompactSeq` 大于失败请求时的基线）、或有压缩正在进行（等待并把后台压缩升级为 blocking）、或已有未应用的历史压缩，则直接 `retry_compacted`，**不消耗**重试次数。阶段 B：消耗一次重试（`MAX_CONTEXT_OVERFLOW_RETRIES = 2`），找压缩边界后做紧急压缩 `runCustomCompact`（`trigger: "context_overflow"`，摘要追加提示避免再次塞满窗口）。
 - 失败原因枚举：`max_retries_exceeded`、`no_compact_boundary`、`compact_noop`、`compact_failed`，各对应固定 errorCode（`context_too_long_*`，`getContextOverflowFailureError`）。重试不轮换 conversationId，以保留缓存/粘性会话；用户中断（signal abort）按失败返回，不算新的恢复尝试。一轮有完成的助手回合后重置计数（`resetContextOverflowRetriesAfterProgress`）。
 - 瞬时错误：`handleTransientError` 决定是否重试（退避、日志、前端通知），上限与退避上限来自 `settings.agent`（`maxTransientRetries`、`retryBackoffCeilMs` 等 getter）；`abortableSleep` 在 signal 触发时提前醒来。
+- 请求体过大（HTTP 413 等）不走上面两条：换掉较早的图片和音视频后重发，见[调度与执行](runtime/orchestrator.md)。
 - 半截输出：文本/推理块带 `completed` 标记，成功的 assistant_message 才经 `completeAssistantOutput` 把块标为 `completed: true`（`narrator-event-handler.ts` 调用）；冷恢复时 `cleanupIncompleteNarratorOutput` 只处理该叙述者最后一条 assistant 行，删去 `completed === false` 的文本/推理块，用写时复制（`copyOnWriteMessage`，保留执行所有者）落库；没有标记的旧数据视为完整，不靠文本或签名推断（`removeIncompleteOutputBlocks`）。重启恢复在选定目标后逐个调用它（见上述链接）。
 - 点“继续”只续当前会话。普通重启按会话自己的运行快照和续接记录恢复：父消息里的 `Agent` 卡、子会话的创建位置或旧后台任务行，都不能替另一个会话授权启动。子会话的完成与错误只记在它自己的历史，不会改写父卡或自动发送正文。
 - 计划更新可收尾旧 `foreground_agent`、`background_agent` 和 `await_agent` 检查点：对尚未结束的启动调用补会话引用，对旧等待写入已退役说明；已有终态回执保留。此过程不启动或等待子会话，不创建后台任务行。旧 Agent 发件箱事件与未送达通知也不再投递；Bash、终端和传输的通知不受此规则影响。

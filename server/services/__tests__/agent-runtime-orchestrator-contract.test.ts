@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaRef } from "@shared/media-attachments";
@@ -10,6 +10,7 @@ import { wavBytes, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import { insertToolCalls } from "../../../tests/tool-output";
 import {
+	apiRequests,
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
@@ -18,6 +19,8 @@ import {
 	projects,
 	users,
 } from "../../db/schema";
+import { projectHistory } from "../../lib/agent/projection";
+import { omittedMediaOf } from "../../lib/agent/projection/omitted-media";
 import type { ProviderAdapter } from "../../lib/agent/provider";
 import { toolSearchTool } from "../../lib/agent/tools/tool-search";
 import { logger } from "../../lib/logger";
@@ -468,6 +471,161 @@ describe("context overflow recovery cancellation", () => {
 			expect(emitted.some((event) => event.type === "error")).toBe(false);
 		});
 	}
+});
+
+describe("automatic compaction uses the current effective window", () => {
+	test.each([
+		{ edit: "after usage", reported: false, promptTokens: 200_000, compact: false },
+		{ edit: "after request end", reported: false, promptTokens: 200_000, compact: false },
+		{ edit: "before usage", reported: true, promptTokens: 200_000, compact: false },
+		{ edit: "before usage", reported: true, promptTokens: 240_000, compact: true },
+	])(
+		"$edit, reported=$reported, prompt=$promptTokens",
+		async ({ edit, reported, promptTokens, compact }) => {
+			const { setModelOverride } = await import("../../lib/model-catalog");
+			const compaction = await import("../narrator-compact");
+			const mid = spyOn(compaction, "triggerMidTurnCompact").mockImplementation(() => {});
+			const post = spyOn(compaction, "runCustomCompact").mockResolvedValue(true);
+			spyOn(narratorService, "getCompactBoundaryMessage").mockResolvedValue("boundary");
+			const enlarge = () => setModelOverride("connection", MODEL, { contextWindow: 1_000_000 });
+			spyOn(adapter, "chat").mockImplementation(async function* (params) {
+				params.onRequestStart?.();
+				if (edit === "before usage") enlarge();
+				yield {
+					usage: {
+						promptTokens,
+						...(reported && { contextWindow: 250_000, contextWindowReported: true }),
+					},
+				};
+				if (edit === "after usage") enlarge();
+				yield { text: "finished" };
+			});
+			const execute = executor.executeAgentLoop;
+			const h = fixture(profiles[0], [
+				async (options) => {
+					const result = await execute(options);
+					if (edit === "after request end") enlarge();
+					return { ...result, shouldUpdateTitle: false };
+				},
+			]);
+			const events: { type: string; data: unknown }[] = [];
+			h.session.events.on("event", (event) => events.push(event));
+			try {
+				setModelOverride("connection", MODEL, { contextWindow: 250_000 });
+				const result = await h.run();
+				expect(result.hasError).toBe(false);
+				if (compact) expect(mid).toHaveBeenCalled();
+				else expect([mid.mock.calls.length, post.mock.calls.length]).toEqual([0, 0]);
+				const finalUsage = events.findLast((event) => event.type === "context_usage")?.data;
+				const enlarged = edit === "after usage";
+				expect(finalUsage).toMatchObject({
+					contextWindow: enlarged ? 1_000_000 : 250_000,
+					compactStart: enlarged ? 75 : 95,
+					promptTokens,
+				});
+				if (enlarged) {
+					const request = db
+						.select({
+							percentage: apiRequests.contextPercent,
+							snapshot: apiRequests.contextUsageSnapshotJson,
+						})
+						.from(apiRequests)
+						.where(eq(apiRequests.narratorId, h.session.narratorId))
+						.get();
+					expect(request).toMatchObject({
+						percentage: 80,
+						snapshot: { contextWindow: 250_000, percentage: 80 },
+					});
+					const reply = db
+						.select({
+							percentage: narratorMessages.contextPercent,
+							usage: narratorMessages.turnUsageJson,
+						})
+						.from(narratorMessages)
+						.where(eq(narratorMessages.role, "assistant"))
+						.get();
+					expect(reply).toMatchObject({
+						percentage: 20,
+						usage: { context_window: 1_000_000, context_snapshot: { percentage: 20 } },
+					});
+				}
+			} finally {
+				setModelOverride("connection", MODEL, null);
+			}
+		},
+	);
+});
+
+describe("request body too large", () => {
+	const refused: ExecuteLoopResult = {
+		...finished,
+		finalText: "",
+		completedAssistantTurn: false,
+		completedNaturally: false,
+		requestTooLarge: { message: "413 Request Entity Too Large" },
+	};
+	let uploads = "";
+	beforeEach(() => {
+		uploads = mkdtempSync(join(tmpdir(), "narrafork-contract-413-"));
+		setUploadsDirForTests(uploads);
+		// The real projection, so what a request holds decides what can be left out.
+		spyOn(adapter, "buildHistory").mockImplementation(async (messages, _model, narratorId) => ({
+			history: (await projectHistory(messages, { strict: false }, narratorId)).turns,
+		}));
+	});
+	afterEach(() => {
+		setUploadsDirForTests(null);
+		rmSync(uploads, { recursive: true, force: true });
+	});
+	/** One user message with images of the given sizes, answered unless it is the tail. */
+	async function sendImages(narratorId: string, names: string[], answered: boolean) {
+		mkdirSync(join(uploads, narratorId), { recursive: true });
+		for (const name of names)
+			writeFileSync(join(uploads, narratorId, `${name}.png`), Buffer.alloc(300, name));
+		await narratorService.persistUserMessage(
+			narratorId,
+			"look",
+			names.map((name) => ({
+				type: "image",
+				imageId: name,
+				filename: `${name}.png`,
+				mediaType: "image/png",
+			})),
+		);
+		if (answered) await narratorService.persistSystemMessage(narratorId, "seen");
+	}
+	const images = (options: ExecuteLoopOptions) =>
+		(JSON.stringify(options.history).match(/"base64":/g) ?? []).length;
+
+	for (const profile of profiles) {
+		test(`${profile.kind}: leaves the oldest images out and sends again until it fits`, async () => {
+			const h = fixture(profile, [refused, refused, finished]);
+			await sendImages(h.session.narratorId, ["one", "two", "three", "four"], false);
+			const result = await h.run("next");
+			expect(result.hasError).toBe(false);
+			expect(h.calls.map(images)).toEqual([4, 2, 1]);
+			const text = JSON.stringify(h.calls[2].history);
+			expect(text).toContain("Not delivered to you");
+			expect(text).toContain("three.png");
+			// A later run starts from the same decision.
+			const rows = await narratorService.getModelHistorySinceLastCompact(h.session.narratorId);
+			expect([...omittedMediaOf(rows as never).keys()]).toEqual(["one", "two", "three"]);
+		});
+	}
+
+	test("ends with a readable error once there is nothing left to leave out", async () => {
+		const h = fixture(profiles[0], [refused, refused]);
+		await sendImages(h.session.narratorId, ["only"], false);
+		const result = await h.run("next");
+		expect(result.hasError).toBe(true);
+		expect(h.calls.map(images)).toEqual([1, 0]);
+		expect(result.finalText).toBe("413 Request Entity Too Large");
+		const row = db.select().from(narrators).where(eq(narrators.id, h.session.narratorId)).get();
+		expect(JSON.parse(row?.errorMessage ?? "{}")).toEqual({
+			type: "request_body_too_large",
+			message: "413 Request Entity Too Large",
+		});
+	});
 });
 
 describe("round token totals at the Stop hook", () => {

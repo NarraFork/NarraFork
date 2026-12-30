@@ -601,6 +601,11 @@ Retry with complete, valid JSON containing all required parameters. If a large i
 		en: `[SYSTEM: Your previous reply contained content matching the configured output retry rule ({keyword}) and was discarded. Regenerate your reply without that content.]`,
 		"zh-CN": `[系统提示：你上一次的回复包含命中输出重试规则的内容（{keyword}），该回复已删除。请重新生成回复，不要再输出该内容。]`,
 	},
+	"sidecar.mediaOmitted": {
+		en: "[System] The upstream refused the last request because its body was too large. The {n} oldest image(s) or media file(s) in this conversation are now replaced by short text notes, which say how to get each one back, and the request is being sent again. Carry on with the task.",
+		"zh-CN":
+			"[系统] 上游因请求体过大拒绝了上一次请求。会话里最旧的 {n} 个图片或音视频已换成简短的文字说明（说明里写了需要时怎样重新取得），请求正在重发。请继续当前任务。",
+	},
 
 	// prose — `{source}Heading` prefixes the text; absent ⇒ emitted bare.
 	// Only behavior_fence has one (was: buildBehaviorFenceReminder). A buffered user

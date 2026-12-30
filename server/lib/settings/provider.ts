@@ -11,7 +11,7 @@ import {
 	orderAutoCandidates,
 } from "@shared/auto-route-strategy";
 import { normalizeCompactRetryLimit } from "@shared/compact-settings";
-import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
+import { compactStartForWindow } from "@shared/context-thresholds";
 import { ERROR_CATALOG } from "@shared/error-catalog";
 import { modelProfile } from "@shared/model-catalog/profile";
 import { parseModelId } from "@shared/model-id";
@@ -1301,12 +1301,7 @@ export function getModelContextWindow(model: string, provider: string): number |
  */
 export const DEFAULT_CONTEXT_WINDOW = 272_000;
 
-/** Threshold above which a model is considered "large context". */
-export const LARGE_CONTEXT_BOUNDARY = 600_000;
-
-// Re-exported from the shared single source of truth so existing importers
-// (settings/index, narrator-event-handler) keep working unchanged.
-export { DEFAULT_CONTEXT_THRESHOLDS };
+export { DEFAULT_CONTEXT_THRESHOLDS, LARGE_CONTEXT_BOUNDARY } from "@shared/context-thresholds";
 
 export const DEFAULT_AUTO_COMPACT_KEEP_PAIRS = 2;
 
@@ -1359,12 +1354,7 @@ export function getContextThresholds(model: string, provider: string): { compact
 }
 
 export function contextThresholdsForWindow(contextWindow: number): { compactStart: number } {
-	const tier = contextWindow > LARGE_CONTEXT_BOUNDARY ? "large" : "standard";
-	const userThresholds = s().agent.contextThresholds;
-	const cfg = userThresholds?.[tier] ?? DEFAULT_CONTEXT_THRESHOLDS[tier];
-	return {
-		compactStart: cfg.compactStart ?? DEFAULT_CONTEXT_THRESHOLDS[tier].compactStart,
-	};
+	return { compactStart: compactStartForWindow(contextWindow, s().agent.contextThresholds) };
 }
 
 export function getAutoCompactKeepPairs(): number {

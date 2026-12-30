@@ -38,6 +38,8 @@ export interface ExecuteLoopResult {
 	shouldUpdateTitle: boolean;
 	/** Set when the API rejected the request because the context was too long. */
 	contextLengthExceeded?: boolean;
+	/** Set when the upstream refused the request body as too large. */
+	requestTooLarge?: { message: string; diagnostics?: ApiRequestDiagnostics };
 	/** Set when the error is transient and the caller should retry after a delay. */
 	retryableError?: string;
 	retryableErrorCode?: string;
@@ -160,6 +162,7 @@ export async function executeAgentLoop(
 	let errorCode: string | undefined;
 	let errorDiagnostics: ApiRequestDiagnostics | undefined;
 	let contextLengthExceeded = false;
+	let requestTooLarge: ExecuteLoopResult["requestTooLarge"];
 	let retryableError: string | undefined;
 	let retryableErrorCode: string | undefined;
 	let retryableDiagnostics: ApiRequestDiagnostics | undefined;
@@ -261,6 +264,10 @@ export async function executeAgentLoop(
 			}
 			if (event.type === "context_length_exceeded") {
 				contextLengthExceeded = true;
+				break;
+			}
+			if (event.type === "request_too_large") {
+				requestTooLarge = { message: event.message, diagnostics: event.diagnostics };
 				break;
 			}
 			if (event.type === "retryable_error") {
@@ -371,6 +378,7 @@ export async function executeAgentLoop(
 		errorDiagnostics,
 		shouldUpdateTitle,
 		contextLengthExceeded,
+		requestTooLarge,
 		retryableError,
 		retryableErrorCode,
 		retryableDiagnostics,

@@ -40,7 +40,7 @@
  * The top-level `scripts/` directory (outside `server/`) has its own repair and smoke tools;
  * `scripts/repair-file-history.ts` runs under its own offline maintenance guard.
  *
- * A worker thread closes such a connection before it is terminated
+ * A worker thread closes its connection, a read-only one too, before it is terminated
  * (`lib/worker-runtime/close-connection.ts`): Bun otherwise runs a TRUNCATE checkpoint on the way
  * out and holds the main database's write lock for all of it. The WAL checkpointer is terminated
  * directly, but only around VACUUM and shutdown, which run that checkpoint themselves.

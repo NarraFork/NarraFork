@@ -45,6 +45,21 @@ describe("shared runtime transition decisions", () => {
 			}),
 		).toMatchObject({ kind: "backoff", retryCount: 2, source: "silent-disconnect" });
 	});
+	test("a refused body is its own transition, after context overflow and before retries", () => {
+		const state = createRuntimeRecoveryState();
+		const refusal = { message: "413" };
+		const refused = { ...result, requestTooLarge: refusal, retryableError: "retry" };
+		expect(selectRuntimeRecovery(state, { ...observation, result: refused })).toEqual({
+			kind: "request-too-large",
+			refusal,
+		});
+		expect(
+			selectRuntimeRecovery(state, {
+				...observation,
+				result: { ...refused, contextLengthExceeded: true },
+			}).kind,
+		).toBe("overflow");
+	});
 	test("progress resets overflow baseline, not the interrupted response budget", () => {
 		const state = {
 			overflowRetries: 2,
@@ -52,6 +67,7 @@ describe("shared runtime transition decisions", () => {
 			interruptionRetries: 2,
 			quotaWaits: 0,
 			autoSwitches: 0,
+			undeliveredMediaOmissions: 0,
 		};
 		expect(
 			selectRuntimeRecovery(state, {

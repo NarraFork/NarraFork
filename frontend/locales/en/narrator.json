@@ -1099,6 +1099,7 @@
 	"contextTooLongNoCompactBoundary": "Context is too long, but there is not enough older conversation to compact. Shorten the latest message or switch to a larger-context model.",
 	"contextTooLongRecoveryExhausted": "Context is still too long after automatic recovery attempts. Try starting a new conversation or switching to a larger-context model.",
 	"contextTooLongCompactNoop": "Context is too long, but compact could not reduce the conversation enough. Try starting a new conversation or manually clearing context.",
+	"requestBodyTooLarge": "The request body is too large: the upstream still refused it after the images and media that could be left out were. Compact the conversation, or raise the upstream's request size limit. Upstream said: {{message}}",
 	"emptyResponseError": "{{provider}} returned an empty response. This usually means the API is misconfigured (base URL, model, or credentials).",
 	"emptyResponseErrorGeneric": "The provider returned an empty response. This usually means the API is misconfigured (base URL, model, or credentials).",
 	"emptyResponseProviderFallback": "The provider",
@@ -2797,6 +2798,7 @@
 			"broken_call": "Invalid tool call",
 			"continue_prompt": "Continue",
 			"workspace_changed": "Workspace changed",
+			"media_omitted": "Request too large",
 			"context_update": "Context updated",
 			"outline_answer": "Answers to your questions"
 		},
@@ -2848,6 +2850,7 @@
 			"messageFromUnknown": "unknown sender",
 			"messageBroadcast": "broadcast",
 			"specUpdatesHeading": "{{n}} spec file(s) you updated",
+			"mediaOmittedHeading": "The request was too large to send — {{n}} older image(s) or media file(s) replaced by text",
 			"asyncQuestionAnsweredHeading": "You answered {{n}} deferred question(s)",
 			"asyncQuestionDismissedHeading": "You skipped the deferred question(s)",
 			"proseFenceHeading": "Behavior fence",

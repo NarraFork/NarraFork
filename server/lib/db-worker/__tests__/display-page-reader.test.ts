@@ -259,7 +259,7 @@ function controlledDisplaySettlement() {
 			if (message.type === "task") {
 				this.requestId = message.requestId;
 				resolveTask(this);
-			}
+			} else if (message.type === "shutdown") super.emit("message", { closed: true });
 		}
 		terminate(): void {
 			if (this.terminated) return;

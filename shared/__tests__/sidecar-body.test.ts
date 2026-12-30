@@ -774,6 +774,22 @@ describe("coerceSideCarBody / readSideCarBody", () => {
 		).toBe("asyncQuestionAnswers");
 	});
 
+	it("mediaOmitted: keeps the ids the history projection reads, and names the media", () => {
+		const body: SideCarBody = {
+			kind: "mediaOmitted",
+			items: [
+				{ id: "abc", type: "image", name: "photo.png" },
+				{ id: "def", type: "video" },
+			],
+		};
+		expect(coerceSideCarBody(JSON.parse(JSON.stringify(body)))).toEqual(body);
+		expect(coerceSideCarBody({ kind: "mediaOmitted", items: [{ type: "image" }] })).toBeUndefined();
+		const markdown = sideCarBodyToMarkdown("media_omitted", body);
+		expect(markdown).toContain("2 older image(s)");
+		expect(markdown).toContain("photo.png");
+		expect(markdown).toContain("def");
+	});
+
 	it("rejects an unknown kind, a wrong-typed collection, and non-objects", () => {
 		expect(coerceSideCarBody({ kind: "whatever" })).toBeUndefined();
 		expect(coerceSideCarBody({ kind: "messages", items: "nope" })).toBeUndefined();
