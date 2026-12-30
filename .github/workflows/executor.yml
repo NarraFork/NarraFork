@@ -232,7 +232,7 @@ jobs:
       # Windows tests also impersonate a restricted token: hosted Windows runners
       # run as administrators, which must not mask ordinary-user failures.
       - name: Run native filesystem and cancellation regressions
-        run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin|Handoff"
+        run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin|Handoff|Glob"
       # Durable sessions run natively here: the disk store and journal, and on
       # Windows the ConPTY/job-object process layer (winproc).
       - name: Run native session tests

@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -399,4 +402,163 @@ func TestGlobSkipsPrivateRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertGlobMatches(t, result, []string{"visible/keep.go"})
+}
+
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := canonicalGuardPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A build or package install may delete a directory between the moment it is seen
+// and the moment it is opened. Remove one at every cancellation check in turn.
+func TestGlobSkipsDirectoryRemovedDuringSearch(t *testing.T) {
+	h := New(NewPathGuard(nil), 64*1024)
+	for removeAt := 1; ; removeAt++ {
+		root := canonicalTempDir(t)
+		writeGlobFixture(t, root, "gone/deep/file.go", "keep/keep.go")
+		removed := false
+		ctx := &checkingContext{Context: context.Background(), check: func(n int) error {
+			if n == removeAt {
+				removed = true
+				return os.RemoveAll(filepath.Join(root, "gone"))
+			}
+			return nil
+		}}
+		result, err := h.GlobContext(ctx, map[string]any{"cwd": root, "pattern": "**/*.go"})
+		if err != nil {
+			t.Fatalf("directory removed at check %d failed the search: %v", removeAt, err)
+		}
+		if matches := result.(map[string]any)["matches"].([]string); !slices.Contains(matches, "keep/keep.go") {
+			t.Fatalf("directory removed at check %d lost other results: %v", removeAt, matches)
+		}
+		if !removed {
+			if removeAt < 5 {
+				t.Fatalf("search made only %d checks", removeAt-1)
+			}
+			return
+		}
+	}
+}
+
+func TestGlobOnlyRootErrorsFailTheSearch(t *testing.T) {
+	root := canonicalTempDir(t)
+	writeGlobFixture(t, root, "file")
+	w := &globWalk{guard: NewPathGuard(nil), parent: context.Background(), ctx: context.Background(), pattern: "**"}
+	for _, dir := range []string{filepath.Join(root, "missing"), filepath.Join(root, "file")} {
+		if listing := w.list(globDir{dir: dir, relative: "child", depth: 1}); listing.err != nil {
+			t.Fatalf("subdirectory %q failed the search: %v", dir, listing.err)
+		}
+		if listing := w.list(globDir{dir: dir}); listing.err == nil {
+			t.Fatalf("root %q was silently skipped", dir)
+		}
+	}
+}
+
+func TestGlobSkipsUnreachableSubdirectories(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions and a non-root user")
+	}
+	root := canonicalTempDir(t)
+	writeGlobFixture(t, root, "listed/child/b.go", "open/d.go")
+	// Its entries can be named but not entered.
+	listed := filepath.Join(root, "listed")
+	if err := os.Chmod(listed, 0400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(listed, 0700) })
+	h := New(NewPathGuard([]string{root}), 64*1024)
+	result, err := h.GlobContext(context.Background(), map[string]any{"cwd": root, "pattern": "**/*.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertGlobMatches(t, result, []string{"open/d.go"})
+}
+
+func TestGlobResultsDoNotDependOnScheduling(t *testing.T) {
+	root := canonicalTempDir(t)
+	var paths []string
+	for dir := range 80 {
+		for file := range 3 {
+			paths = append(paths, fmt.Sprintf("d%02d/sub/f%d.txt", dir, file))
+		}
+	}
+	writeGlobFixture(t, root, paths...)
+	// Equal times leave the order to the walk itself.
+	same := time.Unix(1700000000, 0)
+	for _, path := range paths {
+		if err := os.Chtimes(filepath.Join(root, filepath.FromSlash(path)), same, same); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New(NewPathGuard([]string{root}), 64*1024)
+	for _, limits := range []map[string]any{{"maxResults": 1000}, {"maxResults": 50}, {"maxBytes": 500}} {
+		params := map[string]any{"cwd": root, "pattern": "**/*.txt"}
+		maps.Copy(params, limits)
+		var first []string
+		for run := range 20 {
+			result, err := h.GlobContext(context.Background(), params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matches := result.(map[string]any)["matches"].([]string)
+			if run == 0 {
+				first = matches
+			} else if !slices.Equal(first, matches) {
+				t.Fatalf("%v: run %d returned %v, first run returned %v", limits, run, matches, first)
+			}
+		}
+	}
+}
+
+func TestGlobResolvesOpenedDirectory(t *testing.T) {
+	base := canonicalTempDir(t)
+	first, second := filepath.Join(base, "first"), filepath.Join(base, "second")
+	writeGlobFixture(t, first, "a.go")
+	writeGlobFixture(t, second, "b.go")
+	f, err := os.Open(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w := &globWalk{guard: NewPathGuard([]string{first, second})}
+	if dir, err := w.resolveOpened(f, first); err != nil || dir != first {
+		t.Fatalf("opened directory: dir=%q err=%v", dir, err)
+	}
+	if dir, err := w.resolveOpened(f, second); err == nil {
+		t.Fatalf("another directory resolved to %q", dir)
+	}
+	link := filepath.Join(base, "link")
+	requireSymlink(t, first, link)
+	if dir, err := w.resolveOpened(f, link); err != nil || dir != first {
+		t.Fatalf("link to the opened directory: dir=%q err=%v", dir, err)
+	}
+	w.guard = NewPathGuard([]string{second})
+	if dir, err := w.resolveOpened(f, link); err == nil {
+		t.Fatalf("directory outside the rules resolved to %q", dir)
+	}
+}
+
+func TestGlobUnreadableDirectoryDoesNotHideLimitedResults(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix permissions and a non-root user")
+	}
+	root := canonicalTempDir(t)
+	writeGlobFixture(t, root, "closed/a.go", "open/deep/b.go", "open/deep/c.go")
+	closed := filepath.Join(root, "closed")
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0700) })
+	h := New(NewPathGuard([]string{root}), 64*1024)
+	result, err := h.GlobContext(context.Background(), map[string]any{"cwd": root, "pattern": "**/*.go", "maxResults": 1})
+	if err != nil || result.(map[string]any)["truncated"] != true {
+		t.Fatalf("limited search: result=%v err=%v", result, err)
+	}
+	if _, err := h.GlobContext(context.Background(), map[string]any{"cwd": root, "pattern": "**/*.go"}); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("complete search should report the unreadable directory: %v", err)
+	}
 }
