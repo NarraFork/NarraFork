@@ -66,7 +66,7 @@ export const CI_RELEASE_TARGETS = [
 ] as const;
 export type CiReleaseTarget = (typeof CI_RELEASE_TARGETS)[number]["target"];
 
-/** Temporary exception: recover only this immutable official build without macOS arm64. */
+/** Only v0.11.0 is eligible for the separate macOS arm64 backfill. */
 export const DEFERRED_MAC = {
 	tag: "v0.11.0",
 	version: "0.11.0",
@@ -75,22 +75,37 @@ export const DEFERRED_MAC = {
 	runAttempt: 1,
 	workflowCommit: "fbd98b4fb2614a61998f88a23229221ea897ffd6",
 	controlDigest: "sha256:46f85e4478d676a5f73a6db108bb18fdab56bca29850555e19b3ddd9299636ed",
+	peerAction: "build",
 } as const;
+export const DEFERRED_MAC_BUILDS = [
+	DEFERRED_MAC,
+	{
+		tag: "v0.11.3",
+		version: "0.11.3",
+		commit: "10f671afb3b656415428efbe82cd33995955642e",
+		runId: 52751311259,
+		runAttempt: 1,
+		workflowCommit: "10f671afb3b656415428efbe82cd33995955642e",
+		controlDigest: "sha256:fbbe4eb4afb00622d13e927d81f62efb0c5e48c459ac8d83c0f53145ae6a64da",
+		peerAction: "reuse",
+	},
+] as const;
 export const DEFERRED_MAC_TARGETS = CI_RELEASE_TARGETS.filter(
 	({ target }) => target !== "darwin-arm64",
 );
 
-export function isDeferredMacRun(
+export function deferredMacBuild(
 	repository: string,
 	runId: number,
 	runAttempt: number,
 	workflowCommit: string,
-): boolean {
-	return (
-		repository === CI_RELEASE_REPOSITORY &&
-		runId === DEFERRED_MAC.runId &&
-		runAttempt === DEFERRED_MAC.runAttempt &&
-		workflowCommit === DEFERRED_MAC.workflowCommit
+) {
+	if (repository !== CI_RELEASE_REPOSITORY) return undefined;
+	return DEFERRED_MAC_BUILDS.find(
+		(build) =>
+			runId === build.runId &&
+			runAttempt === build.runAttempt &&
+			workflowCommit === build.workflowCommit,
 	);
 }
 
@@ -99,13 +114,19 @@ export function ciReleaseTargets(
 	plan: CiReleasePlan,
 ): readonly (typeof CI_RELEASE_TARGETS)[number][] {
 	const source = plan.buildSource;
+	if (source?.platforms.length !== DEFERRED_MAC_TARGETS.length) return CI_RELEASE_TARGETS;
+	const deferred = deferredMacBuild(
+		plan.repository,
+		source.runId,
+		source.runAttempt,
+		source.workflowCommit,
+	);
 	if (
-		source?.platforms.length === DEFERRED_MAC_TARGETS.length &&
-		plan.tag === DEFERRED_MAC.tag &&
-		plan.version === DEFERRED_MAC.version &&
-		plan.commit === DEFERRED_MAC.commit &&
-		isDeferredMacRun(plan.repository, source.runId, source.runAttempt, source.workflowCommit) &&
-		source.controlArtifact.digest === DEFERRED_MAC.controlDigest &&
+		deferred &&
+		plan.tag === deferred.tag &&
+		plan.version === deferred.version &&
+		plan.commit === deferred.commit &&
+		source.controlArtifact.digest === deferred.controlDigest &&
 		DEFERRED_MAC_TARGETS.every(({ target }) => source.platforms.some((p) => p.target === target))
 	)
 		return DEFERRED_MAC_TARGETS;

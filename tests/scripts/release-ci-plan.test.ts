@@ -904,8 +904,19 @@ describe("CI release plan trust boundary", () => {
 });
 
 describe("original build provenance plan contract", () => {
-	test("only the exact official source identity and seven specific targets qualify", () => {
-		const { tag, version, runId, runAttempt, workflowCommit: origin, controlDigest } = DEFERRED_MAC;
+	test.each([
+		DEFERRED_MAC,
+		{
+			tag: "v0.11.3",
+			version: "0.11.3",
+			commit: "10f671afb3b656415428efbe82cd33995955642e",
+			runId: 52751311259,
+			runAttempt: 1,
+			workflowCommit: "10f671afb3b656415428efbe82cd33995955642e",
+			controlDigest: "sha256:fbbe4eb4afb00622d13e927d81f62efb0c5e48c459ac8d83c0f53145ae6a64da",
+		},
+	])("$tag requires the exact official source identity and seven specific targets", (build) => {
+		const { tag, version, runId, runAttempt, workflowCommit: origin, controlDigest } = build;
 		const platforms = CI_RELEASE_TARGETS.map(({ target }, index) => ({
 			target,
 			artifact: { id: 10 + index, digest: `sha256:${"a".repeat(64)}`, size: 100 },
@@ -923,11 +934,11 @@ describe("original build provenance plan contract", () => {
 			repository: CI_RELEASE_REPOSITORY,
 			tag,
 			version,
-			commit: DEFERRED_MAC.commit,
+			commit: build.commit,
 			workflowCommit,
 			bunVersion: CI_RELEASE_BUN,
 			channel: "stable",
-			changelog: { ...changelog, version },
+			changelog: { ...changelog, version, channel: "stable" },
 			runId: 123,
 			runAttempt: 1,
 			baselines: [],

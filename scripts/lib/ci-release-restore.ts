@@ -23,7 +23,7 @@ import {
 	CI_RELEASE_TARGETS,
 	CI_RELEASE_WORKFLOW,
 	ciReleaseTargets,
-	DEFERRED_MAC,
+	DEFERRED_MAC_BUILDS,
 	DEFERRED_MAC_TARGETS,
 } from "./ci-release-types";
 import type { GhRunner } from "./github-release";
@@ -85,7 +85,6 @@ export const REQUIRED_RELEASE_REVERIFY_JOBS = requiredReverifyJobs(CI_RELEASE_TA
 const DEFERRED_REVERIFY_JOBS = [
 	...requiredReverifyJobs(DEFERRED_MAC_TARGETS),
 	"Restore original remote frontend",
-	"Restore original peer bundle",
 ];
 
 type SourceJob = {
@@ -351,15 +350,19 @@ export async function restoreCiReleaseBundle(options: RestoreCiReleaseBundleOpti
 	const reverifyJobs = successfulSourceJobs(jobs, REQUIRED_RELEASE_REVERIFY_JOBS);
 	// Before downloading, admit only a complete proof for a known matrix. The manifest
 	// and the original control archive below must then independently authorize that matrix.
+	const deferred = DEFERRED_MAC_BUILDS.find(
+		({ tag }) => repository === CI_RELEASE_REPOSITORY && tag === options.tag,
+	);
 	const deferredJobs =
-		repository === CI_RELEASE_REPOSITORY &&
-		options.tag === DEFERRED_MAC.tag &&
+		deferred !== undefined &&
 		!jobs.some(
 			({ name }) =>
 				(name.startsWith("Restore original platform (") || name.startsWith("Smoke (")) &&
 				!DEFERRED_REVERIFY_JOBS.includes(name),
 		) &&
-		successfulSourceJobs(jobs, DEFERRED_REVERIFY_JOBS);
+		successfulSourceJobs(jobs, DEFERRED_REVERIFY_JOBS) &&
+		(deferred.peerAction === "reuse" ||
+			successfulSourceJobs(jobs, ["Restore original peer bundle"]));
 	if (!originalBuildJobs && !reverifyJobs && !deferredJobs)
 		throw new Error("Source job missing, duplicate or unsuccessful; no complete release proof");
 	const name = `release-bundle-${sourceRunId}-${source.run_attempt}`;

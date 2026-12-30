@@ -33,9 +33,8 @@ import {
 	type CiReleaseBuildSource,
 	type CiReleasePlan,
 	type CiReleaseTarget,
-	DEFERRED_MAC,
 	DEFERRED_MAC_TARGETS,
-	isDeferredMacRun,
+	deferredMacBuild,
 } from "./ci-release-types";
 import type { GhRunner } from "./github-release";
 import { restoreRemotePeerReleasePlan } from "./remote-peer-release-prepare";
@@ -358,10 +357,10 @@ async function readSource(
 		}
 		jobIds.add(job.id);
 	}
-	// Only this exact source run can use the reduced matrix. Missing jobs never select it.
+	// Only pinned source runs can use the reduced matrix. Missing jobs never select it.
 	const deferred =
 		requested.length !== 1 &&
-		isDeferredMacRun(repository, sourceRunId, sourceRunAttempt, source.head_sha);
+		deferredMacBuild(repository, sourceRunId, sourceRunAttempt, source.head_sha);
 	const targets = deferred ? DEFERRED_MAC_TARGETS.map(({ target }) => target) : requested;
 	for (const name of [
 		"Release preflight",
@@ -437,7 +436,7 @@ async function readSource(
 		`release-control-${sourceRunId}-${sourceRunAttempt}`,
 		CONTROL_LIMIT,
 	);
-	if (deferred && control.digest !== DEFERRED_MAC.controlDigest)
+	if (deferred && control.digest !== deferred.controlDigest)
 		throw new Error("Deferred macOS original control digest mismatch");
 	const platforms = [];
 	for (const target of targets) {
@@ -477,7 +476,13 @@ async function readSource(
 	}
 	// Both preparation and frozen-source rechecks compare the same projected baselines.
 	if (deferred) {
-		if (!original.remoteFrontend || original.remotePeer?.action !== "build")
+		if (
+			original.tag !== deferred.tag ||
+			original.version !== deferred.version ||
+			original.commit !== deferred.commit
+		)
+			throw new Error("Deferred macOS original control plan identity mismatch");
+		if (!original.remoteFrontend || original.remotePeer?.action !== deferred.peerAction)
 			throw new Error("Deferred macOS build lacks original peer or remote frontend proof");
 		original = {
 			...original,

@@ -37,6 +37,7 @@ import {
 	type CiReleasePlan,
 	ciReleaseTargets,
 	DEFERRED_MAC,
+	DEFERRED_MAC_BUILDS,
 } from "../../scripts/lib/ci-release-types";
 import { REMOTE_PEER_NATIVE_CONTRACT } from "../../scripts/lib/remote-peer-release-inputs";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
@@ -709,7 +710,7 @@ function reverifiedFixture(deferred?: CiReleasePlan) {
 		? [
 				...REQUIRED_RELEASE_REVERIFY_JOBS.filter((name) => !name.endsWith("(darwin-arm64)")),
 				"Restore original remote frontend",
-				"Restore original peer bundle",
+				...(deferred.remotePeer?.action === "build" ? ["Restore original peer bundle"] : []),
 			]
 		: REQUIRED_RELEASE_REVERIFY_JOBS;
 	if (deferred) {
@@ -781,8 +782,11 @@ function reverifiedFixture(deferred?: CiReleasePlan) {
 	};
 }
 
-function deferredFixture() {
-	const { tag, version, commit, runId, runAttempt, workflowCommit } = DEFERRED_MAC;
+function deferredFixture(
+	build: (typeof DEFERRED_MAC_BUILDS)[number],
+	reuse = build.tag === "v0.11.3",
+) {
+	const { tag, version, commit, runId, runAttempt, workflowCommit } = build;
 	const baselines = CI_RELEASE_TARGETS.map(({ target, platform, suffix }, index) => {
 		const name = `narrafork-0.10.1-${suffix}`;
 		const metadata = computeBinaryMetadataFromBuffer(name, Buffer.from("old"), {
@@ -811,14 +815,15 @@ function deferredFixture() {
 		runAttempt,
 		workflowCommit,
 		defaultBranch: "main",
-		changelog: { ...plan.changelog, version },
+		changelog: { ...plan.changelog, version, channel: "stable" },
 		remoteFrontend: REMOTE_FRONTEND_CAPABILITY,
 		remotePeer: {
-			action: "build",
+			action: reuse ? "reuse" : "build",
 			version: "0.2.0-alpha.6",
 			protocolVersion: 2,
 			tag: "remote-peer-v0.2.0-alpha.6",
-			sourceCommit: commit,
+			sourceCommit: reuse ? DEFERRED_MAC.commit : commit,
+			...(reuse ? { manifestSha256: "e".repeat(64) } : {}),
 			inputsSha256: "c".repeat(64),
 			nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
 		},
@@ -826,9 +831,9 @@ function deferredFixture() {
 	});
 }
 
-describe("v0.11.0 deferred macOS provenance", () => {
+describe.each(DEFERRED_MAC_BUILDS)("$tag deferred macOS provenance", (build) => {
 	test("projects only the pinned original build and verifies the same frozen bytes in a later publisher", async () => {
-		const { state, originalPlan, originalJobs, artifacts, options } = deferredFixture();
+		const { state, originalPlan, originalJobs, artifacts, options } = deferredFixture(build);
 		const prepare = (target?: string) =>
 			prepareCiReleaseBuild({
 				...options,
@@ -840,10 +845,10 @@ describe("v0.11.0 deferred macOS provenance", () => {
 			});
 		// This synthetic control has all the pinned identities but cannot match the real digest.
 		await expect(prepare()).rejects.toThrow("control digest mismatch");
-		const { controlDigest } = DEFERRED_MAC;
+		const { controlDigest } = build;
 		try {
 			// Pin the fixture ZIP only for this isolated test. Download/hash checks remain real.
-			Object.assign(DEFERRED_MAC, { controlDigest: artifacts[0].digest });
+			Object.assign(build, { controlDigest: artifacts[0].digest });
 			const prepared = await prepare();
 			const targets = CI_RELEASE_TARGETS.filter(({ target }) => target !== "darwin-arm64");
 			expect(prepared.buildSource?.platforms.map(({ target }) => target)).toEqual(
@@ -853,15 +858,27 @@ describe("v0.11.0 deferred macOS provenance", () => {
 				targets.map(({ platform }) => platform),
 			);
 			expect(prepared.buildSource?.remoteFrontend?.id).toBe(810);
-			expect(prepared.remotePeer).toMatchObject({
-				action: "restore",
-				nativeContract: REMOTE_PEER_NATIVE_CONTRACT,
-				buildSource: {
-					runId: originalPlan.runId,
-					runAttempt: originalPlan.runAttempt,
-					workflowCommit: originalPlan.workflowCommit,
-				},
-			});
+			if (originalPlan.remotePeer?.action === "reuse") {
+				expect(prepared.remotePeer).toEqual(originalPlan.remotePeer);
+				state.jobs.push({
+					...state.jobs[0],
+					id: 999,
+					name: "Restore original peer bundle",
+					conclusion: "skipped",
+				});
+			} else {
+				if (originalPlan.remotePeer?.action !== "build")
+					throw new Error("Missing original peer build");
+				expect(prepared.remotePeer).toEqual({
+					...originalPlan.remotePeer,
+					action: "restore",
+					buildSource: {
+						runId: originalPlan.runId,
+						runAttempt: originalPlan.runAttempt,
+						workflowCommit: originalPlan.workflowCommit,
+					},
+				});
+			}
 			const diagnostic = await prepare("linux-arm64");
 			expect(diagnostic.buildSource?.platforms).toHaveLength(1);
 			expect(diagnostic.baselines).toEqual(originalPlan.baselines);
@@ -882,18 +899,46 @@ describe("v0.11.0 deferred macOS provenance", () => {
 			job.conclusion = "success";
 			state.manifest.plan = prepared;
 			await addRemoteAssets(state);
+			if (prepared.remotePeer?.action === "reuse") {
+				state.manifest.plan = {
+					...prepared,
+					remotePeer: { ...prepared.remotePeer, manifestSha256: "f".repeat(64) },
+				};
+				state.repack();
+				await expect(restoreCiReleaseBundle(options)).rejects.toThrow("peer build identity");
+				state.manifest.plan = prepared;
+				state.repack();
+			}
 			const restored = await restoreCiReleaseBundle(options);
 			expect(restored.plan).toEqual(prepared);
 			expect(readFileSync(join(restored.destination, "manifest.json"))).toEqual(
 				readFileSync(join(state.bundle, "manifest.json")),
 			);
 		} finally {
-			Object.assign(DEFERRED_MAC, { controlDigest });
+			Object.assign(build, { controlDigest });
+		}
+	});
+
+	test("rejects a pinned control with the other release's peer action", async () => {
+		const { options, artifacts } = deferredFixture(build, build.tag !== "v0.11.3");
+		const { controlDigest } = build;
+		try {
+			Object.assign(build, { controlDigest: artifacts[0].digest });
+			await expect(
+				prepareCiReleaseBuild({
+					...options,
+					sourceRunId: build.runId,
+					sourceRunAttempt: build.runAttempt,
+					publish: false,
+				}),
+			).rejects.toThrow(/peer/i);
+		} finally {
+			Object.assign(build, { controlDigest });
 		}
 	});
 
 	test("rejects incomplete, wrong-platform and unrelated seven-job sets before downloading", async () => {
-		const { state, options } = deferredFixture();
+		const { state, options } = deferredFixture(build);
 		for (const job of state.jobs) {
 			job.conclusion = "skipped";
 			await expect(restoreCiReleaseBundle(options)).rejects.toThrow("Source job");
@@ -911,7 +956,7 @@ describe("v0.11.0 deferred macOS provenance", () => {
 	});
 
 	test("seven native job pairs alone cannot qualify an eight-platform manifest", async () => {
-		const { state, options } = deferredFixture();
+		const { state, options } = deferredFixture(build);
 		delete state.manifest.plan.buildSource;
 		state.repack();
 		await expect(restoreCiReleaseBundle(options)).rejects.toThrow("source CI and build proof");
