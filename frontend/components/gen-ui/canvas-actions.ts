@@ -25,14 +25,7 @@ import {
 	REQUEST_FIELD_LIMITS,
 } from "@shared/gen-ui-request";
 import { fileTargetFromHref } from "@shared/markdown-file-path";
-import {
-	useCallback,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { prepareCanvasCommand, type PreparedCommand } from "./canvas-commands";
 import { useOpenCanvas, useViewConversation } from "./canvas-navigation";
@@ -542,22 +535,27 @@ export function useCanvasActions(
 		],
 	);
 	const [actsDirectly, setActsDirectly] = useLocalPref("narrafork_canvas_actions");
-	const ownCanvas = useRef<Promise<boolean> | undefined>(undefined);
-	/** The viewer's switch covers canvases of their own sessions. Someone else's agent wrote the
-	 * others, so there a button is always read out first. */
-	const isOwn = useCallback(() => {
-		ownCanvas.current ??= narratorsApi
-			.getNarrator(narratorId)
-			.then((row) => {
-				const { ownerUserId } = row as { ownerUserId?: string | null };
-				return !ownerUserId || ownerUserId === getAuthSnapshot().userId;
-			})
-			.catch(() => {
-				ownCanvas.current = undefined;
-				return false;
-			});
-		return ownCanvas.current;
-	}, [narratorId]);
+	const isOwn = useMemo(() => {
+		let inFlightOwnershipCheck: Promise<boolean> | undefined;
+		const check = async () => {
+			if (!owner.userId || owner !== getAuthSnapshot()) return false;
+			let row = await narratorsApi.getNarrator(narratorId);
+			// Like the server ACL, judge a subagent by its root, not its copied owner.
+			if (row.type === "subagent") {
+				if (!row.aclRootNarratorId) return false;
+				row = await narratorsApi.getNarrator(row.aclRootNarratorId);
+			}
+			return owner === getAuthSnapshot() && row.ownerUserId === owner.userId;
+		};
+		return () => {
+			inFlightOwnershipCheck ??= check()
+				.catch(() => false)
+				.finally(() => {
+					inFlightOwnershipCheck = undefined;
+				});
+			return inFlightOwnershipCheck;
+		};
+	}, [narratorId, owner]);
 	const inTree = useCallback(
 		({ id, aclRootNarratorId }: Record<string, unknown>) =>
 			id === narratorId || id === conversationId || aclRootNarratorId === narratorId,

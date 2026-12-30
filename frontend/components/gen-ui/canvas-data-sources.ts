@@ -129,6 +129,7 @@ function watchNarrators(
 			signal: AbortSignal,
 			admit: (row: Row) => Promise<void>,
 		) => Promise<{ items: CanvasNarrator[]; nextCursor?: string | null }>;
+		live: boolean;
 		branch?: boolean;
 		recentTools?: boolean;
 		/** The set of rows can change (a list), not only their contents. */
@@ -150,6 +151,12 @@ function watchNarrators(
 	let reloadDue = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const subscription = ws.subscribe([], { kind: "activity" });
+	// Only a snapshot (including an empty one) establishes the initial tool history.
+	const snapshots = !options.live && options.recentTools ? new Set<string>() : undefined;
+	const deadline =
+		!options.live && (options.branch || options.recentTools)
+			? setTimeout(() => emit({ status: "error", code: "failed" }), 30_000)
+			: undefined;
 
 	const admit = async (row: Row) => {
 		if (options.recentTools) readable.set(String(row.id), await mayReadToolInputs(row));
@@ -160,6 +167,13 @@ function watchNarrators(
 		);
 	const publish = () => {
 		if (signal.aborted || !page) return;
+		if (
+			!options.live &&
+			page.items.some(
+				({ id }) => (options.branch && !branches.has(id)) || (snapshots && !snapshots.has(id)),
+			)
+		)
+			return;
 		const { nextCursor } = page;
 		emit({
 			status: "live",
@@ -205,9 +219,10 @@ function watchNarrators(
 			loading = undefined;
 			page = { ...next, items: next.items.map((row) => ({ ...row, ...during.get(row.id) })) };
 			const ids = page.items.map((row) => row.id);
-			publish();
-			ws.updateSubscription(subscription, ids);
+			// Publishing a read can synchronously unsubscribe this handle.
+			if (options.live || options.recentTools) ws.updateSubscription(subscription, ids);
 			if (options.branch) void loadBranches(ids.filter((id) => !branches.has(id)));
+			publish();
 		} catch (error) {
 			if (signal.aborted || loading !== current) return;
 			loading = undefined;
@@ -305,6 +320,7 @@ function watchNarrators(
 				(frame) => {
 					const id = text(frame.narratorId);
 					if (!id || !page?.items.some((row) => row.id === id)) return;
+					if (frame.type === "activity_snapshot") snapshots?.add(id);
 					const next = applyActivityEvent(activity, frame);
 					if (next === activity) return;
 					activity = next;
@@ -325,6 +341,7 @@ function watchNarrators(
 		controller.abort();
 		loading?.abort();
 		clearTimeout(timer);
+		clearTimeout(deadline);
 		offConnection();
 		ws.removeListener(listener);
 		if (tools) ws.removeListener(tools);
@@ -447,7 +464,7 @@ export function toCanvasGraph(topology: CommunicationTopology): CanvasNarratorGr
 
 const source = <T>(
 	parse: (input: Row) => T | null,
-	watch: (input: T, emit: Emit) => () => void,
+	watch: (input: T, emit: Emit, live: boolean) => () => void,
 ): CanvasDataSource => ({ parse, watch: watch as CanvasDataSource["watch"] });
 
 /** Refuse an unknown field: a misspelt filter must not quietly return everything. */
@@ -477,7 +494,7 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 					cursor?: string;
 				};
 			},
-			(input, emit) =>
+			(input, emit, live) =>
 				watchNarrators(
 					deps,
 					{
@@ -485,6 +502,7 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 							const { items, nextCursor } = await api.listNarratorsPaginated(input);
 							return { items: items.map(toCanvasNarrator), nextCursor };
 						},
+						live,
 						openEnded: input.cursor === undefined,
 					},
 					emit,
@@ -505,24 +523,26 @@ export function createCanvasDataSources(deps: CanvasDataDependencies): CanvasDat
 					return null;
 				return { ids: [...new Set(ids as string[])], branch, recentTools };
 			},
-			({ ids, branch, recentTools }, emit) =>
+			({ ids, branch, recentTools }, emit, live) =>
 				watchNarrators(
 					deps,
 					{
 						load: async (signal, admit) => {
-							const rows = new Map<string, CanvasNarrator>();
+							const rows = new Map<string, Row>();
 							await eachLimited(ids, async (id) => {
 								signal.throwIfAborted();
 								try {
-									const row = (await api.getNarrator(id, signal)) as Row;
-									await admit(row);
-									rows.set(id, toCanvasNarrator(row));
+									rows.set(id, (await api.getNarrator(id, signal)) as Row);
 								} catch (error) {
 									if (!isDenied(error)) throw error;
 								}
 							});
-							return { items: ids.flatMap((id) => rows.get(id) ?? []) };
+							signal.throwIfAborted();
+							const items = ids.map((id) => rows.get(id)).filter((row) => row !== undefined);
+							if (recentTools) await Promise.all(items.map(admit));
+							return { items: items.map(toCanvasNarrator) };
 						},
+						live,
 						branch,
 						recentTools,
 					},

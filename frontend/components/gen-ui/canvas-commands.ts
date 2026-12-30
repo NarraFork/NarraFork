@@ -1,4 +1,4 @@
-import { ApiError } from "@frontend/lib/api/client";
+import { ApiError, getAuthSnapshot } from "@frontend/lib/api/client";
 import { modelCatalogApi } from "@frontend/lib/api/model-catalog";
 import { narratorCommunicationApi } from "@frontend/lib/api/narrator-communication";
 import { narratorsApi } from "@frontend/lib/api/narrators";
@@ -38,6 +38,8 @@ export async function prepareCanvasCommand(
 	signal: AbortSignal,
 	client: CanvasCommandApi = api,
 ): Promise<PreparedCommand> {
+	// The host checks the first write. Each later request would otherwise pick up a new login.
+	const owner = getAuthSnapshot();
 	const nameOf = async (id: string) => {
 		const { title, handle } = (await client.getNarrator(id, signal)) as {
 			title?: string | null;
@@ -60,7 +62,7 @@ export async function prepareCanvasCommand(
 			steps,
 			run: async () => {
 				const created = await client.createNarrator({ title, model, contextProjectId: projectId });
-				if (message) await send(String(created.id), message);
+				if (message && getAuthSnapshot() === owner) await send(String(created.id), message);
 			},
 		};
 	}
@@ -89,7 +91,10 @@ export async function prepareCanvasCommand(
 			return {
 				steps: parts.map(([text]) => text),
 				run: async () => {
-					for (const [, change] of parts) await change();
+					for (const [, change] of parts) {
+						if (getAuthSnapshot() !== owner) return;
+						await change();
+					}
 				},
 			};
 		}

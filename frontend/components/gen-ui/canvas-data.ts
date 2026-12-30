@@ -14,7 +14,8 @@ import {
 export interface CanvasDataSource {
 	/** The input this source accepts, or null when it is not valid. */
 	parse(input: Record<string, unknown>): unknown;
-	watch(input: never, emit: (update: CanvasDataUpdate) => void): () => void;
+	/** A one-time read closes synchronously on the first result, so it must be complete. */
+	watch(input: never, emit: (update: CanvasDataUpdate) => void, live: boolean): () => void;
 }
 export type CanvasDataSources = Record<CanvasDataQuery, CanvasDataSource>;
 
@@ -68,7 +69,8 @@ export class CanvasDataHost {
 		const entry: Entry = {
 			live: live === true,
 			stop: null,
-			start: () => source.watch(parsed as never, (update) => this.accept(id, entry, update)),
+			start: () =>
+				source.watch(parsed as never, (update) => this.accept(id, entry, update), entry.live),
 			postedAt: 0,
 		};
 		this.entries.set(id, entry);
