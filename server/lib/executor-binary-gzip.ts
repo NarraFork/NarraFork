@@ -61,15 +61,16 @@ async function make(source: string, target: string): Promise<GzipArtifact | null
 /** Whether an Accept-Encoding header accepts gzip (not refused with q=0). */
 export function acceptsGzip(header: string | null | undefined): boolean {
 	if (!header) return false;
+	let wildcard = false;
 	for (const part of header.split(",")) {
-		const [name, ...params] = part.trim().toLowerCase().split(";");
-		if (name.trim() !== "gzip" && name.trim() !== "x-gzip" && name.trim() !== "*") continue;
-		const q = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
-		if (q && Number(q.slice(2)) === 0) {
-			if (name.trim() !== "*") return false;
-			continue;
-		}
-		return true;
+		const [name, ...params] = part
+			.toLowerCase()
+			.split(";")
+			.map((p) => p.trim());
+		const q = params.find((p) => p.startsWith("q="));
+		const accepted = !q || Number(q.slice(2)) > 0;
+		if (name === "gzip" || name === "x-gzip") return accepted;
+		if (name === "*") wildcard = accepted;
 	}
-	return false;
+	return wildcard;
 }

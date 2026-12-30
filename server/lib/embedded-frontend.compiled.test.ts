@@ -61,7 +61,7 @@ const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
 	return embeddedAssetResponse(asset, request.headers.get("accept-encoding") ?? undefined, { "Content-Type": "text/plain" });
 } });
 const results = [];
-for (const url of assets.keys()) for (const encoding of ["gzip, br", "identity", "gzip;q=0"]) {
+for (const url of assets.keys()) for (const encoding of ["gzip, br", "identity", "gzip;q=0", "*;q=1, gzip;q=0", "gzip;q=0, *;q=1", "*"]) {
 	const response = await fetch(new URL(url, server.url), { headers: { "Accept-Encoding": encoding }, decompress: false });
 	const body = new Uint8Array(await response.arrayBuffer());
 	const gzip = response.headers.get("content-encoding") === "gzip";
@@ -106,7 +106,7 @@ console.log(JSON.stringify({ results, js: Bun.CryptoHasher.hash("sha256", runtim
 			results: output.results.map(({ url, encoding }) => ({
 				url,
 				encoding,
-				gzip: isPacked(url) && encoding === "gzip, br",
+				gzip: isPacked(url) && (encoding === "gzip, br" || encoding === "*"),
 				vary: isPacked(url) ? "Accept-Encoding" : null,
 				status: 200,
 				sha: sha256(files[url]),
@@ -114,7 +114,7 @@ console.log(JSON.stringify({ results, js: Bun.CryptoHasher.hash("sha256", runtim
 			js: sha256(script),
 			css: files["/plugin-runtime/vendor.css"].length,
 		} as unknown as typeof output);
-		expect(output.results).toHaveLength(assets.size * 3);
+		expect(output.results).toHaveLength(assets.size * 6);
 	} finally {
 		await rm(temp, { recursive: true, force: true });
 	}
