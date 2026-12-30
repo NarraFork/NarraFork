@@ -93,7 +93,7 @@ mock.module("../../lib/agent/provider", () => ({
 }));
 
 const { writeSpecFile } = await import("../spec-vfs-service");
-const { closeNarrator, interruptAndWaitForIdle, interruptNarrator, sendMessage } =
+const { closeNarrator, interruptAndWaitForIdle, interruptNarrator, isLoopRunning, sendMessage } =
 	await import("../narrator-session");
 
 async function waitFor(
@@ -127,12 +127,15 @@ async function insertIdleNarrator(narratorId: string): Promise<void> {
 	});
 }
 
-async function narratorStatus(narratorId: string): Promise<string | undefined> {
-	const narrator = await db.query.narrators.findFirst({
-		where: eq(narrators.id, narratorId),
-		columns: { status: true },
-	});
-	return narrator?.status;
+async function waitForIdle(narratorId: string, timeoutMs?: number): Promise<void> {
+	await waitFor(async () => {
+		if (isLoopRunning(narratorId)) return false;
+		const narrator = await db.query.narrators.findFirst({
+			where: eq(narrators.id, narratorId),
+			columns: { status: true },
+		});
+		return narrator?.status === "idle";
+	}, timeoutMs);
 }
 
 async function storedMessages(narratorId: string) {
@@ -149,14 +152,6 @@ async function guardNoteCount(narratorId: string): Promise<number> {
 			(block) => block.type === "system_injection" && block.source === "interrupt_task_guard",
 		),
 	).length;
-}
-
-/**
- * The guard note is persisted after the narrator reports idle (the interrupt sets
- * the status first, then delivers the note), so a test must wait for it.
- */
-async function waitForGuardNotes(narratorId: string, count: number): Promise<void> {
-	await waitFor(async () => (await guardNoteCount(narratorId)) >= count, 15_000);
 }
 
 async function specContinuationCount(narratorId: string): Promise<number> {
@@ -215,24 +210,8 @@ describe("interrupt task guard", () => {
 		releaseChat?.();
 		await sendPromise;
 		releaseChat = null;
-		await waitFor(async () => (await narratorStatus(narratorId)) === "idle", 15_000);
+		await waitForIdle(narratorId, 15_000);
 		expect(gateOpened).toBe(true);
-
-		// The guard fired: one persisted system note whose contentJson carries the
-		// interrupt_task_guard system_injection block. contentJson may come back as
-		// a raw string from the driver, so parse defensively before matching.
-		await waitFor(async () => {
-			const messages = await storedMessages(narratorId);
-			return messages.some((message) => {
-				const blocks: unknown =
-					typeof message.contentJson === "string"
-						? JSON.parse(message.contentJson)
-						: message.contentJson;
-				return (blocks as Array<{ type?: string; source?: string }>).some(
-					(block) => block.type === "system_injection" && block.source === "interrupt_task_guard",
-				);
-			});
-		}, 15_000);
 
 		const guardMessage = (await storedMessages(narratorId)).find((message) => {
 			const blocks: unknown =
@@ -271,7 +250,7 @@ describe("interrupt task guard", () => {
 		// The next user turn must NOT be followed by a spec auto-continuation for
 		// the stale task — the one-shot suppression consumes exactly that turn.
 		await sendMessage(narratorId, "changed my mind", undefined, "en", false, null, null);
-		await waitFor(async () => (await narratorStatus(narratorId)) === "idle", 15_000);
+		await waitForIdle(narratorId, 15_000);
 		expect(await specContinuationCount(narratorId)).toBe(0);
 
 		closeNarrator(narratorId);
@@ -294,7 +273,7 @@ describe("interrupt task guard", () => {
 		expect(await interruptAndWaitForIdle(narratorId, { timeoutMs: 5_000 })).toBe(true);
 		await firstSend;
 		releaseChat = null;
-		await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
+		await waitForIdle(narratorId);
 
 		const replacement = sendMessage(
 			narratorId,
@@ -307,7 +286,7 @@ describe("interrupt task guard", () => {
 		);
 		await waitFor(() => providerCalls.length === 2);
 		await replacement;
-		await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
+		await waitForIdle(narratorId);
 
 		const refs = await db
 			.select({ messageId: narratorMessageRefs.messageId, seq: narratorMessageRefs.seq })
@@ -349,7 +328,7 @@ describe("interrupt task guard", () => {
 		expect(interruptNarrator(narratorId)).toBe(true);
 		releaseChat?.();
 		await sendPromise;
-		await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
+		await waitForIdle(narratorId);
 
 		expect(await guardNoteCount(narratorId)).toBe(0);
 		closeNarrator(narratorId);
@@ -380,14 +359,10 @@ describe("interrupt task guard", () => {
 			interruptNarrator(narratorId);
 			releaseChat?.();
 			await sendPromise;
-			await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
-			// The first interrupt's note ends its cleanup; only then can the next message run.
-			if (round === 0) await waitForGuardNotes(narratorId, 1);
+			await waitForIdle(narratorId);
+			expect(await guardNoteCount(narratorId)).toBe(1);
 		}
 
-		// The spec never changed between interrupts, so the second one stayed quiet.
-		await waitForGuardNotes(narratorId, 1);
-		expect(await guardNoteCount(narratorId)).toBe(1);
 		closeNarrator(narratorId);
 	});
 
@@ -407,8 +382,7 @@ describe("interrupt task guard", () => {
 		interruptNarrator(narratorId);
 		releaseChat?.();
 		await sendPromise;
-		await waitFor(async () => (await narratorStatus(narratorId)) === "idle");
-		await waitForGuardNotes(narratorId, 1);
+		await waitForIdle(narratorId);
 
 		const messages = await storedMessages(narratorId);
 		const block = messages
