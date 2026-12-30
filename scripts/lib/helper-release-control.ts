@@ -499,7 +499,7 @@ export async function assembleHelperReleaseBundle(
 			files.push({ ...actual, platform });
 		}
 	}
-	const licenseNames = helperReleaseLicenseFiles(plan.kind);
+	const licenseNames = helperReleaseLicenseFiles(plan.kind, plan.version);
 	const licenses = [];
 	for (const name of licenseNames) {
 		await copyFile(join(root, "licenses", "extra", name), join(output, name));

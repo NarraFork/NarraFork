@@ -52,7 +52,7 @@ const makeHelper = () => ({
 	),
 	licenses: HELPER_LICENSE_FILES.map((name) => byteIdentity(name, "license")),
 });
-const makeExecutor = () => ({
+const makeExecutor = (version: string, licenses: readonly string[]) => ({
 	schemaVersion: 1,
 	repository,
 	tag: `executor-v${version}`,
@@ -68,7 +68,7 @@ const makeExecutor = () => ({
 			}),
 		),
 	},
-	licenses: EXECUTOR_LICENSE_FILES.map((name) => byteIdentity(name, "license")),
+	licenses: licenses.map((name) => byteIdentity(name, "license")),
 });
 type Remote = {
 	id: number;
@@ -78,9 +78,9 @@ type Remote = {
 	published_at: string | null;
 	assets: { id: number; name: string; size: number; state: string; digest: string | null }[];
 };
-function fixture() {
+function fixture(executorVersion = version, licenses: readonly string[] = EXECUTOR_LICENSE_FILES) {
 	const helper = makeHelper();
-	const executor = makeExecutor();
+	const executor = makeExecutor(executorVersion, licenses);
 	const raws = new Map([
 		[HELPER_MANIFEST_FILENAME, `${JSON.stringify(helper)}\n`],
 		[EXECUTOR_MANIFEST_FILENAME, `${JSON.stringify(executor)}\n`],
@@ -107,7 +107,7 @@ function fixture() {
 	};
 	const executorRelease: Remote = {
 		id: 2,
-		tag_name: `executor-v${version}`,
+		tag_name: executor.tag,
 		draft: false,
 		prerelease: false,
 		published_at: "2026-10-09T00:00:00Z",
@@ -128,7 +128,7 @@ function fixture() {
 		if (args[1]?.includes("/git/ref/tags/"))
 			return JSON.stringify({ object: { type: "commit", sha: commit } });
 		if (args[1]?.endsWith(`/tags/${HELPER_RELEASE_TAG}`)) return JSON.stringify(helperRelease);
-		if (args[1]?.endsWith(`/tags/executor-v${version}`)) return JSON.stringify(executorRelease);
+		if (args[1]?.endsWith(`/tags/${executor.tag}`)) return JSON.stringify(executorRelease);
 		if (args[1] === `repos/${repository}/releases/1`) return JSON.stringify(helperRelease);
 		if (args[1] === `repos/${repository}/releases/2`) return JSON.stringify(executorRelease);
 		const all = [...helperRelease.assets, ...executorRelease.assets];
@@ -139,7 +139,7 @@ function fixture() {
 	const options = {
 		repository,
 		helpersTag: HELPER_RELEASE_TAG,
-		executorVersion: version,
+		executorVersion,
 		protocolVersion: 1,
 		run,
 	};
@@ -299,6 +299,28 @@ describe("actual helper tag refs", () => {
 });
 
 describe("read-only auxiliary dependency readiness", () => {
+	test("executor license checks use the component version that shipped", async () => {
+		const prior = [
+			"go-stdlib.txt",
+			"go-doublestar.txt",
+			"go-coder-websocket.txt",
+			"go-creack-pty.txt",
+			"go-x-sys.txt",
+			"go-purego.txt",
+		];
+		const quickJs = [...prior, "go-quickjs.txt"];
+		for (const [version, files] of [
+			["0.10.0", prior],
+			["0.11.2", quickJs],
+			["0.11.3", [...quickJs, "go-chardet.txt"]],
+		] as const) {
+			const result = await verifyPublishedHelperDependencies(fixture(version, files).options);
+			expect(result.executor.commit).toBe(commit);
+			await expect(
+				verifyPublishedHelperDependencies(fixture(version, files.slice(0, -1)).options),
+			).rejects.toThrow("Incomplete helper license materials");
+		}
+	});
 	test("checks same-repository fixed tags, exact twelve helpers and six executors", async () => {
 		const f = fixture();
 		const verified = await verifyPublishedHelperDependencies(f.options);
@@ -1122,7 +1144,7 @@ describe("immutable auxiliary publisher", () => {
 	test("release-executor --target=github --dry-run consumes a bundle without server config, build or network", async () => {
 		const dir = await mkdtemp(join(import.meta.dir, "../../.narrafork/helper-cli-test-"));
 		dirs.push(dir);
-		const outer = makeExecutor();
+		const outer = makeExecutor(version, EXECUTOR_LICENSE_FILES);
 		const output = join(dir, "bundle");
 		const bin = join(dir, "bin");
 		await mkdir(output);

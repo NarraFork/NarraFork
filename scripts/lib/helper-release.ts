@@ -13,6 +13,7 @@ import {
 	parseExecutorReleaseManifest,
 	parseHelperManifest,
 } from "../../shared/helper-distribution";
+import { compareReleaseVersions } from "../../shared/release-version";
 import { REMOTE_PEER_LICENSE_FILES, REMOTE_PEER_MANIFEST_FILENAME } from "../../shared/remote-peer";
 import { parseRemotePeerReleaseManifest } from "../../shared/remote-peer-manifest";
 import { updateServerChildEnvironment } from "../../shared/update-server-child-env";
@@ -32,16 +33,16 @@ export const HELPER_LICENSE_FILES = [
 	"llvm-compiler-rt.txt",
 	"mingw-w64-runtime.txt",
 ] as const;
-export const EXECUTOR_LICENSE_FILES = [
+const EXECUTOR_BASE_LICENSES = [
 	"go-stdlib.txt",
 	"go-doublestar.txt",
 	"go-coder-websocket.txt",
 	"go-creack-pty.txt",
 	"go-x-sys.txt",
 	"go-purego.txt",
-	"go-quickjs.txt",
-	"go-chardet.txt",
 ] as const;
+const EXECUTOR_QUICKJS_LICENSES = [...EXECUTOR_BASE_LICENSES, "go-quickjs.txt"] as const;
+export const EXECUTOR_LICENSE_FILES = [...EXECUTOR_QUICKJS_LICENSES, "go-chardet.txt"] as const;
 export type HelperReleaseKind = "helpers" | "executor" | "remote-peer";
 export function helperReleaseManifestFilename(kind: HelperReleaseKind): string {
 	switch (kind) {
@@ -70,11 +71,16 @@ export function helperReleaseTag(kind: HelperReleaseKind, version: string): stri
 			throw new Error("Unknown helper release kind");
 	}
 }
-export function helperReleaseLicenseFiles(kind: HelperReleaseKind): readonly string[] {
+export function helperReleaseLicenseFiles(
+	kind: HelperReleaseKind,
+	version: string,
+): readonly string[] {
 	switch (kind) {
 		case "helpers":
 			return HELPER_LICENSE_FILES;
 		case "executor":
+			if (compareReleaseVersions(version, "0.10.0") <= 0) return EXECUTOR_BASE_LICENSES;
+			if (compareReleaseVersions(version, "0.11.2") <= 0) return EXECUTOR_QUICKJS_LICENSES;
 			return EXECUTOR_LICENSE_FILES;
 		case "remote-peer":
 			return REMOTE_PEER_LICENSE_FILES;
@@ -168,7 +174,7 @@ function describe(
 			],
 		};
 	} else throw new Error("Unknown helper release kind");
-	const required = helperReleaseLicenseFiles(options.kind);
+	const required = helperReleaseLicenseFiles(options.kind, options.version);
 	if (required.some((name) => !result.files.some((file) => file.name === name)))
 		throw new Error("Incomplete helper license materials");
 	return result;
