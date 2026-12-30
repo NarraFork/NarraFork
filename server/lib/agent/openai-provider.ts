@@ -140,17 +140,18 @@ export type OpenAIApiMode = "responses" | "completions" | "codex";
 
 // Temporary Codex adapters share the loop's lifetime, not a global turn-id cache.
 // Neither the token nor raw authorization belongs in serializable chat parameters.
-const httpTurnStates = new WeakMap<object, { key: string; value: string | null }>();
+type HttpTurnTokens = Map<string, string>;
+const httpTurnStates = new WeakMap<object, { key: string; tokens: HttpTurnTokens }>();
 function httpTurnState(owner: object, params: ChatParams, scope: unknown[]) {
-	if (!params.turnId || params.textOnly || params.replay) return { value: null };
+	if (!params.turnId || params.textOnly || params.replay) return new Map<string, string>();
 	const key = createHash("sha256")
 		.update(JSON.stringify([params.turnId, params.transportSessionKey, ...scope]))
 		.digest("hex");
 	const current = httpTurnStates.get(owner);
-	if (!params.resetUpstreamSession && current?.key === key) return current;
-	const state = { key, value: null };
-	httpTurnStates.set(owner, state);
-	return state;
+	if (!params.resetUpstreamSession && current?.key === key) return current.tokens;
+	const tokens = new Map<string, string>();
+	httpTurnStates.set(owner, { key, tokens });
+	return tokens;
 }
 
 export function applyOpenAIModelMetadata(
@@ -806,10 +807,28 @@ export class OpenAIProvider implements ProviderAdapter {
 	 *      (absent/"default" → global policy).
 	 * Both paths apply loopback/NO_PROXY exemptions per target URL.
 	 */
-	private pfetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-		return fetchWithBackupAddresses(this.config, input, init, (target, options) =>
-			this.fetchOne(target, options),
-		);
+	private async pfetch(
+		input: string,
+		init: RequestInit,
+		tokens?: HttpTurnTokens,
+	): Promise<Response> {
+		// A single logical request can try several addresses with the same init. Only
+		// attach a turn token once the actual target is known, without mutating init.
+		let endpoint = input;
+		const response = await fetchWithBackupAddresses(this.config, input, init, (target, options) => {
+			endpoint = target;
+			const token = tokens?.get(target);
+			if (!token) return this.fetchOne(target, options);
+			const headers = new Headers(options?.headers);
+			headers.set("x-codex-turn-state", token);
+			return this.fetchOne(target, { ...options, headers });
+		});
+		// Only the selected response counts, including a 400 that triggers a retry.
+		if (tokens && !tokens.has(endpoint)) {
+			const token = response.headers.get("x-codex-turn-state");
+			if (token && token.length <= 8192) tokens.set(endpoint, token);
+		}
+		return response;
 	}
 
 	private fetchOne(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -1226,9 +1245,6 @@ export class OpenAIProvider implements ProviderAdapter {
 			// A retry may have stripped service_tier from the body.
 			if (codexIdentity && this.isOfficialChatGPTDomain())
 				applyCodexRoutingHint(requestHeaders, body);
-			if (turnState?.value) {
-				requestHeaders["x-codex-turn-state"] = turnState.value;
-			}
 			await reportInputCharacters(params, body);
 			const bodyText = await encodeBody(body, params.signal);
 			params.requestDump?.beginResponseAttempt({
@@ -1246,12 +1262,16 @@ export class OpenAIProvider implements ProviderAdapter {
 					: undefined,
 			);
 			params.streamProgress?.beginAttempt();
-			const response = await this.pfetch(endpoint, {
-				method: "POST",
-				headers: requestHeaders,
-				body: bodyText,
-				signal: params.signal,
-			}).catch((error) => {
+			const response = await this.pfetch(
+				endpoint,
+				{
+					method: "POST",
+					headers: requestHeaders,
+					body: bodyText,
+					signal: params.signal,
+				},
+				turnState,
+			).catch((error) => {
 				params.requestDump?.setResponseError(error);
 				params.requestDump?.finishResponseCapture(false);
 				if (attempt < MAX_PARAMETER_RETRIES && stripUnsupportedParameter(body, params.model, error))
@@ -1259,13 +1279,6 @@ export class OpenAIProvider implements ProviderAdapter {
 				throw error;
 			});
 			if (!response) continue;
-
-			// Capture the turn's sticky-routing token before status handling so
-			// even a non-2xx first response can seed the retried request.
-			if (turnState && !turnState.value) {
-				const token = response.headers.get("x-codex-turn-state");
-				if (token && token.length <= 8192) turnState.value = token;
-			}
 
 			params.streamProgress?.onHeaders(response.status);
 			params.requestDump?.setResponseMeta({
@@ -1514,10 +1527,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				};
 			}
 			const conversationId = codexIdentity?.conversationId;
-			// Per-turn x-codex-turn-state slot: the fallback retry below is a later
-			// request of the SAME turn and must replay the token the first
-			// response handed back (codex-rs sends it as an HTTP header here).
-			const turnState: { value: string | null } = { value: null };
+			const turnState = codexIdentity ? new Map<string, string>() : undefined;
 			const result = await requestWithFallback(body, (retryBody) =>
 				this.requestResponsesTextWithMeta(
 					baseUrl,
@@ -1617,10 +1627,7 @@ export class OpenAIProvider implements ProviderAdapter {
 			}
 			applyOpenAIModelMetadata(body, model, this.apiMode, options?.maxOutputTokens);
 			const conversationId = codexIdentity?.conversationId;
-			// Per-turn x-codex-turn-state slot: the fallback retry below is a later
-			// request of the SAME turn and must replay the token the first
-			// response handed back (codex-rs sends it as an HTTP header here).
-			const turnState: { value: string | null } = { value: null };
+			const turnState = codexIdentity ? new Map<string, string>() : undefined;
 			return withUnsupportedParameterFallback(model, body, (retryBody) =>
 				this.requestResponsesTextWithMeta(
 					baseUrl,
@@ -1664,26 +1671,21 @@ export class OpenAIProvider implements ProviderAdapter {
 		signal?: AbortSignal,
 		options?: GenerateOptions,
 		conversationId?: string,
-		turnState?: { value: string | null },
+		turnState?: HttpTurnTokens,
 	): Promise<GenerateMetaResult> {
 		if (body.stream !== true) {
 			throw new Error("OpenAI lightweight Responses generation requires stream=true");
 		}
-		const headers = this.buildHeaders(apiKey, conversationId);
-		if (turnState?.value && this.apiMode === "codex") {
-			headers["x-codex-turn-state"] = turnState.value;
-		}
-		const response = await this.pfetch(`${baseUrl}/responses`, {
-			method: "POST",
-			headers,
-			body: await stringifyRequestBody(body, signal),
-			signal,
-		});
-		// Capture the turn's sticky-routing token before status handling so even
-		// a non-2xx first response can seed the retried request.
-		if (turnState && this.apiMode === "codex" && !turnState.value) {
-			turnState.value = response.headers.get("x-codex-turn-state");
-		}
+		const response = await this.pfetch(
+			`${baseUrl}/responses`,
+			{
+				method: "POST",
+				headers: this.buildHeaders(apiKey, conversationId),
+				body: await stringifyRequestBody(body, signal),
+				signal,
+			},
+			turnState,
+		);
 		if (!response.ok) {
 			const errText = await response.text().catch(() => "");
 			throw createOpenAIApiError(response, errText);
@@ -3618,9 +3620,24 @@ interface ToolAccumEntry {
 	name: string;
 	args?: string;
 	inputStream?: ToolInputStream;
+	/** Chat identities must reach the loop in index order, even if names arrive late. */
+	announced?: boolean;
 	emitted: boolean;
 }
 
+function emitChatToolInput(
+	results: ParsedStreamEvent[],
+	acc: ToolAccumEntry,
+	input: string | undefined,
+): void {
+	if (!input) return;
+	const { id: toolUseId, name, outputIndex } = acc;
+	results.push({ toolUseChunk: { toolUseId, name, input, stop: false } });
+	if (toolInputStreamFor(acc).hasCompleteInput()) {
+		results.push({ toolUseChunk: { toolUseId, name, stop: true, outputIndex } });
+		acc.emitted = true;
+	}
+}
 async function* parseSSEStream(
 	body: ReadableStream<Uint8Array>,
 	emitStopReason = false,
@@ -3928,70 +3945,35 @@ function parseSSELine(
 		if (text) results.push({ text, stopReason: "refusal" });
 	}
 
-	// Tool call deltas — emit as toolUseChunk for early execution support
-	if (delta?.tool_calls) {
-		for (const tc of delta.tool_calls) {
-			const idx = tc.index;
+	for (const tc of delta?.tool_calls ?? []) {
+		const idx = tc.index;
+		let acc = toolAccum.get(idx);
+		if (!acc) {
+			acc = { id: "", name: "", announced: false, emitted: false };
+			toolAccum.set(idx, acc);
+		}
+		if (acc.emitted) continue;
+		acc.id ||= tc.id ?? "";
+		acc.name ||= tc.function?.name ?? "";
+		acc.outputIndex ??= chunk.output_index;
+		const input = tc.function?.arguments;
+		if (input) toolInputStreamFor(acc).feed(input);
+		if (acc.announced) {
+			emitChatToolInput(results, acc, input);
+			continue;
+		}
 
-			let acc = toolAccum.get(idx);
-			if (!acc) {
-				acc = { id: "", name: "", inputStream: new ToolInputStream(), emitted: false };
-				toolAccum.set(idx, acc);
-			}
-			if (!acc.emitted) {
-				// Some relays send arguments before the id or the name. Collect by index and
-				// publish the call, with everything collected so far, once both are known.
-				const announced = !!(acc.id && acc.name);
-				acc.id ||= tc.id ?? "";
-				acc.name ||= tc.function?.name ?? "";
-				let input = tc.function?.arguments;
-				if (input) toolInputStreamFor(acc).feed(input);
-				if (!acc.id || !acc.name) continue;
-				if (!announced) {
-					logger.debug("OpenAI tool call started", {
-						toolCallId: acc.id,
-						toolName: acc.name,
-						index: idx,
-					});
-					// Emit initial chunk so the loop knows the tool name early
-					results.push({
-						toolUseChunk: {
-							toolUseId: acc.id,
-							name: acc.name,
-							input: undefined,
-							stop: false,
-							outputIndex: chunk.output_index,
-						},
-					});
-					input = toolInputStreamFor(acc).materializeRaw();
-				}
-				if (input) {
-					// Emit argument delta (include name for consumer convenience)
-					results.push({
-						toolUseChunk: {
-							toolUseId: acc.id,
-							name: acc.name,
-							input,
-							stop: false,
-						},
-					});
-
-					// Early completion: if accumulated args form valid JSON, emit stop
-					// immediately so the agent loop can start executing the tool while
-					// the rest of the stream (other tool calls / text) is still arriving.
-					if (toolInputStreamFor(acc).hasCompleteInput()) {
-						results.push({
-							toolUseChunk: {
-								toolUseId: acc.id,
-								name: acc.name,
-								stop: true,
-								outputIndex: acc.outputIndex,
-							},
-						});
-						acc.emitted = true;
-					}
-				}
-			}
+		// The loop can only order calls it has seen. Release the ready prefix as
+		// soon as identities are known; arguments may still stream independently.
+		if (idx > 0 && !toolAccum.get(idx - 1)?.announced) continue;
+		for (let index = idx; ; index++) {
+			const next = toolAccum.get(index);
+			if (!next?.id || !next.name || next.announced) break;
+			next.announced = true;
+			const { id: toolUseId, name, outputIndex } = next;
+			logger.debug("OpenAI tool call started", { toolCallId: toolUseId, toolName: name, index });
+			results.push({ toolUseChunk: { toolUseId, name, stop: false, outputIndex } });
+			emitChatToolInput(results, next, next.inputStream?.materializeRaw());
 		}
 	}
 
@@ -4013,6 +3995,9 @@ function parseSSELine(
 						name: acc.name,
 						stop: true,
 						outputIndex: acc.outputIndex,
+						// A missing earlier identity may have held back this entire call.
+						finalInput:
+							acc.announced === false && acc.name ? acc.inputStream?.materializeRaw() : undefined,
 					},
 				});
 				acc.emitted = true;
