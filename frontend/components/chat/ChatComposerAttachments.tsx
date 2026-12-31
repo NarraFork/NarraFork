@@ -77,7 +77,7 @@ export function ChatComposerAttachments({ items, onRemove }: ChatComposerAttachm
 						) : failed ? (
 							<Tooltip label={item.error ?? t("attachmentUploadFailed")}>
 								<Box style={{ display: "flex", flexShrink: 0 }}>
-									<IconAlertTriangle size={12} color="var(--mantine-color-red-6)" />
+									<IconAlertTriangle size={12} color="var(--mantine-color-red-light-color)" />
 								</Box>
 							</Tooltip>
 						) : isImage ? (
