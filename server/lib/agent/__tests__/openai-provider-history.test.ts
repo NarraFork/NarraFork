@@ -306,7 +306,7 @@ describe("native Responses reasoning continuation", () => {
 		});
 	}
 
-	test("only marked same-source native text replays; ambiguous legacy, summaries and foreign text do not", async () => {
+	test("only marked same-source text replays in kind; ambiguous legacy and foreign text do not", async () => {
 		const provider = new OpenAIProvider({ ...TEST_PROVIDER, defaultModel: "deepseek-v4.1-flash" });
 		const source = provider.getActiveReasoningSource();
 		for (const [format, signatureSource] of [
@@ -324,22 +324,28 @@ describe("native Responses reasoning continuation", () => {
 					openai: { itemId: "rs_policy", textFormat: format },
 				} satisfies ReasoningProviderMetadata,
 			};
-			const native = format === "reasoning_text" && signatureSource === source;
+			const part = { type: format, text: "thought" };
+			const expected =
+				signatureSource === source && format === "reasoning_text"
+					? { type: "reasoning", id: "rs_policy", content: [part] }
+					: signatureSource === source && format === "summary_text"
+						? { type: "reasoning", id: "rs_policy", summary: [part] }
+						: { role: "assistant", content: [{ type: "output_text", text: "thought" }] };
 			const stored = await provider.buildHistory(
 				[makeAssistantMessage({ contentJson: [{ type: "reasoning", ...block }] })],
 				"deepseek-v4.1-flash",
 			);
 			const converted = convertHistoryToResponsesApi(
 				[{ role: "assistant", content: null, _reasoningBlocks: [block] }],
-				{ strict: false, currentSource: source },
+				{ strict: false, currentSource: source, replaySummaries: true },
 			);
 			for (const replay of [stored.history, converted]) {
-				expect(replay[0]).toMatchObject(native ? { type: "reasoning" } : { role: "assistant" });
+				expect<unknown>(replay).toEqual([expected]);
 			}
 			expect(
 				convertHistoryToResponsesApi(
 					[{ role: "assistant", content: null, _reasoningBlocks: [block] }],
-					{ strict: true, currentSource: source },
+					{ strict: true, currentSource: source, replaySummaries: true },
 				),
 			).toEqual([]);
 		}

@@ -26,6 +26,7 @@ anchors:
   - server/lib/agent/reasoning-mandatory-fallback.ts
   - server/lib/agent/index.ts
   - server/lib/agent/reasoning-source.ts
+  - server/lib/agent/reasoning-summary-fallback.ts
   - server/lib/agent/response-body.ts
   - server/lib/agent/response-format.ts
   - server/lib/agent/structured-output-fallback.ts
@@ -72,7 +73,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
+verified_at: 08c8a8e823a0141eb2c4cb31b096d8ddaad05a8d
 ---
 # 适配器与历史构造
 
@@ -94,6 +95,7 @@ verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 - `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。
 - 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。历史里的工具名在投影阶段按提供商共享字母表规范化：存储行可能持有当前声明之外的名称（集成自带的 `agy:update_steps`、旧提供商遗留的名称），原样重放会让提供商拒绝整个请求且无法靠重试恢复，重写只作用于模型侧，调用与结果按 id 配对不受影响（`projection/turns.ts`）。
+- Responses 历史里的思考（`openai-provider.ts:serializeResponsesReasoning`）：没有凭据的模型（DeepSeek、GLM 等），同一来源发来的 `reasoning_text` 和 `summary_text` 各按原样作为 reasoning 项回传。退成助手正文会让模型把思考当成回答的一部分，之后接着往正文里写。仍退成正文的有：换过来源的、旧数据里没标记或 `mixed` 又没有分段快照的（各家认的字段不同，不猜），以及 OpenAI 官方域名和 Codex WebSocket 上没有密文的摘要。设置把所有自定义 Responses 供应商存成 `codex` 模式，别拿 `apiMode` 判断是不是官方 Codex。
 - 请求体过大后不再发送的图片和音视频：`projection/omitted-media.ts` 只从宿主写的 `media_omitted` 行读出 id，投影时不读这些字节，并在原位置附上说明（怎么再看一眼、模型是否收到过）；用户图片仍占编号。决定只存在对话里，重启、分叉、换模型后的请求都沿用，且每次字节相同，不会反复打断缓存。存储的历史和界面里的图片不变。新增会重放媒体的位置时，要同时在投影和 `listProjectedMedia` 里处理。测试见 `omitted-media.test.ts`。
 - Anthropic 的 `/v1` 路径回退不处理 400 和 413：两者拒绝的是请求本身，不是路径。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。
@@ -110,6 +112,7 @@ verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 - 上游拒绝时的降级，都是进程内、重启即忘（故意不落盘，避免上游已放开后仍被压制）：
   - 拒绝 `reasoningEffort: "none"`（"Reasoning is mandatory"）：按提供商和模型记住该限制，后续不再发送这个偏好。普通辅助请求可以去掉偏好再试一次；当[上下文压缩](../../flows/compaction.md)自己管理重试时，只记录能力并抛出第一次拒绝，由压缩层决定是否换模或动用剩余额度，不在适配器内补发。
   - 拒绝某个请求字段（如 `max_output_tokens`）：学到后剥掉该字段重试，记忆表有上限（`unsupported-parameter-fallback.ts`）。Chat Completions 的输出上限有两个字段名：官方域名发 `max_completion_tokens`，其他网关发 `max_tokens`（`openai-provider.ts:chatLimitField`）；上游明说改用另一个时换字段名重试并记住，换了仍被拒才去掉上限，不让请求失败。
+  - 拒收回传的思考摘要（见上）：收到 400、422 或点名 reasoning 项的错误时，把这些摘要改成助手正文重试一次；重试被接受才按模型记住（`reasoning-summary-fallback.ts`）。
   - 中转站忽略或拒绝 JSON-Schema 输出约束：按模型记住并降级，原生结构化输出仍是首选（`structured-output-fallback.ts`）。
   - 顶层联合类型的工具 schema 在提供商边界处展平，嵌套组合保持；展平会丢失属性间关联，不支持的约束只留诊断不猜测（`tool-schema-compat.ts`）；Gemini 另有 schema 清洗（`gemini-tool-schema.ts`）。
 - 响应体：非 JSON 响应（如 2xx 下的 HTML 挑战页）抛 `NonJsonResponseError`，JSON 上限 2MB、预览 4000 字符（`response-body.ts`）；用户内容里图片占位符 `[image #N: name]` 之后紧跟对应图片（`user-content-order.ts`）。
@@ -135,6 +138,7 @@ verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 - 改 OpenAI 拒绝的解析：`openai-refusal.test.ts` 用本机上游走完三种传输的整个循环。
 - 改流式工具参数的累积或交付：`provider-tool-input-stream.test.ts`；截断后的恢复另见 `loop-provider-invalid-state.test.ts`。
 - 改原生媒体降级：`native-media-provider.test.ts`、`loop-native-media.test.ts`。
+- 改 Responses 思考的回传：`openai-provider-history.test.ts` 管每种来源和格式的线格式，`reasoning-summary-replay.test.ts` 用本机上游走拒收与重试。
 - 改 Responses 工具结果与图片的顺序：当前请求、历史重放和 Codex WebSocket 共用 `native-media-provider.test.ts` 与 `codex-provider.test.ts` 的并行图片用例。
 - `shared/agent-protocol/` 不得引入 `server/` 依赖，插件会复用它。
 

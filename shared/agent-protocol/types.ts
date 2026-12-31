@@ -76,7 +76,7 @@ export interface ReasoningProviderMetadata {
 		itemId?: string;
 		/** Encrypted reasoning content for continuation across turns */
 		reasoningEncryptedContent?: string | null;
-		/** Native plaintext is replayable; summaries and unmarked legacy text are not. */
+		/** Native plaintext and summaries are replayable in kind; mixed and unmarked text is not. */
 		textFormat?: "reasoning_text" | "summary_text" | "mixed";
 		/** Exact native parts for replay, independent of the text rendered to the user.
 		 * Present (even when empty) on new snapshots; absent on legacy history. */

@@ -101,6 +101,12 @@ import {
 	resolveOutputTokenLimit,
 } from "./provider-model-metadata";
 import { type ProviderTransport, runProviderTransport } from "./provider-transport";
+import {
+	bodyRefusedForSummaries,
+	omitRefusedReasoningSummaries,
+	rememberRefusedReasoningSummaries,
+	retryWithoutReasoningSummaries,
+} from "./reasoning-summary-fallback";
 import { BoundedUtf8Capture, captureResponseStream, sanitizeHeaders } from "./request-dump";
 import { createRequestBodyEncoder, stringifyRequestBody } from "./request-json";
 import { parseJsonTextWithBody } from "./response-body";
@@ -786,6 +792,14 @@ export class OpenAIProvider implements ProviderAdapter {
 		return usesResponsesFormat(this.apiMode);
 	}
 
+	/**
+	 * OpenAI's own backends only take encrypted reasoning back, and the Codex WebSocket
+	 * cannot resend a refused request; both keep getting such summaries as text.
+	 */
+	private get replaysReasoningSummaries(): boolean {
+		return !this.useWebSocket && !this.isOfficialChatGPTDomain();
+	}
+
 	private get codexWebSearchEnabled(): boolean {
 		return this.config.codexWebSearch ?? true;
 	}
@@ -906,7 +920,10 @@ export class OpenAIProvider implements ProviderAdapter {
 		);
 		return {
 			history: this.responsesFormat
-				? responsesWireHistory(projected.turns, { strict })
+				? responsesWireHistory(projected.turns, {
+						strict,
+						replaySummaries: this.replaysReasoningSummaries,
+					})
 				: completionsWireHistory(projected.turns, {
 						strict,
 						toolResultImages: this.toolResultImagesMode,
@@ -1115,6 +1132,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				{
 					strict: hasCredentialBoundReasoning(model),
 					currentSource: this.getActiveReasoningSource(),
+					replaySummaries: this.replaysReasoningSummaries,
 				},
 				this.apiMode,
 				params.dangerReflection,
@@ -1241,7 +1259,22 @@ export class OpenAIProvider implements ProviderAdapter {
 		// already seen partial output and a silent re-send would duplicate it.
 		const encodeBody = createRequestBodyEncoder();
 		const encodeDump = createNativeMediaDumpEncoder();
-		for (let attempt = 0; ; attempt++) {
+		omitRefusedReasoningSummaries(body, params.model);
+		let parameterRetries = 0;
+		let summariesDropped = false;
+		const adjustForRetry = (error: unknown): boolean => {
+			if (
+				parameterRetries < MAX_PARAMETER_RETRIES &&
+				stripUnsupportedParameter(body, params.model, error)
+			) {
+				parameterRetries++;
+				return true;
+			}
+			if (summariesDropped) return false;
+			summariesDropped = retryWithoutReasoningSummaries(body, error);
+			return summariesDropped;
+		};
+		for (;;) {
 			// A retry may have stripped service_tier from the body.
 			if (codexIdentity && this.isOfficialChatGPTDomain())
 				applyCodexRoutingHint(requestHeaders, body);
@@ -1274,8 +1307,7 @@ export class OpenAIProvider implements ProviderAdapter {
 			).catch((error) => {
 				params.requestDump?.setResponseError(error);
 				params.requestDump?.finishResponseCapture(false);
-				if (attempt < MAX_PARAMETER_RETRIES && stripUnsupportedParameter(body, params.model, error))
-					return null;
+				if (adjustForRetry(error)) return null;
 				throw error;
 			});
 			if (!response) continue;
@@ -1292,8 +1324,7 @@ export class OpenAIProvider implements ProviderAdapter {
 					: createOpenAIApiError(response, "");
 				params.requestDump?.setResponseError(error);
 				params.requestDump?.finishResponseCapture(false);
-				if (attempt < MAX_PARAMETER_RETRIES && stripUnsupportedParameter(body, params.model, error))
-					continue;
+				if (adjustForRetry(error)) continue;
 				throw error;
 			}
 			const capture = captureResponseStream(
@@ -1316,11 +1347,7 @@ export class OpenAIProvider implements ProviderAdapter {
 						void reader.cancel().catch(() => {});
 					}
 					const error = createOpenAIApiError(response, errorCapture.text());
-					if (
-						attempt < MAX_PARAMETER_RETRIES &&
-						stripUnsupportedParameter(body, params.model, error)
-					)
-						continue;
+					if (adjustForRetry(error)) continue;
 					throw error;
 				}
 				if (usesResponsesEndpoint(this.apiMode)) {
@@ -1331,7 +1358,8 @@ export class OpenAIProvider implements ProviderAdapter {
 						if (
 							!yieldedEvent &&
 							evt.invalidState &&
-							parseUnsupportedParameter(evt.invalidState.message)
+							(parseUnsupportedParameter(evt.invalidState.message) ||
+								bodyRefusedForSummaries(body, evt.invalidState.message))
 						) {
 							throw new ProviderInvalidStateError(
 								evt.invalidState.reason,
@@ -1339,6 +1367,8 @@ export class OpenAIProvider implements ProviderAdapter {
 								{ diagnostics: evt.invalidState.diagnostics },
 							);
 						}
+						if (summariesDropped && !evt.invalidState)
+							rememberRefusedReasoningSummaries(params.model);
 						yieldedEvent = true;
 						yield stampReasoningSource(evt, this.getActiveReasoningSource());
 					}
@@ -1354,13 +1384,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				return;
 			} catch (error) {
 				params.requestDump?.setResponseError(error);
-				if (
-					attempt < MAX_PARAMETER_RETRIES &&
-					!yieldedEvent &&
-					stripUnsupportedParameter(body, params.model, error)
-				) {
-					continue;
-				}
+				if (!yieldedEvent && adjustForRetry(error)) continue;
 				throw error;
 			} finally {
 				capture.finish();
@@ -4347,26 +4371,40 @@ function serializeResponsesReasoning(
 			return { type: "reasoning", id: metadata?.itemId, content } as unknown as OAIMessage;
 		}
 	}
+	const savedSummary = metadata?.reasoningSummary;
+	const summary =
+		savedSummary === undefined
+			? block.text.trim()
+				? [{ type: "summary_text", text: block.text.trim() }]
+				: []
+			: Array.isArray(savedSummary) &&
+				  savedSummary.every(
+						(part) => part?.type === "summary_text" && typeof part.text === "string",
+				  )
+				? savedSummary
+				: [];
 	// Unknown gateways may genuinely require opaque state. Preserve that legacy
 	// path, but never let it suppress proven plaintext on a non-strict model.
 	if (metadata?.reasoningEncryptedContent) {
-		const savedSummary = metadata.reasoningSummary;
-		const summary =
-			savedSummary === undefined
-				? block.text.trim()
-					? [{ type: "summary_text", text: block.text.trim() }]
-					: []
-				: Array.isArray(savedSummary) &&
-					  savedSummary.every(
-							(part) => part?.type === "summary_text" && typeof part.text === "string",
-					  )
-					? savedSummary
-					: [];
 		return {
 			type: "reasoning",
 			id: metadata.itemId,
 			summary,
 			encrypted_content: metadata.reasoningEncryptedContent,
+		} as unknown as OAIMessage;
+	}
+	// The upstream's only copy of this thinking. As assistant text the model would read it
+	// as part of its answers and start thinking there; hand it back the way it came.
+	if (
+		!options.strict &&
+		options.replaySummaries &&
+		metadata?.textFormat === "summary_text" &&
+		summary.some((part) => part.text.trim())
+	) {
+		return {
+			type: "reasoning",
+			id: metadata.itemId || undefined,
+			summary,
 		} as unknown as OAIMessage;
 	}
 	return undefined;
@@ -4387,11 +4425,14 @@ function mergeAssistantText(text: string, reasoningFallbackText: string): string
  * carries a source identity matching `currentSource` (`signatureSourcesCompatible`);
  * everything else is dropped. `strict: false` — proven native reasoning text
  * takes precedence over opaque state. Encrypted-only gateway history remains
- * replayable from the same source; other reasoning falls back to assistant text.
+ * replayable from the same source, and so do its summaries with `replaySummaries`;
+ * other reasoning falls back to assistant text.
  */
 interface ReasoningReplayOptions {
 	strict: boolean;
 	currentSource?: string;
+	/** Return a same-source summary without `encrypted_content` as a reasoning item. */
+	replaySummaries?: boolean;
 }
 
 /** One tool in Responses API shape; also an entry of an `additional_tools` item. */
@@ -4482,7 +4523,7 @@ export function buildResponsesInput(
  */
 function responsesWireHistory(
 	turns: readonly NeutralTurn[],
-	options: { strict: boolean },
+	options: Pick<ReasoningReplayOptions, "strict" | "replaySummaries">,
 ): OAIMessage[] {
 	const history: OAIMessage[] = [];
 	const assistantText = (text: string) =>
@@ -4759,8 +4800,8 @@ function relayReasoningText(
  *
  * `options` carries the reasoning replay policy (see {@link ReasoningReplayOptions}).
  * Strict models replay only source-matching encrypted items. Non-strict models
- * also replay explicitly marked, same-source native plaintext; other reasoning
- * falls back to assistant text, without forwarding foreign credentials.
+ * also replay explicitly marked, same-source native plaintext and summaries; other
+ * reasoning falls back to assistant text, without forwarding foreign credentials.
  */
 export function convertHistoryToResponsesApi(
 	messages: OAIMessage[],
