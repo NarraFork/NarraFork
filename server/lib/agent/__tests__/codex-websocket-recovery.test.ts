@@ -15,6 +15,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { RecordingFrame, RecordingRequest, RequestRecording } from "@shared/request-recording";
 import type { ServerWebSocket } from "bun";
 import NodeWebSocket from "ws";
+import * as eventLoop from "../../event-loop-monitor";
 import {
 	clearCodexResponsesWebSocketSessions,
 	type CodexResponsesRequestBody,
@@ -515,20 +516,41 @@ async function runChat(
 	return { events, error };
 }
 
-test("a Codex request times the completed frame write on the active socket", async () => {
-	const server = startServer(({ send }) => {
-		for (const frame of completedFrames("response-upload", "ok")) send(frame);
-	});
-	try {
+test.each([false, true])(
+	"Codex times the frame write before the reply (stall: %s)",
+	async (stalled) => {
 		const uploadTiming = new RequestUploadTiming();
-		const result = await runChat(createChatProvider(server), { uploadTiming });
-		expect(result.error).toBeUndefined();
-		expect(collectText(result.events)).toBe("ok");
-		expect(uploadTiming.ms).toBeGreaterThanOrEqual(0);
-	} finally {
-		server.stop();
-	}
-});
+		let beforeResponse: number | undefined;
+		activeServer = startServer(async ({ send }) => {
+			await Bun.sleep(20);
+			beforeResponse = uploadTiming.ms;
+			for (const frame of completedFrames("response-upload", "ok")) send(frame);
+		});
+		// Delay only the client write. The server does not reply until after the send callback.
+		const originalSend = NodeWebSocket.prototype.send;
+		const write = spyOn(NodeWebSocket.prototype, "send").mockImplementation(function (
+			this: NodeWebSocket,
+			...args
+		) {
+			setTimeout(() => Reflect.apply(originalSend, this, args), 12);
+		});
+		const stall = stalled
+			? spyOn(eventLoop, "stallTimeBetween").mockReturnValue({ stalledMs: 5, maxStallMs: 5 })
+			: undefined;
+		try {
+			const result = await runChat(createChatProvider(activeServer), { uploadTiming });
+			expect(result.error).toBeUndefined();
+			expect(collectText(result.events)).toBe("ok");
+			if (stalled) expect(beforeResponse).toBeUndefined();
+			else expect(beforeResponse).toBeGreaterThan(0);
+			expect(uploadTiming.ms).toBe(beforeResponse);
+			expect(uploadTiming.gatewayReceiveMs).toBeUndefined();
+		} finally {
+			write.mockRestore();
+			stall?.mockRestore();
+		}
+	},
+);
 
 function turnStateFrame(turnState = "sticky-1"): string {
 	return JSON.stringify({

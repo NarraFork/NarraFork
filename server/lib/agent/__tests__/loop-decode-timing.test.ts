@@ -28,10 +28,18 @@ const testProvider: ProviderAdapter = {
 			yield { usage: { promptTokens: 10, completionTokens: 0 } };
 			return;
 		}
-		params.uploadTiming?.record(2);
-		params.uploadTiming?.record(3); // upstream resend, same TTFT window
+		const send = (local: number, gateway: number) => {
+			const now = performance.now();
+			params.uploadTiming?.recordSend(now - local, now);
+			params.uploadTiming?.recordGatewayReceive(
+				new Headers({ "X-NarraFork-Request-Receive-Ms": String(gateway) }),
+				gateway,
+			);
+		};
+		send(2, 4);
+		send(3, 7); // upstream resend, same TTFT window
 		yield { queueStatus: { position: 1, queueDepth: 1 } };
-		params.uploadTiming?.record(100); // late send after the first meaningful event
+		send(100, 200); // late send after the first meaningful event
 		await sleep(QUEUE_WAIT_MS);
 		yield { text: "hello" };
 		await sleep(DECODE_MS);
@@ -96,6 +104,7 @@ describe("agentLoop decode timing", () => {
 		const [end] = await requestEnds();
 		expect(end?.usage?.completionTokens).toBe(8);
 		expect(end?.uploadMs).toBe(5);
+		expect(end?.gatewayReceiveMs).toBe(11);
 		expect(end?.decodeMs).toBeGreaterThanOrEqual(DECODE_MS - 5);
 		// The queue wait is in the request duration but not in the decode window.
 		expect(end?.decodeMs ?? 0).toBeLessThan(QUEUE_WAIT_MS);
@@ -108,5 +117,6 @@ describe("agentLoop decode timing", () => {
 		expect(ends.length).toBeGreaterThan(0);
 		for (const end of ends) expect(end.decodeMs).toBeUndefined();
 		for (const end of ends) expect(end.uploadMs).toBeUndefined();
+		for (const end of ends) expect(end.gatewayReceiveMs).toBeUndefined();
 	});
 });

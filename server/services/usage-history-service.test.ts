@@ -92,15 +92,21 @@ test("reference cost coverage survives detail, totals, series and breakdown with
 
 test("both history lists and detail distinguish unmeasured uploads from zero ms", async () => {
 	const samples = [
-		{ id: "measured", createdAt, ttftMs: 2500, uploadMs: 1600 },
-		{ id: "immediate", createdAt, ttftMs: 400, uploadMs: 0 },
+		{ id: "measured", createdAt, ttftMs: 2500, uploadMs: 1600, gatewayReceiveMs: 1700 },
+		{ id: "buffered", createdAt, ttftMs: 1500, uploadMs: 0, gatewayReceiveMs: 1250 },
+		{ id: "remote-only", createdAt, ttftMs: 500, gatewayReceiveMs: 0 },
 		{ id: "legacy", createdAt, ttftMs: 800 },
 	];
 	db.insert(apiRequests).values(samples).run();
 	const page = await service.listUsageHistory({});
 	const cursor = await service.listUsageHistoryCursor({});
-	for (const { id, ttftMs, uploadMs } of samples) {
-		const expected = { id, ttftMs, uploadMs: uploadMs ?? null };
+	for (const { id, ttftMs, uploadMs, gatewayReceiveMs } of samples) {
+		const expected = {
+			id,
+			ttftMs,
+			uploadMs: uploadMs ?? null,
+			gatewayReceiveMs: gatewayReceiveMs ?? null,
+		};
 		expect(page.records.find((r) => r.id === id)).toMatchObject(expected);
 		expect(cursor.records.find((r) => r.id === id)).toMatchObject(expected);
 		expect(await service.getUsageRecord(id)).toMatchObject(expected);
