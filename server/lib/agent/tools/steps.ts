@@ -4,6 +4,7 @@ import {
 	AGENT_STEP_TEXT_MAX,
 	AGENT_STEPS_MAX,
 	type AgentGoalEdit,
+	type AgentStep,
 	agentStepProgress,
 } from "@shared/agent-steps";
 import { z } from "zod/v4";
@@ -57,6 +58,41 @@ export function goalEditsOf(input: unknown): AgentGoalEdit[] {
 	return parameters.safeParse(input).data?.goals ?? [];
 }
 
+/** The steps of `list` whose text `other` lacks; a text listed twice counts twice. */
+function stepsMissingFrom(other: readonly AgentStep[], list: readonly AgentStep[]): AgentStep[] {
+	const texts = other.map((step) => step.text);
+	return list.filter((step) => {
+		const index = texts.indexOf(step.text);
+		if (index >= 0) texts.splice(index, 1);
+		return index < 0;
+	});
+}
+
+/**
+ * What a call took off the list and put on it, so that a session that sends the whole list again
+ * notices a step it left out. Steps have no id, so a reworded one shows as both: pairing them up by
+ * likeness could hide a lost one. Moves and new statuses are left out, being what it just wrote,
+ * and steps that were done are only counted. Empty for a first list and when nothing changed.
+ */
+function describeStepChanges(previous: readonly AgentStep[], steps: readonly AgentStep[]) {
+	const removed = stepsMissingFrom(steps, previous);
+	const added = stepsMissingFrom(previous, steps);
+	if (previous.length === 0 || removed.length + added.length === 0) return [];
+	const open = removed.filter((step) => step.status !== "done");
+	const done = removed.length - open.length;
+	return [
+		"Changes to the list:",
+		...open.map((step) => `- [${step.status}] ${step.text}`),
+		...(done > 0 ? [`- ${done} done ${done === 1 ? "step" : "steps"}`] : []),
+		...added.map((step) => `+ [${step.status}] ${step.text}`),
+		...(open.length > 0
+			? [
+					"The open steps marked - are no longer listed. If you left one out by mistake, send the whole list again with it; if you reworded or dropped it on purpose, go on.",
+				]
+			: []),
+	];
+}
+
 /** Offered while the file outline replaces Dynamic Spec (`orchestrator.ts:requestToolAllowed`). */
 export const stepsTool: ToolDefinition = {
 	name: STEPS_TOOL,
@@ -82,6 +118,7 @@ export const stepsTool: ToolDefinition = {
 			return {
 				output: [
 					progress ? `Steps saved: ${progress.done}/${progress.total} done.` : "No steps listed.",
+					...describeStepChanges(saved.previous, saved.steps),
 					...(finished.length > 0 ? [`Goals finished: ${finishedIds.join(", ")}.`] : []),
 					...(edits.length > 0 ? [`Goals edited: ${edits.length}.`] : []),
 					...(saved.goals.length > 0
