@@ -88,13 +88,14 @@ import {
 	retainTraceUnknownHeights,
 	type TraceUnknownBodyHeights,
 } from "../vlist-trace-unknown-heights";
+import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import { CategoryChip } from "./category-chip";
 import { categoryIcon } from "./category-icons";
 import { DiffStatsText } from "./diff-stats-text";
 import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 import { categoryColor, ToolTimingArea, type ToolTimingLabels } from "./RenderToolCall";
-import { ROW_FLEX_CLASS, ROW_TEXT_CLASS, RowChip, rowFlexStyle, rowSpacing } from "./row-chrome";
+import { ROW_FLEX_CLASS, ROW_TEXT_CLASS, RowChip, rowFlexStyle } from "./row-chrome";
 import {
 	isTerminalToolRowStatus,
 	resolveToolRowStatusMark,
@@ -1155,14 +1156,17 @@ function TraceRowView({
 				<div
 					ref={visibleRef}
 					style={{
-						paddingBlock: rowSpacing(TRACE_BODY_PADDING_Y),
+						// In px like the height that reserves it, so it does not grow with the browser's font.
+						paddingBlock: TRACE_BODY_PADDING_Y,
 						// A translation may cause a cache refresh, but never replace an
 						// expanded step's footprint with a new observer reading.
 						...(row.fixedReasoningFrame
 							? ({
 									height: row.blockHeight - row.rowHeight,
 									boxSizing: "border-box",
-									overflow: "auto",
+									// Sideways only beside a diagram, same as RenderReasoning's body.
+									overflowX: hasUnpredictableBlock(row.body.blocks) ? "auto" : "hidden",
+									overflowY: "auto",
 									scrollbarWidth: "thin",
 								} as const)
 							: {}),

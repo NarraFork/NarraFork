@@ -89,6 +89,8 @@ export const REASONING_BODY_PADDING_Y = 4;
 export const REASONING_BODY_PADDING_LEFT = SPACING.md;
 /** Expanded body Box borderLeft: 2px. */
 export const REASONING_BODY_BORDER_LEFT = 2;
+/** Room kept clear at the right of a body that scrolls, so a native thin bar covers no text (px). */
+export const REASONING_BODY_SCROLL_GUTTER = 12;
 
 /** The four visual forms of a reasoning block. */
 export type ReasoningForm = "streaming" | "count" | "collapsed" | "expanded";
@@ -261,12 +263,15 @@ export function measureReasoning(
 
 	// Expanded: header row + body (markdown at sm, see file header note).
 	const innerWidth = reasoningBodyInnerWidth(contentWidth);
-	const md = measureTextPreview(displayText, innerWidth, {
-		sourceRanges: expandState.sourceRanges,
-		textExpanded: expandState.textExpanded,
-		direction: data.isStreaming ? "tail" : "head",
-		...(expandState.preparedBlocks ? { preparedBlocks: expandState.preparedBlocks } : {}),
-	});
+	const measureDisplayed = (width: number) =>
+		measureTextPreview(displayText, width, {
+			sourceRanges: expandState.sourceRanges,
+			textExpanded: expandState.textExpanded,
+			direction: data.isStreaming ? "tail" : "head",
+			...(expandState.preparedBlocks ? { preparedBlocks: expandState.preparedBlocks } : {}),
+		});
+	let bodyWidth = innerWidth;
+	let md = measureDisplayed(bodyWidth);
 	const withToggle = hasTranslation(data);
 	// A patch may change line breaks, preview clipping and even the presence of
 	// an expand button. Only the original decides how much space the list gives
@@ -278,6 +283,11 @@ export function measureReasoning(
 					direction: data.isStreaming ? "tail" : "head",
 				}).height
 			: md.height;
+	// A translation taller than its original scrolls: lay it out clear of the bar.
+	if (md.height > bodyHeight) {
+		bodyWidth = Math.max(1, innerWidth - REASONING_BODY_SCROLL_GUTTER);
+		md = measureDisplayed(bodyWidth);
+	}
 
 	const bodyTop = headerH;
 	const bodyLeft = REASONING_BODY_PADDING_LEFT + REASONING_BODY_BORDER_LEFT;
@@ -289,9 +299,9 @@ export function measureReasoning(
 		// Body markdown blocks/frame flow through to the renderer (RenderMarkdown).
 		blocks: md.blocks,
 		frame: md.frame,
-		// contentWidth is the body inner width so the renderer re-materializes
-		// markdown line ranges at the exact width they were measured for.
-		contentWidth: innerWidth,
+		// contentWidth is the width the body was laid out at, so the renderer
+		// re-materializes markdown line ranges at the exact width they were measured for.
+		contentWidth: bodyWidth,
 		usedWidth: contentWidth,
 		form,
 		headerHeight: headerH,

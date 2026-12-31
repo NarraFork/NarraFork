@@ -219,7 +219,8 @@ describe("expanded unknown trace body correction", () => {
 				});
 				const block = host.querySelector('[data-nf-trace-block="step"]');
 				expect(px(block, "height")).toBeCloseTo(source.rows[0]?.blockHeight ?? 0);
-				expect((block?.lastElementChild as HTMLElement).style.overflow).toBe("auto");
+				expect((block?.lastElementChild as HTMLElement).style.overflowY).toBe("auto");
+				expect((block?.lastElementChild as HTMLElement).style.overflowX).toBe("auto");
 				expect(mdObservers()).toHaveLength(0);
 			}
 		} finally {

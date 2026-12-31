@@ -35,6 +35,8 @@ export interface FixtureOptions {
 	width: number;
 	text: string;
 	translatedText?: string;
+	/** The browser's own font size (px); 16 when absent. */
+	browserFont?: number;
 }
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -64,6 +66,7 @@ function body({ form, width, text, translatedText }: FixtureOptions) {
 
 export function render(options: FixtureOptions) {
 	root?.unmount();
+	document.documentElement.style.fontSize = `${options.browserFont ?? 16}px`;
 	root = createRoot(document.getElementById("root") as HTMLElement);
 	flushSync(() =>
 		root?.render(

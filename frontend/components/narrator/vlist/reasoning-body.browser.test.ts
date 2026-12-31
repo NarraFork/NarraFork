@@ -101,6 +101,11 @@ for (const form of ["block", "trace-row"] as const) {
 		expect(errors).toEqual([]);
 	});
 
+	test(`${form}: a larger browser font brings up no scrollbars either`, async () => {
+		const value = await render({ form, width: 600, text: PROSE, browserFont: 20 });
+		expect(value).toMatchObject({ verticalBar: 0, horizontalBar: 0, hiddenBelow: 0 });
+	});
+
 	test(`${form}: a wide table scrolls in its own box, not the whole body`, async () => {
 		const cells = (text: string) => `|${` ${text} |`.repeat(12)}`;
 		const table = `${cells("Heading")}\n${cells("---")}\n${cells("unbreakablecellvalue")}`;

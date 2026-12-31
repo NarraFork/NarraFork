@@ -20,7 +20,7 @@ anchors:
   - frontend/components/narrator/vlist/{vlist-live,vlist-message,vlist-data,vlist-reload,vlist-pipeline,vlist-persisted,vlist-head,vlist-tail,vlist-tool,streaming,exact-streaming,useVList,useReasoning,reasoning-translation,compact-progress,communication-navigation}*
   - frontend/components/narrator/vlist/mermaid-height*
   - frontend/components/narrator/vlist/recent-history-reads*
-  - frontend/components/narrator/vlist/{VList,Question,Reminder,line-join,auxiliary,send-body,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
+  - frontend/components/narrator/vlist/{VList,Question,Reminder,line-join,auxiliary,send-body,reasoning-body,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
   - frontend/components/narrator/vlist/{team-conversation.,team-conversation-}*
   - frontend/components/narrator/team-conversation-mode.ts
   - frontend/components/narrator/vlist/vlist-{ask,compact,content,edit,error,injection,interaction,outline,permission,reflection,spec,subagent,user}*
@@ -99,7 +99,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
+verified_at: 04cd842e50ae7e26d514f61659d537ea7a3ce3a0
 ---
 # 消息列表
 
@@ -130,6 +130,7 @@ verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 - 流式推理默认预览仍按 8192 字符、12 行限制。`measure-text-preview.ts` 仅在词法确认无样式的末段、按真实宽度换行已超限时跳过无用的富文本准备；有歧义、公式、特殊字距或读者展开时走正常路径。`RenderMarkdown` 复用测量时的纯文本句柄，保留完整源文。性能用 `VLIST_HISTORY_BENCH=1` 单独跑 `vlist-history-cost.benchmark.test.ts`，不以毫秒作为 CI 门槛。
 - 页面预算不参与单行测量。除读者主动补齐计划、展开 Send 正文外，截断卡片的初始外框在详情交付后仍保留；卡片展开、LOD 默认展开和主动请求详情是不同通道。`historyFallback` 不是正文：各档位保留可定位定高行，私有会话点击后在 `VListHistoryDetail` 独立查看分页文本和工具，外部数据源不访问私有 API。无法取得一致历史时 `HistoryRecoveryPanel` 只提示重试，不扫描或删除。
 - Send 气泡（`measure-communication-bubble.ts`、`RenderCommunicationBubble.tsx`）收窄到最长一行，正文仍按较宽的折行宽度绘制，右侧空白只裁掉、不滚动；含图表或独立公式时外框取整个折行宽度。读者展开后外框容纳全部正文；页面只带前缀时先容纳前缀（不低于预览高度），全文到达后再长高。收起态的高度不随全文到达改变。只有把图表切到实际大小时正文框才滚动（`send-body.browser.test.ts` 用占空间的滚动条检查）。
+- 展开的思考正文（`RenderReasoning.tsx`、`RenderToolRun.tsx` 里 `fixedReasoningFrame` 的行）横向只裁掉、不滚动，含图表时除外（图表切到实际大小会带出竖条，竖条盖住行尾）：折行处的空格会伸出正文框，代码、表格、公式和图表各在自己的框里横向滚动。正文框只在译文比原文高、或图表切到实际大小时竖向滚动；译文更高时 `measure-reasoning.ts` 按让出滚动条的宽度重新折行（`reasoning-body.browser.test.ts` 用占空间的滚动条检查）。
 - `pretext-document-loader.ts` 按实际游标续读短页，重验服从总页数、字节、时间及版本约束。`pretext-document-cache.ts` 除 4 个会话、每个 400 条外，还限制每会话估算 8 MiB、全局 16 MiB。
 - 每个 LOD 下每个工具调用都必须可寻址（有自己的卡片，或是轨迹里的具名行，不能只落进“工具调用 ×N”计数行）：`every-call-addressable.guard.test.ts`。
 - LOD 取值 1–5，默认 4（`lod/RenderLodCtx.ts`）：
