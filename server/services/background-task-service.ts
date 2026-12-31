@@ -48,6 +48,7 @@ import type { ExecutorSessionBinding } from "../lib/agent/execution/backend";
 import { BASH_TOOL_NAME } from "../lib/agent/tool-name";
 import type { ToolCallBinding, ToolExecutionTarget } from "../lib/agent/types";
 import { narratorTraitsLock } from "../lib/async-mutex";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -993,6 +994,10 @@ class BackgroundTaskService {
 		title?: string;
 		/** Watch rows: who registered the observation (see `principalJson`). */
 		principal?: { userId: string | null };
+		/** Ends the wait for a held database lock; the row is then not created. */
+		signal?: AbortSignal;
+		/** Checked again after such a wait: permission may have been withdrawn meanwhile. */
+		assertAllowed?: () => void;
 	}): Promise<BackgroundTaskRecord> {
 		this.bashLifecycle.assertAdmission();
 		const binding = opts.toolCallBinding;
@@ -1074,23 +1079,39 @@ class BackgroundTaskService {
 		// A short synchronous transaction keeps validation and insertion together.
 		// This records provenance only: it cannot claim/replay a call, prove the
 		// process exited, or authorize writes after cancellation/restart.
-		runAtomicWrite(db, "background-task.create", (tx) => {
-			runtimePublication.reserve(publicationRun, tx);
-			if (binding) this.validateBashBinding(opts, binding);
-			const inserted = tx
-				.insert(backgroundTasks)
-				.values(row)
-				.onConflictDoNothing({
-					target: [backgroundTasks.toolCallId, backgroundTasks.executionAttempt],
-				})
-				.returning({ id: backgroundTasks.id })
-				.get();
-			// Returning an existing task would still let the caller spawn a second
-			// process. The unique actual-attempt constraint must instead fail closed.
-			if (!inserted) {
-				throw new ValidationError("Background Bash task already exists for this execution attempt");
-			}
-		});
+		// The caller starts the command only after this resolves, and a failed attempt wrote
+		// nothing: retrying a held lock repeats neither the command nor the row.
+		let waited = false;
+		await withRunDbRetry(
+			"background-task.create",
+			() => {
+				if (waited) {
+					this.bashLifecycle.assertAdmission();
+					opts.assertAllowed?.();
+				}
+				waited = true;
+				runAtomicWrite(db, "background-task.create", (tx) => {
+					runtimePublication.reserve(publicationRun, tx);
+					if (binding) this.validateBashBinding(opts, binding);
+					const inserted = tx
+						.insert(backgroundTasks)
+						.values(row)
+						.onConflictDoNothing({
+							target: [backgroundTasks.toolCallId, backgroundTasks.executionAttempt],
+						})
+						.returning({ id: backgroundTasks.id })
+						.get();
+					// Returning an existing task would still let the caller spawn a second
+					// process. The unique actual-attempt constraint must instead fail closed.
+					if (!inserted) {
+						throw new ValidationError(
+							"Background Bash task already exists for this execution attempt",
+						);
+					}
+				});
+			},
+			{ signal: opts.signal },
+		);
 		this.outputChunks.set(opts.id, []);
 		this.parentNarratorCache.set(opts.id, opts.parentNarratorId);
 		// Creation must push a delta: with polling gone, a new task that emits
@@ -1466,7 +1487,8 @@ class BackgroundTaskService {
 		expectedRestartTask?: RestartTaskObservation,
 		passive = false,
 	): Promise<BackgroundTaskRecord | undefined> {
-		if (!expectedRestartTask && resolveRuntimeQueueBackend() !== "postgres") {
+		const observedHere = !expectedRestartTask && resolveRuntimeQueueBackend() !== "postgres";
+		if (observedHere) {
 			const current = await readQueryFirst(
 				db
 					.select({ ...RESTART_TASK_COLUMNS, status: backgroundTasks.status })
@@ -1489,8 +1511,10 @@ class BackgroundTaskService {
 			: prepared && setFields.output == null
 				? { ...setFields, output: prepared.content }
 				: setFields;
-		try {
-			const task = await this.commitPreparedTerminalTask(
+		let attempts = 0;
+		const commit = () => {
+			attempts++;
+			return this.commitPreparedTerminalTask(
 				taskId,
 				fields,
 				fullOutput,
@@ -1499,10 +1523,22 @@ class BackgroundTaskService {
 				expectedRestartTask,
 				passive,
 			);
+		};
+		try {
+			// Nothing settles this row later: giving up at the first held lock would leave a finished
+			// command shown as running, and its session never told, until the next restart.
+			// PostgreSQL retries inside its own composite.
+			const task = await (resolveRuntimeQueueBackend() === "postgres"
+				? commit()
+				: withRunDbRetry("background-task.commitTerminalTask", commit));
 			if (!task) await this.discardUnpublishedBashOutput(taskId, prepared?.outputPath);
 			return task;
 		} catch (error) {
 			await this.discardUnpublishedBashOutput(taskId, prepared?.outputPath);
+			// Another outcome (a cancel, say) settled the row while this one waited for the
+			// database lock. It won: the same answer as finding the row settled above.
+			if (observedHere && attempts > 1 && error instanceof RuntimeReadConflictError)
+				return undefined;
 			throw error;
 		}
 	}
@@ -2588,12 +2624,22 @@ class BackgroundTaskService {
 	 * Record the durable executor session a remote background command runs in. Written
 	 * before the session is opened, so a restarted server can re-attach to it or stop it.
 	 */
-	async bindExecutorSession(taskId: string, binding: ExecutorSessionBinding): Promise<void> {
-		const bound = await db
-			.update(backgroundTasks)
-			.set({ executorSessionJson: binding, updatedAt: new Date().toISOString() })
-			.where(and(eq(backgroundTasks.id, taskId), eq(backgroundTasks.status, "running")))
-			.returning({ id: backgroundTasks.id });
+	async bindExecutorSession(
+		taskId: string,
+		binding: ExecutorSessionBinding,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const bound = await withRunDbRetry(
+			"background-task.bindExecutorSession",
+			() =>
+				db
+					.update(backgroundTasks)
+					.set({ executorSessionJson: binding, updatedAt: new Date().toISOString() })
+					.where(and(eq(backgroundTasks.id, taskId), eq(backgroundTasks.status, "running")))
+					.returning({ id: backgroundTasks.id })
+					.all(),
+			{ signal },
+		);
 		if (bound.length === 0) throw new Error(`Background task ${taskId} is no longer running`);
 	}
 
@@ -2602,10 +2648,13 @@ class BackgroundTaskService {
 	 * the command runs another way; restart recovery must not look for that session.
 	 */
 	async unbindExecutorSession(taskId: string): Promise<void> {
-		await db
-			.update(backgroundTasks)
-			.set({ executorSessionJson: null, updatedAt: new Date().toISOString() })
-			.where(eq(backgroundTasks.id, taskId));
+		await withRunDbRetry("background-task.unbindExecutorSession", () =>
+			db
+				.update(backgroundTasks)
+				.set({ executorSessionJson: null, updatedAt: new Date().toISOString() })
+				.where(eq(backgroundTasks.id, taskId))
+				.run(),
+		);
 	}
 
 	/**

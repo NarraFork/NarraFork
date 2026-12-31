@@ -33,8 +33,27 @@ export interface DatabaseLockGiveUp {
 	readonly lockHolder?: DatabaseLockVerdict;
 }
 
+/** Where a lock error outside a retry loop was observed. */
+export type DatabaseLockErrorSource =
+	/** A main-database transaction (`server/db/immediate-transactions.ts`). */
+	| "transaction"
+	/** A read on a reader worker (`db-worker/pool.ts`): the whole file was locked, not one write. */
+	| "read"
+	/** Reached the global HTTP error handler. */
+	| "http"
+	/** Ended an agent run (`agent-runtime/orchestrator.ts`). */
+	| "agent_loop"
+	/** Failed a narrator event write (`narrator-event-handler.ts`, `narrator-executor.ts`). */
+	| "event_persistence"
+	/** Failed a tool call (`agent/tool-executor.ts`): one autocommit write no layer above counts. */
+	| "tool";
+
+/** The site of a lock error whose operation has no name (`server/lib/db-busy.ts`). */
+export const UNKNOWN_LOCK_SITE = "unknown";
+
 export interface DatabaseLockErrorStat {
-	readonly source: string;
+	readonly source: DatabaseLockErrorSource;
+	/** The operation's name or call site, or {@link UNKNOWN_LOCK_SITE}. */
 	readonly site: string;
 	readonly code: string;
 	readonly count: number;

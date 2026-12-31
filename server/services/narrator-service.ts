@@ -80,6 +80,7 @@ import {
 	measureSummaryCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
+import { toolErrorText } from "../lib/db-busy";
 import { withDbRetry } from "../lib/db-resilience";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
@@ -1265,7 +1266,7 @@ export async function handleBashCommand(
 		});
 	} catch (err) {
 		result = {
-			output: `Tool error: ${err instanceof Error ? err.message : String(err)}`,
+			output: `Tool error: ${toolErrorText(err)}`,
 			isError: true,
 		};
 	} finally {

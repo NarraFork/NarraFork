@@ -210,6 +210,7 @@ type BashStartContext = Pick<
 	| "currentToolUseId"
 	| "toolCallBinding"
 	| "updateExecutionLease"
+	| "assertFinalExecutionPermission"
 >;
 
 /** Admission and lifetime are independent of the legacy attribution mutex and
@@ -661,6 +662,7 @@ Use the dedicated tools instead of their shell equivalents: Glob to find files, 
 								executionTarget: ctx.executionTarget,
 								alias,
 								title,
+								signal: ctx.signal,
 							});
 						} catch (error) {
 							unregisterTaskAlias(ctx.narratorId, taskId);
@@ -1091,6 +1093,8 @@ async function startBackgroundBash(
 			executionTarget: ctx.executionTarget,
 			alias,
 			title,
+			signal: ctx.signal,
+			assertAllowed: ctx.assertFinalExecutionPermission,
 		});
 	} catch (error) {
 		unregisterTaskAlias(ctx.narratorId, taskId);
@@ -1130,7 +1134,8 @@ async function startBackgroundBash(
 					backgroundSession: {
 						taskId,
 						...(timeoutMs !== undefined ? { timeoutMs } : {}),
-						bind: (binding) => backgroundTaskService.bindExecutorSession(taskId, binding),
+						bind: (binding) =>
+							backgroundTaskService.bindExecutorSession(taskId, binding, bgAbort.signal),
 						unbind: () => backgroundTaskService.unbindExecutorSession(taskId),
 					},
 				}),

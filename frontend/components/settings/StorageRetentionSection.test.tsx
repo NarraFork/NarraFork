@@ -1012,6 +1012,33 @@ describe("database lock diagnostics", () => {
 		expect(document.body.textContent).toContain(en.storageLockCopied);
 	});
 
+	test("shows errors that nothing retried, newest first, by name or by where they surfaced", async () => {
+		const error = { code: "SQLITE_BUSY", maxWaitMs: null };
+		load.mockImplementation(async () => ({
+			...diagnostics,
+			recentGiveUps: [],
+			lockErrorsOutsideRetry: [
+				{
+					...error,
+					source: "transaction",
+					site: "background-task.create",
+					count: 3,
+					lastAt: 1_000,
+				},
+				{ ...error, source: "http", site: "unknown", count: 1, lastAt: 2_000 },
+			],
+		}));
+		await render(<DatabaseLockDiagnosticsCard />);
+		expect(document.body.textContent).not.toContain(en.storageLockNoGiveUps);
+		const lines = [...document.querySelectorAll("[data-database-lock-unretried] p")].map(
+			(line) => line.textContent ?? "",
+		);
+		expect(lines).toHaveLength(3);
+		expect(lines[0]).toStartWith("4 database operations met a held lock");
+		expect(lines[1]).toStartWith(`${en.storageLockSource.http}: 1×`);
+		expect(lines[2]).toStartWith("background-task.create: 3×");
+	});
+
 	test("says so when nothing gave up", async () => {
 		load.mockImplementation(async () => ({ ...diagnostics, recentGiveUps: [] }));
 		await render(<DatabaseLockDiagnosticsCard />);

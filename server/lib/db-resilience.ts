@@ -293,15 +293,21 @@ export function runDbRetryPolicy(): DbRetryPolicy {
  * not return a Drizzle query builder: a builder only executes when awaited, after the attempt's
  * synchronous part, so it would miss the short lock wait of a retry (`db/retry-attempt-wait.ts`)
  * and block the server for the full `busy_timeout` on every attempt.
+ *
+ * `signal` ends the wait between attempts, for a write whose run the user can stop.
  */
-export function withRunDbRetry<T>(label: string, write: () => T | Promise<T>): Promise<T> {
+export function withRunDbRetry<T>(
+	label: string,
+	write: () => T | Promise<T>,
+	options: { signal?: AbortSignal } = {},
+): Promise<T> {
 	return withDbRetry(
 		async () => {
 			const result = write();
 			if (isUnexecutedQuery(result)) unexecutedQuery(label);
 			return result;
 		},
-		{ label, policy: runPolicy },
+		{ label, policy: runPolicy, signal: options.signal },
 	);
 }
 

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -52,7 +53,7 @@ import {
 } from "./tool-final-start-authorization";
 import { resetTraitLayerCaches, resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
-const { db } = await import("../db");
+const { db, sqlite } = await import("../db");
 toolRegistry.register(writeTool);
 toolRegistry.register(bashTool);
 toolRegistry.register(readTool);
@@ -531,6 +532,44 @@ describe("real final-start policy after snapshot/slot waits", () => {
 		} finally {
 			fetch.mockRestore();
 		}
+	});
+	test("saving a call's input and routing waits for a held write lock", async () => {
+		const f = await fixture("primary", "Write");
+		const input = { file_path: f.output, content: "changed" };
+		const target = {
+			deviceId: "local",
+			backendKind: "local" as const,
+			cwd,
+			lexicalPath: f.output,
+			canonicalPath: f.output,
+			resolvedFilePath: f.output,
+			selectionSource: "session_default" as const,
+		};
+		const plan = {
+			kind: "single" as const,
+			primaryKey: "primary",
+			endpoints: [{ key: "primary", operation: "write" as const, target }],
+		};
+		const other = new Database(sqlite.filename);
+		try {
+			for (const save of [
+				() => persistPermissionResolvedInput(f.id, f.tu.toolUseId, f.binding, input),
+				() =>
+					narratorPersistence.updateToolCallExecutionPlan(f.id, f.tu.toolUseId, plan, f.binding),
+			]) {
+				other.run("BEGIN IMMEDIATE");
+				const saving = save();
+				await Bun.sleep(400);
+				other.run("ROLLBACK");
+				await saving;
+			}
+		} finally {
+			other.close();
+		}
+		const call = await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.id, f.callId),
+		});
+		expect(call).toMatchObject({ inputJson: input, executionDeviceId: "local", executionCwd: cwd });
 	});
 	test("canonicalized tool input stores the new UTF-16 character cache atomically", async () => {
 		const f = await fixture("primary", "Write");

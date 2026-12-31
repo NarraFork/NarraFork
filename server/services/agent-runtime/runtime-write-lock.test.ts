@@ -15,6 +15,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
 import { db, sqlite } from "../../db";
+import { getDbLockErrorStats, resetDbLockErrorStatsForTests } from "../../lib/db-busy";
 import { runAtomicWrite } from "./runtime-write";
 
 const TABLE = "runtime_write_lock_probe";
@@ -46,6 +47,20 @@ describe("runAtomicWrite", () => {
 		});
 		expect((otherError as { code?: string } | undefined)?.code).toBe("SQLITE_BUSY");
 		expect(sqlite.query(`SELECT x FROM ${TABLE}`).all()).toEqual([{ x: 2 }]);
+	});
+
+	it("names the operation in the lock diagnostics, where a release build's stack cannot", () => {
+		resetDbLockErrorStatsForTests();
+		other.run("BEGIN IMMEDIATE");
+		try {
+			expect(() => runAtomicWrite(db, "test.namedWrite", () => {})).toThrow("database is locked");
+		} finally {
+			other.run("ROLLBACK");
+		}
+		expect(getDbLockErrorStats()).toMatchObject([
+			{ source: "transaction", site: "test.namedWrite", code: "SQLITE_BUSY", count: 1 },
+		]);
+		resetDbLockErrorStatsForTests();
 	});
 
 	it("the deferred shape it replaced fails at once on such a commit", () => {
