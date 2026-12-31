@@ -73,6 +73,7 @@ verified_at: d7e427973897ce51c4a5d59a637a0d0531633c3e
 - 整表统计用独立的 `scans` 画像（`runScanReadTask`，`readQuery` 的 `scan: true`）：自己的 1 个读线程，最多排 64 个，不占主读池的线程和队列；`readQuery` 用语句和参数作 `dedupeKey`，同时到达的相同统计共用一次执行。现在只有用量统计用它（`services/usage-history-service.ts`）。
 - 数据库读：`readQuery`（`server/db/worker-read.ts`）把 Drizzle 查询交给 `lib/db-worker/` 的只读池执行。注释与实现一致：任务派发之后失败就向上抛，不会在主连接上重跑同一查询。
 - 每个读线程都各有一份代码和 SQLite 页缓存，所以要保持轻：入口的模块图不能带 npm 包（`module-boundary.test.ts` 检查；要校验的数据作为文本带回主线程校验，如 `execution-policy-query.ts` 的 `registrations`），页缓存上限 4 MB（主连接是 16 MB）。在 Bun 1.5 源码运行下，一个刚启动的读线程约占 6 MiB。
+- 热路径上形状固定的查询用 `readQueryTemplate`：每个连接只编译一次，之后只填参数；第二个参数 `source` 给定时连查询对象也不再重建，数据库可能换掉的调用点（如 `narrator-acl.ts`）不要给。PG 与主连接上的读仍走 `readQuery`。
 - 派发前才判断「兼容」：内存库、事务内（需要看到未提交数据）等来源在 `executionPolicy: "compatible"` 下仍用主连接；`"worker-required"` 遇到这些来源直接抛 `DB_READ_UNSUPPORTED`（`worker-read.ts:inlineReason/requireSupported`）。需要隔离的调用点应使用 `worker-required`，如 `http-dispatcher.ts` 的 WS 升级读用户。
 - Worker 池被禁用（`NARRAFORK_DB_WORKER=off`、并发为 0、池正在关闭/升级）时 `workersDisabled` 给出原因，调用方得到 `WorkersUnavailableError`；多个服务用它拒绝而非本地执行（如 `services/narrator-messages.ts`、`tool-edit-preview.ts`）。默认并发为 CPU 数夹在 2–8（`DB_READ_DEFAULT_MAX_CONCURRENCY`），可由 `NARRAFORK_DB_WORKER_CONCURRENCY` 覆盖（`db-worker/pool.ts:getConfiguredConcurrency`）。
 - 读线程启动失败：普通读最多等一个线程启动 30 秒（`DB_WORKER_POOL_READY_TIMEOUT_MS`，不超过这次读自己的截止时间）。启动超时说明机器或主线程正忙，只让这一次读失败，不计入停用；只有线程真的起不来（入口缺失、启动时抛错或退出）连续两次，才以 `worker_unavailable` 停用主池的普通读，由就绪门重新探测时恢复，恢复不等健康的线程退出。有空闲的已就绪线程时先用它，不在空槽位里另起新线程（`worker-runtime/pool.ts:availableCell`）。

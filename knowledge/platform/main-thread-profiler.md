@@ -45,7 +45,7 @@ verified_at: 083fdbc5523c793b760c860681fda39c1653fc52
 
 ## 入口计时（`lib/main-thread/entries.ts`）
 - `runMainThreadEntry(kind, label, fn, { narratorId })`：关闭时就是 `fn()`（label 函数不调用）。开启时量 `fn` 的同步部分（到返回或第一个 `await`），减去嵌套入口，入口经 AsyncLocalStorage 成为当前入口：它启动的定时器、事件回调继承 narratorId，并以父入口的标签为 `parent`。返回 Promise 的入口在途，落定后按最终标签计数。
-- 接入点：`http-dispatcher.ts`（每个请求，标签先是方法加 id 折叠后的路径，`app.ts` 的 `/api/*` 中间件在路由后改为路由模板，并从 `/api/narrators/:id` 取 narratorId）；`ws-handler.ts` 的 `wsHandlers`（open/message/drain/close，消息解析后标签改为 `ws <channel> <type>`，带 `narratorId` 字段时记上）；`event-bus.ts` 每次监听器调用（`<事件类型> → <函数名>`）；`agent-runtime/run.ts` 的会话运行（`agent run`）；`tool-executor.ts` 的工具调用（`tool <名>`）；全局 `setTimeout`/`setInterval`/`setImmediate`（`installMainThreadTimerTiming`，标签 `timer <函数名>`，匿名时 `timer in <父入口>`；先于安装拿到的定时器函数与 `node:timers` 不覆盖）。
+- 接入点：`http-dispatcher.ts`（每个请求，标签先是方法加 id 折叠后的路径，`app.ts` 的 `/api/*` 中间件在路由后改为路由模板，并从 `/api/narrators/:id` 取 narratorId）；`ws-handler.ts` 的 `wsHandlers`（open/message/drain/close，消息解析后标签改为 `ws <channel> <type>`，带 `narratorId` 字段时记上）；`event-bus.ts` 每次监听器调用（`<事件类型> → <函数名>`）；`agent-runtime/run.ts` 的会话运行（`agent run`）；`tool-executor.ts` 的工具调用（`tool <名>`）；全局 `setTimeout`/`setInterval`/`setImmediate`（`installMainThreadTimerTiming`，标签 `timer <函数名>`，匿名时 `timer in <父入口>`，匿名定时器再起的匿名定时器沿用同一标签；先于安装拿到的定时器函数与 `node:timers` 不覆盖）。
 - 看不到的：`await` 之后续跑的代码不在任何计时回调里（Bun 没有续体钩子）。其中的主线程 SQLite 语句仍记到当前入口（`noteMainThreadSqlStatement`，经 `sql-trace.ts` 的观察者）；其余只在采样栈里。卡顿记录的 `measuredMs` 是计时回调覆盖的部分。
 - 上限：保留 ≥2ms 的回调 2000 个、≥0.5ms 的语句 4000 条（供卡顿匹配），入口标签与会话各最多 2000 个，标签截到 160 字符。父入口只存标签，定时器链不会把祖先全留在内存里。
 

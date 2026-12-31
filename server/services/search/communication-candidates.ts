@@ -38,28 +38,35 @@ export const COMMUNICATION_READ_ATTEMPTS = 3;
 export const getCommunicationAccessEpoch = () => accessState.generation;
 export const getCommunicationPrincipalEpoch = (narratorId: string) =>
 	principalState.stamps.get(narratorId) ?? 0;
+/** Events that can change who may read a candidate, besides the execution principal. */
+const ACCESS_EVENTS: ReadonlySet<string> = new Set([
+	"auth:changed",
+	"narrator:deleted",
+	"narrator:status_changed",
+	"trait-layer:changed",
+]);
 if (hotOnce("narrafork.communicationAccessEpoch.listener"))
-	eventBus.onAny((event) => {
-		if (event.type === "narrator:execution_principal_changed") {
-			if (principalState.stamps.size >= MAX_PRINCIPAL_STAMPS) {
-				// Dropping stamps would read as "unchanged" (0); bump the generation instead so
-				// every in-flight read re-verifies once rather than trusting a forgotten stamp.
-				principalState.stamps.clear();
-				accessState.generation++;
+	eventBus.onAny(
+		(event) => {
+			if (event.type === "narrator:execution_principal_changed") {
+				if (principalState.stamps.size >= MAX_PRINCIPAL_STAMPS) {
+					// Dropping stamps would read as "unchanged" (0); bump the generation instead so
+					// every in-flight read re-verifies once rather than trusting a forgotten stamp.
+					principalState.stamps.clear();
+					accessState.generation++;
+				}
+				principalState.stamps.set(event.narratorId, ++principalState.sequence);
+				return;
 			}
-			principalState.stamps.set(event.narratorId, ++principalState.sequence);
-			return;
-		}
-		if (
-			event.type === "auth:changed" ||
-			event.type === "narrator:deleted" ||
-			(event.type === "narrator:status_changed" && event.status === "archived") ||
-			event.type.endsWith(":access_changed") ||
-			event.type === "trait-layer:changed" ||
-			event.type.startsWith("integration:")
-		)
+			if (event.type === "narrator:status_changed" && event.status !== "archived") return;
 			accessState.generation++;
-	});
+		},
+		(type) =>
+			type === "narrator:execution_principal_changed" ||
+			ACCESS_EVENTS.has(type) ||
+			type.endsWith(":access_changed") ||
+			type.startsWith("integration:"),
+	);
 
 export interface CommunicationCandidatePrincipal {
 	userId: string;

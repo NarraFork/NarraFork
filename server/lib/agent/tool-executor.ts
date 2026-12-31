@@ -1631,7 +1631,7 @@ async function executeToolUntraced(
 					}
 					flush();
 				} else if (!pendingOutputTimer) {
-					pendingOutputTimer = setTimeout(() => {
+					pendingOutputTimer = setTimeout(function flushToolOutput() {
 						pendingOutputTimer = undefined;
 						flush();
 					}, OUTPUT_THROTTLE_MS - elapsed);
@@ -1793,7 +1793,7 @@ async function executeToolUntraced(
 					const onEvent = config.onEvent;
 					onEvent({ type: "tool_executing", toolUseId: tu.toolUseId, executionStartedAt });
 					let elapsed = 0;
-					progressTimer = setInterval(() => {
+					progressTimer = setInterval(function reportToolProgress() {
 						elapsed += PROGRESS_INTERVAL_MS / 1000;
 						onEvent({ type: "tool_progress", toolUseId: tu.toolUseId, elapsed });
 					}, PROGRESS_INTERVAL_MS);

@@ -344,7 +344,7 @@ export class BackgroundOccupancyStore {
 			if (parentIds.length === 0) return;
 			// Run after publication AND worker settlement. A listener may call
 			// flush(), so neither invoke it inline nor await its returned promise.
-			setImmediate(() => {
+			const notifyOccupancySubscribers = () => {
 				if (generation !== this.generation) return;
 				for (const [key, listener] of this.subscribers) {
 					const failed = (error: unknown) =>
@@ -355,7 +355,8 @@ export class BackgroundOccupancyStore {
 						failed(error);
 					}
 				}
-			});
+			};
+			setImmediate(notifyOccupancySubscribers);
 		});
 		this.worker = work;
 		void work

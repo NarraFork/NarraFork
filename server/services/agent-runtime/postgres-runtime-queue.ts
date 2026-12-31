@@ -2940,6 +2940,32 @@ export function createPostgresRuntimeQueue(
 		},
 	};
 
+	// The delivery timer runs this after every wake and publication; built once, on first use.
+	// The pending-page cursor paginates by the opaque text id; byte order is the only
+	// collation SQLite (BINARY) and PostgreSQL share, so the ORDER BY and the keyset
+	// comparison pin COLLATE "C" TOGETHER (read-cursor contract). Verified against
+	// the glibc image in the sibling shape suite.
+	const buildPendingPage = () =>
+		db
+			.select({
+				id: outbox.id,
+				recipientId: outbox.recipientId,
+				producerKind: outbox.producerKind,
+				logicalRunId: outbox.logicalRunId,
+				arrivalSeq: outbox.arrivalSeq,
+			})
+			.from(outbox)
+			.where(
+				and(
+					eq(outbox.state, "pending"),
+					sql`${outbox.id} COLLATE "C" > ${sql.placeholder("afterId")}`,
+				),
+			)
+			.orderBy(sql`${outbox.id} COLLATE "C"`)
+			.limit(sql.placeholder("limit"))
+			.prepare("runtime_outbox_pending_page");
+	let preparedPendingPage: ReturnType<typeof buildPendingPage> | undefined;
+	const pendingPage = () => (preparedPendingPage ??= buildPendingPage());
 	const outboxStore = {
 		consumeAwaitedTerminal(
 			run: PublicationRun,
@@ -2988,28 +3014,12 @@ export function createPostgresRuntimeQueue(
 				return deleted.length;
 			});
 		},
-		listPending(options: { afterId?: string; limit?: number } = {}, tx: PgQueryable = db) {
-			// The pending-page cursor paginates by the opaque text id; byte order is the only
-			// collation SQLite (BINARY) and PostgreSQL share, so the ORDER BY and the keyset
-			// comparison pin COLLATE "C" TOGETHER (read-cursor contract). Verified against
-			// the glibc image in the sibling shape suite.
-			return tx
-				.select({
-					id: outbox.id,
-					recipientId: outbox.recipientId,
-					producerKind: outbox.producerKind,
-					logicalRunId: outbox.logicalRunId,
-					arrivalSeq: outbox.arrivalSeq,
-				})
-				.from(outbox)
-				.where(
-					and(
-						eq(outbox.state, "pending"),
-						options.afterId ? sql`${outbox.id} COLLATE "C" > ${options.afterId}` : undefined,
-					),
-				)
-				.orderBy(sql`${outbox.id} COLLATE "C"`)
-				.limit(Math.min(Math.max(options.limit ?? L.pageSize, 1), L.pageSize) + 1);
+		listPending(options: { afterId?: string; limit?: number } = {}) {
+			return pendingPage().execute({
+				// Every id sorts after the empty string, so the first page needs no query of its own.
+				afterId: options.afterId ?? "",
+				limit: Math.min(Math.max(options.limit ?? L.pageSize, 1), L.pageSize) + 1,
+			});
 		},
 		/** Fail actual events, but preserve running tasks' reserved capacity until their result commits. */
 		failRecipient(recipientId: string, reason: string): Promise<number> {

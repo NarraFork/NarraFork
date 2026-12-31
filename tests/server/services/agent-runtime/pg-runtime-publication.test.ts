@@ -44,7 +44,10 @@ import {
 	createPostgresRuntimeQueue,
 	setPostgresRuntimeQueue,
 } from "../../../../server/services/agent-runtime/postgres-runtime-queue";
-import { publicationSummary } from "../../../../server/services/agent-runtime/publication";
+import {
+	getRuntimePublicationService,
+	publicationSummary,
+} from "../../../../server/services/agent-runtime/publication";
 import { withPostgres } from "../../../db/pg-test-harness";
 
 const PG_ENABLED = process.env.PG_INTEGRATION === "1";
@@ -791,6 +794,86 @@ async function buildEngine(port: number, credentials: { user: string; password: 
 			} else {
 				expect(result).toBe("pass");
 			}
+		},
+		RUN_TIMEOUT_MS,
+	);
+
+	test(
+		"delivery timer: one scan at a time, and a commit during a scan is delivered by the next",
+		async () => {
+			const result = await withPostgres(async ({ port, credentials }) => {
+				const { engine, db, queue } = await buildEngine(port, credentials);
+				const now = new Date().toISOString();
+				const parentId = generateId();
+				await db.insert(pgNarrators).values({
+					id: parentId,
+					variant: "primary",
+					status: "idle",
+					createdAt: now,
+					updatedAt: now,
+				});
+				const service = getRuntimePublicationService();
+				const commit = async (index: number) => {
+					const run = {
+						producerKind: "bash" as const,
+						taskId: generateId(),
+						logicalRunId: `run-${index}`,
+						recipientId: parentId,
+					};
+					expect((await queue.outbox.reserveRunSlots(run)).status).toBe("reserved");
+					await engine.commit({
+						...run,
+						eventKind: "completed",
+						summary: `result ${index}`,
+						resultRef: `background_task:${run.taskId}:${run.logicalRunId}`,
+					});
+				};
+				const listPending = queue.outbox.listPending;
+				let reads = 0;
+				let active = 0;
+				let peak = 0;
+				queue.outbox.listPending = async (options) => {
+					peak = Math.max(peak, ++active);
+					try {
+						const page = await listPending(options);
+						if (++reads === 1) {
+							// This empty page was read before these commits; nothing asks again later.
+							expect(page).toHaveLength(0);
+							for (let i = 0; i < 3; i++) {
+								await commit(i);
+								service.schedule();
+							}
+							await Bun.sleep(20);
+						}
+						return page;
+					} finally {
+						active--;
+					}
+				};
+				try {
+					service.schedule();
+					const delivered = () =>
+						db
+							.select({ text: pgMailbox.text })
+							.from(pgMailbox)
+							.where(eq(pgMailbox.narratorId, parentId))
+							.orderBy(pgMailbox.arrivalSeq);
+					for (let i = 0; i < 200 && (await delivered()).length < 3; i++) await Bun.sleep(10);
+					expect((await delivered()).map((row) => row.text)).toEqual([
+						"result 0",
+						"result 1",
+						"result 2",
+					]);
+					expect(await db.select().from(pgOutbox)).toHaveLength(0);
+					expect(peak).toBe(1);
+				} finally {
+					service.stop();
+					while (active) await Bun.sleep(1);
+					queue.outbox.listPending = listPending;
+				}
+				return "pass";
+			});
+			expect(result).toBe("pass");
 		},
 		RUN_TIMEOUT_MS,
 	);

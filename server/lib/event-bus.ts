@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import type { BackgroundTaskType } from "@shared/background-task-list";
 import type { ChatRoomKind } from "@shared/chat-room-kinds";
 import type { GitStagingListsChanged } from "@shared/git-workspace-events";
@@ -569,13 +568,54 @@ type EventHandler<T extends NarraForkEventType> = (event: EventOfType<T>) => voi
  */
 const DEBUG_EVENT_LOGGING = process.env.NARRAFORK_LOG_LEVEL === "debug";
 
-class NarraForkEventBus {
-	private emitter = new EventEmitter();
+/** A broadcast whose WebSocket message has one of the types `K`. */
+export type NarratorBroadcastOf<K extends NarratorServerMessage["type"]> = Omit<
+	EventOfType<"narrator:message_broadcast">,
+	"message"
+> & { message: Extract<NarratorServerMessage, { type: K }> };
 
-	constructor() {
-		// Allow many listeners (multiple WS clients + logger)
-		this.emitter.setMaxListeners(100);
+type AnyHandler = (event: NarraForkEvent) => void;
+type HandlerList = readonly AnyHandler[];
+
+/** More listeners than this under one name are most likely a leak. */
+const LISTENER_LEAK_THRESHOLD = 100;
+
+/**
+ * Handlers by name. A list is replaced, never changed in place, so an emit keeps going through
+ * the handlers it started with when one of them adds or removes a listener.
+ */
+class HandlerLists {
+	private readonly lists = new Map<string, HandlerList>();
+
+	get(name: string): HandlerList | undefined {
+		return this.lists.get(name);
 	}
+
+	add(name: string, handler: AnyHandler): void {
+		const next = [...(this.lists.get(name) ?? []), handler];
+		this.lists.set(name, next);
+		if (next.length === LISTENER_LEAK_THRESHOLD + 1)
+			logger.warn("Possible event listener leak", { eventType: name, listeners: next.length });
+	}
+
+	/** Removes one registration of the handler, the latest. */
+	remove(name: string, handler: AnyHandler): void {
+		const list = this.lists.get(name);
+		const index = list?.lastIndexOf(handler) ?? -1;
+		if (!list || index === -1) return;
+		if (list.length === 1) this.lists.delete(name);
+		else this.lists.set(name, list.toSpliced(index, 1));
+	}
+}
+
+class NarraForkEventBus {
+	private readonly typed = new HandlerLists();
+	/** Listeners of `narrator:message_broadcast` that asked for some message types only. */
+	private readonly broadcasts = new HandlerLists();
+	private any: readonly { handler: AnyHandler; accepts?: (type: NarraForkEventType) => boolean }[] =
+		[];
+	/** The `any` handlers that accept a type, worked out once per type. */
+	private readonly anyByType = new Map<string, HandlerList>();
 
 	private static SILENT_EVENTS: Set<string> = new Set([
 		"narrator:message_broadcast",
@@ -586,55 +626,101 @@ class NarraForkEventBus {
 		if (DEBUG_EVENT_LOGGING && !NarraForkEventBus.SILENT_EVENTS.has(event.type)) {
 			logger.debug("Event emitted", { eventType: event.type, ...event });
 		}
-		// Manually iterate listeners with try-catch so one failure doesn't break others
-		for (const eventName of [event.type, "*"]) {
-			const listeners = this.emitter.rawListeners(eventName);
-			for (const listener of listeners) {
-				try {
-					const handle = listener as (e: NarraForkEvent) => void | Promise<void>;
-					// Main-thread profiler: each listener call is an entry nested in the emitter's.
-					const result = runMainThreadEntry(
-						"event",
-						() => `${event.type} → ${handle.name || "anonymous"}`,
-						() => handle(event),
-					);
-					// If a listener returns a Promise, catch its errors to prevent
-					// unhandled rejections (without changing emit's sync semantics)
-					if (result && typeof (result as Promise<void>).catch === "function") {
-						(result as Promise<void>).catch((err) => {
-							logger.error("Async event listener error", {
-								eventType: event.type,
-								listenedEvent: eventName,
-								error: err instanceof Error ? err.message : String(err),
-							});
+		this.deliver(event, this.typed.get(event.type), event.type);
+		if (event.type === "narrator:message_broadcast")
+			this.deliver(event, this.broadcasts.get(event.message.type), event.type);
+		this.deliver(event, this.anyAccepting(event.type), "*");
+	}
+
+	private deliver(
+		event: NarraForkEvent,
+		handlers: HandlerList | undefined,
+		listenedEvent: string,
+	): void {
+		if (!handlers) return;
+		// Each call has its own try-catch so one failure doesn't break the others.
+		for (const handle of handlers) {
+			try {
+				// Main-thread profiler: each listener call is an entry nested in the emitter's.
+				const result: unknown = runMainThreadEntry(
+					"event",
+					() => `${event.type} → ${handle.name || "anonymous"}`,
+					() => handle(event),
+				);
+				// If a listener returns a Promise, catch its errors to prevent
+				// unhandled rejections (without changing emit's sync semantics)
+				if (typeof (result as Promise<void> | undefined)?.catch === "function") {
+					(result as Promise<void>).catch((err) => {
+						logger.error("Async event listener error", {
+							eventType: event.type,
+							listenedEvent,
+							error: err instanceof Error ? err.message : String(err),
 						});
-					}
-				} catch (err) {
-					logger.error("Event listener threw an error", {
-						eventType: event.type,
-						listenedEvent: eventName,
-						error: err instanceof Error ? err.message : String(err),
 					});
 				}
+			} catch (err) {
+				logger.error("Event listener threw an error", {
+					eventType: event.type,
+					listenedEvent,
+					error: err instanceof Error ? err.message : String(err),
+				});
 			}
 		}
 	}
 
+	private anyAccepting(type: NarraForkEventType): HandlerList {
+		let handlers = this.anyByType.get(type);
+		if (!handlers) {
+			handlers = this.any
+				.filter(({ accepts }) => !accepts || accepts(type))
+				.map(({ handler }) => handler);
+			this.anyByType.set(type, handlers);
+		}
+		return handlers;
+	}
+
 	on<T extends NarraForkEventType>(type: T, handler: EventHandler<T>): void {
-		this.emitter.on(type, handler);
+		this.typed.add(type, handler as AnyHandler);
 	}
 
 	off<T extends NarraForkEventType>(type: T, handler: EventHandler<T>): void {
-		this.emitter.off(type, handler);
+		this.typed.remove(type, handler as AnyHandler);
 	}
 
-	/** Subscribe to all events */
-	onAny(handler: (event: NarraForkEvent) => void): void {
-		this.emitter.on("*", handler);
+	/**
+	 * Subscribe to the broadcasts (`narrator:message_broadcast`) that carry one of these message
+	 * types. Most broadcasts are streamed text that few listeners read, so a listener names what
+	 * it reads instead of being called for every one. Returns the unsubscribe function.
+	 */
+	onBroadcast<K extends NarratorServerMessage["type"]>(
+		messageTypes: readonly K[],
+		handler: (event: NarratorBroadcastOf<K>) => void,
+	): () => void {
+		const types = new Set(messageTypes);
+		const registered = handler as AnyHandler;
+		for (const type of types) this.broadcasts.add(type, registered);
+		let subscribed = true;
+		return () => {
+			if (!subscribed) return;
+			subscribed = false;
+			for (const type of types) this.broadcasts.remove(type, registered);
+		};
 	}
 
-	offAny(handler: (event: NarraForkEvent) => void): void {
-		this.emitter.off("*", handler);
+	/**
+	 * Subscribe to all events, or to the types `accepts` returns true for. `accepts` is asked once
+	 * per type and its answer is kept, so it must depend on nothing but the type.
+	 */
+	onAny(handler: AnyHandler, accepts?: (type: NarraForkEventType) => boolean): void {
+		this.any = [...this.any, { handler, accepts }];
+		this.anyByType.clear();
+	}
+
+	offAny(handler: AnyHandler): void {
+		const index = this.any.findLastIndex((entry) => entry.handler === handler);
+		if (index === -1) return;
+		this.any = this.any.toSpliced(index, 1);
+		this.anyByType.clear();
 	}
 }
 

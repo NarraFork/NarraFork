@@ -117,6 +117,7 @@ import {
 	type PgUpdateNarratorBackgroundInput,
 	requirePublicationTx,
 } from "./postgres-runtime-publication";
+import { createPublicationDeliveryLoop } from "./publication-delivery-loop";
 import {
 	assertPublicationTaskIdentity,
 	createPublicationOutbox,
@@ -224,10 +225,8 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		readLegacyCompletionAdmission: (source) => legacyCompletionReader?.(source),
 	});
 	let wake: ((recipientId: string) => void | Promise<void>) | undefined;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let retry = 0;
-	let stopped = false;
 	let cursor: string | undefined;
+	const delivery = createPublicationDeliveryLoop(flushPage);
 
 	function reserve(run: PublicationRun, tx: RuntimeTx, started = false) {
 		if (store.reserveRunSlots(run, { started }, tx).status === "full") {
@@ -821,29 +820,6 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		return page.length > 0;
 	}
 
-	function schedule(reset = true) {
-		if (stopped) return;
-		if (reset) retry = 0;
-		if (timer) return;
-		timer = setTimeout(
-			() => {
-				timer = undefined;
-				void trackCommunicationWork(
-					(async () => {
-						try {
-							if ((await flushPage()) && retry++ < L.claimMaxAttempts) schedule(false);
-						} catch (error) {
-							logger.warn("Runtime publication delivery deferred", { retry, error: String(error) });
-							if (retry++ < L.claimMaxAttempts) schedule(false);
-						}
-					})(),
-				);
-			},
-			retry ? Math.min(50 * 2 ** retry, 1000) : 0,
-		);
-		timer.unref();
-	}
-
 	return {
 		store,
 		reserve,
@@ -856,7 +832,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		commit,
 		flushRecipient,
 		flushPage,
-		schedule,
+		schedule: delivery.schedule,
 		consumeAwaitedTerminal: (run: PublicationRun, options?: AwaitedTerminalConsumeOptions) =>
 			store.consumeAwaitedTerminal(run, undefined, options),
 		async hasPendingSource(
@@ -950,7 +926,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 				);
 				return "migrated" as const;
 			});
-			schedule();
+			delivery.schedule();
 			return status;
 		},
 		setLegacyRuntimeAdmissionReader(
@@ -962,11 +938,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		setWake(handler: typeof wake) {
 			wake = handler;
 		},
-		stop() {
-			stopped = true;
-			if (timer) clearTimeout(timer);
-			timer = undefined;
-		},
+		stop: delivery.stop,
 	};
 }
 
@@ -2152,12 +2124,11 @@ function createSqliteAsyncPublicationService(
 
 /**
  * The PostgreSQL branch: the named composites from `postgres-runtime-publication.ts`
- * plus the async publication worker. The worker keeps the SQLite loop's exact
- * economics — one bounded page per turn, per-kind per-recipient vacancy order,
- * the same backoff schedule and retry budget — with the flush serialized on an
- * in-flight guard (the SQLite loop cannot overlap because it is synchronous; the
- * PG loop needs the guard), and the wake notification stays a post-commit side
- * effect, fired only after the transfer section has committed. The wake handler
+ * plus the async publication worker. The worker is the SQLite one's
+ * `createPublicationDeliveryLoop` (backoff, retry budget, one scan at a time) with
+ * the same economics — one bounded page per turn, per-kind per-recipient vacancy
+ * order — and the wake notification stays a post-commit side effect, fired only
+ * after the transfer section has committed. The wake handler
  * may be synchronous or asynchronous; delivery metadata is read through the
  * queue's named read (`mailbox.getByDelivery`), never a direct table probe.
  */
@@ -2171,11 +2142,8 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 			snapshotBytes: PUBLICATION_FALLBACK_BYTES,
 		},
 	);
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	let retry = 0;
-	let stopped = false;
 	let cursor: string | undefined;
-	let flushing: Promise<void> | undefined;
+	const delivery = createPublicationDeliveryLoop(flushPage);
 
 	async function notifyTransfer(recipientId: string, deliveryId?: string) {
 		const handler = pgPublicationRegistrations.wake;
@@ -2230,39 +2198,6 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 		}
 		cursor = page.length > L.pageSize ? rows.at(-1)?.id : undefined;
 		return page.length > 0;
-	}
-
-	function runFlushTick(): void {
-		if (flushing) return;
-		let again = false;
-		flushing = trackCommunicationWork(
-			(async () => {
-				try {
-					if ((await flushPage()) && retry++ < L.claimMaxAttempts) again = true;
-				} catch (error) {
-					logger.warn("Runtime publication delivery deferred", { retry, error: String(error) });
-					if (retry++ < L.claimMaxAttempts) again = true;
-				}
-			})(),
-		);
-		void flushing.finally(() => {
-			flushing = undefined;
-			if (again && !stopped) schedule(false);
-		});
-	}
-
-	function schedule(reset = true) {
-		if (stopped) return;
-		if (reset) retry = 0;
-		if (timer) return;
-		timer = setTimeout(
-			() => {
-				timer = undefined;
-				runFlushTick();
-			},
-			retry ? Math.min(50 * 2 ** retry, 1000) : 0,
-		);
-		timer.unref();
 	}
 
 	return {
@@ -2329,7 +2264,7 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 				summary: admission ? legacyBashCompletionSummary(entry.task, admission.eventKind) : "",
 			});
 			// The publisher schedules bounded retries after the durable intent commits.
-			schedule();
+			delivery.schedule();
 			return status;
 		},
 		readAgentTerminalResult: (run, options) => engine.readAgentTerminalResult(run, options),
@@ -2349,12 +2284,8 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 		hasPendingSource: (run) => engine.hasPendingSource(run),
 		flushRecipient,
 		flushPage,
-		schedule,
-		stop: () => {
-			stopped = true;
-			if (timer) clearTimeout(timer);
-			timer = undefined;
-		},
+		schedule: delivery.schedule,
+		stop: delivery.stop,
 		setWake: (handler) => {
 			pgPublicationRegistrations.wake = handler;
 		},

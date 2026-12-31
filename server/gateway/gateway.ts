@@ -26,7 +26,12 @@ import {
 	projects,
 	projectTeams,
 } from "../db/schema";
-import { eventBus, type NarraForkEvent, type NarraForkEventType } from "../lib/event-bus";
+import {
+	eventBus,
+	type NarraForkEvent,
+	type NarraForkEventType,
+	type NarratorBroadcastOf,
+} from "../lib/event-bus";
 import type { Locale } from "../lib/i18n";
 import { getUserLanguage, t } from "../lib/i18n";
 import { generateId } from "../lib/id";
@@ -134,6 +139,33 @@ function sameGlobalOptions(a: GatewayConfig, b: GatewayConfig): boolean {
 	return Bun.deepEquals({ ...a, platforms: [] }, { ...b, platforms: [] });
 }
 
+/** The broadcast messages something may be sent to a chat for. */
+const CHAT_MESSAGE_TYPES = [
+	"stream_event",
+	"tool_started",
+	"tool_completed",
+	"permission_request",
+	"message",
+] as const;
+type ChatBroadcast = NarratorBroadcastOf<(typeof CHAT_MESSAGE_TYPES)[number]>;
+
+/** The text a stream event adds to the reply; undefined for every other stream event. */
+function streamedText(streamEvent: unknown): string | undefined {
+	const event = streamEvent as {
+		type?: unknown;
+		delta?: { type?: unknown; text?: unknown };
+	} | null;
+	if (event?.type !== "content_block_delta" || event.delta?.type !== "text_delta") return undefined;
+	return typeof event.delta.text === "string" ? event.delta.text : undefined;
+}
+
+/** The text of a saved assistant message; undefined for other roles and for no text. */
+function assistantText(message: unknown): string | undefined {
+	const payload = message as { role?: unknown; contentText?: unknown } | null | undefined;
+	if (payload?.role !== "assistant" || typeof payload.contentText !== "string") return undefined;
+	return payload.contentText.trim() ? payload.contentText : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Gateway singleton
 // ---------------------------------------------------------------------------
@@ -171,6 +203,17 @@ class Gateway {
 			this.trackWork(() => handler(event));
 		eventBus.on(type, tracked);
 		this.unsubscribeEvents.push(() => eventBus.off(type, tracked));
+	}
+
+	/**
+	 * Whether a broadcast can lead to a chat message. Asked while the broadcast is emitted, so
+	 * that streamed text no chat follows, by far the most broadcasts, never becomes a task.
+	 */
+	private isForChat({ narratorId, message }: ChatBroadcast): boolean {
+		if (message.type === "stream_event")
+			return this.streamConsumers.has(narratorId) && streamedText(message.event) !== undefined;
+		if (message.type === "message") return assistantText(message.message) !== undefined;
+		return true;
 	}
 
 	async shutdown(): Promise<void> {
@@ -1259,32 +1302,18 @@ class Gateway {
 			await this.notifyRecentTabStatusChange(event.narratorId, event.reason);
 		});
 
-		// Listen for all narrator broadcasts — tool calls, permission requests, stream deltas
-		this.onEvent("narrator:message_broadcast", async (event) => {
+		// Listen for the narrator broadcasts a chat hears about — tool calls, permission requests,
+		// stream deltas, saved messages. They stay tasks, run in the order they were emitted:
+		// text must not overtake the segment break of the tool call before it.
+		const onChatBroadcast = async (event: ChatBroadcast) => {
 			const msg = event.message;
 
 			// --- Stream consumer: text deltas ---
 			const consumer = this.streamConsumers.get(event.narratorId);
 			if (consumer) {
 				if (msg.type === "stream_event") {
-					const streamEvent = msg.event;
-					if (
-						streamEvent &&
-						typeof streamEvent === "object" &&
-						(streamEvent as Record<string, unknown>).type === "content_block_delta"
-					) {
-						const delta = (streamEvent as Record<string, unknown>).delta;
-						if (
-							delta &&
-							typeof delta === "object" &&
-							(delta as Record<string, unknown>).type === "text_delta"
-						) {
-							const text = (delta as Record<string, unknown>).text;
-							if (typeof text === "string") {
-								consumer.onDelta(text);
-							}
-						}
-					}
+					const text = streamedText(msg.event);
+					if (text !== undefined) consumer.onDelta(text);
 				} else if (msg.type === "tool_started") {
 					// Tool boundary — finalize current message segment
 					consumer.onSegmentBreak();
@@ -1352,23 +1381,25 @@ class Gateway {
 			// deliver each assistant message as it's saved, so mid-turn text
 			// (before tool calls) isn't lost.
 			if (msg.type === "message" && !this.streamConsumers.has(event.narratorId)) {
-				const payload = msg.message as Record<string, unknown> | undefined;
-				if (payload?.role === "assistant") {
-					const contentText = typeof payload.contentText === "string" ? payload.contentText : "";
-					if (contentText.trim()) {
-						const mapping = await this.findMappingByNarrator(event.narratorId);
-						if (mapping && !this.isTeamSession(event.narratorId)) {
-							const adapter = this.adapters.get(mapping.platform as GatewayPlatform);
-							if (adapter) {
-								// Track that we already delivered this turn's messages
-								this.deliveredNarrators.add(event.narratorId);
-								await adapter.send(mapping.chatId, contentText).catch(() => {});
-							}
+				const contentText = assistantText(msg.message);
+				if (contentText !== undefined) {
+					const mapping = await this.findMappingByNarrator(event.narratorId);
+					if (mapping && !this.isTeamSession(event.narratorId)) {
+						const adapter = this.adapters.get(mapping.platform as GatewayPlatform);
+						if (adapter) {
+							// Track that we already delivered this turn's messages
+							this.deliveredNarrators.add(event.narratorId);
+							await adapter.send(mapping.chatId, contentText).catch(() => {});
 						}
 					}
 				}
 			}
-		});
+		};
+		this.unsubscribeEvents.push(
+			eventBus.onBroadcast(CHAT_MESSAGE_TYPES, (event) => {
+				if (this.isForChat(event)) return this.trackWork(() => onChatBroadcast(event));
+			}),
+		);
 
 		// Listen for errors
 		this.onEvent("narrator:error", async (event) => {

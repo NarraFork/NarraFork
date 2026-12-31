@@ -355,7 +355,9 @@ type TimerGlobal = typeof globalThis & { [TIMERS_KEY]?: true };
 function timerLabel(callback: Function): string {
 	if (callback.name) return `timer ${callback.name}`;
 	const parent = als.getStore();
-	return parent ? `timer in ${parent.label}` : "timer (anonymous)";
+	if (!parent) return "timer (anonymous)";
+	// A chain of unnamed timers stays one entry, under what started it.
+	return parent.label.startsWith("timer in ") ? parent.label : `timer in ${parent.label}`;
 }
 
 /** `original` (a timer function) with every callback run as a timer entry while timing is on. */

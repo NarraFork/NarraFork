@@ -1913,9 +1913,7 @@ if (hotOnce("narrafork.humanAttentionWs.listenersRegistered")) {
 	);
 	// Deleting history can cascade-delete an async question without calling its
 	// decision service. The frame is emitted after the history change commits.
-	eventBus.on("narrator:message_broadcast", ({ message }) => {
-		if (message.type === "messages_deleted") scheduleHumanAttentionBroadcast();
-	});
+	eventBus.onBroadcast(["messages_deleted"], () => scheduleHumanAttentionBroadcast());
 }
 
 /**
