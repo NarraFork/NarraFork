@@ -1,0 +1,1 @@
+ALTER TABLE "user_preferences" ADD COLUMN "file_open_config" text DEFAULT '{}' NOT NULL;

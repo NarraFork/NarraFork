@@ -12,8 +12,13 @@ import {
 import { copyFile, lstat, open, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parseStoredFileOpenConfig } from "@shared/file-open";
+import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { db } from "../db";
+import { userPreferences } from "../db/schema";
+import { readQuery } from "../db/worker-read";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { localBackend } from "../lib/agent/execution/local-backend";
 import {
@@ -43,6 +48,12 @@ import { generateId } from "../lib/id";
 import { clearInstructionFileCache } from "../lib/instruction-file-cache";
 import { logger } from "../lib/logger";
 import { requireNarratorAccess } from "../lib/narrator-access";
+import {
+	defaultOpenExternalDeps,
+	isRegularFileSync,
+	openFileWithExternalOpener,
+	realpathOrNull,
+} from "../lib/open-external";
 import { getHome, IS_LINUX, IS_MACOS, IS_WINDOWS } from "../lib/platform";
 import { decodeUtf8Prefix, MAX_PROJECT_INSTRUCTIONS_BYTES } from "../lib/read-file-capped";
 import { buildRevealUri, issueRevealToken } from "../lib/reveal-protocol";
@@ -713,6 +724,62 @@ fsRoutes.post("/reveal", async (c) => {
  * The response is deliberately only `{ ok: true }`: the copy is not observable from here, and
  * reporting success is honest because the helper exits 0 only after taking the clipboard.
  */
+/**
+ * POST /api/fs/open-external
+ *
+ * Open an existing regular file in an external application on THIS server host's desktop,
+ * using either the OS default association (`openerId: "system"`) or one of the calling
+ * user's saved custom openers. Commands come ONLY from the user's stored preferences,
+ * never from the request body, and are spawned as argv arrays without a shell.
+ */
+fsRoutes.post("/open-external", async (c) => {
+	const body = (await c.req.json().catch(() => null)) as {
+		path?: unknown;
+		openerId?: unknown;
+	} | null;
+	const rawPath = typeof body?.path === "string" ? body.path : "";
+	const openerId = typeof body?.openerId === "string" ? body.openerId : "";
+	if (!rawPath || rawPath.includes("\0")) {
+		throw new ValidationError("path is required and must be a valid path");
+	}
+	if (!openerId || openerId.length > 64) {
+		throw new ValidationError("openerId is required");
+	}
+
+	// External GUI apps open on the server desktop; only a browser on this machine may ask.
+	if (!isLocalMachineAddress(getClientIp(c))) {
+		throw new AppError(
+			"Opening in an external app only works for a browser on the machine running NarraFork",
+			403,
+		);
+	}
+
+	const absPath = resolve(rawPath);
+	assertReadableThroughFileApi(absPath);
+	const canonical = realpathOrNull(absPath);
+	if (!canonical || !isRegularFileSync(canonical)) {
+		throw new ValidationError(`File does not exist or is not a regular file: ${absPath}`);
+	}
+	assertReadableThroughFileApi(canonical);
+
+	const userId = c.get("user").sub;
+	const [pref] = await readQuery(
+		db
+			.select({ fileOpenConfig: userPreferences.fileOpenConfig })
+			.from(userPreferences)
+			.where(eq(userPreferences.userId, userId))
+			.limit(1),
+		{ maxRows: 1, signal: c.req.raw.signal },
+	);
+	const config = parseStoredFileOpenConfig(pref?.fileOpenConfig);
+
+	await openFileWithExternalOpener(
+		{ absPath: canonical, openerId, config },
+		defaultOpenExternalDeps({ isMacos: IS_MACOS, isWindows: IS_WINDOWS, isLinux: IS_LINUX }),
+	);
+	return c.json({ ok: true });
+});
+
 fsRoutes.post("/copy-file-to-clipboard", async (c) => {
 	const body = await readJsonBody(c.req);
 	const rawPath =

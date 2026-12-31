@@ -43,6 +43,15 @@ export interface ContextMenuItem {
 	color?: string;
 	/** Draw a divider above this entry, grouping it away from the ones before it. */
 	dividerBefore?: boolean;
+	/** Submenu entries rendered through Mantine's Menu.Sub instead of a flat Menu.Item. */
+	children?: readonly ContextMenuItem[];
+	/** Right-aligned short text (e.g. "Default" or a secondary action label). */
+	trailingLabel?: string;
+	/**
+	 * Optional click handler for `trailingLabel`. Clicking it stops propagation so it
+	 * does NOT trigger `onSelect`; when omitted `trailingLabel` is display-only.
+	 */
+	onTrailingClick?: () => void;
 }
 
 export interface ContextMenuProps {
@@ -81,26 +90,93 @@ export function ContextMenu({ x, y, items, onClose, ariaLabel }: ContextMenuProp
 				<div style={{ position: "fixed", left: x, top: y, width: 0, height: 0 }} />
 			</Menu.Target>
 			<Menu.Dropdown aria-label={ariaLabel} miw={160}>
-				{items.map((item) => (
-					<Fragment key={item.key}>
-						{item.dividerBefore && <Menu.Divider />}
-						<Menu.Item
-							leftSection={item.icon}
-							color={item.color}
-							disabled={item.disabled}
-							data-context-menu-item={item.key}
-							onClick={() => {
-								if (item.disabled) return;
-								// The caller's handler owns closing: some entries open a dialog
-								// that must outlive the menu.
-								item.onSelect();
-							}}
-						>
-							{item.label}
-						</Menu.Item>
-					</Fragment>
-				))}
+				<ContextMenuEntries items={items} zIndex={Z.contextMenu + 1} />
 			</Menu.Dropdown>
 		</Menu>
 	);
+}
+
+function ContextMenuEntries({
+	items,
+	zIndex,
+}: {
+	items: readonly ContextMenuItem[];
+	zIndex: number;
+}) {
+	return items.map((item) => (
+		<Fragment key={item.key}>
+			{item.dividerBefore && <Menu.Divider />}
+			{item.children ? (
+				<Menu.Sub position="right-start" offset={4} transitionProps={{ duration: 0 }}>
+					<Menu.Sub.Target>
+						<Menu.Item
+							leftSection={item.icon}
+							disabled={item.disabled}
+							data-context-menu-item={item.key}
+						>
+							{item.label}
+						</Menu.Item>
+					</Menu.Sub.Target>
+					<Menu.Sub.Dropdown withinPortal zIndex={zIndex} miw={200}>
+						<ContextMenuEntries items={item.children} zIndex={zIndex} />
+					</Menu.Sub.Dropdown>
+				</Menu.Sub>
+			) : (
+				<Menu.Item
+					leftSection={item.icon}
+					rightSection={
+						item.trailingLabel ? (
+							item.onTrailingClick ? (
+								<span
+									role="button"
+									tabIndex={0}
+									data-context-menu-trailing={item.key}
+									style={{
+										cursor: "pointer",
+										fontSize: "var(--mantine-font-size-xs)",
+										color: "var(--mantine-color-blue-6)",
+										paddingInline: 4,
+									}}
+									onClick={(event) => {
+										event.preventDefault();
+										event.stopPropagation();
+										item.onTrailingClick?.();
+									}}
+									onKeyDown={(event) => {
+										if (event.key === "Enter" || event.key === " ") {
+											event.preventDefault();
+											event.stopPropagation();
+											item.onTrailingClick?.();
+										}
+									}}
+								>
+									{item.trailingLabel}
+								</span>
+							) : (
+								<span
+									style={{
+										fontSize: "var(--mantine-font-size-xs)",
+										color: "var(--mantine-color-dimmed)",
+									}}
+								>
+									{item.trailingLabel}
+								</span>
+							)
+						) : undefined
+					}
+					color={item.color}
+					disabled={item.disabled}
+					data-context-menu-item={item.key}
+					onClick={() => {
+						if (item.disabled) return;
+						// The caller's handler owns closing: some entries open a dialog
+						// that must outlive the menu.
+						item.onSelect();
+					}}
+				>
+					{item.label}
+				</Menu.Item>
+			)}
+		</Fragment>
+	));
 }

@@ -2713,6 +2713,8 @@ export const userPreferences = sqliteTable("user_preferences", {
 	// Sidebar navigation layout (JSON: { items: [{ id, hidden }] } — order = display order,
 	// hidden:true items live in the "More" overflow menu)
 	navLayout: text("nav_layout").notNull().default("{}"),
+	/** Per-user file open preferences (JSON: { defaults: Record<category, openerId>, openers: CustomFileOpener[] }). */
+	fileOpenConfig: text("file_open_config").notNull().default("{}"),
 	// Narrator header toolbar layout (JSON: { items: [{ id }] } — a flat ordered list where
 	// "__divider__" marks the boundary: ids before it may be surfaced in the header, ids after
 	// it always live in the overflow menu). Order is the user's priority and is shared across

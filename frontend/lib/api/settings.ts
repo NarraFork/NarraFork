@@ -1,6 +1,7 @@
 import type { AppearanceValues } from "@shared/appearance-preferences";
 import type { DataDirectorySecurityStatus } from "@shared/data-directory-security";
 import type { ExecutorRoutesResponse } from "@shared/executor-routes";
+import type { FileOpenConfig } from "@shared/file-open";
 import type { Locale } from "@shared/i18n-locales";
 import type { ProviderReadiness } from "@shared/provider-readiness";
 import type { SystemProxyStatus } from "@shared/proxy-settings";
@@ -67,6 +68,7 @@ export interface UIPreferences {
 	composerPasteAttachmentChars: number;
 	setupWizardCompleted: boolean;
 	navLayout: { items: Array<{ id: string; hidden?: boolean }> };
+	fileOpenConfig: FileOpenConfig;
 	narratorToolbarLayout: { items: Array<{ id: string }> };
 	hiddenPluginOverlays: string[];
 	gitIdentityContextMenu: boolean;

@@ -1,5 +1,6 @@
 import { type AppearanceValues, isAccountAppearanceValues } from "@shared/appearance-preferences";
 import { DEFAULT_PASTE_ATTACHMENT_CHARS } from "@shared/composer-paste";
+import { parseStoredFileOpenConfig } from "@shared/file-open";
 import {
 	DEFAULT_TYPOGRAPHY,
 	LEGACY_LINE_HEIGHT_RANGE,
@@ -126,6 +127,7 @@ const DEFAULTS = {
 	gatewayConfig: "{}",
 	// Sidebar navigation layout
 	navLayout: "{}",
+	fileOpenConfig: "{}",
 	// Narrator header toolbar layout
 	narratorToolbarLayout: "{}",
 	// Git 提交身份入口的显示位置（跟账号走）
@@ -220,6 +222,7 @@ const INSERT_COLUMNS = [
 	"setup_wizard_completed",
 	"gateway_config",
 	"nav_layout",
+	"file_open_config",
 	"narrator_toolbar_layout",
 	"git_identity_context_menu",
 	"git_identity_create_modal",
@@ -404,6 +407,7 @@ function serializeUserPreferences(
 		notifyFeishuSecret: maskSecret(pref.notifyFeishuSecret),
 		gatewayConfig: serializeGatewayConfig(pref.gatewayConfig),
 		navLayout: parseJsonObject(pref.navLayout),
+		fileOpenConfig: parseStoredFileOpenConfig(pref.fileOpenConfig),
 		narratorToolbarLayout: parseJsonObject(pref.narratorToolbarLayout),
 		specTabLayout: parseJsonObject(pref.specTabLayout),
 		hiddenPluginOverlays: parseHiddenPluginOverlays(pref.hiddenPluginOverlays),
@@ -456,6 +460,7 @@ const UI_PREFERENCE_COLUMNS = {
 	ctrlEnterQueueMode: userPreferences.ctrlEnterQueueMode,
 	composerPasteAttachmentChars: userPreferences.composerPasteAttachmentChars,
 	navLayout: userPreferences.navLayout,
+	fileOpenConfig: userPreferences.fileOpenConfig,
 	narratorToolbarLayout: userPreferences.narratorToolbarLayout,
 	hiddenPluginOverlays: userPreferences.hiddenPluginOverlays,
 	gitIdentityContextMenu: userPreferences.gitIdentityContextMenu,
@@ -553,6 +558,7 @@ function serializeUIPreferences(pref?: Partial<StoredUIPreferences>) {
 		),
 		appearancePreferences: parseAppearancePreferences(pref?.appearancePreferences),
 		navLayout: parseJsonObject(pref?.navLayout),
+		fileOpenConfig: parseStoredFileOpenConfig(pref?.fileOpenConfig),
 		narratorToolbarLayout: parseJsonObject(pref?.narratorToolbarLayout),
 		hiddenPluginOverlays: parseHiddenPluginOverlays(pref?.hiddenPluginOverlays),
 		setupWizardCompleted: instanceSetupWizardCompleted(),
@@ -608,6 +614,7 @@ async function writeUIPreferences(userId: string, body: unknown, isAdmin: boolea
 							...d.appearancePreferences,
 						}),
 			navLayout: d.navLayout === undefined ? undefined : JSON.stringify(d.navLayout),
+			fileOpenConfig: d.fileOpenConfig === undefined ? undefined : JSON.stringify(d.fileOpenConfig),
 			narratorToolbarLayout:
 				d.narratorToolbarLayout === undefined ? undefined : JSON.stringify(d.narratorToolbarLayout),
 			updatedAt: now,
@@ -665,6 +672,7 @@ userPreferencesRoutes.get("/", async (c) => {
 			appearancePreferences: {},
 			gatewayConfig: {},
 			navLayout: {},
+			fileOpenConfig: { defaults: {}, openers: [] },
 			narratorToolbarLayout: {},
 			specTabLayout: {},
 			hiddenPluginOverlays: [],
@@ -757,6 +765,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 		// Atomic upsert — avoids read-then-write race condition
 		const commandsJson = d.commands != null ? JSON.stringify(d.commands) : null;
 		const navLayoutJson = d.navLayout != null ? JSON.stringify(d.navLayout) : null;
+		const fileOpenConfigJson = d.fileOpenConfig != null ? JSON.stringify(d.fileOpenConfig) : null;
 		// Merge only supplied keys against the latest account row under the per-user lock.
 		const appearancePreferencesJson =
 			d.appearancePreferences !== undefined
@@ -825,6 +834,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 		   setup_wizard_completed = COALESCE(?, setup_wizard_completed),
 		   gateway_config = COALESCE(?, gateway_config),
 		   nav_layout = COALESCE(?, nav_layout),
+		   file_open_config = COALESCE(?, file_open_config),
 		   narrator_toolbar_layout = COALESCE(?, narrator_toolbar_layout),
 		   git_identity_context_menu = COALESCE(?, git_identity_context_menu),
 		   git_identity_create_modal = COALESCE(?, git_identity_create_modal),
@@ -880,6 +890,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 				d.setupWizardCompleted ? 1 : 0,
 				gatewayConfigJson ?? DEFAULTS.gatewayConfig,
 				navLayoutJson ?? DEFAULTS.navLayout,
+				fileOpenConfigJson ?? DEFAULTS.fileOpenConfig,
 				narratorToolbarLayoutJson ?? DEFAULTS.narratorToolbarLayout,
 				(d.gitIdentityContextMenu ?? DEFAULTS.gitIdentityContextMenu) ? 1 : 0,
 				(d.gitIdentityCreateModal ?? DEFAULTS.gitIdentityCreateModal) ? 1 : 0,
@@ -933,6 +944,7 @@ userPreferencesRoutes.patch("/", async (c) => {
 				d.setupWizardCompleted != null ? (d.setupWizardCompleted ? 1 : 0) : null,
 				gatewayConfigJson,
 				navLayoutJson,
+				fileOpenConfigJson,
 				narratorToolbarLayoutJson,
 				d.gitIdentityContextMenu != null ? (d.gitIdentityContextMenu ? 1 : 0) : null,
 				d.gitIdentityCreateModal != null ? (d.gitIdentityCreateModal ? 1 : 0) : null,

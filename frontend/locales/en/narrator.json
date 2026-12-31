@@ -3867,5 +3867,13 @@
 		"decline": "Keep it off",
 		"adminOnly": "Only an administrator can turn this on",
 		"failed": "It was not turned on. Try again."
-	}
+	},
+	"fileTree.openWith": "Open with",
+	"fileTree.openWithInternal": "Open inside NarraFork",
+	"fileTree.openWithSystem": "System default app",
+	"fileTree.openWithSettings": "Open with settings…",
+	"fileTree.openWithFailed": "Could not open externally",
+	"fileTree.setAsDefault": "Set default",
+	"fileTree.defaultBadge": "Default",
+	"fileTree.defaultSaved": "Default opener updated: {{opener}}"
 }

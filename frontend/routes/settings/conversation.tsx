@@ -2,6 +2,7 @@ import { Stack, Title } from "@mantine/core";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { ConversationSection } from "../../components/settings/ConversationSection";
+import { FileOpenSettingsCard } from "../../components/settings/FileOpenSettingsCard";
 import { GitIdentitiesSection } from "../../components/settings/GitIdentitiesSection";
 import { SettingsCard } from "../../components/settings/SettingsCard";
 import { TraitLayerEditor } from "../../components/settings/TraitLayerEditor";
@@ -25,6 +26,7 @@ function SettingsConversationPage() {
 		<Stack>
 			<Title order={3}>{t("conversationSection")}</Title>
 			<ConversationSection userPrefs={userPrefs} updateUserPref={updateUserPref} />
+			<FileOpenSettingsCard />
 			<GitIdentitiesSection />
 			{currentUser?.id && (
 				<SettingsCard

@@ -1513,6 +1513,7 @@ export const userPreferences = pgTable("user_preferences", {
 	setupWizardCompleted: boolean("setup_wizard_completed").notNull().default(false),
 	gatewayConfig: text("gateway_config").notNull().default("{}"),
 	navLayout: text("nav_layout").notNull().default("{}"),
+	fileOpenConfig: text("file_open_config").notNull().default("{}"),
 	narratorToolbarLayout: text("narrator_toolbar_layout").notNull().default("{}"),
 	gitIdentityContextMenu: boolean("git_identity_context_menu").notNull().default(false),
 	gitIdentityCreateModal: boolean("git_identity_create_modal").notNull().default(false),
@@ -5013,7 +5014,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 165,
-  "columnCount": 2081,
+  "columnCount": 2082,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -13489,6 +13490,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "navLayout",
           "name": "nav_layout",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"{}\"",
+          "defaultExpression": "\"{}\""
+        },
+        {
+          "property": "fileOpenConfig",
+          "name": "file_open_config",
           "kind": "text",
           "pgType": "text",
           "notNull": true,
