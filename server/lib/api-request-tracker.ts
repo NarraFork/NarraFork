@@ -72,6 +72,7 @@ export interface ApiRequestFinishOptions {
 	usage?: UsageData | null;
 	ttftMs?: number | null;
 	uploadMs?: number | null;
+	gatewayReceiveMs?: number | null;
 	durationMs?: number | null;
 	/** First content → end; only meaningful alongside reported output tokens. */
 	decodeMs?: number | null;
@@ -169,6 +170,7 @@ export async function finishApiRequest(
 		cacheUsageReported: usage?.cacheReported ?? null,
 		ttftMs: options.ttftMs ?? null,
 		uploadMs: options.uploadMs ?? null,
+		gatewayReceiveMs: options.gatewayReceiveMs ?? null,
 		durationMs: options.durationMs ?? Date.now() - handle.startTime,
 		decodeMs: options.decodeMs ?? null,
 		costUsd: cost && cost.status !== "unknown" ? cost.knownCost : null,

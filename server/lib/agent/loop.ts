@@ -1370,6 +1370,7 @@ async function recordReflectionApiRequestEnd(
 			credentialId: event.credentialId,
 			ttftMs: event.ttftMs ?? null,
 			uploadMs: event.uploadMs ?? null,
+			gatewayReceiveMs: event.gatewayReceiveMs ?? null,
 			durationMs: event.durationMs ?? null,
 			decodeMs: event.decodeMs ?? null,
 			contextPercent: event.contextPercent ?? null,
@@ -4962,6 +4963,7 @@ async function* agentLoopInMetadataSnapshot(
 						contextSnapshot ?? snapshotContext("estimate", null, attemptContextWindow(), null),
 					ttftMs: requestTtftMs,
 					uploadMs: uploadTiming.ms,
+					gatewayReceiveMs: uploadTiming.gatewayReceiveMs,
 					durationMs: Date.now() - requestStartTime,
 					...(requestFirstContentAt !== undefined
 						? { decodeMs: Math.max(0, Date.now() - requestFirstContentAt) }

@@ -2410,6 +2410,7 @@ export const apiRequests = pgTable(
 		cacheUsageReported: boolean("cache_usage_reported"),
 		ttftMs: integer("ttft_ms"),
 		uploadMs: integer("upload_ms"),
+		gatewayReceiveMs: integer("gateway_receive_ms"),
 		durationMs: integer("duration_ms"),
 		decodeMs: integer("decode_ms"),
 		costUsd: doublePrecision("cost_usd"),
@@ -5014,7 +5015,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 165,
-  "columnCount": 2082,
+  "columnCount": 2083,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -18474,6 +18475,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "uploadMs",
           "name": "upload_ms",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "gatewayReceiveMs",
+          "name": "gateway_receive_ms",
           "kind": "integer",
           "pgType": "integer",
           "notNull": false,

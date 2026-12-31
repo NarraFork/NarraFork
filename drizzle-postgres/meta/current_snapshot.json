@@ -1,6 +1,6 @@
 {
-  "id": "d124bed8-d200-487c-9826-4ba1e6236ad8",
-  "prevId": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
+  "id": "de91eb3e-67d1-4670-b703-82c5fafa462b",
+  "prevId": "d124bed8-d200-487c-9826-4ba1e6236ad8",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -821,6 +821,12 @@
         },
         "upload_ms": {
           "name": "upload_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "gateway_receive_ms": {
+          "name": "gateway_receive_ms",
           "type": "integer",
           "primaryKey": false,
           "notNull": false

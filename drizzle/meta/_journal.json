@@ -2108,6 +2108,13 @@
       "when": 1798710114545,
       "tag": "0300_request_upload_timing",
       "breakpoints": true
+    },
+    {
+      "idx": 301,
+      "version": "6",
+      "when": 1798712491648,
+      "tag": "0301_gateway_receive_timing",
+      "breakpoints": true
     }
   ]
 }

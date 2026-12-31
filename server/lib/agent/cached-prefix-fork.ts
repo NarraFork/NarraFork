@@ -511,6 +511,7 @@ export async function runCachedPrefixFork(
 					credentialId: credentialId ?? null,
 					ttftMs,
 					uploadMs: uploadTiming.ms,
+					gatewayReceiveMs: uploadTiming.gatewayReceiveMs,
 					durationMs,
 					decodeMs,
 					contextPercent: contextPercent ?? null,

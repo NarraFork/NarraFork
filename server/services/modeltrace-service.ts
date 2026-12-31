@@ -574,6 +574,7 @@ async function runSample(
 			usage: buildUsageDataFromSnapshot(usage),
 			ttftMs,
 			uploadMs: uploadTiming.ms,
+			gatewayReceiveMs: uploadTiming.gatewayReceiveMs,
 			durationMs: Date.now() - startedAt,
 			contextPercent,
 			meterUsage: metering?.usage,

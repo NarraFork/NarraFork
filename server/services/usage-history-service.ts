@@ -364,6 +364,7 @@ export interface UsageHistoryRecord {
 	reasoningTokens: number;
 	ttftMs: number | null;
 	uploadMs: number | null;
+	gatewayReceiveMs: number | null;
 	durationMs: number | null;
 	costUsd: number | null;
 	costStatus: CostStatus | null;
@@ -401,6 +402,7 @@ interface UsageHistoryListRow {
 	reasoningTokens: number | null;
 	ttftMs: number | null;
 	uploadMs: number | null;
+	gatewayReceiveMs: number | null;
 	durationMs: number | null;
 	costUsd: number | null;
 	costStatus: CostStatus | null;
@@ -580,6 +582,7 @@ export class UsageHistoryService {
 				reasoningTokens: apiRequests.reasoningTokens,
 				ttftMs: apiRequests.ttftMs,
 				uploadMs: apiRequests.uploadMs,
+				gatewayReceiveMs: apiRequests.gatewayReceiveMs,
 				durationMs: apiRequests.durationMs,
 				costUsd: apiRequests.costUsd,
 				costStatus: apiRequests.costStatus,
@@ -650,6 +653,7 @@ export class UsageHistoryService {
 				reasoningTokens: apiRequests.reasoningTokens,
 				ttftMs: apiRequests.ttftMs,
 				uploadMs: apiRequests.uploadMs,
+				gatewayReceiveMs: apiRequests.gatewayReceiveMs,
 				durationMs: apiRequests.durationMs,
 				costUsd: apiRequests.costUsd,
 				costStatus: apiRequests.costStatus,
@@ -892,6 +896,7 @@ export class UsageHistoryService {
 				reasoningTokens: apiRequests.reasoningTokens,
 				ttftMs: apiRequests.ttftMs,
 				uploadMs: apiRequests.uploadMs,
+				gatewayReceiveMs: apiRequests.gatewayReceiveMs,
 				durationMs: apiRequests.durationMs,
 				costUsd: apiRequests.costUsd,
 				costStatus: apiRequests.costStatus,

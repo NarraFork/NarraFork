@@ -20,7 +20,10 @@ export interface UsageHistoryRecord extends ReferenceCostSummary {
 	cacheCreation1hTokens: number;
 	reasoningTokens: number;
 	ttftMs: number | null;
+	/** Local send time, not confirmation of upstream receipt. */
 	uploadMs: number | null;
+	/** Reported by the gateway; may overlap the local send. */
+	gatewayReceiveMs: number | null;
 	durationMs: number | null;
 	costUsd: number | null;
 	contextPercent: number | null;

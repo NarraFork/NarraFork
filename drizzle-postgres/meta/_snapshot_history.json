@@ -944,6 +944,14 @@
 			"prevId": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
 			"version": "7",
 			"snapshotDigest": "2583c513f95ab2424b5d30466c10147f1be50f0bfb8d8ae125b3f776c0d45e9a"
+		},
+		{
+			"idx": 118,
+			"tag": "0118_gateway_receive_timing",
+			"id": "de91eb3e-67d1-4670-b703-82c5fafa462b",
+			"prevId": "d124bed8-d200-487c-9826-4ba1e6236ad8",
+			"version": "7",
+			"snapshotDigest": "6208245f5d8df77efc1f3de854e7b188cd5f33cd4f228c97a2c400f2edb12b8a"
 		}
 	]
 }

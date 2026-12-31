@@ -1473,7 +1473,7 @@ export async function* streamCodexResponsesWebSocket(
 			if (!connection) throw new Error("Codex WebSocket connection is not open");
 			const sendStartedAt = performance.now();
 			await connection.send(frame.text);
-			options.uploadTiming?.record(performance.now() - sendStartedAt);
+			options.uploadTiming?.recordSend(sendStartedAt, performance.now());
 			requestDispatched = true;
 		};
 
