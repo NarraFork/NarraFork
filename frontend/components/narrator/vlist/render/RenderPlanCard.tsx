@@ -75,9 +75,11 @@ export function RenderPlanCard({
 			>
 				<IconListCheck
 					size={PLAN_HEADER_ICON}
-					style={{ color: "var(--mantine-color-teal-6)", flexShrink: 0 }}
+					style={{ color: "var(--mantine-color-teal-light-color)", flexShrink: 0 }}
 				/>
-				<span style={{ font: labelFont(), color: "var(--mantine-color-teal-6)" }}>{label}</span>
+				<span style={{ font: labelFont(), color: "var(--mantine-color-teal-light-color)" }}>
+					{label}
+				</span>
 				{actions != null ? <div style={{ marginLeft: "auto" }}>{actions}</div> : null}
 			</div>
 			{/* markdown body: absolute-positioned lines from the measured frame */}

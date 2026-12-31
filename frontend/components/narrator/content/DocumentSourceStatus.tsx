@@ -20,7 +20,7 @@ export function DocumentSourceStatus({
 				padding: 4,
 				borderRadius: 3,
 				background: "var(--mantine-color-body)",
-				color: failed ? "var(--mantine-color-red-6)" : "var(--mantine-color-dimmed)",
+				color: failed ? "var(--mantine-color-error)" : "var(--mantine-color-dimmed)",
 				fontSize: 11,
 			}}
 		>

@@ -895,7 +895,12 @@ function AgentStatus({ state, labels }: { state: string; labels: ResolvedSubagen
 			className={ROW_FLEX_CLASS}
 			data-subagent-state={state}
 			data-subagent-launch-status={launch ? (failed ? "failed" : "started") : undefined}
-			style={{ ...rowFlexStyle(4), minWidth: 0, maxWidth: "38%", color: cssColor(color, 6) }}
+			style={{
+				...rowFlexStyle(4),
+				minWidth: 0,
+				maxWidth: "38%",
+				color: `var(--mantine-color-${color}-text)`,
+			}}
 			title={text}
 		>
 			{state === "completed" || failed || state === "cancelled" ? (

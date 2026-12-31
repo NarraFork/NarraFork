@@ -229,7 +229,7 @@ export function RenderCommunicationBubble({
 						style={{
 							...footerLine,
 							top: measured.errorTop,
-							color: "var(--mantine-color-red-6)",
+							color: "var(--mantine-color-error)",
 						}}
 					>
 						{measured.errorText || labels?.communicationError || "Error"}

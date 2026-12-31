@@ -573,7 +573,7 @@ export function DocumentCodeBody({
 				{view.error || copyFailed ? (
 					<div
 						role="alert"
-						style={{ position: "sticky", top: 0, color: "var(--mantine-color-red-6)" }}
+						style={{ position: "sticky", top: 0, color: "var(--mantine-color-error)" }}
 					>
 						{copyFailed ? t("documentCopyFailed") : t("documentLoadFailed")}{" "}
 						{view.error ? (

@@ -193,6 +193,17 @@ function cssLight(color: string): string {
 }
 
 /**
+ * The foreground made for `cssLight`. Steps 7 to 9 are fill colours: fixed as text on the
+ * tint they fall to 1.4–2.4:1 in the dark scheme.
+ */
+function cssOnLight(color: string): string {
+	return `var(--mantine-color-${color}-light-color)`;
+}
+
+/** Error text: the light scheme keeps the darkest step, the dark one takes `cssOnLight`. */
+const ERROR_TEXT_COLOR = `light-dark(${cssColor("red", 9)}, ${cssOnLight("red")})`;
+
+/**
  * Render a multi-line / pre-wrap system card from its MeasuredElement. Dispatches
  * on `kind`; the wrapping body comes from the single PreparedCodeBlock.
  */
@@ -423,9 +434,9 @@ function ErrorCard({
 				<Group gap={GROUP_GAP} wrap="nowrap" align="flex-start">
 					<IconAlertTriangle
 						size={ICON_16}
-						style={{ flexShrink: 0, marginTop: ICON_MARGIN_TOP, color: cssColor("red", 7) }}
+						style={{ flexShrink: 0, marginTop: ICON_MARGIN_TOP, color: cssOnLight("red") }}
 					/>
-					<SystemTextBody body={body} width={width} font={font} color={cssColor("red", 9)} />
+					<SystemTextBody body={body} width={width} font={font} color={ERROR_TEXT_COLOR} />
 				</Group>
 				{showActions ? (
 					<Group
@@ -438,7 +449,7 @@ function ErrorCard({
 							<ActionIcon
 								size="xs"
 								variant="subtle"
-								color="red.7"
+								color="red"
 								style={{ flexShrink: 0 }}
 								aria-label={markLabel}
 								disabled={!actions?.onMarkRetryable}
@@ -450,7 +461,7 @@ function ErrorCard({
 						<CloseButton
 							size="xs"
 							variant="subtle"
-							c="red.7"
+							c={cssOnLight("red")}
 							style={{ flexShrink: 0 }}
 							disabled={!actions?.onDismiss || actions.dismissing === true}
 							onClick={actions?.onDismiss}
@@ -559,7 +570,7 @@ function SegmentFailedCard({
 			component="span"
 			size="xs"
 			fw={600}
-			c="red.8"
+			c={ERROR_TEXT_COLOR}
 			td={onOpen ? "underline" : undefined}
 			lineClamp={1}
 		>
@@ -574,7 +585,7 @@ function SegmentFailedCard({
 			style={{ backgroundColor: cssLight("red"), height, boxSizing: "border-box" }}
 		>
 			<Group gap={GROUP_GAP} wrap="nowrap" align="flex-start" h="100%">
-				<IconAlertTriangle size={ICON_16} style={{ flexShrink: 0, color: cssColor("red", 7) }} />
+				<IconAlertTriangle size={ICON_16} style={{ flexShrink: 0, color: cssOnLight("red") }} />
 				<Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
 					<div style={{ height: typographyMetrics().line.xs }}>
 						{onOpen ? (
@@ -591,7 +602,7 @@ function SegmentFailedCard({
 							title
 						)}
 					</div>
-					<SystemTextBody body={body} width={width} font={font} color={cssColor("red", 9)} />
+					<SystemTextBody body={body} width={width} font={font} color={ERROR_TEXT_COLOR} />
 				</Stack>
 				{data.buttons?.[0] ? (
 					<Button size="compact-xs" variant="subtle" color="dimmed" style={{ flexShrink: 0 }}>
@@ -717,7 +728,7 @@ function SpecGoalCard({
 					>
 						{statusBadge ?? ""}
 					</Badge>
-					<SystemTextBody body={body} width={width} font={font} color={cssColor(color, 7)} />
+					<SystemTextBody body={body} width={width} font={font} color={cssOnLight(color)} />
 				</Group>
 				{data.buttons?.[0] ? (
 					<Button
@@ -785,7 +796,7 @@ function SpecCarryoverCard({
 					>
 						{badgeLabel ?? ""}
 					</Badge>
-					<SystemTextBody body={body} width={width} font={font} color={cssColor(color, 7)} />
+					<SystemTextBody body={body} width={width} font={font} color={cssOnLight(color)} />
 				</Group>
 				<Group gap={6} wrap="wrap">
 					{buttons.map((label, i) => {

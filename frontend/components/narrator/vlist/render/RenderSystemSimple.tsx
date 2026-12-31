@@ -75,6 +75,11 @@ function cssLight(color: string): string {
 	return `var(--mantine-color-${color}-light)`;
 }
 
+/** The foreground made for `cssLight`, readable in both schemes. */
+function cssOnLight(color: string): string {
+	return `var(--mantine-color-${color}-light-color)`;
+}
+
 /**
  * Render a fixed-height single-line system card from its MeasuredElement.
  * Dispatches on the prepared block's `tag` (the SystemSimpleKind).
@@ -330,8 +335,8 @@ function MergeSummaryRow({
 		>
 			<Group gap={6} wrap="nowrap" h="100%" align="center">
 				{data.hasAvatar ? (avatarSlot ?? <AvatarPlaceholder />) : null}
-				<IconGitMerge size={16} style={{ flexShrink: 0, color: cssColor(color, 6) }} />
-				<Text size="xs" c={color} lineClamp={1}>
+				<IconGitMerge size={16} style={{ flexShrink: 0, color: cssOnLight(color) }} />
+				<Text size="xs" c={cssOnLight(color)} lineClamp={1}>
 					{data.text}
 				</Text>
 			</Group>
