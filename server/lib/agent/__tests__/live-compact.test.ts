@@ -121,7 +121,7 @@ describe("Live Compact projection", () => {
 		const failed = "B".repeat(30_000);
 		const readback = "R".repeat(30_000);
 		const rows = rowsWithSteps([
-			{ id: "c1", output: big },
+			{ id: "c1", output: big, name: "Bash" },
 			{ id: "c2", output: failed, isError: true },
 			{ id: "c3", output: readback, name: "LiveCompact" },
 		]);
@@ -180,7 +180,7 @@ describe("Live Compact projection", () => {
 	test("a provider's built history carries the card instead of the original text", async () => {
 		setLiveCompact({ localCut: false, ingressMinTokens: 3_000 });
 		const big = `BEGIN-${"I".repeat(29_980)}-END`;
-		const rows = rowsWithSteps([{ id: "c1", output: big }]);
+		const rows = rowsWithSteps([{ id: "c1", output: big, name: "Bash" }]);
 		const provider = new OpenAIProvider({
 			id: "lc-test",
 			name: "lc-test",
@@ -223,7 +223,7 @@ describe("LiveCompact tool", () => {
 	test("reads an archived result back by id, with offset and limit", async () => {
 		setLiveCompact({ localCut: false, ingressMinTokens: 3_000 });
 		const big = `HEAD-${"G".repeat(29_990)}-TAIL`;
-		const rows = rowsWithSteps([{ id: "c1", output: big }]);
+		const rows = rowsWithSteps([{ id: "c1", output: big, name: "Bash" }]);
 		const { turns } = await projectHistory(rows, TARGET, NARRATOR);
 		const id = archiveIdOf(resultTexts(turns)[0])!;
 
@@ -249,7 +249,7 @@ describe("LiveCompact tool", () => {
 
 	test("rejects malformed or unknown ids and scopes archives to the narrator", async () => {
 		setLiveCompact({ localCut: false, ingressMinTokens: 3_000 });
-		const rows = rowsWithSteps([{ id: "c1", output: "H".repeat(30_000) }]);
+		const rows = rowsWithSteps([{ id: "c1", output: "H".repeat(30_000), name: "Bash" }]);
 		const { turns } = await projectHistory(rows, TARGET, NARRATOR);
 		const id = archiveIdOf(resultTexts(turns)[0])!;
 
@@ -451,11 +451,25 @@ describe("Live Compact dynamic L1 and per-session override", () => {
 		const small = `SMALL:${"e".repeat(2_000)}`;
 		const rows = rowsWithSteps([
 			{ id: "c1", output: small },
-			{ id: "c2", output: big },
+			{ id: "c2", output: big, name: "Bash" },
 		]);
 		const { turns } = await projectHistory(rows, TARGET, NARRATOR);
 		const texts = resultTexts(turns);
 		expect(texts[0]).toBe(small);
+		expect(texts[1].startsWith(CARD_MARKER)).toBe(true);
+	});
+
+	test("a Read result below the read cap stays intact while a same-size Bash result folds", async () => {
+		setLiveCompact({ localCut: false, stageFold: false, ingressMinTokens: 0 });
+		// ~9,000 tokens: above the dynamic line, below the 12,000-token read cap.
+		const text = "X".repeat(30_000);
+		const rows = rowsWithSteps([
+			{ id: "c1", output: text, name: "Read" },
+			{ id: "c2", output: text, name: "Bash" },
+		]);
+		const { turns } = await projectHistory(rows, TARGET, NARRATOR);
+		const texts = resultTexts(turns);
+		expect(texts[0]).toBe(text);
 		expect(texts[1].startsWith(CARD_MARKER)).toBe(true);
 	});
 
@@ -468,7 +482,7 @@ describe("Live Compact dynamic L1 and per-session override", () => {
 			ingressMinTokens: 3_000,
 		};
 		const big = `OVR:${"f".repeat(30_000)}`;
-		const rows = rowsWithSteps([{ id: "c1", output: big }]);
+		const rows = rowsWithSteps([{ id: "c1", output: big, name: "Bash" }]);
 		const state = loadLiveCompactState(NARRATOR);
 		state.overrideEnabled = false;
 		saveLiveCompactState(NARRATOR, state);
@@ -509,7 +523,7 @@ describe("Live Compact dynamic L1 and per-session override", () => {
 			ingressMinTokens: 3_000,
 		};
 		const big = `ON:${"g".repeat(30_000)}`;
-		const rows = rowsWithSteps([{ id: "c1", output: big }]);
+		const rows = rowsWithSteps([{ id: "c1", output: big, name: "Bash" }]);
 		const stats = setLiveCompactOverride(NARRATOR, true);
 		try {
 			expect(stats.enabled).toBe(true);

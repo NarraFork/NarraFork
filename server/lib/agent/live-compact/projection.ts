@@ -307,10 +307,17 @@ function applyCuts(turns: readonly NeutralTurn[], cuts: readonly PlannedCut[]): 
 	});
 }
 
+/** Tools whose result is never folded: the model's own archive reads/folds and edit confirmations. */
+const FOLD_EXCLUDED_TOOLS = new Set(["LiveCompact", "Edit", "Write", "StructSed"]);
+/** Tools that actively read content: DSH parity — they only fold above the read cap. */
+const READ_LIKE_TOOLS = new Set(["Read", "StructView"]);
+/** A result this long (characters) folds at ingress regardless of tool or threshold. */
+const LARGE_RESULT_CHARS = 200_000;
+
 function foldable(result: NeutralToolResult): boolean {
 	// A LiveCompact result is what the model just asked to read back (or a fold
 	// confirmation). Folding it again would turn a read-back into another card and loop.
-	if (result.name === "LiveCompact") return false;
+	if (FOLD_EXCLUDED_TOOLS.has(result.name)) return false;
 	return !result.isError && !result.text.startsWith(LIVE_COMPACT_CARD_MARKER);
 }
 
@@ -691,15 +698,20 @@ export function applyLiveCompactToTurns(
 		controller.getOffloadPrior(),
 		POLICY_PRIORS.DEFAULT_READ_HARD_CAP,
 	);
-	const ingressThreshold =
-		config.ingressMinTokens > 0 ? Math.max(dynamicThreshold, config.ingressMinTokens) : dynamicThreshold;
 	const ingress: PlannedCut[] = [];
 	working.forEach((turn, turnIndex) => {
 		if (turn.kind !== "tool_results") return;
 		turn.results.forEach((result, resultIndex) => {
 			if (!foldable(result)) return;
 			const originalTokens = estimateTokens(result.text);
-			if (originalTokens < ingressThreshold) return;
+			// DSH parity: an active read folds only above the read cap (12,000 tokens);
+			// any result over 200,000 characters folds regardless.
+			const base = READ_LIKE_TOOLS.has(result.name)
+				? POLICY_PRIORS.DEFAULT_READ_HARD_CAP
+				: dynamicThreshold;
+			const threshold =
+				config.ingressMinTokens > 0 ? Math.max(base, config.ingressMinTokens) : base;
+			if (originalTokens < threshold && result.text.length <= LARGE_RESULT_CHARS) return;
 			const cut = planCut(result, originalTokens, narratorId, turnIndex, resultIndex);
 			if (cut) ingress.push(cut);
 		});
