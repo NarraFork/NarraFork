@@ -109,6 +109,7 @@ import {
 } from "./reasoning-summary-fallback";
 import { BoundedUtf8Capture, captureResponseStream, sanitizeHeaders } from "./request-dump";
 import { createRequestBodyEncoder, stringifyRequestBody } from "./request-json";
+import { withHttpUploadTiming } from "./request-upload";
 import { parseJsonTextWithBody } from "./response-body";
 import {
 	openAIChatResponseFormat,
@@ -1295,15 +1296,17 @@ export class OpenAIProvider implements ProviderAdapter {
 					: undefined,
 			);
 			params.streamProgress?.beginAttempt();
-			const response = await this.pfetch(
-				endpoint,
-				{
-					method: "POST",
-					headers: requestHeaders,
-					body: bodyText,
-					signal: params.signal,
-				},
-				turnState,
+			const response = await withHttpUploadTiming(params.uploadTiming, () =>
+				this.pfetch(
+					endpoint,
+					{
+						method: "POST",
+						headers: requestHeaders,
+						body: bodyText,
+						signal: params.signal,
+					},
+					turnState,
+				),
 			).catch((error) => {
 				params.requestDump?.setResponseError(error);
 				params.requestDump?.finishResponseCapture(false);
@@ -2059,6 +2062,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				extraHeaders: fingerprint.headers,
 				turnMetadata: codexIdentity.turnMetadata,
 				requestDump: params.requestDump,
+				uploadTiming: params.uploadTiming,
 			})) {
 				yield stampReasoningSource(event, this.getActiveReasoningSource());
 			}

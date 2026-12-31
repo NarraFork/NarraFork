@@ -250,6 +250,40 @@ function TokensCell({
 	);
 }
 
+// A high share of a very fast request is not an actionable network problem.
+const MIN_SLOW_UPLOAD_MS = 1_000;
+const HIGH_UPLOAD_SHARE = 0.5;
+
+function UploadTiming({ record }: { record: UsageHistoryRecord }) {
+	const { t } = useTranslation("common");
+	const { uploadMs, ttftMs } = record;
+	if (uploadMs == null || !Number.isFinite(uploadMs) || uploadMs < 0) return null;
+	const share = ttftMs != null && ttftMs > 0 && uploadMs <= ttftMs ? uploadMs / ttftMs : null;
+	const warn = uploadMs >= MIN_SLOW_UPLOAD_MS && share != null && share > HIGH_UPLOAD_SHARE;
+	const hint = t("usageHistoryUploadHint");
+	return (
+		<Tooltip
+			label={warn ? `${hint} ${t("usageHistoryUploadAdvice")}` : hint}
+			multiline
+			maw={300}
+			withArrow
+		>
+			<Stack gap={1}>
+				<Text size="xs" c={warn ? "orange" : "dimmed"}>
+					{t("usageHistoryUpload", { duration: formatDuration(uploadMs) })}
+					{share != null &&
+						` · ${t("usageHistoryUploadShare", { percent: Math.round(share * 100) })}`}
+				</Text>
+				{warn && (
+					<Text size="xs" c="orange" fw={500}>
+						{t("usageHistoryUploadWarning")}
+					</Text>
+				)}
+			</Stack>
+		</Tooltip>
+	);
+}
+
 function DetailField({
 	label,
 	value,
@@ -630,11 +664,14 @@ export function UsageHistoryTable({ records, loading }: UsageHistoryTableProps) 
 								</Paper>
 
 								<SimpleGrid cols={2} spacing="xs">
-									<DetailField
-										label={t("usageHistoryTableTTFT")}
-										value={formatDuration(record.ttftMs)}
-										compact
-									/>
+									<Stack gap={1}>
+										<DetailField
+											label={t("usageHistoryTableTTFT")}
+											value={formatDuration(record.ttftMs)}
+											compact
+										/>
+										<UploadTiming record={record} />
+									</Stack>
 									<DetailField
 										label={t("usageHistoryTableDuration")}
 										value={formatDuration(record.durationMs)}
@@ -809,6 +846,7 @@ export function UsageHistoryTable({ records, loading }: UsageHistoryTableProps) 
 											<IconClock size={14} />
 											<Text size="sm">{formatDuration(record.ttftMs)}</Text>
 										</Group>
+										<UploadTiming record={record} />
 									</Table.Td>
 									<Table.Td>
 										<Group gap={4} wrap="nowrap">

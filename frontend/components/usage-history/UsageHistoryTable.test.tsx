@@ -40,6 +40,7 @@ function record(overrides: Partial<UsageHistoryRecord> = {}): UsageHistoryRecord
 		cacheCreation1hTokens: 0,
 		reasoningTokens: 0,
 		ttftMs: null,
+		uploadMs: null,
 		durationMs: null,
 		costUsd: null,
 		contextPercent: null,
@@ -140,6 +141,41 @@ function tokenTexts(): string[] {
 	if (!cell) throw new Error("Missing tokens cell");
 	return [...cell.querySelectorAll("p")].map((node) => node.textContent ?? "");
 }
+
+describe("request upload time", () => {
+	test("warns only for a substantial send over half of TTFT", async () => {
+		const records = [
+			record({ id: "large", ttftMs: 2000, uploadMs: 1250 }),
+			record({ id: "half", ttftMs: 2000, uploadMs: 1000 }),
+			record({ id: "fast", ttftMs: 1100, uploadMs: 999 }),
+			record({ id: "untimed", uploadMs: 1500 }),
+			record({ id: "impossible", ttftMs: 500, uploadMs: 1200 }),
+			record({ id: "zero", ttftMs: 0, uploadMs: 0 }),
+			record({ id: "legacy", ttftMs: 2000 }),
+		];
+		await render(<UsageHistoryTable records={records} />);
+		const cells = [...container.querySelectorAll("tbody tr")].map(
+			(row) => row.querySelectorAll("td")[8].textContent ?? "",
+		);
+		expect(cells.filter((text) => text.includes(locale.usageHistoryUploadWarning))).toHaveLength(1);
+		expect(cells[0]).toContain("Upload 1.25s · 63% of TTFT");
+		expect(cells[0]).toContain(locale.usageHistoryUploadWarning);
+		expect(cells[1]).toContain("50% of TTFT");
+		expect(cells[3]).toContain("Upload 1.50s");
+		for (const text of cells.slice(3)) expect(text).not.toContain("%");
+		expect(cells[5]).toContain("Upload 0ms");
+		expect(cells[6]).not.toContain("Upload");
+	});
+
+	test("shows the bandwidth warning on mobile without hovering", async () => {
+		const media = globalThis.matchMedia;
+		globalThis.matchMedia = (query) => ({ ...media(query), matches: true });
+		await render(<UsageHistoryTable records={[record({ uploadMs: 1000, ttftMs: 1250 })]} />);
+		expect(container.querySelector("tbody")).toBeNull();
+		expect(container.textContent).toContain("Upload 1.00s · 80% of TTFT");
+		expect(container.textContent).toContain(locale.usageHistoryUploadWarning);
+	});
+});
 
 describe("UsageHistoryTable normalized token accounting", () => {
 	test("shows OpenAI ordinary input without subtracting its cache read again", async () => {

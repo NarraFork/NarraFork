@@ -739,6 +739,7 @@ export class CodexProvider implements ProviderAdapter {
 			extraHeaders: fingerprint.headers,
 			turnMetadata: codexIdentity.turnMetadata,
 			requestDump: params.requestDump,
+			uploadTiming: params.uploadTiming,
 		}))
 			yield { ...stampReasoningSource(event, this.prefix), credentialId: ctx.id };
 	}
@@ -789,6 +790,7 @@ export class CodexProvider implements ProviderAdapter {
 					extraHeaders: fingerprint.headers,
 					turnMetadata: codexIdentity.turnMetadata,
 					requestDump: params.requestDump,
+					uploadTiming: params.uploadTiming,
 				})) {
 					hasStreamedEvents ||= shouldTreatCodexStreamEventAsYielded(event);
 					// Same neutrality rule as the SSE path: a policy violation is a

@@ -90,6 +90,23 @@ test("reference cost coverage survives detail, totals, series and breakdown with
 	).toMatchObject({ costStatus: "partial", partialRequestCount: 1 });
 });
 
+test("both history lists and detail distinguish unmeasured uploads from zero ms", async () => {
+	const samples = [
+		{ id: "measured", createdAt, ttftMs: 2500, uploadMs: 1600 },
+		{ id: "immediate", createdAt, ttftMs: 400, uploadMs: 0 },
+		{ id: "legacy", createdAt, ttftMs: 800 },
+	];
+	db.insert(apiRequests).values(samples).run();
+	const page = await service.listUsageHistory({});
+	const cursor = await service.listUsageHistoryCursor({});
+	for (const { id, ttftMs, uploadMs } of samples) {
+		const expected = { id, ttftMs, uploadMs: uploadMs ?? null };
+		expect(page.records.find((r) => r.id === id)).toMatchObject(expected);
+		expect(cursor.records.find((r) => r.id === id)).toMatchObject(expected);
+		expect(await service.getUsageRecord(id)).toMatchObject(expected);
+	}
+});
+
 test("output speed weights tokens over decode time and skips untimed requests", async () => {
 	db.insert(apiRequests)
 		.values([

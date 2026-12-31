@@ -20,6 +20,7 @@ export interface UsageHistoryRecord extends ReferenceCostSummary {
 	cacheCreation1hTokens: number;
 	reasoningTokens: number;
 	ttftMs: number | null;
+	uploadMs: number | null;
 	durationMs: number | null;
 	costUsd: number | null;
 	contextPercent: number | null;

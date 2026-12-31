@@ -3714,6 +3714,7 @@ export async function processEvent(
 					usage: usageData,
 					credentialId: event.credentialId,
 					ttftMs: event.ttftMs ?? null,
+					uploadMs: event.uploadMs ?? null,
 					durationMs: event.durationMs ?? null,
 					decodeMs: event.decodeMs ?? null,
 					contextPercent: event.contextPercent ?? null,

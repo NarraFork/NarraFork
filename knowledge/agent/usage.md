@@ -28,6 +28,8 @@ anchors:
   - server/lib/agent/request-json-worker.ts
   - server/lib/agent/request-json.ts
   - server/lib/agent/request-url-tracker.ts
+  - server/lib/agent/request-upload.ts
+  - server/lib/agent/__tests__/request-upload.test.ts
   - server/lib/api-request-tracker.ts
   - server/lib/model-route-snapshot.ts
   - server/services/model-routing-history.ts
@@ -64,6 +66,10 @@ keywords:
   - credential_usage_totals
   - /api/usage-history
   - 用量统计
+  - 使用记录
+  - TTFT
+  - 上传耗时
+  - uploadMs
   - 费用估算
   - token 重算
   - TOKEN_ACCOUNTING_VERSION
@@ -79,13 +85,15 @@ keywords:
   - ModelRouting.history
   - listModelRoutingHistory
 status: draft
-verified_at: 44248a4fa
+verified_at: 18e3c147c
 ---
 # 用量与费用
 
 每次模型请求在 `api_requests` 留一行明细（token 分桶、费用、耗时、提供商/凭证/模型、归属），同时在同一事务里累加两个汇总：按用户的终身合计 `user_usage_totals` 和按日汇总 `usage_daily`。明细可以被清理，汇总不依赖明细存活。
 
 ## 关键规则
+- 使用记录中的 `upload_ms` 是 NarraFork 服务端本地发送请求的耗时，不是远端确认收到的时间。HTTP 只计 `undici:client:sendHeaders` 到同一请求的 `undici:request:bodySent`，WebSocket 计发送请求帧到写回调成功。系统缓冲、代理等会影响观测，不能把等到响应头的时间当上传，也不能据此断定带宽不足。
+- 桌面与移动端在 TTFT 下展示上传耗时。TTFT 为正且上传未超过它时显示占比；上传至少 1 秒且占比严格超过 50% 才提示上行带宽可能不足。缺失值不显示，CSV 留空，区别于真实的 0ms。此列只用于明细，不参与统计聚合和费用计算。
 - `api_request_end` 写入 `api_requests` 的是请求当时的窗口和占比。若请求中途改窗口，回复元数据与[自动压缩](../flows/compaction.md)按当前有效窗口计算，不回写历史请求。
 - [主请求发起](loop.md)的 `api_request_start` 经 `narrator-event-handler.ts` 传给 `startApiRequest`。只有 `kind=narrator` 接纳经 `modelRouteSnapshotSchema` 筛选的 `startedAt`、可选 `selection` 和 `routeReason`。`finishApiRequest` 把 `modelRoute` 随本次尝试写进既有 `api_requests.diagnostics_json`，无需另建历史表。
   - 有错误诊断：合并后按 16 KiB 预算缩减诊断文本，保留路由证据。用量详情剥除 `modelRoute`，不把它当作错误内容。

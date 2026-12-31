@@ -41,6 +41,7 @@ import {
 import { type ProviderTransport, runProviderTransport } from "./provider-transport";
 import { captureResponseStream, sanitizeHeaders } from "./request-dump";
 import { stringifyRequestBody } from "./request-json";
+import { withHttpUploadTiming } from "./request-upload";
 import { parseJsonTextWithBody } from "./response-body";
 import { geminiResponseSchema, structuredResult } from "./response-format";
 import { requireTextCompletion } from "./stream-completion";
@@ -417,12 +418,14 @@ export class GeminiProvider implements ProviderAdapter {
 			throw new Error("Replay credential changed");
 		params.onRequestStart?.();
 		params.streamProgress?.beginAttempt();
-		const response = await this.pfetch(url, {
-			method: "POST",
-			headers,
-			body: bodyText,
-			signal: params.signal,
-		}).catch((error) => {
+		const response = await withHttpUploadTiming(params.uploadTiming, () =>
+			this.pfetch(url, {
+				method: "POST",
+				headers,
+				body: bodyText,
+				signal: params.signal,
+			}),
+		).catch((error) => {
 			params.requestDump?.setResponseError(error);
 			params.requestDump?.finishResponseCapture(false);
 			throw error;

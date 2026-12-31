@@ -71,6 +71,7 @@ export interface ApiRequestFinishOptions {
 	credentialId?: string | null;
 	usage?: UsageData | null;
 	ttftMs?: number | null;
+	uploadMs?: number | null;
 	durationMs?: number | null;
 	/** First content → end; only meaningful alongside reported output tokens. */
 	decodeMs?: number | null;
@@ -167,6 +168,7 @@ export async function finishApiRequest(
 		reasoningTokens: usage?.reasoningTokens ?? 0,
 		cacheUsageReported: usage?.cacheReported ?? null,
 		ttftMs: options.ttftMs ?? null,
+		uploadMs: options.uploadMs ?? null,
 		durationMs: options.durationMs ?? Date.now() - handle.startTime,
 		decodeMs: options.decodeMs ?? null,
 		costUsd: cost && cost.status !== "unknown" ? cost.knownCost : null,

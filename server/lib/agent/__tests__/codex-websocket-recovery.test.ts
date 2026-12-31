@@ -26,6 +26,7 @@ import { isRetryableError, ProviderInvalidStateError } from "../error-handling";
 import { CODEX_DEFAULT_INSTRUCTIONS, OpenAIProvider } from "../openai-provider";
 import type { ChatParams, ParsedStreamEvent } from "../provider";
 import { ApiRequestDumpCollector } from "../request-dump";
+import { RequestUploadTiming } from "../request-upload";
 
 const CONNECTION_LIMIT_FRAME = JSON.stringify({
 	type: "error",
@@ -513,6 +514,21 @@ async function runChat(
 	}
 	return { events, error };
 }
+
+test("a Codex request times the completed frame write on the active socket", async () => {
+	const server = startServer(({ send }) => {
+		for (const frame of completedFrames("response-upload", "ok")) send(frame);
+	});
+	try {
+		const uploadTiming = new RequestUploadTiming();
+		const result = await runChat(createChatProvider(server), { uploadTiming });
+		expect(result.error).toBeUndefined();
+		expect(collectText(result.events)).toBe("ok");
+		expect(uploadTiming.ms).toBeGreaterThanOrEqual(0);
+	} finally {
+		server.stop();
+	}
+});
 
 function turnStateFrame(turnState = "sticky-1"): string {
 	return JSON.stringify({

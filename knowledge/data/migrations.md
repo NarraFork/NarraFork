@@ -75,7 +75,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: d7e427973897ce51c4a5d59a637a0d0531633c3e
+verified_at: 18e3c147c
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -86,6 +86,7 @@ verified_at: d7e427973897ce51c4a5d59a637a0d0531633c3e
 - PG：`bun run db:generate:pg --name <name>`、`db:check:pg`、`db:baseline:pg`、`db:resume:pg` 都走 `scripts/postgres-migrations.ts`，在隔离的 stage 目录里生成，再按 receipt → sql → snapshot → history → journal → legacy-cleanup 阶段发布（`postgres-migration-transaction.ts`，`Phase`）。中断后用 `resume` 按摘要校验续发。
 - PG 全量快照只有 `drizzle-postgres/meta/current_snapshot.json`；`_snapshot_history.json` 存小型谱系记录（idx、tag、id、prevId、snapshotDigest）。`baseline` 是结构快照收敛，不改写 SQL 和 journal。
 - PG schema 不要直接对正式目录跑裸 drizzle-kit；`drizzle.pg.config.ts` 指向隔离副本（`resolvePgSchemaPath` / `resolvePgStageOut`）。
+- SQLite `0300_request_upload_timing`、PG `0117_request_upload_timing` 只为 `api_requests` 增加可空整数 `upload_ms`，不从历史 TTFT 反推[上传耗时](../agent/usage.md)。
 - SQLite `0287_worktree_retirements`、PG `0104_worktree_retirements` 仅新增工作树退役表和路径、项目、仓库索引，不回填旧的 `unknown` 状态，也不从历史创建回执推导已丢失的关联。退役记录跨进程重启保留，不随 ZIP 导入导出。
 - Canvas 异步表单随 SQLite `0286_gen_ui_input_requests` 和 PG `0103_gen_ui_input_requests` 给 `narrator_questions` 追加三列。旧行不改 origin，无需回填。生成 PG 增量前先运行 `bun scripts/generate-postgres-schema.ts`，否则可能得到无变更。双库结构同步不等于 PG 已支持该业务。
 - SQLite `0288` / PG `0105` 建立产物、版本块和分享表，SQLite `0289` / PG `0106` 新增可空 `canvas_id` 及 open 唯一索引，保留旧展示绑定。SQLite 重建 `artifacts` 使无主可表示为 NULL。

@@ -19,6 +19,7 @@ function record(ownership: Pick<UsageHistoryRecord, "userId" | "username">): Usa
 		cacheCreation1hTokens: 0,
 		reasoningTokens: 0,
 		ttftMs: null,
+		uploadMs: null,
 		durationMs: null,
 		costUsd: null,
 		contextPercent: null,
@@ -47,6 +48,16 @@ describe("usage CSV ownership", () => {
 		expect(rows).toHaveLength(4);
 	});
 
+	test("exports request upload timing without converting unavailable values to zero", () => {
+		const [header, measured, immediate, unknown] = usageHistoryCsv(
+			[{ ...record({}), uploadMs: 1200 }, { ...record({}), uploadMs: 0 }, record({})],
+			"Unattributed",
+		)
+			.split("\n")
+			.map((row) => row.split(","));
+		const column = header.indexOf("Request Upload (ms)");
+		expect([measured[column], immediate[column], unknown[column]]).toEqual(["1200", "0", ""]);
+	});
 	test("escapes labels and prevents user-controlled spreadsheet formulas", () => {
 		expect(usageHistoryCsv([record({ username: 'Alice,"A"' })], "Unattributed")).toContain(
 			'"Alice,""A"""',

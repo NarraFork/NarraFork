@@ -35,7 +35,7 @@ keywords:
   - settings.codex.groups
   - Codex 账号分组
 status: draft
-verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
+verified_at: 18e3c147c
 ---
 # Codex
 
@@ -48,6 +48,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
   - 判断“是不是内置 Codex”用 `isCodexPrefix` / `codexRouteName`，不要直接比 `"codex"`。`api_requests.provider` 记分组前缀，账号累计用量仍记在 `codex` 名下。
   - 增删改走 `/api/codex/groups*`（`services/codex-account-groups.ts`），立即生效，不进设置草稿；删组时清除对应默认模型等设置，删除账号同时从分组移除。旧会话只存模型前缀，删除 `codex-N` 会推进 `settings.codex.nextGroupNumber`，留空自动分配不再回填旧号；管理员显式指定空闲前缀仍可复用，旧引用也会随之生效。
 - 传输：WebSocket 传输在 `codex-websocket.ts`；`useWebSocket` 关闭时走 HTTP。
+- [上传耗时](../usage.md)只计 `dispatchRequest` 中 `connection.send(frame.text)` 到发送成功的时间，按实际发送的全量或增量帧计，不含建连、帧构造和等待响应，计时器不挂到复用连接上。
 - 错误归类（`classifyCodexError`）：上游策略违规（`cyber_policy` 等）和辅助请求被模型拒绝（`refusal`）都是对内容的判定，不计凭证失败，也不换号；只有额度耗尽才换号，其余走到归类这一步的错误计一次失败。
 - WebSocket 工具结果与 OpenAI Responses 共用 `expandResponsesToolResults`：先连续回答本批全部 `function_call`，再发送图片及来源标记，不维护另一套图片交错顺序（`codex-provider.ts`）。
 - WebSocket 续接判定（`previous_response_id`）比较逐项签名：每项签名是 `{"item":<项 JSON>}` 的 sha256，直接取请求体编码器的元素片段（`encode.items`），同一请求的帧编码复用这些片段；签名按项对象和片段文本做弱引用记忆，文本不同就重算（`codex-websocket.ts`）。

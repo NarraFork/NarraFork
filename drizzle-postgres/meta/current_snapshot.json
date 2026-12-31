@@ -1,6 +1,6 @@
 {
-  "id": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
-  "prevId": "bb3d6401-e302-4d67-b4fb-f6e30e485255",
+  "id": "d124bed8-d200-487c-9826-4ba1e6236ad8",
+  "prevId": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -815,6 +815,12 @@
         },
         "ttft_ms": {
           "name": "ttft_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "upload_ms": {
+          "name": "upload_ms",
           "type": "integer",
           "primaryKey": false,
           "notNull": false

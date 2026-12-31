@@ -831,6 +831,8 @@ describe("request occupancy is independent from billing and historical usage", (
 					contextPercent: 92.6,
 					contextSnapshot: snapshot,
 					usage: { promptTokens: 510800, inputTokens: 510800, completionTokens: 12 },
+					ttftMs: 1800,
+					uploadMs: 1200,
 					decodeMs: 400,
 				},
 				ctx,
@@ -850,6 +852,8 @@ describe("request occupancy is independent from billing and historical usage", (
 				routeReason: "price",
 			});
 			expect(request?.contextUsageSnapshotJson).toEqual(snapshot);
+			expect(request?.ttftMs).toBe(1800);
+			expect(request?.uploadMs).toBe(1200);
 			expect(request?.decodeMs).toBe(400);
 			expect(broadcastMessages.at(-1)).toMatchObject({
 				type: "context_usage",
