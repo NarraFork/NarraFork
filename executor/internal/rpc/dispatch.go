@@ -170,6 +170,12 @@ func (d *Dispatcher) Dispatch(
 		return d.h.ExecutorDrain(params)
 	case protocol.MethodExecutorProxyEnv:
 		return d.h.ExecutorProxyEnv(params)
+	case protocol.MethodExecutorUpgradeBegin:
+		return d.h.ExecutorUpgradeBegin(params)
+	case protocol.MethodExecutorUpgradeChunk:
+		return d.h.ExecutorUpgradeChunk(params)
+	case protocol.MethodExecutorUpgradeCommit:
+		return d.h.ExecutorUpgradeCommit(params)
 	case protocol.MethodTransferStat:
 		return d.h.TransferStat(params)
 	case protocol.MethodTransferBegin:

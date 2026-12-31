@@ -44,6 +44,8 @@ type supervisorWorld struct {
 	started      []int // slots, in start order
 	workers      map[int]*fakeWorker
 	digest       string
+	putBack      []string // programs put back
+	startErr     error
 	running      map[int]*fakeWorker // pid -> still running, for adopt
 }
 
@@ -66,6 +68,9 @@ func newSupervisorWorld(t *testing.T) *supervisorWorld {
 func (w *supervisorWorld) newSupervisor() *supervisor {
 	env := supervisorEnv{
 		start: func(slot int) (workerProc, error) {
+			if w.startErr != nil {
+				return nil, w.startErr
+			}
 			w.nextPid++
 			proc := &fakeWorker{pid: w.nextPid, created: int64(w.nextPid) * 10, done: make(chan struct{})}
 			w.started = append(w.started, slot)
@@ -81,7 +86,12 @@ func (w *supervisorWorld) newSupervisor() *supervisor {
 			return proc, true
 		},
 		digest: func() (string, error) { return w.digest, nil },
-		now:    func() time.Time { return w.now },
+		putBack: func(previous string) error {
+			w.putBack = append(w.putBack, previous)
+			w.startErr = nil
+			return nil
+		},
+		now: func() time.Time { return w.now },
 	}
 	return newSupervisor(env, w.registration, w.configDir)
 }
@@ -99,9 +109,9 @@ func (w *supervisorWorld) status() supervisorStatus {
 	return status
 }
 
-func (w *supervisorWorld) requestUpgrade() {
+func (w *supervisorWorld) requestUpgrade(previous ...string) {
 	w.t.Helper()
-	if err := os.WriteFile(filepath.Join(w.configDir, upgradeRequestName), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(w.configDir, upgradeRequestName), []byte(strings.Join(previous, "")), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -288,6 +298,132 @@ func TestSupervisorDefersAnUpgradeWhileThePredecessorDrains(t *testing.T) {
 	w.sup.step()
 	if w.started[len(w.started)-1] != 0 || w.status().PendingUpgrade || w.status().Current != 0 {
 		t.Fatalf("started %v status %+v", w.started, w.status())
+	}
+}
+
+// upgraded brings the supervisor to where the new program runs in slot 1.
+func (w *supervisorWorld) upgraded(previous string) {
+	w.t.Helper()
+	w.start()
+	w.requestUpgrade(previous)
+	w.sup.step()
+	w.confirmDrain(0)
+	w.sup.step()
+	if len(w.started) != 2 || w.started[1] != 1 {
+		w.t.Fatalf("started %v, want the new program in slot 1", w.started)
+	}
+}
+
+func TestSupervisorGoesBackFromAProgramThatKeepsFailing(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.upgraded("old")
+	for n := 1; n < maxUnsettledStarts; n++ {
+		w.workers[1].exit()
+		w.sup.step()
+		if len(w.putBack) != 0 || w.status().FailedStarts != n {
+			t.Fatalf("after %d failures: put back %v, status %+v", n, w.putBack, w.status())
+		}
+	}
+	w.workers[1].exit()
+	w.sup.step()
+	if !slices.Equal(w.putBack, []string{"old"}) {
+		t.Fatalf("put back %v, want the previous program", w.putBack)
+	}
+	if n := len(w.started); n != 2+maxUnsettledStarts || w.started[n-1] != 1 {
+		t.Fatalf("started %v, want the previous program started in slot 1", w.started)
+	}
+	if status := w.status(); status.Previous != "" || status.FailedStarts != 0 {
+		t.Fatalf("status %+v", status)
+	}
+	// Nothing is left to go back to.
+	for range maxRestartsPerWindow * 2 {
+		w.workers[1].exit()
+		w.sup.step()
+	}
+	if len(w.putBack) != 1 {
+		t.Fatalf("put back %v", w.putBack)
+	}
+}
+
+func TestSupervisorGoesBackFromAProgramThatCannotBeStarted(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.requestUpgrade("old")
+	w.sup.step()
+	w.confirmDrain(0)
+	w.startErr = os.ErrNotExist
+	for range maxUnsettledStarts + 1 {
+		w.sup.step()
+	}
+	if !slices.Equal(w.putBack, []string{"old"}) || len(w.started) != 2 {
+		t.Fatalf("put back %v, started %v", w.putBack, w.started)
+	}
+}
+
+func TestSupervisorKeepsAProgramThatHasProvedToWork(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.upgraded("old")
+	w.workers[1].exit()
+	w.sup.step()
+	w.now = w.now.Add(settleAfter)
+	w.sup.step()
+	if status := w.status(); status.Previous != "" || status.FailedStarts != 0 {
+		t.Fatalf("status %+v, want the previous program forgotten", status)
+	}
+	for range maxUnsettledStarts + 1 {
+		w.workers[1].exit()
+		w.sup.step()
+	}
+	if len(w.putBack) != 0 {
+		t.Fatalf("put back %v", w.putBack)
+	}
+}
+
+// A restarted supervisor goes on counting; and what the executor in use did
+// before it handed over says nothing about the new program.
+func TestSupervisorRemembersThePreviousProgram(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.start()
+	w.now = w.now.Add(settleAfter)
+	w.requestUpgrade("old")
+	w.sup.step()
+	if w.status().Previous != "old" {
+		t.Fatalf("status %+v", w.status())
+	}
+	w.sup.step()
+	w.workers[0].exit()
+	w.sup.step()
+	if status := w.status(); status.Previous != "old" || status.FailedStarts != 0 || status.Current != 1 {
+		t.Fatalf("status %+v", status)
+	}
+	for range maxUnsettledStarts {
+		w.workers[1].exit()
+		w.sup.step()
+		w.sup = w.newSupervisor()
+		w.sup.load()
+	}
+	if !slices.Equal(w.putBack, []string{"old"}) {
+		t.Fatalf("put back %v", w.putBack)
+	}
+}
+
+// While an upgrade waits for its turn its program is already installed, so it
+// is what a crash of the executor in use brings up.
+func TestSupervisorGoesBackFromAWaitingUpgrade(t *testing.T) {
+	w := newSupervisorWorld(t)
+	w.upgraded("")
+	w.record(0, "held")
+	w.requestUpgrade("old")
+	w.sup.step()
+	for range maxUnsettledStarts + 1 {
+		w.workers[1].exit()
+		w.sup.step()
+	}
+	if !slices.Equal(w.putBack, []string{"old"}) || w.status().PendingUpgrade {
+		t.Fatalf("put back %v, status %+v", w.putBack, w.status())
+	}
+	if _, err := os.Stat(filepath.Join(w.configDir, upgradeRequestName)); !os.IsNotExist(err) {
+		t.Fatal("the request for the program given up is still there")
 	}
 }
 

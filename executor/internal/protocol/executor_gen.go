@@ -3,12 +3,16 @@
 package protocol
 
 const (
-	FeatureExecutorReexecV1   = "executor.reexec.v1"
-	FeatureExecutorDrainV1    = "executor.drain.v1"
-	FeatureExecutorProxyEnvV1 = "executor.proxy-env.v1"
-	MethodExecutorReexec      = "executor.reexec"
-	MethodExecutorDrain       = "executor.drain"
-	MethodExecutorProxyEnv    = "executor.proxyEnv"
+	FeatureExecutorReexecV1     = "executor.reexec.v1"
+	FeatureExecutorDrainV1      = "executor.drain.v1"
+	FeatureExecutorProxyEnvV1   = "executor.proxy-env.v1"
+	FeatureExecutorUpgradeV1    = "executor.upgrade.v1"
+	MethodExecutorReexec        = "executor.reexec"
+	MethodExecutorDrain         = "executor.drain"
+	MethodExecutorProxyEnv      = "executor.proxyEnv"
+	MethodExecutorUpgradeBegin  = "executor.upgradeBegin"
+	MethodExecutorUpgradeChunk  = "executor.upgradeChunk"
+	MethodExecutorUpgradeCommit = "executor.upgradeCommit"
 )
 
 // ExecutorReexecParams: Replaces the executor's program in place. The reply comes before the exec; the connection then closes and the new program listens on the same socket.
@@ -29,4 +33,48 @@ type ExecutorDrainResult struct {
 type ExecutorProxyEnvParams struct {
 	// Proxy variables to set in the executor's environment (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY, either case). Any of those not given, or given empty, is unset; other names are refused.
 	Vars map[string]string `json:"vars"`
+}
+
+// ExecutorUpgradeBeginParams: Starts sending a new program, discarding one that was sent only in part.
+type ExecutorUpgradeBeginParams struct {
+	// Version of the program about to be sent.
+	Version string `json:"version"`
+	// SHA-256 in hex of the program, uncompressed.
+	Sha256 string `json:"sha256"`
+	// Size of the program in bytes, uncompressed.
+	Size int64 `json:"size"`
+}
+
+// ExecutorUpgradeBeginResult: Whether the executor can switch to a program sent to it.
+type ExecutorUpgradeBeginResult struct {
+	// Whether the executor can take the program.
+	Ready bool `json:"ready"`
+	// When not ready: shell_disabled, not_supervised, no_handover or not_writable.
+	Blocker string `json:"blocker,omitempty"`
+	// When not ready: what exactly is in the way.
+	Detail string `json:"detail,omitempty"`
+}
+
+// ExecutorUpgradeChunkParams: One piece of the program.
+type ExecutorUpgradeChunkParams struct {
+	// The program this belongs to, as given to upgradeBegin.
+	Sha256 string `json:"sha256"`
+	// Where these bytes start; chunks come in order.
+	Offset int64 `json:"offset"`
+	// The next bytes of the program as sent.
+	DataBase64 string `json:"dataBase64"`
+}
+
+// ExecutorUpgradeCommitParams: Checks the program that was sent and switches to it. The reply comes before the switch; the connection then closes and the new program connects.
+type ExecutorUpgradeCommitParams struct {
+	// The program to switch to, as given to upgradeBegin.
+	Sha256 string `json:"sha256"`
+	// The bytes sent are the program gzip-compressed.
+	Gzip bool `json:"gzip,omitempty"`
+}
+
+// ExecutorUpgradeCommitResult: The switch is under way, or queued.
+type ExecutorUpgradeCommitResult struct {
+	// The switch waits until sessions left from the previous upgrade have ended (Windows).
+	Queued bool `json:"queued"`
 }

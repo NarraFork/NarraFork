@@ -20,6 +20,9 @@ anything that holds sessions:
     while its slot still has records is started again in that slot, with the
     current program, already draining: it serves what was recorded (running
     sessions as lost) until those are released. Bounded, see maxRevivals.
+  - An upgrade-request may name the program set aside for the new one. If the new
+    one then stops maxUnsettledStarts times before it has run for settleAfter,
+    the supervisor puts that program back and starts it again (goBack).
   - Another upgrade while a predecessor still drains waits for it to exit
     (pendingUpgrade in the status file): at most two executors run at once.
 
@@ -86,7 +89,9 @@ type supervisorEnv struct {
 	adopt func(pid int, created int64) (workerProc, bool)
 	// digest is the SHA-256 of the program now installed.
 	digest func() (string, error)
-	now    func() time.Time
+	// putBack installs the program set aside as previous again.
+	putBack func(previous string) error
+	now     func() time.Time
 }
 
 type workerRecord struct {
@@ -105,9 +110,13 @@ type supervisorStatus struct {
 	Workers map[string]workerRecord `json:"workers"`
 	// PendingUpgrade: an upgrade was requested while a predecessor still
 	// drains; it is carried out once that one has exited.
-	PendingUpgrade bool   `json:"pendingUpgrade,omitempty"`
-	LastError      string `json:"lastError,omitempty"`
-	UpdatedAt      string `json:"updatedAt"`
+	PendingUpgrade bool `json:"pendingUpgrade,omitempty"`
+	// Previous is the program set aside for the one now installed, until that
+	// one has proved to work; FailedStarts is how often it stopped before.
+	Previous     string `json:"previous,omitempty"`
+	FailedStarts int    `json:"failedStarts,omitempty"`
+	LastError    string `json:"lastError,omitempty"`
+	UpdatedAt    string `json:"updatedAt"`
 }
 
 type supervisor struct {
@@ -124,8 +133,11 @@ type supervisor struct {
 	// handover: the slot asked to drain before its successor starts.
 	handover *handover
 	pending  bool
-	lastErr  string
-	wake     chan struct{}
+	// previous and failedStarts: see supervisorStatus.
+	previous     string
+	failedStarts int
+	lastErr      string
+	wake         chan struct{}
 }
 
 type handover struct {
@@ -181,6 +193,7 @@ func (s *supervisor) load() {
 			}
 		}
 		s.pending = status.PendingUpgrade
+		s.previous, s.failedStarts = status.Previous, status.FailedStarts
 	}
 	// An executor started just before the supervisor stopped, not yet recorded
 	// in the status: it recorded itself once it owned its slot.
@@ -208,7 +221,7 @@ func (s *supervisor) load() {
 	// otherwise the handover is carried on.
 	if readDrainMarker(drainMarker(s.registration, s.current)) != "" {
 		from, other := s.current, otherSlot(s.current)
-		_ = os.Remove(s.requestPath)
+		s.takeRequest()
 		if s.workers[other] != nil && readDrainMarker(drainMarker(s.registration, other)) == "" {
 			log.Printf("the handover from slot %d had completed", from)
 			if s.workers[from] != nil {
@@ -230,6 +243,7 @@ func (s *supervisor) step() {
 	if s.handover != nil {
 		changed = s.continueHandover() || changed
 	} else {
+		changed = s.settle() || changed
 		if s.workers[s.current] == nil {
 			changed = s.startCurrent() || changed
 		}
@@ -251,6 +265,9 @@ func (s *supervisor) reap() bool {
 		select {
 		case <-proc.Done():
 			log.Printf("the executor in slot %d (pid %d) exited", slot, proc.Pid())
+			if s.previous != "" && slot == s.current && s.handover == nil && !s.ranLongEnough() {
+				s.failedStarts++
+			}
 			s.workers[slot] = nil
 			s.records[slot] = workerRecord{}
 			changed = true
@@ -262,6 +279,15 @@ func (s *supervisor) reap() bool {
 
 // startCurrent (re)starts the executor taking new work, rate limited.
 func (s *supervisor) startCurrent() bool {
+	if s.previous == "" {
+		// An upgrade still waiting for its turn: its program is what starts now.
+		if s.previous = s.requestedPrevious(); s.previous != "" {
+			s.failedStarts = 0
+		}
+	}
+	if s.previous != "" && s.failedStarts >= maxUnsettledStarts {
+		s.goBack()
+	}
 	now := s.env.now()
 	recent := s.starts[:0]
 	for _, at := range s.starts {
@@ -282,6 +308,53 @@ func (s *supervisor) startCurrent() bool {
 	// make it drain.
 	_ = os.Remove(drainMarker(s.registration, s.current))
 	return s.startIn(s.current, false)
+}
+
+// requestedPrevious is the program an upgrade-request names as set aside.
+func (s *supervisor) requestedPrevious() string {
+	data, _ := os.ReadFile(s.requestPath)
+	return strings.TrimSpace(string(data))
+}
+
+// takeRequest consumes the upgrade-request, if there is one.
+func (s *supervisor) takeRequest() {
+	if _, err := os.Stat(s.requestPath); err != nil {
+		return
+	}
+	s.previous, s.failedStarts = s.requestedPrevious(), 0
+	// Recorded first: a supervisor restarted in between still knows it.
+	s.save()
+	_ = os.Remove(s.requestPath)
+}
+
+// ranLongEnough: the executor taking new work has run for settleAfter.
+func (s *supervisor) ranLongEnough() bool {
+	started, err := time.Parse(time.RFC3339, s.records[s.current].StartedAt)
+	return err == nil && s.env.now().Sub(started) >= settleAfter
+}
+
+// settle forgets the previous program once the new one has proved to work.
+func (s *supervisor) settle() bool {
+	if s.previous == "" || s.workers[s.current] == nil || !s.ranLongEnough() {
+		return false
+	}
+	s.previous, s.failedStarts = "", 0
+	return true
+}
+
+// goBack puts the previous program back in place of one that keeps failing.
+func (s *supervisor) goBack() {
+	err := s.env.putBack(s.previous)
+	if err != nil {
+		log.Printf("ERROR: the new program failed %d times within %s of starting, and the previous one cannot be put back: %v", s.failedStarts, settleAfter, err)
+	} else {
+		log.Printf("ERROR: the new program failed %d times within %s of starting; going back to the previous one", s.failedStarts, settleAfter)
+		s.starts = nil
+	}
+	s.previous, s.failedStarts = "", 0
+	// A request still waiting was for the program just given up.
+	_ = os.Remove(s.requestPath)
+	s.pending = false
 }
 
 // tendPredecessor sees to the slot not in use: a stopped predecessor with
@@ -329,9 +402,10 @@ func (s *supervisor) checkUpgrade() bool {
 	if s.workers[from] == nil {
 		// Nothing runs there: the new executor starts at once, and records
 		// left in the old slot are served as above.
-		_ = os.Remove(s.requestPath)
+		s.takeRequest()
 		s.current = other
 		s.revivals = 0
+		s.starts = nil
 		return s.startIn(other, false) || true
 	}
 	// The marker is the durable record of the handover: written before the
@@ -340,7 +414,7 @@ func (s *supervisor) checkUpgrade() bool {
 		s.fail(fmt.Errorf("drain marker: %w", err))
 		return true
 	}
-	_ = os.Remove(s.requestPath)
+	s.takeRequest()
 	s.handover = &handover{from: from, deadline: s.env.now().Add(drainConfirmTimeout)}
 	return true
 }
@@ -377,6 +451,9 @@ func (s *supervisor) startIn(slot int, draining bool) bool {
 	proc, err := s.env.start(slot)
 	if err != nil {
 		s.fail(fmt.Errorf("start the executor in slot %d: %w", slot, err))
+		if s.previous != "" && slot == s.current {
+			s.failedStarts++
+		}
 		return true
 	}
 	rec := workerRecord{
@@ -431,6 +508,8 @@ func (s *supervisor) status() supervisorStatus {
 		Current:        s.current,
 		Workers:        map[string]workerRecord{},
 		PendingUpgrade: s.pending,
+		Previous:       s.previous,
+		FailedStarts:   s.failedStarts,
 		LastError:      s.lastErr,
 		UpdatedAt:      s.env.now().UTC().Format(time.RFC3339),
 	}
@@ -518,9 +597,10 @@ func runSupervise(ctx context.Context, ready func(), args []string) error {
 			argv := append(append([]string{}, workerArgs...), "--slot", strconv.Itoa(slot))
 			return startWorker(program, argv, filepath.Join(configDir, fmt.Sprintf("executor-%d.log", slot)))
 		},
-		adopt:  adoptWorker,
-		digest: func() (string, error) { return fileSha256(program) },
-		now:    time.Now,
+		adopt:   adoptWorker,
+		digest:  func() (string, error) { return fileSha256(program) },
+		putBack: func(previous string) error { return putBackProgram(program, previous) },
+		now:     time.Now,
 	}
 	log.Printf("supervising %s (state in %s)", program, registration)
 	newSupervisor(env, registration, configDir).run(ctx, ready)

@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
 import type {
+	DeviceUpgradeBlocker,
 	ExecutorTokenDelivery,
 	InstallScriptResult,
 	RemoteDevice,
@@ -51,9 +52,12 @@ import {
  */
 export function ExecutorInstallModal({
 	device,
+	upgradeBlocked,
 	onClose,
 }: {
 	device: RemoteDevice | null;
+	/** Set when the dialog stands in for an upgrade the device cannot do by itself. */
+	upgradeBlocked?: { blocker: DeviceUpgradeBlocker; detail?: string } | null;
 	onClose: () => void;
 }) {
 	const { t } = useTranslation("settings");
@@ -113,7 +117,8 @@ export function ExecutorInstallModal({
 		if (!deviceId) return;
 		setTarget(null);
 		setMode("system");
-		setDisableShell(false);
+		// Reinstalling must not quietly turn commands back on.
+		setDisableShell(upgradeBlocked?.blocker === "shell_disabled");
 		setTokenDelivery("enroll");
 		setConfirmedLoopback(null);
 		setAdvanced(false);
@@ -324,6 +329,16 @@ export function ExecutorInstallModal({
 				<Alert color="yellow">{t("executorInstallNoRelease")}</Alert>
 			) : (
 				<Stack>
+					{upgradeBlocked ? (
+						<Alert color="yellow" title={t("deviceUpgradeBlockedTitle", { name: device.name })}>
+							<Text size="sm">{t(`deviceUpgradeBlocked_${upgradeBlocked.blocker}`)}</Text>
+							{upgradeBlocked.detail && upgradeBlocked.blocker !== "shell_disabled" ? (
+								<Text size="xs" c="dimmed" mt={4}>
+									{upgradeBlocked.detail}
+								</Text>
+							) : null}
+						</Alert>
+					) : null}
 					<Text size="sm" c="dimmed">
 						{t("executorInstallIntro", { name: device.name, version: manifest.version })}
 					</Text>

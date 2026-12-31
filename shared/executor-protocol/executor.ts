@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { protocolType } from "./registry";
+import { EXECUTOR_UPGRADE_FEATURE } from "./upgrade-feature";
 
 /**
  * `executor.reexec`: the executor replaces its program in place (execve, same
@@ -30,6 +31,34 @@ export const EXECUTOR_DRAIN_FEATURE = "executor.drain.v1";
  */
 export const EXECUTOR_PROXY_ENV_FEATURE = "executor.proxy-env.v1";
 
+/**
+ * `executor.upgradeBegin` / `upgradeChunk` / `upgradeCommit`: NarraFork sends an
+ * executor on another machine its next program over the connection they already
+ * have, and the executor switches to it itself, keeping its sessions as a re-run
+ * installer would. Declared by every device executor that knows the methods,
+ * including one that cannot switch as it is installed: `upgradeBegin` says why.
+ */
+export { EXECUTOR_UPGRADE_FEATURE };
+
+/**
+ * Why a device cannot switch programs by itself; its owner re-runs the install
+ * command instead.
+ *
+ * - `shell_disabled`: the operator turned commands off. Replacing the program would
+ *   let the server run anything, which is what they ruled out.
+ * - `not_supervised`: a Windows executor not run by `supervise` (installed for a
+ *   direct connection, or by an old installer) has nothing to start its successor.
+ * - `no_handover`: running sessions cannot be handed to another program here.
+ * - `not_writable`: the new program cannot be stored on the device.
+ */
+export const EXECUTOR_UPGRADE_BLOCKERS = [
+	"shell_disabled",
+	"not_supervised",
+	"no_handover",
+	"not_writable",
+] as const;
+export type ExecutorUpgradeBlocker = (typeof EXECUTOR_UPGRADE_BLOCKERS)[number];
+
 /** The proxy variables `executor.proxyEnv` may set; any of them not given is unset. */
 export const EXECUTOR_PROXY_ENV_KEYS = [
 	"HTTP_PROXY",
@@ -46,6 +75,7 @@ export const EXECUTOR_FEATURES = {
 	FeatureExecutorReexecV1: EXECUTOR_REEXEC_FEATURE,
 	FeatureExecutorDrainV1: EXECUTOR_DRAIN_FEATURE,
 	FeatureExecutorProxyEnvV1: EXECUTOR_PROXY_ENV_FEATURE,
+	FeatureExecutorUpgradeV1: EXECUTOR_UPGRADE_FEATURE,
 } as const;
 
 export const ExecutorReexecParams = protocolType(
@@ -90,13 +120,93 @@ export const ExecutorProxyEnvParams = protocolType(
 		),
 );
 
+export const ExecutorUpgradeBeginParams = protocolType(
+	"ExecutorUpgradeBeginParams",
+	z
+		.object({
+			version: z.string().describe("Version of the program about to be sent."),
+			sha256: z.string().describe("SHA-256 in hex of the program, uncompressed."),
+			size: z.number().int().describe("Size of the program in bytes, uncompressed."),
+		})
+		.describe("Starts sending a new program, discarding one that was sent only in part."),
+);
+
+export const ExecutorUpgradeBeginResult = protocolType(
+	"ExecutorUpgradeBeginResult",
+	z
+		.object({
+			ready: z.boolean().describe("Whether the executor can take the program."),
+			blocker: z
+				.string()
+				.optional()
+				.describe("When not ready: shell_disabled, not_supervised, no_handover or not_writable."),
+			detail: z.string().optional().describe("When not ready: what exactly is in the way."),
+		})
+		.describe("Whether the executor can switch to a program sent to it."),
+);
+
+export const ExecutorUpgradeChunkParams = protocolType(
+	"ExecutorUpgradeChunkParams",
+	z
+		.object({
+			sha256: z.string().describe("The program this belongs to, as given to upgradeBegin."),
+			offset: z.number().int().describe("Where these bytes start; chunks come in order."),
+			dataBase64: z.string().describe("The next bytes of the program as sent."),
+		})
+		.describe("One piece of the program."),
+);
+
+export const ExecutorUpgradeCommitParams = protocolType(
+	"ExecutorUpgradeCommitParams",
+	z
+		.object({
+			sha256: z.string().describe("The program to switch to, as given to upgradeBegin."),
+			gzip: z.boolean().optional().describe("The bytes sent are the program gzip-compressed."),
+		})
+		.describe(
+			"Checks the program that was sent and switches to it. The reply comes before the switch; the connection then closes and the new program connects.",
+		),
+);
+
+export const ExecutorUpgradeCommitResult = protocolType(
+	"ExecutorUpgradeCommitResult",
+	z
+		.object({
+			queued: z
+				.boolean()
+				.describe(
+					"The switch waits until sessions left from the previous upgrade have ended (Windows).",
+				),
+		})
+		.describe("The switch is under way, or queued."),
+);
+
 /** Method → parameter / result types. Results without a type are `{}`. */
 export const EXECUTOR_METHODS = {
 	"executor.reexec": { goName: "MethodExecutorReexec", params: ExecutorReexecParams },
 	"executor.drain": { goName: "MethodExecutorDrain", result: ExecutorDrainResult },
 	"executor.proxyEnv": { goName: "MethodExecutorProxyEnv", params: ExecutorProxyEnvParams },
+	"executor.upgradeBegin": {
+		goName: "MethodExecutorUpgradeBegin",
+		params: ExecutorUpgradeBeginParams,
+		result: ExecutorUpgradeBeginResult,
+	},
+	"executor.upgradeChunk": {
+		goName: "MethodExecutorUpgradeChunk",
+		params: ExecutorUpgradeChunkParams,
+	},
+	"executor.upgradeCommit": {
+		goName: "MethodExecutorUpgradeCommit",
+		params: ExecutorUpgradeCommitParams,
+		result: ExecutorUpgradeCommitResult,
+	},
 } as const;
 
 export type ExecutorReexecParams = z.infer<typeof ExecutorReexecParams>;
 export type ExecutorDrainResult = z.infer<typeof ExecutorDrainResult>;
 export type ExecutorProxyEnvParams = z.infer<typeof ExecutorProxyEnvParams>;
+export type ExecutorUpgradeBeginParams = z.infer<typeof ExecutorUpgradeBeginParams>;
+export type ExecutorUpgradeBeginResult = z.infer<typeof ExecutorUpgradeBeginResult>;
+export type ExecutorUpgradeChunkParams = z.infer<typeof ExecutorUpgradeChunkParams>;
+export type ExecutorUpgradeCommitParams = z.infer<typeof ExecutorUpgradeCommitParams>;
+export type ExecutorUpgradeCommitResult = z.infer<typeof ExecutorUpgradeCommitResult>;

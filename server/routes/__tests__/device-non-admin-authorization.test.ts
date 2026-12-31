@@ -211,6 +211,19 @@ describe("managing one's own device", () => {
 		expect((await app.request(`/api/devices/${id}`, { method: "DELETE" })).status).toBe(200);
 	});
 
+	test("only the registrar and admins may upgrade it", async () => {
+		const id = await makeDevice(OWNER);
+		const upgrade = (userId: string, role: "admin" | "user") =>
+			appAs(userId, role).request(`/api/devices/${id}/upgrade`, { method: "POST" });
+
+		expect((await upgrade(OTHER, "user")).status).toBe(404);
+		for (const allowed of [await upgrade(OWNER, "user"), await upgrade(ADMIN, "admin")]) {
+			// Let through as far as the device itself, which is not connected.
+			expect(allowed.status).toBe(400);
+			expect((await allowed.json()).code).toBe("DEVICE_OFFLINE");
+		}
+	});
+
 	test("the registrar may generate an install script", async () => {
 		// Without this, registering a device would be useless to a non-admin: the
 		// script only enrolls a machine they already control.

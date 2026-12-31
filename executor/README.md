@@ -55,6 +55,26 @@ command-line argument: the script fetches it once and stores it in a 0600 file
 (ACL-restricted on Windows). Because the target machine only has to reach NarraFork
 itself, this also works on hosts with no route to the public update server.
 
+### Upgrading
+
+**Settings → My devices** shows an *Upgrade* button when a newer executor is
+available. NarraFork sends the program over the connection the device already has;
+the executor checks its SHA-256 and switches to it itself. Terminals and background
+commands keep running; foreground commands and transfers in progress are interrupted.
+
+- On Linux and macOS the program is kept in the executor's state directory
+  (`<state dir>/<registration>/program`), because a system service cannot write its
+  own `/usr/local/bin`. The installed program starts it again after a restart.
+  Installing any other version with the install command replaces it.
+- On Windows it replaces the installed program, and `supervise` hands over to it.
+- A new program that stops three times before it has run for a minute is given up,
+  and the one it replaced runs again. On Windows the supervisor does this; one still
+  running from an older version can do it only once the service has been restarted.
+  A program that runs but cannot connect is not detected.
+- An executor started with `--disable-shell` refuses: a server that could replace it
+  could run anything after all. Such a device, and one whose executor predates this,
+  is upgraded by re-running the install command.
+
 ### What the install command is, security-wise
 
 The command embeds a **short-lived enrollment ticket**, and that ticket can be

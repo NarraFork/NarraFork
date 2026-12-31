@@ -9,4 +9,4 @@ import (
 )
 
 // watchUpgradeSignal: there is no SIGUSR2 here, and no exec to upgrade with.
-func watchUpgradeSignal(context.Context, string, handlers.ReexecFunc, string) {}
+func watchUpgradeSignal(context.Context, func() string, handlers.ReexecFunc, string) {}
