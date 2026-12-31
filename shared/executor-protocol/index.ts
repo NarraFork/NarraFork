@@ -61,6 +61,11 @@ export const executorProtocolModules = [
 			executor.ExecutorReexecParams,
 			executor.ExecutorDrainResult,
 			executor.ExecutorProxyEnvParams,
+			executor.ExecutorUpgradeBeginParams,
+			executor.ExecutorUpgradeBeginResult,
+			executor.ExecutorUpgradeChunkParams,
+			executor.ExecutorUpgradeCommitParams,
+			executor.ExecutorUpgradeCommitResult,
 		],
 	}),
 	protocolModule("exec", {

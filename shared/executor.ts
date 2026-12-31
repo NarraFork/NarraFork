@@ -10,6 +10,8 @@
  * (`linux-x64`, `win-x64`, …) which cover a different set of targets.
  */
 
+import { compareReleaseVersions, isValidReleaseVersion } from "./release-version";
+
 /** Published executor platforms, matching `PLATFORMS` in executor/Makefile. */
 export const EXECUTOR_PLATFORMS = [
 	"linux-amd64",
@@ -145,4 +147,14 @@ export function executorCachedFilename(version: string, platform: ExecutorPlatfo
 /** Name the executor is installed as on the target machine. */
 export function executorInstalledFilename(platform: ExecutorPlatform): string {
 	return PLATFORM_INFO[platform].os === "windows" ? "narrafork-executor.exe" : "narrafork-executor";
+}
+
+/**
+ * Whether a device running `current` should move to the `latest` release. A version that is
+ * not a release (a local build) should; one newer than this NarraFork knows should not.
+ */
+export function isExecutorUpgradeAvailable(current: string, latest: string): boolean {
+	if (current === latest) return false;
+	if (!isValidReleaseVersion(current) || !isValidReleaseVersion(latest)) return true;
+	return compareReleaseVersions(current, latest) < 0;
 }

@@ -18,7 +18,7 @@ func TestUpgradeSignalReexecsTheProgramAtTheExecutorsOwnPath(t *testing.T) {
 	calls := make(chan call, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	watchUpgradeSignal(ctx, program, func(program, sum string) error {
+	watchUpgradeSignal(ctx, func() string { return program }, func(program, sum string) error {
 		calls <- call{program, sum}
 		return nil
 	}, "")
@@ -42,7 +42,7 @@ func TestUpgradeSignalReexecsTheProgramAtTheExecutorsOwnPath(t *testing.T) {
 func TestUpgradeSignalWithoutAnUpgradeKeepsTheExecutorRunning(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	watchUpgradeSignal(ctx, "/nonexistent/narrafork-executor", nil, "test")
+	watchUpgradeSignal(ctx, func() string { return "/nonexistent/narrafork-executor" }, nil, "test")
 	if err := syscall.Kill(syscall.Getpid(), syscall.SIGUSR2); err != nil {
 		t.Fatal(err)
 	}

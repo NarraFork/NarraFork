@@ -28,11 +28,13 @@ type fakeDeviceServer struct {
 
 type fakeDeviceConn struct {
 	draining bool
-	conn     *websocket.Conn
-	mu       sync.Mutex
-	next     int
-	waiting  map[string]chan map[string]any
-	closed   chan struct{}
+	// version is the executor's, from its hello.
+	version string
+	conn    *websocket.Conn
+	mu      sync.Mutex
+	next    int
+	waiting map[string]chan map[string]any
+	closed  chan struct{}
 }
 
 func (s *fakeDeviceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,8 +49,9 @@ func (s *fakeDeviceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var hello struct {
-		Type     string `json:"type"`
-		Draining bool   `json:"draining"`
+		Type         string `json:"type"`
+		Draining     bool   `json:"draining"`
+		AgentVersion string `json:"agentVersion"`
 	}
 	if json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
 		return
@@ -57,7 +60,7 @@ func (s *fakeDeviceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if conn.Write(ctx, websocket.MessageText, ack) != nil {
 		return
 	}
-	c := &fakeDeviceConn{draining: hello.Draining, conn: conn, waiting: map[string]chan map[string]any{}, closed: make(chan struct{})}
+	c := &fakeDeviceConn{draining: hello.Draining, version: hello.AgentVersion, conn: conn, waiting: map[string]chan map[string]any{}, closed: make(chan struct{})}
 	s.mu.Lock()
 	s.conns = append(s.conns, c)
 	s.mu.Unlock()
@@ -159,12 +162,17 @@ func (c *fakeDeviceConn) call(t *testing.T, method string, params map[string]any
 
 func buildSupervisedExecutor(t *testing.T) string {
 	t.Helper()
+	return buildExecutorVersion(t, "dev")
+}
+
+func buildExecutorVersion(t *testing.T, version string) string {
+	t.Helper()
 	name := "narrafork-executor"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
 	binary := filepath.Join(t.TempDir(), name)
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/narrafork/executor/internal/buildinfo.Version="+version, "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	return binary

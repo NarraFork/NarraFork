@@ -40,6 +40,8 @@ type Handlers struct {
 	drain DrainFunc
 	// proxyEnv enables executor.proxyEnv (the local NarraFork only).
 	proxyEnv bool
+	// upgrader takes a new program from NarraFork (executor.upgrade*); nil when not offered.
+	upgrader Upgrader
 }
 
 func New(guard *PathGuard, maxRpcBytes int64) *Handlers {
@@ -69,6 +71,7 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	scoped.reexec = h.reexec
 	scoped.drain = h.drain
 	scoped.proxyEnv = h.proxyEnv
+	scoped.upgrader = h.upgrader
 	scoped.peerHolds = h.peerHolds
 	return scoped
 }

@@ -21,9 +21,11 @@ import {
 	Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { isExecutorUpgradeAvailable } from "@shared/executor";
+import { EXECUTOR_UPGRADE_FEATURE } from "@shared/executor-protocol/upgrade-feature";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { CopyButton } from "../../components/common/CopyButton";
@@ -35,6 +37,8 @@ import type {
 	CreateDeviceInput,
 	DeviceConnectionDiagnostics,
 	DeviceTransferTask,
+	DeviceUpgrade,
+	DeviceUpgradeBlocker,
 	RemoteDevice,
 	TestConnectionResult,
 	UpdateDeviceInput,
@@ -126,13 +130,24 @@ function SettingsDevicesPage() {
 	const [transferDevice, setTransferDevice] = useState<RemoteDevice | null>(null);
 	const [diagnosticDevice, setDiagnosticDevice] = useState<RemoteDevice | null>(null);
 	const [installDevice, setInstallDevice] = useState<RemoteDevice | null>(null);
+	/** Why the install dialog opened in place of an upgrade. */
+	const [upgradeBlocked, setUpgradeBlocked] = useState<{
+		blocker: DeviceUpgradeBlocker;
+		detail?: string;
+	} | null>(null);
+	const openInstall = (device: RemoteDevice, blocked: typeof upgradeBlocked = null) => {
+		setUpgradeBlocked(blocked);
+		setInstallDevice(device);
+	};
 	const [testResults, setTestResults] = useState<Record<string, TestConnectionResult>>({});
 
 	const { data: devices, isLoading } = useQuery({
 		queryKey: ["devices"],
 		queryFn: () => api.listDevices(),
-		refetchInterval: 10_000,
+		refetchInterval: (query) =>
+			query.state.data?.some((device) => device.upgrade?.status === "running") ? 1000 : 10_000,
 	});
+	useUpgradeDoneNotice(devices);
 	// Drives the "up to date / upgrade available" badge on each device card.
 	const { data: executorInfo } = useQuery({
 		queryKey: ["executorManifest"],
@@ -157,7 +172,7 @@ function SettingsDevicesPage() {
 			// Straight to the install command. The key returned here is deliberately not
 			// shown: the installer rotates it, so displaying it would ask the operator to
 			// safeguard a string that is about to be replaced.
-			setInstallDevice(res.device);
+			openInstall(res.device);
 		},
 		onError: showError,
 	});
@@ -189,6 +204,21 @@ function SettingsDevicesPage() {
 		onSuccess: (result, id) => {
 			setTestResults((current) => ({ ...current, [id]: result }));
 			qc.invalidateQueries({ queryKey: ["deviceDiagnostics", id] });
+			qc.invalidateQueries({ queryKey: ["devices"] });
+		},
+		onError: showError,
+	});
+
+	const upgradeMut = useMutation({
+		mutationFn: (device: RemoteDevice) => api.upgradeDevice(device.id),
+		onSuccess: (result, device) => {
+			if (!result.started) {
+				openInstall(device, { blocker: result.blocker, detail: result.detail });
+				return;
+			}
+			qc.setQueryData<RemoteDevice[]>(["devices"], (rows) =>
+				rows?.map((row) => (row.id === device.id ? { ...row, upgrade: result.upgrade } : row)),
+			);
 			qc.invalidateQueries({ queryKey: ["devices"] });
 		},
 		onError: showError,
@@ -228,7 +258,21 @@ function SettingsDevicesPage() {
 							onDiagnostics={() => setDiagnosticDevice(device)}
 							onEdit={() => setEditingDevice(device)}
 							onTransfer={() => setTransferDevice(device)}
-							onInstall={() => setInstallDevice(device)}
+							onInstall={() => openInstall(device)}
+							upgrading={upgradeMut.isPending && upgradeMut.variables?.id === device.id}
+							onUpgrade={async (version) => {
+								if (!deviceUpgradesItself(device)) {
+									openInstall(device, { blocker: "executor_too_old" });
+									return;
+								}
+								const ok = await confirm({
+									title: t("deviceUpgradeConfirmTitle", { name: device.name, version }),
+									message: t("deviceUpgradeConfirmMessage"),
+									confirmLabel: t("deviceUpgradeConfirmAction"),
+									confirmColor: "indigo",
+								});
+								if (ok) upgradeMut.mutate(device);
+							}}
 							isAdmin={isAdmin}
 							onRotate={async () => {
 								const ok = await confirm({
@@ -274,7 +318,11 @@ function SettingsDevicesPage() {
 				isAdmin={isAdmin}
 			/>
 			<TokenModal issued={issuedToken} onClose={() => setIssuedToken(null)} />
-			<ExecutorInstallModal device={installDevice} onClose={() => setInstallDevice(null)} />
+			<ExecutorInstallModal
+				device={installDevice}
+				upgradeBlocked={upgradeBlocked}
+				onClose={() => setInstallDevice(null)}
+			/>
 			<TransferModal device={transferDevice} onClose={() => setTransferDevice(null)} />
 			<DeviceDiagnosticsModal
 				device={diagnosticDevice}
@@ -287,6 +335,28 @@ function SettingsDevicesPage() {
 			/>
 		</Box>
 	);
+}
+
+/** Says so once an upgrade that was seen running has finished; the card only shows the version. */
+function useUpgradeDoneNotice(devices: RemoteDevice[] | undefined) {
+	const { t } = useTranslation("settings");
+	const unfinished = useRef(new Set<string>());
+	useEffect(() => {
+		for (const device of devices ?? []) {
+			const status = device.upgrade?.status;
+			if (status === "running" || status === "queued") {
+				unfinished.current.add(device.id);
+			} else if (unfinished.current.delete(device.id) && status === "succeeded") {
+				notifications.show({
+					color: "green",
+					message: t("deviceUpgradeDone", {
+						name: device.name,
+						version: device.upgrade?.version,
+					}),
+				});
+			}
+		}
+	}, [devices, t]);
 }
 
 function showError(error: unknown) {
@@ -309,6 +379,8 @@ function DeviceCard({
 	onDelete,
 	onTransfer,
 	onInstall,
+	upgrading,
+	onUpgrade,
 	isAdmin,
 }: {
 	device: RemoteDevice;
@@ -323,12 +395,21 @@ function DeviceCard({
 	onDelete: () => void;
 	onTransfer: () => void;
 	onInstall: () => void;
+	/** The request to start an upgrade is under way. */
+	upgrading: boolean;
+	onUpgrade: (version: string) => void;
 	/** Transfers read/write arbitrary server-local paths, so they stay admin-only. */
 	isAdmin: boolean;
 }) {
 	const { t } = useTranslation("settings");
 	const platform =
 		device.platformOs && device.platformArch ? `${device.platformOs}/${device.platformArch}` : "—";
+	const upgradeTo =
+		device.agentVersion &&
+		latestExecutorVersion &&
+		isExecutorUpgradeAvailable(device.agentVersion, latestExecutorVersion)
+			? latestExecutorVersion
+			: null;
 	const scopeLabel =
 		device.scope === "project"
 			? t("deviceScopeProjectValue", { project: projectName ?? device.projectId ?? "—" })
@@ -389,6 +470,11 @@ function DeviceCard({
 						) : null}
 					</Stack>
 					<Group gap="xs" justify="flex-end">
+						{upgradeTo && device.status === "online" && !isUnfinished(device.upgrade) ? (
+							<Button size="xs" loading={upgrading} onClick={() => onUpgrade(upgradeTo)}>
+								{t("deviceUpgradeButton")}
+							</Button>
+						) : null}
 						<Button size="xs" variant="light" loading={testing} onClick={onTest}>
 							{t("deviceTestButton")}
 						</Button>
@@ -414,6 +500,7 @@ function DeviceCard({
 						</Button>
 					</Group>
 				</Group>
+				{device.upgrade ? <UpgradeStatus upgrade={device.upgrade} onInstall={onInstall} /> : null}
 				{testResult ? (
 					<Alert color={testResult.ok ? "green" : "red"} variant="light" py="xs">
 						<Text size="xs">
@@ -426,6 +513,60 @@ function DeviceCard({
 				) : null}
 			</Stack>
 		</Card>
+	);
+}
+
+/** Whether the executor knows the upgrade calls at all; it may still say it cannot. */
+function deviceUpgradesItself(device: RemoteDevice): boolean {
+	const features = device.capabilities?.features;
+	return Array.isArray(features) && features.includes(EXECUTOR_UPGRADE_FEATURE);
+}
+
+function isUnfinished(upgrade: DeviceUpgrade | null | undefined): boolean {
+	return upgrade?.status === "running" || upgrade?.status === "queued";
+}
+
+function UpgradeStatus({ upgrade, onInstall }: { upgrade: DeviceUpgrade; onInstall: () => void }) {
+	const { t } = useTranslation("settings");
+	const { status, step, version, sentBytes, totalBytes } = upgrade;
+	if (status === "succeeded") return null;
+	if (status === "queued") {
+		return (
+			<Alert color="blue" variant="light" py="xs">
+				<Text size="xs">{t("deviceUpgradeQueued", { version })}</Text>
+			</Alert>
+		);
+	}
+	if (status === "failed") {
+		return (
+			<Alert color="red" variant="light" py="xs">
+				<Group justify="space-between" wrap="wrap" gap="xs">
+					<Text size="xs" style={{ overflowWrap: "anywhere" }}>
+						{t(`deviceUpgradeFailed_${step}`, { version })}
+						{upgrade.error ? ` · ${upgrade.error}` : ""}
+					</Text>
+					<Button size="compact-xs" variant="subtle" color="red" onClick={onInstall}>
+						{t("deviceUpgradeUseCommand")}
+					</Button>
+				</Group>
+			</Alert>
+		);
+	}
+	return (
+		<Stack gap={4}>
+			<Text size="xs" c="dimmed">
+				{t(`deviceUpgradeStep_${step}`, {
+					version,
+					sent: formatBytes(sentBytes),
+					total: formatBytes(totalBytes),
+				})}
+			</Text>
+			<Progress
+				value={step === "send" && totalBytes > 0 ? (sentBytes / totalBytes) * 100 : 100}
+				animated={step !== "send"}
+				aria-label={t("deviceUpgradeProgress")}
+			/>
+		</Stack>
 	);
 }
 
@@ -1184,6 +1325,7 @@ function executorVersionBadge(
 			</Badge>
 		);
 	}
+	if (!isExecutorUpgradeAvailable(agentVersion, latestVersion)) return null;
 	return (
 		<Badge color="orange" variant="light">
 			{t("executorVersionUpgradeAvailable", { version: latestVersion })}

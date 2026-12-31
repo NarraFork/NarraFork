@@ -58,6 +58,7 @@ import {
 	uploadDirectory,
 	uploadFile,
 } from "../services/device-transfer-service";
+import { getDeviceUpgrade, startDeviceUpgrade } from "../services/device-upgrade-service";
 
 export const deviceRoutes = new Hono();
 
@@ -70,7 +71,8 @@ export const deviceRoutes = new Hono();
  *    Registering only creates a record plus a key; nothing can execute until the
  *    operator installs the executor on a machine they already control.
  * 2. **Device manager** (registrar or admin, see `canManageDevice`) — inspect,
- *    edit, set path rules, rotate the key, revoke, generate an install script.
+ *    edit, set path rules, rotate the key, revoke, generate an install script,
+ *    upgrade the executor.
  *    Usage and management are separate powers: a shared device is usable by
  *    everyone the project axis allows, but only its registrar or an admin may
  *    reconfigure the machine the team depends on.
@@ -104,7 +106,10 @@ function isAdminPrincipal(c: Context): boolean {
 // this user are surfaced through the narrator device list, not here, so another
 // user's directUrl and key prefix are not handed out.
 deviceRoutes.get("/", async (c) => {
-	const devices = await listDevices();
+	const devices = (await listDevices()).map((device) => ({
+		...device,
+		upgrade: getDeviceUpgrade(device.id),
+	}));
 	if (isAdminPrincipal(c)) return c.json(devices);
 	const userId = c.get("user").sub;
 	return c.json(devices.filter((device) => device.createdBy === userId));
@@ -233,6 +238,13 @@ deviceRoutes.post("/:id/test", async (c) => {
 	const result = await testDeviceConnection(c.req.param("id"));
 	if (!result) throw new NotFoundError("Device", c.req.param("id"));
 	return c.json(result);
+});
+
+// Upgrade the device's executor over its connection. Same tier as the install script,
+// which is the other way to do it. Progress is reported on the device list.
+deviceRoutes.post("/:id/upgrade", async (c) => {
+	const device = await requireManagedDevice(c);
+	return c.json(await startDeviceUpgrade(device.id));
 });
 
 // Rotate the device token. Returns the new plaintext token once.

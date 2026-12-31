@@ -5,6 +5,7 @@ import type {
 	ExecutorPlatformInfo,
 } from "@shared/executor";
 import type { ExecutorPathRule } from "@shared/executor-path-rules";
+import type { ExecutorUpgradeBlocker } from "@shared/executor-protocol";
 import { request } from "./client";
 
 export type { ExecutorPathRule };
@@ -45,7 +46,27 @@ export interface RemoteDevice {
 	createdAt: string;
 	updatedAt: string;
 	revokedAt: string | null;
+	/** The latest executor upgrade started here; only on the device list. */
+	upgrade?: DeviceUpgrade | null;
 }
+
+export interface DeviceUpgrade {
+	/** `queued`: switches once the sessions left from the previous upgrade have ended. */
+	status: "running" | "queued" | "succeeded" | "failed";
+	/** What is being done, or was when it failed. */
+	step: "download" | "send" | "switch";
+	version: string;
+	sentBytes: number;
+	totalBytes: number;
+	error?: string;
+}
+
+/** Why a device's executor has to be upgraded with the install command. */
+export type DeviceUpgradeBlocker = ExecutorUpgradeBlocker | "executor_too_old";
+
+export type StartDeviceUpgradeResult =
+	| { started: true; upgrade: DeviceUpgrade }
+	| { started: false; blocker: DeviceUpgradeBlocker; detail?: string };
 
 export interface DevicePathRulesResponse {
 	rules: ExecutorPathRule[];
@@ -294,6 +315,9 @@ export const devicesApi = {
 		request<DeviceConnectionDiagnostics>(`/devices/${id}/diagnostics`),
 	testDevice: (id: string) =>
 		request<TestConnectionResult>(`/devices/${id}/test`, { method: "POST" }),
+	/** Upgrade the device's executor over its connection. Follow it on the device list. */
+	upgradeDevice: (id: string) =>
+		request<StartDeviceUpgradeResult>(`/devices/${id}/upgrade`, { method: "POST" }),
 	getExecutorManifest: (opts?: { refresh?: boolean }) =>
 		request<ExecutorManifestResponse>(
 			`/devices/executor/manifest${opts?.refresh ? "?refresh=1" : ""}`,

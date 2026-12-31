@@ -139,11 +139,16 @@ func run(ctx context.Context, ready func()) error {
 		log.Printf("WARNING: %v; handed-over sessions are reported lost", err)
 	}
 	// The path this image runs from, recorded before an installer can replace
-	// the file: SIGUSR2 upgrades to whatever is then installed there.
+	// the file: SIGUSR2 upgrades to whatever is then installed there. A stored
+	// upgrade runs from elsewhere and is told the installed program's path.
 	program, err := os.Executable()
 	if err != nil {
 		log.Printf("WARNING: cannot tell where this program is installed: %v", err)
 		program = ""
+	}
+	installed := takeInstalledProgram()
+	if installed == "" {
+		installed = program
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -154,6 +159,18 @@ func run(ctx context.Context, ready func()) error {
 		// Two executors cannot listen on one address; under supervise they
 		// connect out, each with its own connection.
 		return fmt.Errorf("config error: an executor run by supervise connects out; --listen is not supported")
+	}
+	// Programs NarraFork sent this executor, when it keeps them itself.
+	var stored *storedUpgrades
+	if installed != "" && upgradesAreStored(cfg) {
+		registration, err := registrationDir(cfg)
+		if err == nil {
+			stored = newStoredUpgrades(registration, installed, program)
+			// Started by the service, not exec'd by a running executor.
+			if program == installed && handoff == nil {
+				stored.runStoredUpgrade()
+			}
+		}
 	}
 	// Under supervise: set once this executor drains (see slots.go).
 	var draining atomic.Bool
@@ -229,7 +246,7 @@ func run(ctx context.Context, ready func()) error {
 	// The local NarraFork hands its executor the user's proxy variables after
 	// every connection: an executor started, or replaced in place, by an older
 	// NarraFork may lack them. An executor on another machine keeps its own.
-	if _, local := cfg.ListenUnixPath(); local || cfg.ListenFile != "" {
+	if servesLocalNarraFork(cfg) {
 		h.EnableProxyEnv()
 		caps.Features = append(caps.Features, handlers.FeatureExecutorProxyEnvV1)
 	}
@@ -247,9 +264,14 @@ func run(ctx context.Context, ready func()) error {
 			caps.Features = append(caps.Features, handlers.FeatureSessionJournalDiskV1)
 			noReexec = "this platform cannot hand sessions over"
 			if session.HandoffSupported {
-				reexec = newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json"))
+				var announce func(string) func()
+				if stored != nil {
+					announce = stored.announce
+				}
+				reexec = newReexec(sessions, filepath.Join(filepath.Dir(stateDir), "handoff.json"), announce)
 				// The RPC is offered to the local NarraFork only: an executor on
-				// another machine is upgraded by its own installer (SIGUSR2 below).
+				// another machine is upgraded by its own installer (SIGUSR2 below)
+				// or takes the program over its connection (executor.upgrade*).
 				if _, local := cfg.ListenUnixPath(); local {
 					h.SetReexec(reexec)
 					caps.Features = append(caps.Features, handlers.FeatureExecutorReexecV1)
@@ -308,7 +330,16 @@ func run(ctx context.Context, ready func()) error {
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 	}
-	watchUpgradeSignal(ctx, program, reexec, noReexec)
+	watchUpgradeSignal(ctx, func() string {
+		if stored != nil {
+			return stored.current()
+		}
+		return installed
+	}, reexec, noReexec)
+	if !servesLocalNarraFork(cfg) {
+		h.SetUpgrader(newUpgradeReceiver(cfg, stored, installed, reexec, noReexec))
+		caps.Features = append(caps.Features, handlers.FeatureExecutorUpgradeV1)
+	}
 
 	log.Printf("starting executor: version=%s os=%s arch=%s git=%v rg=%v shell=%v cwd=%s",
 		buildinfo.Version, platform.OS, platform.Arch, caps.Git, caps.Ripgrep, caps.Shell, cfg.DefaultCwd)

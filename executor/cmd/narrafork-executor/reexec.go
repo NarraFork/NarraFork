@@ -25,8 +25,9 @@ const reexecReplyDelay = 200 * time.Millisecond
 
 // newReexec implements executor.reexec: check the new program, freeze and
 // describe the sessions (written to statePath), reply, then exec in place. If
-// the exec fails the sessions resume under the current program.
-func newReexec(sessions *session.Manager, statePath string) handlers.ReexecFunc {
+// the exec fails the sessions resume under the current program. announce (may
+// be nil) prepares the environment for that program, see storedUpgrades.
+func newReexec(sessions *session.Manager, statePath string, announce func(program string) (undo func())) handlers.ReexecFunc {
 	var mu sync.Mutex
 	return func(program, sum string) error {
 		mu.Lock()
@@ -45,7 +46,12 @@ func newReexec(sessions *session.Manager, statePath string) handlers.ReexecFunc 
 		go func() {
 			time.Sleep(reexecReplyDelay)
 			log.Printf("replacing the executor program with %s (%d running sessions handed over)", program, len(state.Sessions))
+			undo := func() {}
+			if announce != nil {
+				undo = announce(program)
+			}
 			err := session.ExecWithHandoff(program, os.Args[1:], statePath, state)
+			undo()
 			log.Printf("ERROR: %v; continuing with the current program", err)
 			_ = os.Remove(statePath)
 			sessions.AbortHandoff()
