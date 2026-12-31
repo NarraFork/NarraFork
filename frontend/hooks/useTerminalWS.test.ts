@@ -1,6 +1,7 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { CONNECT_TIMEOUT_MS, HandshakeHistory } from "../lib/ws";
 import { withSocketTimers } from "../lib/ws-test-utils";
-import { CONNECT_TIMEOUT_MS, TerminalWSManager } from "./useTerminalWS";
+import { TerminalWSManager } from "./useTerminalWS";
 
 class Socket {
 	static CONNECTING = 0;
@@ -41,7 +42,7 @@ function withManager(run: (manager: TerminalWSManager, window: EventTarget) => v
 		Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 	}
 	Socket.instances = [];
-	const manager = new TerminalWSManager();
+	const manager = new TerminalWSManager(new HandshakeHistory());
 	try {
 		manager.connect();
 		run(manager, window);
@@ -132,9 +133,12 @@ test("coming back after a long hide leaves a pending handshake alone", () => {
 				window.dispatchEvent(new Event("focus"));
 				expect(Socket.instances).toHaveLength(2);
 				expect(Socket.instances[1]?.readyState).toBe(0);
-				// A handshake past its deadline is still replaced on return.
+				// A handshake past its deadline is still replaced, also when the timers stood
+				// still (the computer slept) and only the clock shows it.
 				now += CONNECT_TIMEOUT_MS;
 				window.dispatchEvent(new Event("focus"));
+				fire(0);
+				fire(2000);
 				expect(Socket.instances).toHaveLength(3);
 			}),
 		);
@@ -211,31 +215,26 @@ test("a manual retry keeps the lost state until the new socket opens", () => {
 	);
 });
 
-test("coming back replaces a terminal handshake that is already stuck, then allows it more time", () => {
+test("a terminal rebuilt on return does not hold a stuck handshake for the full 30s", () => {
+	// NarratorTerminal unmounts while the tab is hidden, so coming back starts a new manager.
 	jest.useFakeTimers();
 	try {
 		withManager(() => {
-			const doc = document as unknown as EventTarget & { visibilityState: string };
-			const setVisibility = (state: string) => {
-				doc.visibilityState = state;
-				doc.dispatchEvent(new Event("visibilitychange"));
-			};
+			const before = new TerminalWSManager();
+			before.connect();
 			jest.advanceTimersByTime(100);
-			const first = Socket.instances[0];
-			if (!first) throw new Error("Missing socket");
-			first.open();
-			setVisibility("hidden");
-			first.readyState = 3;
-			first.onclose?.({ code: 1006 });
-			jest.advanceTimersByTime(11_000);
-			expect(Socket.instances).toHaveLength(2);
-			setVisibility("visible");
-			jest.advanceTimersByTime(1);
-			expect(Socket.instances).toHaveLength(3);
-			expect(Socket.instances[1]?.readyState).toBe(3);
-			// The replacement hangs as well: each further one gets twice the time.
-			jest.advanceTimersByTime(60_000);
-			expect(Socket.instances.length).toBeLessThanOrEqual(6);
+			Socket.instances.at(-1)?.open();
+			before.dispose();
+
+			const rebuilt = new TerminalWSManager();
+			rebuilt.connect();
+			const stuck = Socket.instances.at(-1);
+			const count = Socket.instances.length;
+			jest.advanceTimersByTime(3_000);
+			expect(Socket.instances).toHaveLength(count + 1);
+			// Chromium holds back every other handshake to this address until it is closed.
+			expect(stuck?.readyState).toBe(3);
+			rebuilt.dispose();
 		});
 	} finally {
 		jest.useRealTimers();

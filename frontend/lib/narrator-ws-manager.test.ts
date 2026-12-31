@@ -4,13 +4,13 @@ import { coerceMessageReplacementAliases, coerceNarratorStatusPatch } from "../h
 import { getAuthSnapshot, setToken } from "./api/client";
 import {
 	chunkNarratorIds,
-	CONNECT_TIMEOUT_MS,
 	decideNarratorForegroundRecovery,
 	limitNarratorSubscriptionIds,
 	matchesListenerFilter,
 	NarratorWSManager,
 	shouldDeliverToListener,
 } from "./narrator-ws-manager";
+import { CONNECT_TIMEOUT_MS } from "./ws";
 import { withSocketTimers } from "./ws-test-utils";
 
 describe("complete input document lane ordering", () => {
@@ -1487,7 +1487,7 @@ describe("REST window recovery", () => {
 		);
 	});
 
-	test("checks only ready sibling documents; foreground checks do not arm an unanswered socket probe", () => {
+	test("checks only ready sibling documents; a foreground check also asks the socket itself", () => {
 		withMockBrowserGlobals(() =>
 			withSocketTimers((fire) => {
 				const manager = new NarratorWSManager({ syncProbeTimeoutMs: 123 });
@@ -1519,13 +1519,18 @@ describe("REST window recovery", () => {
 					expect(events).toEqual(["right:ready", "left:ready", "left:ready", "right:ready"]);
 					events.length = 0;
 					(manager as unknown as { _recoverForeground(): void })._recoverForeground();
+					expect(events).toEqual(["left:recheck", "right:recheck"]);
+					const probe = JSON.parse(socket.sent[3]);
+					expect(probe).toMatchObject({ type: "sync_check", narratorId: "n1", version: 9 });
+					// The answer keeps the socket and reaches neither window.
+					socket.deliver("full_reload", probe.requestId);
 					fire(123);
 					expect(events).toEqual(["left:recheck", "right:recheck"]);
 					expect(manager.connected).toBeTrue();
 					expect(MockWebSocket.instances).toHaveLength(1);
 					for (const window of windows) manager.unsubscribe(window);
 					expect(manager.checkSync("n1")).toBeFalse();
-					expect(socket.sent).toHaveLength(3);
+					expect(socket.sent).toHaveLength(4);
 				} finally {
 					manager.disconnect();
 				}
@@ -1670,7 +1675,7 @@ describe("reconnect resilience", () => {
 		});
 	});
 	test("a long hide leaves a pending handshake alone unless the browser discarded it", () => {
-		const base = { hiddenElapsedMs: 120_000, hasPendingReconnect: false };
+		const base = { hiddenElapsedMs: 120_000 };
 		const decide = decideNarratorForegroundRecovery;
 		expect(decide({ ...base, socketState: "connecting" })).toBe("none");
 		expect(decide({ ...base, socketState: "connecting", socketDiscarded: true })).toBe("reconnect");

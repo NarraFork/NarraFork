@@ -23,8 +23,15 @@ import { getToken } from "./api";
 import { getAuthSnapshot, onTokenChange } from "./api/client";
 import { decodeBlockFrame } from "./block-protocol";
 import { observePageLifecycle } from "./page-lifecycle";
+import { retryStalledReads, trackReads } from "./stalled-reads";
 import { dispatchTokenDanceRecovery } from "./tokendance-recovery";
-import { safeCloseWs } from "./ws";
+import {
+	abandonHandshake,
+	HandshakeDeadline,
+	HandshakeHistory,
+	pageHandshakes,
+	safeCloseWs,
+} from "./ws";
 import { removeWSStatus, setWSStatus } from "./ws-status";
 
 // ---------------------------------------------------------------------------
@@ -230,16 +237,6 @@ const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 const DISCONNECTED_THRESHOLD = 3;
 const CLIENT_PING_TIMEOUT_MS = 60_000;
-/**
- * How long a handshake may stay pending before we give up on it.
- *
- * Chromium counts every socket closed before its handshake finishes as a failure,
- * per renderer process, and delays later handshakes from that process by up to 5s
- * more. A reload keeps the process, so the penalty outlives a refresh; only closing
- * the tab clears it. A short deadline on a slow server therefore feeds itself, so
- * keep it generous and never abort a pending handshake for anything weaker.
- */
-export const CONNECT_TIMEOUT_MS = 30_000;
 /** Server close code for "the session token that opened this socket expired". */
 const SESSION_EXPIRED_CLOSE_CODE = 4001;
 /** Server close code for graceful shutdown ("Going Away") — the common case is a restart. */
@@ -392,7 +389,6 @@ export function createNarratorForegroundRecoveryCoalescer(
 export function decideNarratorForegroundRecovery(opts: {
 	hiddenElapsedMs: number;
 	socketState: NarratorForegroundSocketState;
-	hasPendingReconnect: boolean;
 	/**
 	 * The browser told us it discarded this page's connections (restored from the
 	 * back/forward cache, or resumed from a freeze).
@@ -406,14 +402,12 @@ export function decideNarratorForegroundRecovery(opts: {
 	socketDiscarded?: boolean;
 }): NarratorForegroundRecoveryAction {
 	if (opts.socketDiscarded) return "reconnect";
-	// A pending handshake is left to its own deadline: closing it would count as a
-	// failed handshake against this tab (see CONNECT_TIMEOUT_MS).
+	// A pending handshake is left to `HandshakeDeadline`, which has just judged it again.
+	// Replacing it here could kill one that is about to finish.
 	if (opts.socketState === "connecting") return "none";
 	if (opts.hiddenElapsedMs >= VISIBILITY_RECONNECT_THRESHOLD_MS) return "reconnect";
-	if (opts.socketState === "missing" || opts.socketState === "closed") {
-		return opts.hasPendingReconnect ? "none" : "reconnect";
-	}
-	return opts.socketState === "open" ? "sync" : "none";
+	// With no socket a retry is usually pending, up to 30s away. Someone is looking now.
+	return opts.socketState === "open" ? "sync" : "reconnect";
 }
 
 // ---------------------------------------------------------------------------
@@ -439,8 +433,7 @@ export function setNarratorWSShareAuth(auth: { shareId: string; token: string } 
 
 export class NarratorWSManager {
 	private ws: BusinessSocket | null = null;
-	private connectTimer: ReturnType<typeof setTimeout> | undefined;
-	private connectingAt = 0;
+	private handshake: HandshakeDeadline;
 	private _connected = false;
 	private _disconnected = false;
 	private credentialIdentity = 0;
@@ -454,6 +447,12 @@ export class NarratorWSManager {
 	private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	private pingTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
 	private syncProbeTimer: ReturnType<typeof setTimeout> | undefined;
+	private syncProbeRequestId: string | undefined;
+	/**
+	 * The previous connection went silent or the browser had it suspended, so requests sent
+	 * over its siblings may never be answered either. Consumed when the next socket opens.
+	 */
+	private lostSilently = false;
 	private foregroundRecovery: NarratorForegroundRecoveryCoalescer;
 	private syncProbeTimeoutMs: number;
 	private cancelled = false;
@@ -462,7 +461,16 @@ export class NarratorWSManager {
 	 * Timings are injectable so tests can drive the recovery sequences without
 	 * waiting out the real coalesce/probe windows.
 	 */
-	constructor(opts?: { foregroundCoalesceMs?: number; syncProbeTimeoutMs?: number }) {
+	constructor(opts?: {
+		foregroundCoalesceMs?: number;
+		syncProbeTimeoutMs?: number;
+		handshakes?: HandshakeHistory;
+	}) {
+		this.handshake = new HandshakeDeadline(
+			opts?.handshakes ?? new HandshakeHistory(),
+			"narrator",
+			(misses) => this._abandonHandshake(misses),
+		);
 		this.foregroundRecovery = createNarratorForegroundRecoveryCoalescer(
 			opts?.foregroundCoalesceMs ?? FOREGROUND_RECOVERY_COALESCE_MS,
 		);
@@ -551,7 +559,7 @@ export class NarratorWSManager {
 	}
 
 	disconnect(): void {
-		this._clearConnectTimeout();
+		this.handshake.stop();
 		this.cancelled = true;
 		this.unsubscribeTokenChange?.();
 		this.unsubscribeTokenChange = undefined;
@@ -1563,14 +1571,14 @@ export class NarratorWSManager {
 	/**
 	 * Force a reconnect (token change, network back, foreground recovery).
 	 *
-	 * `manual` is the user's own request (the connection banner's button): it opens a
-	 * socket even when the browser claims to be offline. `navigator.onLine` is only a
+	 * `manual` is the user's own request (the connection banner's button, or coming back to
+	 * the tab): it opens a socket even when the browser claims to be offline. `navigator.onLine` is only a
 	 * hint, and some webviews and network setups report `false` while the server is
 	 * reachable; honouring it here made the button do nothing at all.
 	 */
 	reconnect(opts?: { manual?: boolean }): void {
 		this.pendingDispatchQueue = [];
-		this._clearConnectTimeout();
+		this.handshake.stop();
 		clearTimeout(this.reconnectTimer);
 		clearTimeout(this.pingTimeoutTimer);
 		this._clearSyncProbe();
@@ -1608,7 +1616,7 @@ export class NarratorWSManager {
 		// when the fallback reconnect actually wins, so close-code handling still has
 		// priority when the browser delivers onclose in time.
 		const staleWs = this.ws;
-		this._clearConnectTimeout();
+		this.handshake.stop();
 		if (staleWs) {
 			this.ws = null;
 			safeCloseWs(staleWs);
@@ -1648,22 +1656,14 @@ export class NarratorWSManager {
 		// Binary frames (outline live sessions) arrive as bytes, not Blobs.
 		ws.binaryType = "arraybuffer";
 		this.ws = ws;
-		this.connectingAt = Date.now();
-		this.connectTimer = setTimeout(() => {
-			if (this.cancelled || this.ws !== ws || ws.readyState !== 0) return;
-			this._clearConnectTimeout();
-			this.ws = null;
-			safeCloseWs(ws);
-			this._setConnected(false, false, true);
-			this._scheduleReconnect();
-		}, CONNECT_TIMEOUT_MS);
+		this.handshake.start();
 
 		ws.onopen = () => {
 			if (this.cancelled || this.ws !== ws || !isCurrentAuth()) {
 				ws.close();
 				return;
 			}
-			this._clearConnectTimeout();
+			this.handshake.opened();
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = undefined;
 			const isReconnect = this.hasConnectedOnce || this.reconnectAttempts > 0;
@@ -1674,6 +1674,12 @@ export class NarratorWSManager {
 			this.hasConnectedOnce = true;
 			this.reconnectAttempts = 0;
 			this._resetPingTimeout();
+			trackReads();
+			if (this.lostSilently) {
+				this.lostSilently = false;
+				// Before anyone hears about the connection and queues behind stalled requests.
+				retryStalledReads();
+			}
 			// Restore subscriptions before announcing the connection. Consumers such as
 			// RecentTabs use the reconnect callback to reconcile REST state; sending the
 			// subscribe frames first prevents that reconciliation from racing the first
@@ -1705,6 +1711,9 @@ export class NarratorWSManager {
 					this._resetPingTimeout();
 					return;
 				}
+				// The answer to `_probeReadyWindow`; it is not addressed to any window.
+				if (data.subscriptionRequestId && data.subscriptionRequestId === this.syncProbeRequestId)
+					return;
 				// Global events that aren't narrator-scoped — dispatch as DOM events
 				if (data.type === "summary_model_unavailable") {
 					window.dispatchEvent(
@@ -1796,7 +1805,7 @@ export class NarratorWSManager {
 
 		ws.onclose = (ev) => {
 			if (this.cancelled || this.ws !== ws) return;
-			this._clearConnectTimeout();
+			this.handshake.stop();
 			this.ws = null;
 			clearTimeout(this.pingTimeoutTimer);
 			this.pingTimeoutTimer = undefined;
@@ -1879,6 +1888,7 @@ export class NarratorWSManager {
 				// Detach it and schedule the next connection ourselves; otherwise a stale
 				// OPEN socket can leave the entire application without a retry trigger.
 				this.ws = null;
+				this.lostSilently = true;
 				this.pingTimeoutTimer = undefined;
 				this._setConnected(false, false, true);
 				safeCloseWs(ws);
@@ -1887,10 +1897,17 @@ export class NarratorWSManager {
 		}, CLIENT_PING_TIMEOUT_MS);
 	}
 
-	private _clearConnectTimeout(): void {
-		clearTimeout(this.connectTimer);
-		this.connectTimer = undefined;
-		this.connectingAt = 0;
+	private _abandonHandshake(misses: number | undefined): void {
+		const ws = this.ws;
+		if (this.cancelled || ws?.readyState !== 0) return;
+		this.ws = null;
+		this.lostSilently = true;
+		abandonHandshake(ws);
+		// One miss after coming back is routine (the network wakes up later than the tab);
+		// a second one is an outage worth the banner.
+		if (misses === undefined || misses > 1) this._setConnected(false, false, true);
+		if (misses === undefined) this._scheduleReconnect();
+		else this._doConnect();
 	}
 
 	private _setConnected(
@@ -2011,7 +2028,7 @@ export class NarratorWSManager {
 
 	private _handleNetworkOffline(): void {
 		if (this.cancelled) return;
-		this._clearConnectTimeout();
+		this.handshake.stop();
 		this.networkOffline = true;
 		clearTimeout(this.reconnectTimer);
 		clearTimeout(this.pingTimeoutTimer);
@@ -2033,7 +2050,7 @@ export class NarratorWSManager {
 		this.networkOffline = false;
 		// A handshake still in flight already runs on the network that just came back,
 		// and closing it would count as a failed handshake against this tab (see
-		// CONNECT_TIMEOUT_MS). Its own deadline still applies.
+		// HandshakeDeadline). Its own deadline still applies.
 		if (this.ws?.readyState === 0) return;
 		// Never trust the old readyState of an open socket after a network transition.
 		// A clean socket guarantees _restoreSubscriptions() runs and catch-up snapshots
@@ -2082,6 +2099,7 @@ export class NarratorWSManager {
 	private _handlePageHidden(info: { persisted: boolean }): void {
 		if (this.cancelled) return;
 		if (!this._hiddenAt) this._hiddenAt = Date.now();
+		this.handshake.rejudge();
 		this.foregroundRecovery.cancel();
 		if (!info.persisted) return;
 
@@ -2090,7 +2108,7 @@ export class NarratorWSManager {
 		// the recovery decision sees a clean "missing" state and no sync_check or
 		// permission decision is ever written into a dead socket.
 		this._socketDiscarded = true;
-		this._clearConnectTimeout();
+		this.handshake.stop();
 		this._clearSyncProbe();
 		clearTimeout(this.pingTimeoutTimer);
 		this.pingTimeoutTimer = undefined;
@@ -2126,14 +2144,11 @@ export class NarratorWSManager {
 	}
 
 	private _recoverForeground(): void {
-		if (this.ws?.readyState === 0 && Date.now() - this.connectingAt >= CONNECT_TIMEOUT_MS) {
-			this.reconnect();
-			return;
-		}
 		const elapsed = this._hiddenAt ? Date.now() - this._hiddenAt : 0;
 		this._hiddenAt = 0;
 		const socketDiscarded = this._socketDiscarded;
 		this._socketDiscarded = false;
+		this.handshake.rejudge();
 		const socketState: NarratorForegroundSocketState = !this.ws
 			? "missing"
 			: this.ws.readyState === 1
@@ -2144,19 +2159,20 @@ export class NarratorWSManager {
 		const action = decideNarratorForegroundRecovery({
 			hiddenElapsedMs: elapsed,
 			socketState,
-			hasPendingReconnect: this.reconnectTimer !== undefined,
 			socketDiscarded,
 		});
 
 		if (action === "reconnect") {
-			this.reconnect();
+			this.lostSilently = true;
+			// Coming back is as good as pressing the banner's button.
+			this.reconnect({ manual: true });
 			return;
 		}
 		// Only arm the liveness probe when a check was actually sent. With no
 		// messages subscription there is nothing to answer, and an unanswered
 		// probe would tear down a perfectly healthy socket.
 		if (action === "sync") {
-			if (this.checkAllSubscribedSync() > 0) this._armSyncProbe();
+			if (this.checkAllSubscribedSync() > 0 || this._probeReadyWindow()) this._armSyncProbe();
 			if (this._connected) {
 				for (const callback of this.controlPlaneRecoveryCallbacks) {
 					try {
@@ -2173,6 +2189,30 @@ export class NarratorWSManager {
 	// Foreground liveness probe
 	// -----------------------------------------------------------------------
 
+	/**
+	 * Windows verify their history over REST and send no `sync_check`, which says
+	 * nothing about the socket. Ask through one the server has confirmed on this
+	 * socket, so an answer is certain while it lives; the answer itself is dropped.
+	 */
+	private _probeReadyWindow(): boolean {
+		for (const record of this.subscriptions.values()) {
+			if (!record.historyReady || this.ws?.readyState !== 1) continue;
+			const narratorId = record.narratorIds[0];
+			this.syncProbeRequestId = `probe-${this.nextId++}`;
+			this.ws.send(
+				JSON.stringify({
+					type: "sync_check",
+					narratorId,
+					version: this.messageVersions.get(narratorId) ?? 0,
+					kind: "messages",
+					requestId: this.syncProbeRequestId,
+				}),
+			);
+			return true;
+		}
+		return false;
+	}
+
 	private _armSyncProbe(): void {
 		this._clearSyncProbe();
 		this.syncProbeTimer = setTimeout(() => {
@@ -2181,6 +2221,7 @@ export class NarratorWSManager {
 			// The socket accepted a sync_check and then answered nothing at all — not
 			// even a heartbeat. Treat it as dead rather than leaving the UI claiming a
 			// live connection whose message stream has stopped.
+			this.lostSilently = true;
 			this.reconnect();
 		}, this.syncProbeTimeoutMs);
 	}
@@ -2519,4 +2560,4 @@ export function shouldDeliverToListener(
 	return matchesListenerFilter(opts, msgType, narratorId);
 }
 
-export const narratorWSManager = new NarratorWSManager();
+export const narratorWSManager = new NarratorWSManager({ handshakes: pageHandshakes });

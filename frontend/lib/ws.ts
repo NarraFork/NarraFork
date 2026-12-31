@@ -57,6 +57,134 @@ function isLocalViteDirect(vitePort: string): boolean {
 	return isLocal && port === vitePort;
 }
 
+/** The longest a handshake may stay pending before it is given up. */
+export const CONNECT_TIMEOUT_MS = 30_000;
+/** The shortest deadline, for a server known to answer quickly. */
+const MIN_CONNECT_DEADLINE_MS = 3_000;
+/** Misses older than this say nothing about the network the user is on now. */
+const MISS_MEMORY_MS = 60_000;
+
+/**
+ * What this page knows about handshakes with its server. Shared by its sockets and kept
+ * across manager instances: the terminal's manager is rebuilt every time the tab comes
+ * back, and Chromium runs one handshake per address at a time, so a stuck handshake of
+ * either socket holds up the other.
+ */
+export class HandshakeHistory {
+	lastDurationMs: number | undefined;
+	/** Per socket: handshakes given up in a row in front of the user. */
+	readonly misses = new Map<string, { count: number; at: number }>();
+}
+
+export const pageHandshakes = new HandshakeHistory();
+
+/**
+ * Decides when a pending WebSocket handshake is given up.
+ *
+ * A handshake started while the network was down, or just before it came back, may never
+ * complete. While the tab is visible the deadline therefore follows how long the last
+ * handshake took. It grows with every miss until one succeeds, whatever the tab does in
+ * between, so a server that became slow is still waited for.
+ *
+ * It must not simply be short: Chromium counts every socket closed before its handshake
+ * finishes as a failure, per renderer process, and delays later handshakes from that process
+ * (measured on Chrome 146: under 60ms after 10 failures with no success in between, 1 to 5s
+ * from about 14). A reload keeps the process. Hidden tabs, and pages that never connected
+ * and so know nothing, wait the full `CONNECT_TIMEOUT_MS`.
+ */
+export class HandshakeDeadline {
+	private timer: ReturnType<typeof setTimeout> | undefined;
+	private startedAt: number | undefined;
+	private startedHidden = false;
+
+	/**
+	 * `onExpire` gets the misses in a row when someone is watching: retry at once. It gets
+	 * undefined when nobody is, or nothing is known about the server: back off.
+	 */
+	constructor(
+		private readonly history: HandshakeHistory,
+		private readonly socket: string,
+		private readonly onExpire: (misses: number | undefined) => void,
+	) {}
+
+	start(): void {
+		this.startedAt = Date.now();
+		this.startedHidden = isPageHidden();
+		this.arm(0);
+	}
+
+	/** The handshake succeeded. */
+	opened(): void {
+		// One that spanned time in the background measures the tab's absence, not the server.
+		const watched = !this.startedHidden && !isPageHidden();
+		if (this.startedAt !== undefined && (watched || this.history.lastDurationMs === undefined))
+			this.history.lastDurationMs = Date.now() - this.startedAt;
+		this.history.misses.delete(this.socket);
+		this.stop();
+	}
+
+	stop(): void {
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		this.startedAt = undefined;
+	}
+
+	/** The tab was hidden, shown or focused: judge a pending handshake by the clock again. */
+	rejudge(): void {
+		if (this.startedAt !== undefined) this.arm(Math.max(0, Date.now() - this.startedAt));
+	}
+
+	private misses(): number {
+		const misses = this.history.misses.get(this.socket);
+		return misses && Date.now() - misses.at <= MISS_MEMORY_MS ? misses.count : 0;
+	}
+
+	private limitMs(): number {
+		const { lastDurationMs } = this.history;
+		if (lastDurationMs === undefined || isPageHidden()) return CONNECT_TIMEOUT_MS;
+		// The second try gets no more time than the first: right after coming back the
+		// likeliest reason for a miss is a network that needed a moment longer than the tab.
+		return Math.min(
+			CONNECT_TIMEOUT_MS,
+			Math.max(MIN_CONNECT_DEADLINE_MS, lastDurationMs * 3) * 2 ** Math.max(0, this.misses() - 1),
+		);
+	}
+
+	private arm(elapsedMs: number): void {
+		clearTimeout(this.timer);
+		this.timer = setTimeout(
+			() => {
+				this.stop();
+				if (this.history.lastDurationMs === undefined || isPageHidden()) {
+					this.onExpire(undefined);
+					return;
+				}
+				// One left over from the background says nothing about the network now.
+				if (!this.startedHidden)
+					this.history.misses.set(this.socket, { count: this.misses() + 1, at: Date.now() });
+				this.onExpire(this.misses());
+			},
+			Math.max(0, this.limitMs() - elapsedMs),
+		);
+	}
+}
+
+function isPageHidden(): boolean {
+	return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+/**
+ * Close a socket whose handshake ran out of time. Unlike `safeCloseWs` it leaves no grace
+ * period, because Chromium holds back the next handshake until this one is closed.
+ */
+export function abandonHandshake(ws: BusinessSocket): void {
+	ws.onopen = null;
+	ws.onmessage = null;
+	ws.onerror = null;
+	ws.onclose = null;
+	ws.close();
+}
+
 /**
  * Safely close a WebSocket, suppressing the "closed before established" warning
  * that occurs when React StrictMode unmounts during the CONNECTING phase.
