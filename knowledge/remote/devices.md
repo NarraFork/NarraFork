@@ -103,7 +103,7 @@ keywords:
   - executor.upgrade.v1
   - upgrade.json
 status: draft
-verified_at: 42118c4ba0ed670f8d8524b6d52ad24c159fc194
+verified_at: 5f35be28921f6f2c51894ee92f1544b190bc52b8
 ---
 # 设备与远程执行
 
