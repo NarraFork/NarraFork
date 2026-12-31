@@ -102,3 +102,37 @@ describe("clearing a command rule's deny prompt", () => {
 		expect(commandBlacklistEntrySchema.safeParse({ ...rule, denyPrompt: 5 }).success).toBe(false);
 	});
 });
+
+describe("PATCH /settings agent.liveCompact", () => {
+	test("stores the Live Compact settings instead of stripping them", async () => {
+		const response = await patch({
+			agent: {
+				liveCompact: {
+					enabled: true,
+					preset: "paper-v1",
+					stageFold: false,
+					ingressMinTokens: 8000,
+				},
+			},
+		});
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as {
+			agent?: { liveCompact?: Record<string, unknown> };
+		};
+		expect(body.agent?.liveCompact).toMatchObject({
+			enabled: true,
+			preset: "paper-v1",
+			stageFold: false,
+			ingressMinTokens: 8000,
+		});
+		expect(settings.agent.liveCompact?.enabled).toBe(true);
+		expect(settings.agent.liveCompact?.preset).toBe("paper-v1");
+	});
+
+	test("rejects an unknown preset and out-of-range numbers", async () => {
+		const badPreset = await patch({ agent: { liveCompact: { preset: "nope" } } });
+		expect(badPreset.status).toBe(400);
+		const badRounds = await patch({ agent: { liveCompact: { keepRounds: -1 } } });
+		expect(badRounds.status).toBe(400);
+	});
+});

@@ -35,10 +35,11 @@ export type AgyHistoryEntry = AgySystemPromptItem | NeutralTurn;
 export async function buildAgyHistory(
 	dbMessages: DbMessage[],
 	narratorId?: string,
+	model?: string,
 ): Promise<BuiltHistory> {
 	const projected = await projectHistory(
 		dbMessages,
-		{ strict: false, reasoningSource: AGY_PROVIDER_PREFIX },
+		{ strict: false, reasoningSource: AGY_PROVIDER_PREFIX, model },
 		narratorId,
 	);
 	return {

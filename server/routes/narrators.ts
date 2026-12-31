@@ -426,6 +426,7 @@ import {
 	type NarratorRecord,
 } from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
+import { liveCompactStats, setLiveCompactOverride } from "../lib/agent/live-compact/stats";
 import {
 	getNarratorDraft,
 	getNarratorIdsWithDraft,
@@ -1436,6 +1437,20 @@ narratorRoutes.route("/:id/request-recordings", requestRecordingRoutes);
 // The /:id/* middleware above enforces requireNarratorGateAccess(..., "read").
 narratorRoutes.get("/:id/context-composition", async (c) => {
 	return c.json(await getNarratorContextComposition(c.req.param("id"), c.req.raw.signal));
+});
+
+// Live Compact status for the composer pill. The /:id/* gate above already requires
+// read access for GET and write access for PUT, and admits a narrator-work change.
+narratorRoutes.get("/:id/live-compact", async (c) => {
+	return c.json(liveCompactStats(c.req.param("id")));
+});
+
+narratorRoutes.put("/:id/live-compact", async (c) => {
+	const body = (await c.req.json().catch(() => ({}))) as { overrideEnabled?: unknown };
+	const value = body.overrideEnabled;
+	if (value !== null && typeof value !== "boolean")
+		throw new ValidationError("overrideEnabled must be true, false, or null");
+	return c.json(setLiveCompactOverride(c.req.param("id"), value));
 });
 
 /**

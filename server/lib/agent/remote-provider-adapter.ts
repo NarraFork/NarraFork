@@ -184,6 +184,7 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 			{
 				strict: hasCredentialBoundReasoning(parseModelId(model).model),
 				reasoningSource: this.activeReasoningSource,
+				model,
 			},
 			narratorId,
 		);

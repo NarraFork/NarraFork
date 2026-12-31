@@ -1693,6 +1693,7 @@ export class AnthropicProvider implements ProviderAdapter {
 			!!this.config.officialApi,
 			narratorId,
 			hasCredentialBoundReasoning(parseModelId(model).model),
+			model,
 		);
 	}
 
@@ -3157,13 +3158,14 @@ async function buildAnthropicHistory(
 	useMidConversationSystemRole = false,
 	narratorId?: string,
 	strictReasoning = false,
+	model?: string,
 ): Promise<{
 	history: AnthropicMessage[];
 	replayedInjectionMessageIds: string[];
 }> {
 	const projected = await projectHistory(
 		dbMessages,
-		{ strict: strictReasoning, reasoningSource: currentReasoningSource },
+		{ strict: strictReasoning, reasoningSource: currentReasoningSource, model },
 		narratorId,
 	);
 	return {

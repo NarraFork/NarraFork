@@ -706,6 +706,19 @@ export const updateSettingsSchema = z
 				queueDuringCompaction: z.boolean().optional(),
 				compactUsePrimaryModel: z.boolean().optional(),
 				codeMode: z.boolean().optional(),
+				liveCompact: z
+					.object({
+						enabled: z.boolean().optional(),
+						localCut: z.boolean().optional(),
+						stageFold: z.boolean().optional(),
+						preset: z.enum(["latest", "paper-v1", "experimental"]).optional(),
+						ingressMinTokens: z.number().int().min(0).max(10_000_000).optional(),
+						minTokens: z.number().int().min(0).max(10_000_000).optional(),
+						keepRounds: z.number().int().min(0).max(100).optional(),
+						maxRewriteRatio: z.number().int().min(0).max(1000).optional(),
+						minResultTokens: z.number().int().min(1).max(10_000_000).optional(),
+					})
+					.optional(),
 				browserProxy: proxyOverrideSchema,
 				computerUse: z
 					.object({ enabled: z.boolean().optional(), binaryPath: z.string().max(4096).optional() })

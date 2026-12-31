@@ -142,6 +142,15 @@ export interface InstanceSettingsState {
 	compactUsePrimaryModel: boolean;
 	codeMode: boolean;
 	queueDuringCompaction: boolean;
+	liveCompactEnabled: boolean;
+	liveCompactLocalCut: boolean;
+	liveCompactStageFold: boolean;
+	liveCompactPreset: string;
+	liveCompactIngressMinTokens: number;
+	liveCompactMinTokens: number;
+	liveCompactKeepRounds: number;
+	liveCompactMaxRewriteRatio: number;
+	liveCompactMinResultTokens: number;
 	agentDefaultReasoningEffort: string;
 	/** Models excluded from receiving a reasoning-effort hint. */
 	reasoningEffortBlocklist: Array<{ pattern: string; enabled?: boolean }>;
@@ -450,6 +459,15 @@ function makeDefaults(): InstanceSettingsState {
 		compactUsePrimaryModel: false,
 		codeMode: false,
 		queueDuringCompaction: true,
+		liveCompactEnabled: false,
+		liveCompactLocalCut: true,
+		liveCompactStageFold: true,
+		liveCompactPreset: "latest",
+		liveCompactIngressMinTokens: 0,
+		liveCompactMinTokens: 0,
+		liveCompactKeepRounds: 3,
+		liveCompactMaxRewriteRatio: 8,
+		liveCompactMinResultTokens: 1000,
 		agentDefaultReasoningEffort: "",
 		reasoningEffortBlocklist: [],
 		globalWhitelistDirs: [],
@@ -533,6 +551,15 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		compactUsePrimaryModel: settings.agent?.compactUsePrimaryModel ?? false,
 		codeMode: settings.agent?.codeMode ?? false,
 		queueDuringCompaction: settings.agent?.queueDuringCompaction ?? true,
+		liveCompactEnabled: settings.agent?.liveCompact?.enabled ?? false,
+		liveCompactLocalCut: settings.agent?.liveCompact?.localCut ?? true,
+		liveCompactStageFold: settings.agent?.liveCompact?.stageFold ?? true,
+		liveCompactPreset: settings.agent?.liveCompact?.preset ?? "latest",
+		liveCompactIngressMinTokens: settings.agent?.liveCompact?.ingressMinTokens ?? 0,
+		liveCompactMinTokens: settings.agent?.liveCompact?.minTokens ?? 0,
+		liveCompactKeepRounds: settings.agent?.liveCompact?.keepRounds ?? 3,
+		liveCompactMaxRewriteRatio: settings.agent?.liveCompact?.maxRewriteRatio ?? 8,
+		liveCompactMinResultTokens: settings.agent?.liveCompact?.minResultTokens ?? 1000,
 		agentDefaultReasoningEffort: settings.agent?.defaultReasoningEffort ?? "",
 		reasoningEffortBlocklist: settings.agent?.reasoningEffortBlocklist ?? [],
 		globalWhitelistDirs: normalizeSharedRules<DirectoryWhitelistRuleInput>(
@@ -623,6 +650,17 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			compactUsePrimaryModel: state.compactUsePrimaryModel,
 			codeMode: state.codeMode,
 			queueDuringCompaction: state.queueDuringCompaction,
+			liveCompact: {
+				enabled: state.liveCompactEnabled,
+				localCut: state.liveCompactLocalCut,
+				stageFold: state.liveCompactStageFold,
+				preset: state.liveCompactPreset,
+				ingressMinTokens: state.liveCompactIngressMinTokens,
+				minTokens: state.liveCompactMinTokens,
+				keepRounds: state.liveCompactKeepRounds,
+				maxRewriteRatio: state.liveCompactMaxRewriteRatio,
+				minResultTokens: state.liveCompactMinResultTokens,
+			},
 			whitelistDirs: state.globalWhitelistDirs,
 			blacklistDirs: state.globalBlacklistDirs,
 			commandWhitelist: state.globalCommandWhitelist,

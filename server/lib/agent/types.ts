@@ -435,8 +435,8 @@ export interface ToolDefinition {
 	/** Declarative execution routing; absent means the tool is not filesystem/device routed. */
 	executionRouting?: ToolExecutionRouting;
 	execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>;
-	/** If provided, tool is only included when this returns true */
-	isAvailable?: () => boolean;
+	/** If provided, tool is only included when this returns true (narrator id when known). */
+	isAvailable?: (narratorId?: string) => boolean;
 	/** Always declared, but executable only in an active reflection loop's allowedTools. */
 	reflectionOnly?: boolean;
 	/** Optional metadata for tool provenance (e.g. MCP server origin). */

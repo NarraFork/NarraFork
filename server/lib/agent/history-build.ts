@@ -103,7 +103,7 @@ export async function buildAdapterHistory(
 				uniqueMessages,
 				options.toolLoading.state,
 				options.toolLoading.strategy,
-				resolveLoadableToolDefinition,
+				(name) => resolveLoadableToolDefinition(name, options.narratorId),
 			)
 		: uniqueMessages;
 	await checkpoint();

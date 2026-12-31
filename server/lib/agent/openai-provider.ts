@@ -915,7 +915,7 @@ export class OpenAIProvider implements ProviderAdapter {
 		const strict = hasCredentialBoundReasoning(parseModelId(model).model);
 		const projected = await projectHistory(
 			dbMessages,
-			{ strict, reasoningSource: this.getActiveReasoningSource() },
+			{ strict, reasoningSource: this.getActiveReasoningSource(), model },
 			narratorId,
 		);
 		return {

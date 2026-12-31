@@ -71,6 +71,7 @@ const READ_TOOLS = Object.freeze([
 	"Question",
 	"ContextBrief",
 	"Send",
+	"LiveCompact",
 	// Only list and read pass; saving and changing stay gated.
 	ARTIFACT_TOOL_NAME,
 	...OUTLINE_READ_TOOLS,

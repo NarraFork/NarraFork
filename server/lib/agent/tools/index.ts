@@ -25,6 +25,7 @@ import { knowledgeAdminTool } from "./knowledge-admin";
 import { knowledgeCreateTool, knowledgeEditTool } from "./knowledge-edit";
 import { knowledgeReviewTool } from "./knowledge-review";
 import { learningGuideTool } from "./learning-guide";
+import { liveCompactTool } from "./live-compact";
 import { mcpAdminTool } from "./mcp-admin";
 import { modelRoutingTool } from "./model-routing";
 import { narraforkAdminTool } from "./narrafork-admin";
@@ -219,6 +220,7 @@ const coreProvider: ToolProvider = {
 			structViewTool,
 			structSedTool,
 			scriptTool,
+			liveCompactTool,
 			webSearchTool,
 			enterPlanModeTool,
 			exitPlanModeTool,

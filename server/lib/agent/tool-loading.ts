@@ -214,14 +214,18 @@ export function protocolsWithToolAppending(
  */
 function staticLoadableToolDefinition(
 	tool: ToolDefinition | undefined,
+	narratorId?: string,
 ): ResolvedToolDefinition | null {
-	if (!tool || (tool.isAvailable && !tool.isAvailable())) return null;
+	if (!tool || (tool.isAvailable && !tool.isAvailable(narratorId))) return null;
 	if (typeof tool.description !== "string") return null;
 	return { ...tool, description: tool.description };
 }
 
-export function resolveLoadableToolDefinition(name: string): ResolvedToolDefinition | null {
-	return staticLoadableToolDefinition(toolRegistry.get(name));
+export function resolveLoadableToolDefinition(
+	name: string,
+	narratorId?: string,
+): ResolvedToolDefinition | null {
+	return staticLoadableToolDefinition(toolRegistry.get(name), narratorId);
 }
 
 // === Loading state of one context epoch ===

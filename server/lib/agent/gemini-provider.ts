@@ -295,6 +295,7 @@ export class GeminiProvider implements ProviderAdapter {
 			{
 				strict: hasCredentialBoundReasoning(parseModelId(model).model),
 				reasoningSource: this.getActiveReasoningSource(),
+				model,
 			},
 			narratorId,
 		);

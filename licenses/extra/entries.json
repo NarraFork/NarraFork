@@ -492,5 +492,15 @@
 		"textFile": "cherry-studio-provider-registry.txt",
 		"distributedVia": "Compatible provider names and API endpoints adapted from packages/provider-registry/data/providers.json into server/lib/sourcing/presets.ts and served to the add-provider page.",
 		"note": "The fixed-commit subpackage package.json declares MIT and Cherry Studio authorship; the root is AGPL. No main src code is copied. The accompanying disclosure explains protocol/URL mapping and includes a standard MIT template copied from installed normalize-path/LICENSE, not a verbatim license file supplied by upstream."
+	},
+	{
+		"name": "Penro Loop policy core (Live Compact)",
+		"version": "1.2.0",
+		"license": "Apache-2.0",
+		"author": "Xiangjin Xie",
+		"repository": "https://github.com/muzhi-xie/penro-loop",
+		"textFile": "penro-loop.txt",
+		"distributedVia": "server/lib/agent/live-compact/penro/*.ts adapts the Penro Loop v1.2.0 policy core (priors, estimators, rates, policy) to TypeScript for NarraFork Live Compact.",
+		"note": "The verbatim Apache-2.0 text and attribution line carried by the upstream adaptation (DSH Live Compact LICENSE-PENRO). Each adapted file keeps the derivation notice in its header."
 	}
 ]

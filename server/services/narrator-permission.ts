@@ -1729,6 +1729,7 @@ const READ_ONLY_TOOLS = [
 	"ShareFile",
 	"ContextBrief",
 	"ContextAsk",
+	"LiveCompact",
 	"Watch",
 	"KnowledgeSearch",
 	"KnowledgeRead",
@@ -1757,6 +1758,8 @@ const READ_ONLY_TOOLS = [
  * decision below already splits `Agent` by requested capabilities and Bash by its parsed command.
  */
 function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boolean {
+	// LiveCompact reads archives/folds/stats; only `config` changes this session's switch.
+	if (toolName === "LiveCompact") return input.action !== "config";
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
 	if (toolName === "Notification") return input.action === "list_channels";
 	if (toolName === "ModelRouting") return isModelRoutingReadAction(input.action);

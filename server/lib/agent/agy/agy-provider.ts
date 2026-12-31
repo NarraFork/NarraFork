@@ -106,10 +106,10 @@ export class AntigravityProvider implements ProviderAdapter {
 
 	async buildHistory(
 		dbMessages: DbMessage[],
-		_model: string,
+		model: string,
 		narratorId?: string,
 	): Promise<BuiltHistory> {
-		return buildAgyHistory(dbMessages, narratorId);
+		return buildAgyHistory(dbMessages, narratorId, model);
 	}
 
 	injectSystemPrompt(history: unknown[], systemPrompt: string): void {

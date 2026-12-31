@@ -342,9 +342,9 @@ export async function buildRuntimeHistory(
 		const candidates = loading?.candidates;
 		const byName = candidates ? new Map(candidates.map((tool) => [tool.name, tool])) : undefined;
 		const resolveDefinition = (name: string) => {
-			if (!byName) return resolveLoadableToolDefinition(name);
+			if (!byName) return resolveLoadableToolDefinition(name, options.narratorId);
 			const tool = byName.get(name);
-			if (!tool || (tool.isAvailable && !tool.isAvailable())) return null;
+			if (!tool || (tool.isAvailable && !tool.isAvailable(options.narratorId))) return null;
 			if (typeof tool.description !== "string") return null;
 			return { ...tool, description: tool.description };
 		};
