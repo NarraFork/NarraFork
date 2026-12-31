@@ -43,6 +43,7 @@ import type {
 	RuntimeTx,
 } from "./mailbox-types";
 import { runAtomicWrite } from "./runtime-write";
+import { replaceStopRequests } from "./stop-requests";
 
 const pendingStates = ["queued", "claimed", "failed"] as const;
 const now = () => new Date().toISOString();
@@ -305,6 +306,20 @@ export function createMailboxStore(db: RuntimeDb) {
 			})
 			.returning()
 			.get();
+		if (input.kind === "task_notice" && input.stopRequest) {
+			const { senderId, text } = input.stopRequest;
+			for (const statement of replaceStopRequests(senderId, input.narratorId, delivery.id))
+				tx.run(statement);
+			tx.insert(agentMessageTasks)
+				.values({
+					sourceInboxId: delivery.recipientMessageId as string,
+					senderId,
+					recipientId: input.narratorId,
+					text,
+					createdAt: time,
+				})
+				.run();
+		}
 		return { status: "accepted", delivery };
 	}
 	function claimWhere(claim: MailboxClaim) {

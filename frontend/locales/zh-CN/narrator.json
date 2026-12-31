@@ -2758,6 +2758,7 @@
 			"bg_agent": "后台代理通知",
 			"bg_bash": "后台命令通知",
 			"dispatch_reminder": "任务还没回单",
+			"dispatch_stopped": "停下了，还没回单",
 			"dispatch_undelivered": "任务没有交付",
 			"team_message": "团队消息",
 			"buffered_user": "缓冲用户消息",

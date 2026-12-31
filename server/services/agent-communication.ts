@@ -13,7 +13,7 @@ import { db } from "../db";
 import { narratorBufferedMessages } from "../db/schema";
 import type { ToolCallBinding } from "../lib/agent/types";
 import { createAgentMessageDelivery } from "./agent-message-delivery";
-import { assignedTaskSender } from "./agent-message-task-view";
+import { assignedTaskSender, openStopRequest } from "./agent-message-task-view";
 import {
 	blockingStopReason,
 	enqueueInboxAgent,
@@ -1041,13 +1041,19 @@ export async function sendSubagentMessageDetailed(
 				task?.kind === "assign" ? (sourceMessageId ?? undefined) : task?.sourceMessageId;
 			const receiptMessageId =
 				task?.kind === "resolve" ? (sourceMessageId ?? undefined) : undefined;
+			// The session asked for something, and this message does not say that it is handed over.
+			const request =
+				task || duplicate ? null : await openStopRequest(fresh.id, scope.caller.id, input.signal);
 			const blockedReason =
 				!started && stopReason && (duplicate || fresh.type !== "subagent") ? stopReason : undefined;
 			sections.push(
 				`Sent to ${label}; ${started ? "session started asynchronously" : "queued at a safe input boundary (reading not guaranteed)"}.${modelNote}` +
 					(interrupted ? " Interrupted current turn." : "") +
 					(taskId ? ` Task ID: ${taskId}.` : "") +
-					(receiptMessageId ? ` Receipt: ${receiptMessageId}.` : ""),
+					(receiptMessageId ? ` Receipt: ${receiptMessageId}.` : "") +
+					(request
+						? ` What it stopped for is still open (request ${request}); resolve that one when you hand it over.`
+						: ""),
 			);
 			targetResults.push({
 				id: fresh.id,

@@ -1,4 +1,4 @@
-Start an independent session: Agent({ title: "Review login diff", task: "…" }). You get its link and alias, not its answer; when it finishes it sends you a receipt with Send. Carry on with other work or end your turn, and do not poll it.
+Start an independent session: Agent({ title: "Review login diff", task: "…" }). You get its link and alias, not its answer; when it finishes it sends you a receipt with Send, and if it stops before that you get its last words. Carry on with other work or end your turn, and do not poll it.
 
 - title is required: a few words naming the work, in the language of the conversation.
 - task is a self-contained assignment: goal, limits, relevant files and what counts as done. prompt is a plain first message that creates no task.

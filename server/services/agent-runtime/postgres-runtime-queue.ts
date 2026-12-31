@@ -164,6 +164,12 @@ import {
 	requireRuntimeQueuePort,
 } from "./runtime-queue-port";
 import { translateWriteError } from "./runtime-write";
+import {
+	openDispatchesBetween,
+	replaceStopRequests,
+	withdrawStopRequests,
+	withdrawUnreadStopRequests,
+} from "./stop-requests";
 import { assertUserSubmissionReplay, type UserSubmission } from "./user-submission";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -803,6 +809,18 @@ export function createPostgresRuntimeQueue(
 			.returning();
 		const delivery = inserted[0];
 		if (!delivery) throw new Error("Mailbox insert returned no row");
+		if (input.kind === "task_notice" && input.stopRequest) {
+			const { senderId, text } = input.stopRequest;
+			for (const statement of replaceStopRequests(senderId, input.narratorId, delivery.id))
+				await tx.execute(statement);
+			await tx.insert(agentMessageTasks).values({
+				sourceInboxId: delivery.recipientMessageId as string,
+				senderId,
+				recipientId: input.narratorId,
+				text,
+				createdAt: time,
+			});
+		}
 		return { status: "accepted", delivery };
 	}
 
@@ -917,6 +935,12 @@ export function createPostgresRuntimeQueue(
 					.set({ receiptInboxId: id })
 					.where(eq(agentMessageTasks.sourceInboxId, task.sourceMessageId));
 			}
+		}
+		if (result.status === "accepted") {
+			const [from, to] = [input.sourceNarratorId, input.narratorId];
+			for (const statement of withdrawUnreadStopRequests(from, to)) await tx.execute(statement);
+			if (task?.kind === "resolve" && !(await tx.execute(openDispatchesBetween(to, from))).length)
+				for (const statement of withdrawStopRequests(from, to)) await tx.execute(statement);
 		}
 		return result;
 	}

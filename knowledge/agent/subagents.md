@@ -15,6 +15,7 @@ anchors:
   - frontend/components/narrator/header/AgentCapabilitiesModal.tsx
   - server/services/agent-message-task-view.ts
   - server/services/agent-runtime/dispatch-receipts.ts
+  - server/services/agent-runtime/stop-requests.ts
   - shared/agent-message-tasks.ts
   - server/services/agent-steps.ts
   - server/services/task-source/steps.ts
@@ -93,7 +94,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
+verified_at: 05bc0a7bc36eb56ad83ffd8f7d20430b44bc6058
 ---
 # 子代理
 
@@ -114,16 +115,20 @@ verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
 - 委派血缘来自 `ToolContext.turnId` / `rootTurnId`，不是模型入参：`task.ts` 将其作为 `parentTurnId` / `rootTurnId` 传给 `runSubagent` 和 `createSubagent`。创建行用内部 `codex-lineage:` trait 保存 `sessionId`（根 session/cache，依次取父 lineage.sessionId、父通用缓存键、父 `apiConversationId`）、直接父 thread/turn、根 turn 与 agent path；子代理不再写 `prompt-cache-key:` trait，那个通用缓存键只用于 full-prefix aside。`codexLineage` 只由 Codex 模式投影，非 Codex provider 不把它变成上游身份。子代理的 `stickySessionKey` 仍是自己的 narratorId，`stickySessionSeed` 只从直接父会话开始。内部 traits 不下发前端，运行时如何恢复见[调度与执行](../narrator/runtime/orchestrator.md)。
 - 资源回收（`subagent-resources.ts`）：子代理被归档或删除时，关闭它创建的所有运行中终端和启动的浏览器会话；一次运行结束且没有待处理工作（helper 仍在工作、或已排队的输入）时，关闭此刻打开的浏览器会话，终端保留（dev server、REPL 可跨轮使用）。主叙述者不受影响，所有函数尽力而为、不抛错；单次最多关闭 50 个终端。
 - `subagent-lifecycle.ts:interruptAndArchiveSubagent`：先取消运行再标记归档，不抛错，保证删除历史不会因副作用失败。
-- 与子代理通信用 Send；它的最终回复只留在自己的会话。收到任务的会话要主动发回单。单独的 Agent 启动回执只返回标识和会话链接，不能用 Watch 等它的结果。
-- 派单没有回单时的提醒和兜底（`agent-runtime/dispatch-receipts.ts`，测试 `dispatch-receipts.test.ts`）：
-  - 收到派单的会话自然结束一轮时，如果还有没回单的派单，`remindOfOpenDispatches` 在空闲前那次排空之前放一条提醒，会话因此多跑一轮。每个派单只提醒一次。
-  - 自己还在等的不提醒：派给别人的单可能还会回、后台任务在跑、有人要回答的问题没答、收件箱里有输入、计划模式。
-  - 运行结束后仍没有回单，`run.ts:reportDispatchesAtRunEnd` 让 `reportUndeliveredDispatches` 给派活的会话发一条「没有交付」并唤醒它。出错和超时没有提醒过也发。人为停止的只留一条被动通知，不唤醒。被插入的消息打断不算结束。
+- 与子代理通信用 Send；它的最终回复留在自己的会话，只有派单没回单就停下时才由系统转给派活的会话。收到任务的会话要主动发回单。单独的 Agent 启动回执只返回标识和会话链接，不能用 Watch 等它的结果。
+- 派单没有回单就停下（`agent-runtime/dispatch-receipts.ts`、`stop-requests.ts`，测试 `dispatch-receipts.test.ts`、`tests/server/services/agent-runtime/pg-stop-requests.test.ts`）：
+  - 收到派单的会话自然结束一轮就让它空闲，不提醒，因为它可能在等别人的成果。`run.ts:reportDispatchesAtRunEnd` 调 `reportUndeliveredDispatches`，替它向派活的会话提一个「停下请求」，内容是它的最后回复（最多 2000 字），并唤醒对方。
+  - 停下请求就是一条反方向的消息任务（`agent_message_tasks`，与通知同一事务写入，ID 以 `stopreq-` 开头），没有新表。通知让派活的一方按最后回复判断：没做完就催它做完，做完了就要回单，在等东西就备好再给。它用 `Send({ resolve: 请求ID, message })` 办结，会话随之继续。普通的 `Send` 不办结它，回执里会提一句请求还开着。
+  - 请求没办结前，会话再停下不再通知，所以「再等等」不会引出一轮又一轮通知。只有可能是新进展时才换一条新的请求（`ASKED`）：它读到了第三个会话的消息；或者读到派活方的消息后调用过干活的工具（`Send`、`Steps`、`Watch`、`TeamStatus` 不算）。人和它聊天不算。没有次数上限。
+  - 同一派活方的多个派单合成一个请求，一对会话最多开着一个。收回请求的情形：派单全部回单；派活方还没读到请求就又发来消息（会话会接着跑，再停时重新提）。任一端归档后，开着的请求不出现在列表和上下文里（`agent-message-task-view.ts:readView`）。
+  - 请求不是派活方的欠账：它停下时不因此提醒、不再反向提请求，也不影响步骤清空；`awaitsOwnDispatch` 不把它当成在等的派单。
+  - 自己还在等的不通知：派给别人的单可能还会回（对方在跑，或还没说停下）、后台任务在跑、有人要回答的问题没答、收件箱里有输入、计划模式。
+  - 出错和超时发「没有交付」并唤醒派活的会话，每读一条代理消息后最多一次。人为停止的只留一条被动通知，不唤醒。被插入的消息打断不算结束。
   - 派单本身不关闭，之后仍可回单。超过 7 天的派单和已归档会话派的单不管。
-  - 定时任务的一次运行也是派单，提醒相同；派单人是人，所以结束时不发通知，而是写进运行记录（`settleScheduledRuns`，见[定时任务](../automation/scheduled.md)）。
-  - 两种消息都是收件箱里的 `task_notice`，去重键（`dispatch-reminder:` / `dispatch-undelivered:` / `dispatch-stopped:` 加派单 ID）就是「处理过」的唯一记录，没有新表，启动时也不扫描。`noticeKind` 用 `bash`，因为启动恢复会作废残留的 `agent` 通知。
+  - 定时任务的一次运行也是派单，但派单人是人，没有谁会来叫醒会话，所以 `remindOfScheduledRuns` 仍在空闲前提醒一次；结束时不发通知，而是写进运行记录（`settleScheduledRuns`，见[定时任务](../automation/scheduled.md)）。
+  - 通知都是收件箱里的 `task_notice`，去重键（`dispatch-reminder:` / `dispatch-request:` / `dispatch-undelivered:` / `dispatch-stopped:`）加上开着的请求就是「处理过」的唯一记录，启动时不扫描。`noticeKind` 用 `bash`，因为启动恢复会作废残留的 `agent` 通知。
 - 任务树（「大纲系统」开关 `outline.replaceSpec` 打开时，见[动态 Spec](../narrator/spec.md)的「被大纲系统替换时」）：派单和父子会话就是层级，另外不存树。每个子代理在自己那一层用 `Steps` 列步骤，父会话直接读得到，不用抄进自己的任务。
-  - 读的地方：`TeamStatus` 的代理行（`steps=2/4 | at="…"`，含下一层助手）、「没有交付」通知（停在哪一步）、`GET /api/narrators/:id/agent-steps`（读权限同会话本身）给后台任务面板。变化经 `agent_steps_changed` 推给自己、父会话和根会话的页面。
+  - 读的地方：`TeamStatus` 的代理行（`steps=2/4 | at="…"`，含下一层助手）、停下请求和「没有交付」通知（停在哪一步）、`GET /api/narrators/:id/agent-steps`（读权限同会话本身）给后台任务面板。变化经 `agent_steps_changed` 推给自己、父会话和根会话的页面。
   - 步骤都做完不等于交付，交付只看回单。回单被接受后，若不再欠别的回单，步骤随之清空（`clearStepsAfterReceipt`），目标不动。
 - 消息任务读取（`agent-message-task-view.ts`，`GET /api/narrators/:id/message-tasks`）：`agent_message_tasks` 里本会话发出或收到的 `Send({task})`，新到旧、每页 20 条游标分页。列表只给 1024 字预览，`textTruncated` 标出被截断的条目；给模型的上下文另走 `buildAgentMessageTaskContext`（180 字、16 条），不带这个字段。界面见[会话外框](../frontend/narrator-ui/session-chrome.md)的后台任务面板。
 - `workdir` 是团队里一个还没有工作者的工作项的 worktree 时（符号链接、Windows/macOS 上大小写不同但指向同一目录的写法也算，`workItemAtWorktree` 用 dev/inode 核对），子代理成为它的工作者，并在记录的 worktree 路径里跑；这一项的依赖（`dependsOn`）没合并也照样开始（依赖只是提醒）。子代理建好后在 `runSubagent` 的 `onCreated` 钩子里记为工作者；钩子抛错（别的工作者先记上）时这次调用失败，子代理在运行前被归档，见[工作项](../collaboration/teams/work-items.md)。

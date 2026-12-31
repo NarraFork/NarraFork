@@ -31,6 +31,7 @@ import { ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { runAtomicWrite } from "./agent-runtime/runtime-write";
+import { isStopRequest } from "./agent-runtime/stop-requests";
 import { communicationRead } from "./narrator-communication/reader";
 import { isSpecReplaced } from "./outline/feature";
 import { type ProtectedTaskMutation, SpecProtectedTaskError } from "./spec-task-service";
@@ -395,15 +396,22 @@ export async function forkAgentSteps(
  * A receipt says what came of the work, so the list goes with it, unless the session still owes
  * another one. Best effort: a list left over is replaced by the next.
  */
-export async function clearStepsAfterReceipt(narratorId: string): Promise<void> {
+export async function clearStepsAfterReceipt(
+	narratorId: string,
+	/** The task it answered. What a stopped session waits for is a step of the work, not its end. */
+	taskId = "",
+): Promise<void> {
 	try {
 		const [left] = await communicationRead(
 			`SELECT 1 AS hit FROM narrator_steps s WHERE s.narrator_id = ? AND NOT EXISTS (
 				SELECT 1 FROM agent_message_tasks t WHERE t.recipient_id = s.narrator_id AND t.receipt_inbox_id IS NULL
+				AND NOT ${isStopRequest("t")}
+			) AND NOT EXISTS (
+				SELECT 1 FROM agent_message_tasks t WHERE t.source_inbox_id = ? AND ${isStopRequest("t")}
 			) AND NOT EXISTS (
 				SELECT 1 FROM scheduled_task_runs r WHERE r.narrator_id = s.narrator_id AND r.status = 'running'
 			) LIMIT 1`,
-			[narratorId],
+			[narratorId, taskId],
 		);
 		if (!left) return;
 		await update(narratorId, (row) => row && { ...row, steps: [] });

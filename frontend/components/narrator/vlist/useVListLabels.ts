@@ -607,6 +607,7 @@ export function useVListLabels(): VListLabels {
 			sidecarSourceBgAgent: t("sidecar.sources.bg_agent"),
 			sidecarSourceBgBash: t("sidecar.sources.bg_bash"),
 			sidecarSourceDispatchReminder: t("sidecar.sources.dispatch_reminder"),
+			sidecarSourceDispatchStopped: t("sidecar.sources.dispatch_stopped"),
 			sidecarSourceDispatchUndelivered: t("sidecar.sources.dispatch_undelivered"),
 			watchNoticeLabel: t("sidecar.watchNotice.label"),
 			watchNoticeDeadline: t("sidecar.watchNotice.deadline"),

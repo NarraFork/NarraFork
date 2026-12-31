@@ -1,6 +1,7 @@
 import type { AgentMessageTaskPage, AgentMessageTaskSummary } from "@shared/agent-message-tasks";
 import { ValidationError } from "../lib/errors";
 import type { Locale } from "../lib/prompt-i18n";
+import { isStopRequest } from "./agent-runtime/stop-requests";
 import { communicationRead } from "./narrator-communication/reader";
 import { openScheduledRuns, scheduledRunContext } from "./scheduled-task-runs";
 
@@ -42,11 +43,14 @@ async function readView(
 	const previewChars = context ? 180 : 1024;
 	const branches: string[] = [];
 	const params: (string | number)[] = [];
+	// Nobody can answer what a stopped session waits for once either end is archived.
+	const live = `NOT (task.receipt_inbox_id IS NULL AND ${isStopRequest("task")} AND EXISTS (
+		SELECT 1 FROM narrators n WHERE n.id IN (task.sender_id, task.recipient_id) AND n.status = 'archived'))`;
 	for (const column of ["recipient_id", "sender_id"]) {
 		for (const openOnly of context ? [true, false] : [false]) {
 			// The partial open indexes retain older outstanding work even after a long string of receipts.
 			branches.push(
-				`part${branches.length} AS (SELECT source_inbox_id, created_at FROM agent_message_tasks WHERE ${column} = ?${openOnly ? " AND receipt_inbox_id IS NULL" : ""}${position ? " AND (created_at, source_inbox_id) < (?, ?)" : ""} ${ORDER} LIMIT ?)`,
+				`part${branches.length} AS (SELECT source_inbox_id, created_at FROM agent_message_tasks task WHERE ${column} = ? AND ${live}${openOnly ? " AND receipt_inbox_id IS NULL" : ""}${position ? " AND (created_at, source_inbox_id) < (?, ?)" : ""} ${ORDER} LIMIT ?)`,
 			);
 			params.push(narratorId, ...(position ?? []), context ? (openOnly ? 6 : 2) : PAGE + 1);
 		}
@@ -92,6 +96,21 @@ export async function assignedTaskSender(
 		{ signal },
 	);
 	return row ? String(row.sender_id) : null;
+}
+
+/** The open request of a stopped session to its assigner, if there is one. Best effort. */
+export async function openStopRequest(
+	stoppedId: string,
+	assignerId: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const rows = await communicationRead(
+		`SELECT t.source_inbox_id FROM agent_message_tasks t WHERE t.sender_id = ? AND t.recipient_id = ?
+		AND t.receipt_inbox_id IS NULL AND ${isStopRequest("t")} LIMIT 1`,
+		[stoppedId, assignerId],
+		{ signal },
+	).catch(() => []);
+	return rows[0] ? String(rows[0].source_inbox_id) : null;
 }
 
 /** Caller has read access to this narrator. The cursor never changes the participating session. */

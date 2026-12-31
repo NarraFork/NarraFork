@@ -57,6 +57,8 @@ export type MailboxInput = InputBase &
 				sourceKey: string;
 				/** An already persisted event, adopted at the next safe model boundary. */
 				recipientMessageId?: string;
+				/** Opens a request to the recipient with the notice, in place of an earlier one. */
+				stopRequest?: { senderId: string; text: string };
 		  }
 	);
 export interface MailboxCancelOptions {
