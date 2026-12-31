@@ -84,6 +84,7 @@ import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { resolveInjectedDevices } from "../lib/device-injection-trait";
 import { AppError, catalogError, NotFoundError, ValidationError } from "../lib/errors";
 import { stallTimeBetween } from "../lib/event-loop-monitor";
@@ -246,6 +247,7 @@ import {
 	clearActiveHistoryCompactPending,
 	compactLocks,
 	consumePlanModePromptRebuild,
+	discardUnsavedStop,
 	hasNarratorAdmissionWork,
 	hasPendingHistoryCompact,
 	isNarratorRevertAdmissionBlocked,
@@ -262,6 +264,7 @@ import {
 	planModeAskedOnce,
 	reserveNarratorRevertAdmission,
 	resolveNarratorAdmissionRoot,
+	unsavedStops,
 	waitForNarratorAdmissionWork,
 	withNarratorMutationAdmission,
 	withNarratorStartAdmission,
@@ -6065,6 +6068,7 @@ export async function startInjectionContinuationIfPossible(
 
 		const active = await ensureNarrator(narratorId, locale, replyInUserLanguage);
 		if (active._loopRunning || getExecutionOwner(narratorId)) return { started: false };
+		if (executionPrincipal && unsavedStops.has(narratorId)) return { started: false };
 		if (
 			executionPrincipal &&
 			(
@@ -6200,11 +6204,14 @@ export async function startParentInboundContinuationIfPossible(
 		)
 			return { started: false };
 
+		// Read before the row: the write of an unsaved stop may land while the row is read.
+		const stopUnsaved = unsavedStops.has(narratorId);
 		const narrator = await narratorService.getById(narratorId);
 		if (narrator.status !== "idle") return { started: false };
+		const stopReason = stopUnsaved ? "user_interrupt" : narrator.lastStopReason;
 		if (
-			(narrator.lastStopReason === "user_interrupt" || narrator.lastStopReason === "error") &&
-			!options.resumeStopped?.includes(narrator.lastStopReason)
+			(stopReason === "user_interrupt" || stopReason === "error") &&
+			!options.resumeStopped?.includes(stopReason)
 		)
 			return { started: false };
 
@@ -9563,14 +9570,42 @@ export function abortActiveNarratorLoopForPlannedUpdateRecovery(
 	return true;
 }
 
+/**
+ * Record that the user stopped this session. The first attempt runs before this returns; when
+ * another connection holds the write lock the rest continue in the background, because a Stop that
+ * waits for the lock, or fails on it, leaves the run going and its waiting command still starts.
+ */
+function saveStopReason(narratorId: string): void {
+	discardUnsavedStop(narratorId);
+	const unsaved = new AbortController();
+	unsavedStops.set(narratorId, unsaved);
+	void withRunDbRetry(
+		"interruptNarrator.lastStopReason",
+		() => {
+			db.update(narrators)
+				.set({ lastStopReason: "user_interrupt" })
+				.where(eq(narrators.id, narratorId))
+				.run();
+		},
+		{ signal: unsaved.signal },
+	)
+		.catch((error) => {
+			if (unsaved.signal.aborted) return;
+			logger.error("Failed to save that the user stopped the session", {
+				narratorId,
+				error: String(error),
+			});
+		})
+		.finally(() => {
+			if (unsavedStops.get(narratorId) === unsaved) unsavedStops.delete(narratorId);
+		});
+}
+
 export function interruptNarrator(narratorId: string): boolean {
 	cancelDeferredSendWake(narratorId);
 	invalidateRecoveryTarget(narratorId);
-	// Persist before aborting: the finalizer and answer wake may race this call.
-	db.update(narrators)
-		.set({ lastStopReason: "user_interrupt" })
-		.where(eq(narrators.id, narratorId))
-		.run();
+	// Before aborting: the finalizer and answer wake may race this call.
+	saveStopReason(narratorId);
 	// The run may own execution before its loop/cancellation listener has been mounted.
 	const run = getRunControl(narratorId);
 	run?.cancel.abort("Stopped by user");
