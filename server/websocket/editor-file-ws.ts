@@ -113,11 +113,7 @@ export async function handleEditorFileMessage(ws: Socket, message: EditorFileCli
 
 // These are hints and synchronous epoch fences, never authorization or versions.
 // Narrator ACL/context changes also call hint directly at their existing exits.
-eventBus.onAny((event) => {
-	if (
-		event.type.startsWith("device:") ||
-		event.type.startsWith("oauth:") ||
-		event.type === "auth:changed"
-	)
-		editorFileSubscriptions.hint();
-});
+eventBus.onAny(
+	() => editorFileSubscriptions.hint(),
+	(type) => type.startsWith("device:") || type.startsWith("oauth:") || type === "auth:changed",
+);

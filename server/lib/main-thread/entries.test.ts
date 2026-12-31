@@ -120,6 +120,17 @@ describe("main-thread entry timing", () => {
 		expect(entry("timer boom")?.count).toBe(1);
 	});
 
+	test("a chain of unnamed timers is one entry, named after what started it", async () => {
+		setMainThreadEntryTimingEnabled(true);
+		const timeout = timedTimer(setTimeout as unknown as TimerFn);
+		await new Promise<void>((resolve) => {
+			const step = (left: number) => () => void (left ? timeout(step(left - 1), 0) : resolve());
+			runMainThreadEntry("agent", "agent run", step(3));
+		});
+		expect(entry("timer in agent run")?.count).toBe(3);
+		expect(entry("timer in timer in agent run")).toBeUndefined();
+	});
+
 	test("timer callbacks run as entries named after the callback or their scheduler", async () => {
 		setMainThreadEntryTimingEnabled(true);
 		const timeout = timedTimer(setTimeout as unknown as TimerFn);

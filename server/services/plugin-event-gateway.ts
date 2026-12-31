@@ -467,9 +467,33 @@ function baseMapping(
 	};
 }
 
+const PUBLIC_INTERNAL_EVENTS: ReadonlySet<string> = new Set([
+	"narrator:status_changed",
+	"narrator:attention",
+	"narrator:attention_resolved",
+	"narrator:permission_request",
+	"narrator:message",
+	"spec:changed",
+	"outline:session_tasks_changed",
+	"narrator:tool_changed",
+	"narrator:error",
+	"narrator:warning",
+	"narrator:title_updated",
+	"narrator:forked",
+]);
+
+/**
+ * The internal events the built-in mapper gives plugins; it maps nothing else. The gateway does
+ * not listen to the rest, which includes every WebSocket broadcast (streamed text, tool output).
+ */
+export function isPublicInternalEvent(type: string): boolean {
+	return PUBLIC_INTERNAL_EVENTS.has(type) || type.startsWith("plugin:");
+}
+
 /** The built-in mapper intentionally uses explicit allowlists for every internal event. */
 export const defaultPluginEventMapper: PluginEventMapper = (event, context) => {
 	const type = String((event as { type?: unknown }).type ?? "");
+	if (!isPublicInternalEvent(type)) return undefined;
 	const value = event as unknown as Record<string, unknown>;
 	if (type === "narrator:status_changed") {
 		return baseMapping(
@@ -838,7 +862,10 @@ export class PluginEventGateway {
 				? hotOnce("narrafork.pluginEventGateway.listenersRegistered")
 				: true;
 			if (shouldRegister) {
-				this.bus.onAny(this.listener);
+				// Not narrowed by the live subscriptions: which events are public does not change, so a
+				// plugin that subscribes later misses nothing, and a plugin lifecycle event revokes
+				// subscriptions here whoever listens. A custom mapper decides for itself.
+				this.bus.onAny(this.listener, options.mapper ? undefined : isPublicInternalEvent);
 				this.listening = true;
 			}
 		}

@@ -59,6 +59,29 @@ beforeEach(() => {
 afterAll(async () => await closeRuntimeTestDb(sqlite));
 
 describe("transactional publication outbox", () => {
+	test("pending pages walk every intent once, in id order", async () => {
+		const keys = ["a", "b", "c", "d", "e"];
+		for (const key of keys) {
+			reserve(key);
+			publisher.commitIntent(intent(key));
+		}
+		reserve("still-running");
+		const seen: string[] = [];
+		const runs: string[] = [];
+		let afterId: string | undefined;
+		do {
+			const page = await publisher.listPending({ afterId, limit: 2 });
+			const rows = page.slice(0, 2);
+			seen.push(...rows.map((row) => row.id));
+			runs.push(...rows.map((row) => row.logicalRunId));
+			afterId = page.length > 2 ? rows.at(-1)?.id : undefined;
+		} while (afterId);
+		expect(runs.toSorted()).toEqual(keys);
+		expect(seen).toEqual(seen.toSorted());
+		expect(await publisher.listPending({ limit: 0 })).toHaveLength(2);
+		expect(await publisher.listPending({ limit: 100_000 })).toHaveLength(5);
+		expect(await publisher.listPending()).toHaveLength(5);
+	});
 	test("legacy agent result becomes a bodyless dedupe receipt without waking the parent", () => {
 		const legacy = { ...run(), producerKind: "agent" as const };
 		publisher.reserveRunSlots(legacy);

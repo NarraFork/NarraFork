@@ -120,6 +120,54 @@ test("transferred Bash terminal notice still wakes its idle recipient when Worke
 	}
 });
 
+test("a completion committed while the delivery timer reads its page is still delivered", async () => {
+	const service = createRuntimePublicationService(db);
+	const wake = mock(() => {});
+	service.setWake(wake);
+	const commit = (logicalRunId: string) => {
+		const run = {
+			producerKind: "bash" as const,
+			taskId: "shell",
+			recipientId: "parent",
+			logicalRunId,
+		};
+		service.store.reserveRunSlots(run);
+		service.store.commitIntent({
+			...run,
+			eventKind: "completed",
+			summary: logicalRunId,
+			resultRef: `background_task:shell:${logicalRunId}`,
+		});
+		service.schedule();
+	};
+	const listPending = service.store.listPending;
+	let reads = 0;
+	let active = 0;
+	let peak = 0;
+	service.store.listPending = async (options) => {
+		peak = Math.max(peak, ++active);
+		try {
+			const page = await listPending(options);
+			// The page is read; what commits from here on is not in it.
+			if (++reads === 1) for (let i = 0; i < 5; i++) commit(`during-${i}`);
+			return page;
+		} finally {
+			active--;
+		}
+	};
+	try {
+		service.schedule();
+		for (let i = 0; i < 200 && pending().length < 5; i++) await Bun.sleep(5);
+		expect(pending().map((row) => row.text)).toEqual([0, 1, 2, 3, 4].map((i) => `during-${i}`));
+		expect(db.select().from(runtimePublicationOutbox).all()).toHaveLength(0);
+		expect(peak).toBe(1);
+		expect(wake).toHaveBeenCalledWith("parent");
+	} finally {
+		service.stop();
+		while (active) await Bun.sleep(1);
+	}
+});
+
 describe("real Bash task producers use publication outbox", () => {
 	test("101st Bash completion is terminal while full mailbox retains its intent and immutable source", async () => {
 		fill();

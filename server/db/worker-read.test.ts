@@ -6,6 +6,7 @@ import {
 	beforeEach,
 	describe,
 	expect,
+	mock,
 	spyOn,
 	test,
 } from "bun:test";
@@ -13,7 +14,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { eq, relations, sql } from "drizzle-orm";
+import { asc, eq, gt, relations, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { integer as pgInteger, pgTable } from "drizzle-orm/pg-core";
 import { drizzle as drizzlePg } from "drizzle-orm/pg-proxy";
@@ -313,6 +314,34 @@ describe("strict and extended read bridge", () => {
 			prepare.mockRestore();
 			compiles.mockRestore();
 		}
+	});
+	test("a query template with a source stops building the query, not only compiling it", async () => {
+		const build = mock((value: <X>(name: string) => X) =>
+			db
+				.select({ id: items.id })
+				.from(items)
+				.where(gt(items.id, value<string>("after")))
+				.orderBy(asc(items.id))
+				.limit(value<number>("limit")),
+		);
+		const page = readQueryTemplate(build, db);
+		expect(await page({ after: "", limit: 1 }, strict)).toEqual([{ id: "i1" }]);
+		expect(await page({ after: "i1", limit: 5 }, strict)).toEqual([{ id: "i2" }]);
+		expect(await page({ after: "", limit: 5 }, strict)).toEqual([{ id: "i1" }, { id: "i2" }]);
+		expect(build).toHaveBeenCalledTimes(1);
+
+		// Inside a transaction the read has to see it, so it stays on the connection.
+		sqlite.run("BEGIN");
+		try {
+			db.insert(items)
+				.values({ id: "i3", done: false, createdAt: new Date(3000) })
+				.run();
+			expect(await page({ after: "i2", limit: 5 })).toEqual([{ id: "i3" }]);
+			await expect(page({ after: "", limit: 5 }, strict)).rejects.toThrow("requires a worker");
+		} finally {
+			sqlite.run("ROLLBACK");
+		}
+		expect(await page({ after: "", limit: 5 }, strict)).toHaveLength(2);
 	});
 	test("raw/native, wrapper and first queries execute off the owning connection", async () => {
 		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {

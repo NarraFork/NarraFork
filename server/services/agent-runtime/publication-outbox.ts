@@ -1,4 +1,4 @@
-import { readQuery } from "@server/db/worker-read";
+import { readQueryTemplate } from "@server/db/worker-read";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
 	backgroundTasks,
@@ -1287,6 +1287,23 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 			.returning({ id: outbox.id })
 			.all().length;
 	}
+	/** The delivery timer runs this after every wake and publication; compiled once. */
+	const readPendingPage = readQueryTemplate(
+		(value) =>
+			db
+				.select({
+					id: outbox.id,
+					recipientId: outbox.recipientId,
+					producerKind: outbox.producerKind,
+					logicalRunId: outbox.logicalRunId,
+					arrivalSeq: outbox.arrivalSeq,
+				})
+				.from(outbox)
+				.where(and(eq(outbox.state, "pending"), gt(outbox.id, value<string>("afterId"))))
+				.orderBy(asc(outbox.id))
+				.limit(value<number>("limit")),
+		db,
+	);
 	return {
 		reserveRunSlots,
 		consumeAwaitedTerminal,
@@ -1302,25 +1319,14 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 		registerLegacyUnknownBashFailure,
 		registerLegacyCompletedRunSlots,
 		async listPending(options: { afterId?: string; limit?: number } & RuntimeReadOptions = {}) {
-			return readQuery(
-				db
-					.select({
-						id: outbox.id,
-						recipientId: outbox.recipientId,
-						producerKind: outbox.producerKind,
-						logicalRunId: outbox.logicalRunId,
-						arrivalSeq: outbox.arrivalSeq,
-					})
-					.from(outbox)
-					.where(
-						and(
-							eq(outbox.state, "pending"),
-							options.afterId ? gt(outbox.id, options.afterId) : undefined,
-						),
-					)
-					.orderBy(asc(outbox.id))
-					.limit(Math.min(Math.max(options.limit ?? L.pageSize, 1), L.pageSize) + 1),
-				{ ...options, executionPolicy: "worker-required", maxRows: L.pageSize + 1 },
+			const { afterId, limit, ...readOptions } = options;
+			return readPendingPage(
+				{
+					// Every id sorts after the empty string, so the first page needs no query of its own.
+					afterId: afterId ?? "",
+					limit: Math.min(Math.max(limit ?? L.pageSize, 1), L.pageSize) + 1,
+				},
+				{ ...readOptions, executionPolicy: "worker-required", maxRows: L.pageSize + 1 },
 			);
 		},
 		/** Fail actual events, but preserve running tasks' reserved capacity until their result commits. */

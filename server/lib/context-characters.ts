@@ -281,6 +281,12 @@ function startContextCharacterRefresh(): Promise<void> {
 	return refreshWork;
 }
 
+function refreshContextCharacters(): void {
+	refreshTimer = undefined;
+	refreshScheduled = false;
+	void startContextCharacterRefresh();
+}
+
 function scheduleContextCharacterRefresh(): void {
 	if (
 		refreshQuiescing ||
@@ -291,14 +297,7 @@ function scheduleContextCharacterRefresh(): void {
 	)
 		return;
 	refreshScheduled = true;
-	refreshTimer = setTimeout(
-		() => {
-			refreshTimer = undefined;
-			refreshScheduled = false;
-			void startContextCharacterRefresh();
-		},
-		overflowRetries ? 200 : 0,
-	);
+	refreshTimer = setTimeout(refreshContextCharacters, overflowRetries ? 200 : 0);
 }
 
 export async function drainContextCharacterRefreshes(options: {

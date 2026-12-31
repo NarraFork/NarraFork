@@ -193,7 +193,7 @@ export function scheduleBlockIndex(delayMs = START_DELAY_MS): void {
 		clearTimeout(runner.timer);
 	}
 	runner.timerAt = at;
-	runner.timer = setTimeout(() => {
+	runner.timer = setTimeout(function updateBlockIndex() {
 		runner.timer = undefined;
 		void runBlockIndex();
 	}, delayMs);

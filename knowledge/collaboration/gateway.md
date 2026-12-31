@@ -29,7 +29,7 @@ keywords:
   - /new
   - /approve
 status: draft
-verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
+verified_at: 08c8a8e823a0141eb2c4cb31b096d8ddaad05a8d
 ---
 # IM 网关
 
@@ -56,7 +56,8 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 连接状态：每个启用的平台有一条 `PlatformRuntime`，状态类型在 `shared/gateway-status.ts`。凭据不全不连接（`missing_credentials`）；一次连接最多等 30 秒（`timeout`）；失败的适配器立即断开，之后新建适配器重试，间隔从 5 秒加倍到 60 秒，共 10 次。只有当前适配器的消息会处理。平台给的错误经 `connection-error.ts` 去掉凭据和地址路径后才返回给页面。状态只反映最近一次连接的结果，不跟踪连上之后的掉线。
 - 飞书只连 open.feishu.cn；SDK 的 `start()` 不等连接完成，是否连上看 `onReady`/`onError`。
 - 代理：Telegram、飞书、微信、QQ 的收发都走平台代理，飞书的 REST 与事件长连接共用一个代理 agent。Slack、Discord 只有 REST 经 `outboundFetch` 走平台代理，收消息的长连接直连：Bun 下它们用的是全局 `WebSocket`，SDK 的代理选项不起作用。下载用户发来的图片（`convertImages`）用消息所属平台的代理，日志里只记主机和状态码；平台报错先经 `describeConnectionError` 再写日志；微信扫码用卡片上当前的选择，随 `qr-start` 提交，不必先保存。
-- 流式回发：`stream-consumer.ts` 监听该叙述者的 `narrator:ws_broadcast` 事件，累积文本增量，周期性编辑同一条 IM 消息，工具边界处收尾并另起一条，带限流自适应退避；只在 `streaming` 不为 false（默认开）且平台适配器支持编辑（`supportsEdit`）时启用。
+- 出站广播（`gateway.ts:subscribeToEvents`）：用 `eventBus.onBroadcast` 只订阅 `stream_event`、`tool_started`、`tool_completed`、`permission_request`、`message`；`isForChat` 在发出事件时同步判断，没有对应流式消费者的文本增量、非助手或空白消息不建任务。其余经 `trackWork` 按发出顺序执行，文本增量因此不会越过它前面的工具边界；停止时等已建的任务做完。
+- 流式回发：网关把该叙述者的文本增量与工具边界喂给 `stream-consumer.ts`，它累积文本增量，周期性编辑同一条 IM 消息，工具边界处收尾并另起一条，带限流自适应退避；只在 `streaming` 不为 false（默认开）且平台适配器支持编辑（`supportsEdit`）时启用。
 - 路由：`/api/gateway` 的 `status`、`reload`、`sessions`（GET 列表、DELETE `:id`）、`weixin/qr-start`、`weixin/qr-poll`，整组只给管理员（`requireAdmin`）；`status` 与 `reload` 都返回各平台状态和配置归属者 `configOwner`；webhook 入口 `POST /api/gateway/webhook` 在 `app.ts` 中公开挂载，靠 HMAC-SHA256 签名校验而非会话令牌（`platforms/webhook.ts`），总开关或 Webhook 自己的开关关闭时返回 404。`GET /sessions` 与 webhook 入口查映射走读 Worker（`worker-required`，带请求 signal；`routes/gateway.ts:handleWebhookRequest`）；webhook 映射指向团队叙述者时返回 409 `TEAM_SESSION_NOT_FROM_IM`。
 
 ## 从哪读起

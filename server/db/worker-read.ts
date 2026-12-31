@@ -274,9 +274,13 @@ type ReadableQuery<T> = PromiseLike<T> & { toSQL(): { sql: string; params: unkno
  * query costs about as much as a small read, and the narrator access gate compiled one on
  * every `/api/narrators/:id/*` request. PostgreSQL and inline SQLite reads (memory or
  * in-transaction) build the query with the real values and go through {@link readQuery}.
+ *
+ * A `source` that every query is built from tells the connection by itself, so that later calls
+ * do not build the query either. Leave it out where the database may be another one per call.
  */
 export function readQueryTemplate<T>(
 	build: (value: <X>(name: string) => X) => ReadableQuery<T>,
+	source?: SqlReadSource,
 ): (values: Record<string, unknown>, options?: ReadQueryOptions) => Promise<T> {
 	// Per connection: building the placeholder query and finding its client is cheap;
 	// compiling it is what the template saves. A new connection compiles its own.
@@ -286,17 +290,24 @@ export function readQueryTemplate<T>(
 	>();
 	const withValues = (values: Record<string, unknown>) =>
 		build(<X>(name: string) => values[name] as X);
-	return (values, options = {}) => {
+	const templateOf = () => {
+		const known = source && getSourceClient(source);
+		const compiled = known && !inlineReason(known) ? templates.get(known) : undefined;
+		if (compiled) return compiled;
 		const query = build(<X>(name: string) => drizzleSql.placeholder(name) as X);
 		const adapter = isPostgresQuery(query) ? undefined : adaptReadQuery(query);
 		const client = adapter?.client;
-		if (!client || inlineReason(client)) return readQuery(withValues(values), options);
+		if (!client || inlineReason(client)) return undefined;
 		let template = templates.get(client);
 		if (!template) {
 			template = { adapter: adapter as CompiledReadAdapter, compiled: adapter.compile() };
 			templates.set(client, template);
 		}
-		const ready = template;
+		return template;
+	};
+	return (values, options = {}) => {
+		const ready = templateOf();
+		if (!ready) return readQuery(withValues(values), options);
 		return observeBridge(options, async (options) => {
 			const observation = fanoutSpan(options);
 			const execution = taskOptions(options);

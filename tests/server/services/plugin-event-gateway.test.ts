@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { NarraForkEvent } from "../../../server/lib/event-bus";
+import { eventBus, type NarraForkEvent } from "../../../server/lib/event-bus";
 import {
+	defaultPluginEventMapper,
+	isPublicInternalEvent,
 	type PluginCapabilityBroker,
 	type PluginEventBus,
 	PluginEventGateway,
@@ -228,6 +230,83 @@ describe("PluginEventGateway", () => {
 		} finally {
 			gateway.close();
 		}
+	});
+
+	it("leaves broadcasts alone and serves plugins that come and go while events flow", async () => {
+		const gateway = new PluginEventGateway({ capabilityBroker: allowAllBroker() });
+		const received: Record<string, string[]> = { early: [], late: [] };
+		const subscribe = (name: "early" | "late") =>
+			gateway.subscribe({
+				pluginId: `plugin.${name}`,
+				topics: ["narrafork.narrator.message.changed"],
+				delivery: { maxRatePerSecond: 1000 },
+				onEvent: (event) => void received[name].push(String(event.data.narratorId)),
+			});
+		const originalQueueMicrotask = globalThis.queueMicrotask;
+		let queued = 0;
+		const emit = async (step: number) => {
+			globalThis.queueMicrotask = (callback) => {
+				queued++;
+				originalQueueMicrotask(callback);
+			};
+			try {
+				const before = queued;
+				for (let i = 0; i < 20; i++)
+					eventBus.emit({
+						type: "narrator:message_broadcast",
+						narratorId: "n",
+						message: { type: "agent_inbox_changed", narratorId: "n" },
+					});
+				expect(queued).toBe(before);
+				eventBus.emit({ type: "narrator:message", narratorId: `event-${step}`, role: "user" });
+			} finally {
+				globalThis.queueMicrotask = originalQueueMicrotask;
+			}
+			await sleep(20);
+		};
+		try {
+			await emit(0); // Nobody subscribed yet.
+			const early = await subscribe("early");
+			await emit(1);
+			await subscribe("late");
+			await emit(2);
+			gateway.unsubscribe(early.subscriptionId);
+			await emit(3);
+			expect(received).toEqual({ early: ["event-1", "event-2"], late: ["event-2", "event-3"] });
+			expect(gateway.listDiagnostics()).toEqual([]);
+		} finally {
+			gateway.close();
+		}
+		eventBus.emit({ type: "narrator:message", narratorId: "closed", role: "user" });
+		await sleep(20);
+		expect(received.late).toEqual(["event-2", "event-3"]);
+	});
+
+	it("listens to exactly the events the built-in mapper gives plugins", () => {
+		const context = { eventId: "evt_1", occurredAt: "2026-01-01T00:00:00.000Z" };
+		const mapped = (type: string) =>
+			defaultPluginEventMapper(
+				{ type, narratorId: "n", pluginId: "plugin.test" } as unknown as NarraForkEvent,
+				context,
+			) !== undefined;
+		for (const type of [
+			"narrator:status_changed",
+			"narrator:attention",
+			"narrator:attention_resolved",
+			"narrator:permission_request",
+			"narrator:message",
+			"narrator:tool_changed",
+			"narrator:error",
+			"narrator:warning",
+			"narrator:title_updated",
+			"narrator:forked",
+			"spec:changed",
+			"outline:session_tasks_changed",
+			"plugin:contributions_changed",
+		])
+			expect([type, isPublicInternalEvent(type), mapped(type)]).toEqual([type, true, true]);
+		for (const type of ["narrator:message_broadcast", "narrator:ws_broadcast", "auth:changed"])
+			expect([type, isPublicInternalEvent(type), mapped(type)]).toEqual([type, false, false]);
 	});
 
 	it("emits overflow and resync_required while keeping eventBus.emit synchronous", async () => {
