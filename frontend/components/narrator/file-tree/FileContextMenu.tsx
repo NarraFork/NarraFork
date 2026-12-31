@@ -40,11 +40,18 @@ import { isLocalBrowserSession } from "@frontend/lib/local-origin";
 import { fileRevealDirectory } from "@frontend/lib/reveal-directory";
 import { notifications } from "@mantine/notifications";
 import {
+	INTERNAL_FILE_OPENER_ID,
+	resolveFileOpenCategory,
+	SYSTEM_FILE_OPENER_ID,
+} from "@shared/file-open";
+import {
 	IconClipboardCopy,
 	IconCopy,
 	IconCut,
+	IconExternalLink,
 	IconFolder,
 	IconPencil,
+	IconSettings,
 	IconTrash,
 } from "@tabler/icons-react";
 import { useCallback, useMemo } from "react";
@@ -56,6 +63,7 @@ import {
 	fileMenuRelativeDirectory,
 	type FileMenuTarget,
 } from "./file-menu-target";
+import { useFileOpenActions } from "./use-file-open-actions";
 
 /**
  * The HTTP status of an API failure, read from the error's own fields instead of with
@@ -85,6 +93,8 @@ export interface FileContextMenuProps {
 	onRename: (target: FileMenuTarget) => void;
 	/** A mutation succeeded and this tree-relative directory must be re-read. */
 	onChanged: (relativeDirectory: string) => void;
+	/** Open the file inside NarraFork's own viewer (used by the Open with submenu). */
+	onOpenInternal?: (target: FileMenuTarget) => void;
 	onClose: () => void;
 }
 
@@ -96,6 +106,7 @@ export function FileContextMenu({
 	onReference,
 	onRename,
 	onChanged,
+	onOpenInternal,
 	onClose,
 }: FileContextMenuProps) {
 	const { t } = useTranslation("narrator");
@@ -103,6 +114,7 @@ export function FileContextMenu({
 	const platform = usePlatform();
 	const { data: userPrefs } = useUserPreferences();
 	const localBrowser = isLocalBrowserSession(userPrefs?.treatAsLocalAccess);
+	const fileOpen = useFileOpenActions();
 	const clipboard = useFileClipboard();
 
 	const directory = fileMenuDirectory(target.absolutePath);
@@ -342,6 +354,65 @@ export function FileContextMenu({
 				onSelect: () => void remove(),
 			},
 		);
+		// "Open with" acts on the server desktop for external entries; the internal
+		// viewer option is offered whenever onOpenInternal is wired (and remote/non-local
+		// browsers simply see only the internal choice plus settings).
+		if (onOpenInternal) {
+			const category = resolveFileOpenCategory(target.absolutePath);
+			const currentDefault = fileOpen.config.defaults[category] ?? INTERNAL_FILE_OPENER_ID;
+			const choices: Array<{ id: string; label: string }> = [
+				{ id: INTERNAL_FILE_OPENER_ID, label: t("fileTree.openWithInternal") },
+			];
+			if (localBrowser) {
+				choices.push({ id: SYSTEM_FILE_OPENER_ID, label: t("fileTree.openWithSystem") });
+				for (const opener of fileOpen.config.openers) {
+					choices.push({ id: opener.id, label: opener.label });
+				}
+			}
+			const children: ContextMenuItem[] = choices.map((choice) => ({
+				key: `open-with-${choice.id}`,
+				label: choice.label,
+				trailingLabel:
+					choice.id !== currentDefault && choice.id !== INTERNAL_FILE_OPENER_ID
+						? t("fileTree.setAsDefault")
+						: choice.id === currentDefault
+							? t("fileTree.defaultBadge")
+							: undefined,
+				onTrailingClick:
+					choice.id !== currentDefault
+						? () => {
+								onClose();
+								void fileOpen.setDefaultFor(category, choice.id);
+							}
+						: undefined,
+				onSelect: () => {
+					onClose();
+					if (choice.id === INTERNAL_FILE_OPENER_ID) {
+						onOpenInternal(target);
+						return;
+					}
+					void fileOpen.openWith(target.absolutePath, choice.id);
+				},
+			}));
+			children.push({
+				key: "open-with-settings",
+				label: t("fileTree.openWithSettings"),
+				icon: <IconSettings size={14} />,
+				dividerBefore: true,
+				onSelect: () => {
+					onClose();
+					window.open("/settings/conversation#file-open-settings", "_blank", "noopener,noreferrer");
+				},
+			});
+			list.push({
+				key: "open-with",
+				label: t("fileTree.openWith"),
+				icon: <IconExternalLink size={14} />,
+				dividerBefore: true,
+				onSelect: () => {},
+				children,
+			});
+		}
 		if (canReveal) {
 			list.push({
 				key: "reveal",
@@ -355,6 +426,9 @@ export function FileContextMenu({
 	}, [
 		canPaste,
 		canReveal,
+		fileOpen,
+		localBrowser,
+		onOpenInternal,
 		clipboard?.name,
 		copyToTree,
 		onClose,

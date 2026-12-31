@@ -95,6 +95,11 @@ export interface FileTreeContentProps {
 	onRefreshLineStats?: () => void;
 	/** Open a file in the read-only viewer. Absolute path. */
 	onOpenFile: (absolutePath: string, fileName: string) => void;
+	/**
+	 * Optional user-default-routed opener used by row click / Enter. Falls back to
+	 * `onOpenFile` when absent so isolated FileTreeContent tests keep their wiring.
+	 */
+	onOpenFileDefault?: (absolutePath: string, fileName: string) => void;
 	/** Live patch feed registration; see `FileTreePanel` for the WS wiring. */
 	registerIngest?: (ingest: ReturnType<typeof useFileTree>["ingest"]) => void;
 }
@@ -146,6 +151,7 @@ export function FileTreeContent({
 	lineStatsTruncated = false,
 	onRefreshLineStats,
 	onOpenFile,
+	onOpenFileDefault,
 	registerIngest,
 }: FileTreeContentProps) {
 	const { t } = useTranslation("narrator");
@@ -262,7 +268,7 @@ export function FileTreeContent({
 				if (entry.isDirectory) {
 					tree.toggleExpanded(entry.path);
 				} else {
-					onOpenFile(`${root}/${entry.path}`, entry.name);
+					(onOpenFileDefault ?? onOpenFile)(`${root}/${entry.path}`, entry.name);
 				}
 				return;
 			}
@@ -284,7 +290,7 @@ export function FileTreeContent({
 				});
 			}
 		},
-		[entryByPath, onOpenFile, root, tree],
+		[entryByPath, onOpenFile, onOpenFileDefault, root, tree],
 	);
 
 	const rootLoaded = state.has(TREE_ROOT_KEY);
@@ -313,12 +319,22 @@ export function FileTreeContent({
 				changedPaths={changedPaths}
 				lineStats={lineStats}
 				lineStatsTruncated={lineStatsTruncated}
-				onOpenFile={onOpenFile}
+				onOpenFile={onOpenFileDefault ?? onOpenFile}
 				onReload={reload}
 				onOpenMenu={setMenu}
 			/>
 		),
-		[changedPaths, errors, lineStats, lineStatsTruncated, loading, onOpenFile, reload, root],
+		[
+			changedPaths,
+			errors,
+			lineStats,
+			lineStatsTruncated,
+			loading,
+			onOpenFile,
+			onOpenFileDefault,
+			reload,
+			root,
+		],
 	);
 	const refreshAll = useCallback(() => {
 		reloadAll();
@@ -415,6 +431,7 @@ export function FileTreeContent({
 					onReference={canReference ? () => referenceFile(menu.target) : null}
 					onRename={setRenameTarget}
 					onChanged={handleChanged}
+					onOpenInternal={(target) => onOpenFile(target.absolutePath, target.name)}
 					onClose={closeMenu}
 				/>
 			)}

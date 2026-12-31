@@ -516,7 +516,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 165 tables and 2081 columns", () => {
+	test("covers 165 tables and 2082 columns", () => {
 		expect(target.tables.length).toBe(165);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -598,7 +598,8 @@ describe("real schema parity", () => {
 		// The search index file adds narrator_block_index_changes (3; unused on PostgreSQL).
 		// Scheduled runs keep their receipt in scheduled_task_runs.result.
 		// Scheduled tasks end by themselves with runs_left and ends_on.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2081);
+		// Per-user file open preferences add user_preferences.file_open_config.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2082);
 		const artifacts = target.tables.find((table) => table.name === "artifacts");
 		expect(artifacts?.columns).toHaveLength(17);
 		expect(artifacts?.columns.find((column) => column.property === "ownerUserId")).toMatchObject({

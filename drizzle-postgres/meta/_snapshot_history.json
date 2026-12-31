@@ -936,6 +936,14 @@
 			"prevId": "bb3d6401-e302-4d67-b4fb-f6e30e485255",
 			"version": "7",
 			"snapshotDigest": "da3354f122e9bb25156d5d79a44fbb75c3f6cdb523fbbdd46fa9fb2dc1f08f82"
+		},
+		{
+			"idx": 117,
+			"tag": "0117_add_user_file_open_config",
+			"id": "8faa4ac3-1173-488e-bdbd-e41401917f79",
+			"prevId": "dcc08fb0-da34-4585-a66d-04a284f5c6d6",
+			"version": "7",
+			"snapshotDigest": "dce5c81c27af0852d004862cd41bbfd00a878ad1ae36ea17c35324233c265193"
 		}
 	]
 }

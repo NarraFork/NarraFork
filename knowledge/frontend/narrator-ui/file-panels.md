@@ -7,6 +7,9 @@ anchors:
   - frontend/components/narrator/file-editor/[m-zM-Z]*
   - frontend/components/narrator/file-tree/
   - frontend/components/narrator/file-viewer/
+  - shared/file-open.ts
+  - server/lib/open-external.ts
+  - frontend/components/settings/FileOpenSettingsCard.tsx
   - frontend/components/narrator/file-panel/
   - shared/editor-document.ts
   - frontend/hooks/useGenUI.ts
@@ -22,8 +25,13 @@ keywords:
   - 保存冲突
   - 磁盘变更
   - EDITOR_FILE_MAX_BYTES
+  - fileOpenConfig
+  - file_open_config
+  - 打开方式
+  - VS Code
   - /api/fs/browse
   - /api/fs/preview
+  - /api/fs/open-external
   - 归档浏览
   - 节点视图
   - tree-patch
@@ -31,7 +39,7 @@ keywords:
   - 引用按钮
   - narrafork_selection_buttons
 status: draft
-verified_at: f090656e0
+verified_at: 05bc0a7bc
 ---
 # 文件面板
 
@@ -58,6 +66,9 @@ verified_at: f090656e0
   - 删除：已加载的被删目录及其后代整体丢弃（`drop`），其父目录失效；删除文件只让父目录失效。
   - `truncated`（监视器截断批次）：不应用任何子集，`revalidateAll`，但删除照常丢弃。
   - 失效不是驱逐：旧行保留并标 `stale`，新列表到达再替换。
+- 默认打开方式与外部应用（`shared/file-open.ts`、`file-tree/use-file-open-actions.ts`）：按扩展名把文件分为 `text | markdown | image | pdf | document | archive | other` 七类，默认打开方式存 `user_preferences.file_open_config`（JSON 列 `fileOpenConfig`，经 `/user-preferences/ui` 读写，校验在 `validators/settings.ts:fileOpenConfigSchema`），未配置或外部不可用回退 `narrafork`（NarraFork 内部打开）。
+  - 文件树单击与 Enter 在 `FileTreePanel` 经 `openDefault` 路由到配置的默认方式；命中外部方式但启动失败时弹通知并回退内部打开。`FileContextMenu` 的「打开方式」子菜单（`ContextMenu` 的 `children` 嵌套项）可临时用任一方式打开，行尾「设为默认」写回 `fileOpenConfig.defaults`。
+  - 外部打开走后端 `POST /api/fs/open-external`（`server/lib/open-external.ts`）：只接受 `openerId`（`system` 或用户已保存的自定义 `id`），从服务端存储的 `fileOpenConfig` 读取命令模板并用 `Bun.which` 预检后按 argv 数组 `spawn(..., { detached: true, stdio: "ignore" })`（不经 shell）；要求请求来源 IP 是服务器本机地址（`isLocalMachineAddress(getClientIp(c))`，403 拒绝远程），且目标为存在且非 secret 的普通文件。前端仅在 `isLocalBrowserSession(treatAsLocalAccess)` 为真时展示外部方式选项。设置卡片在 `/settings/conversation`（`FileOpenSettingsCard.tsx`）。
 - 文件树剪贴板只有一格、页面级（`file-clipboard.ts`）：复制/剪切只记意图，粘贴时才调服务端；右键菜单项按前置条件出现（引用到输入框需要 `FileReferenceScope`；“在文件管理器中显示”仅限服务器本机浏览器）。
 - 编辑器（`file-editor/`）全部重活在 Worker 里：`editor-worker-client.ts`、`editor-save-client.ts`（保存编码 Worker 同时最多 2 个，`editorSaveDiagnostics().limit`）、`monaco.worker.ts`。`monaco-worker-policy.ts` 只支持 Monaco 0.56.0，把 Monaco 的同步主线程回退 `_createFallbackLocalWorker` 替换成直接抛错，并给握手 15s、请求 30s、挂起请求 256 的预算；版本不符直接拒绝运行。
 - 选区引用按钮：`monaco-selection-quote.ts:MonacoSelectionQuote` 在有选区且所在面板能收引用（`onQuoteSelection`）时，于行号旁放一个引用按钮。偏好 `narrafork_selection_buttons`（与[划词悬浮条](composer.md)共用）关闭时，打开着的编辑器立即移除按钮，之后新建的编辑器也不预留 `glyphMargin`。选区仍经 `onSelectionChange` 上报，输入框里的 `#selection` 不受影响。

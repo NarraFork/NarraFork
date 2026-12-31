@@ -21,6 +21,7 @@ import { useWorkspaceContext } from "../../../hooks/useWorkspaceContext";
 import { FileTreeContent } from "./FileTreeContent";
 import type { TreeChange } from "./tree-patch";
 import { buildTreeChangedPaths, buildTreeLineStats } from "./tree-store";
+import { useFileOpenActions } from "./use-file-open-actions";
 
 export interface FileTreePanelProps {
 	narratorId: string;
@@ -49,6 +50,7 @@ export function FileTreePanel({
 	onShowHiddenChange,
 }: FileTreePanelProps) {
 	const { t } = useTranslation("narrator");
+	const { openDefault } = useFileOpenActions();
 	const [showHidden, setShowHidden] = useState(initialShowHidden);
 	const toggleShowHidden = useCallback(() => {
 		setShowHidden((previous) => {

@@ -1,6 +1,16 @@
 import { type AppearanceValues, isAccountAppearanceValues } from "@shared/appearance-preferences";
 import { PASTE_ATTACHMENT_CHARS_MAX, PASTE_ATTACHMENT_CHARS_MIN } from "@shared/composer-paste";
 import {
+	CUSTOM_FILE_OPENER_ID_PREFIX,
+	FILE_OPEN_CATEGORIES,
+	INTERNAL_FILE_OPENER_ID,
+	isValidOpenerCommand,
+	MAX_CUSTOM_FILE_OPENERS,
+	MAX_FILE_OPEN_CONFIG_BYTES,
+	parseOpenerArgs,
+	SYSTEM_FILE_OPENER_ID,
+} from "@shared/file-open";
+import {
 	MAIN_THREAD_STALL_THRESHOLD_MAX_MS,
 	MAIN_THREAD_STALL_THRESHOLD_MIN_MS,
 } from "@shared/main-thread-diagnostics";
@@ -123,6 +133,81 @@ const navLayoutSchema = z.object({
 		)
 		.max(20),
 });
+
+const customFileOpenerSchema = z
+	.object({
+		id: z
+			.string()
+			.min(CUSTOM_FILE_OPENER_ID_PREFIX.length + 1)
+			.max(64)
+			.startsWith(CUSTOM_FILE_OPENER_ID_PREFIX)
+			.regex(/^[a-zA-Z0-9_-]+$/u),
+		label: z.string().trim().min(1).max(60),
+		command: z.string().trim().refine(isValidOpenerCommand, { message: "Invalid opener command" }),
+		args: z
+			.string()
+			.max(500)
+			.refine(
+				(value) => {
+					if (/[;\0\r\n]/u.test(value)) return false;
+					try {
+						parseOpenerArgs(value);
+						return true;
+					} catch {
+						return false;
+					}
+				},
+				{ message: "Invalid opener args template" },
+			),
+	})
+	.strict();
+
+export const fileOpenConfigSchema = z
+	.object({
+		defaults: z.partialRecord(
+			z.enum(FILE_OPEN_CATEGORIES),
+			z
+				.string()
+				.min(1)
+				.max(64)
+				.refine(
+					(value) =>
+						value === INTERNAL_FILE_OPENER_ID ||
+						value === SYSTEM_FILE_OPENER_ID ||
+						value.startsWith(CUSTOM_FILE_OPENER_ID_PREFIX),
+					{ message: "Unknown opener id" },
+				),
+		),
+		openers: z.array(customFileOpenerSchema).max(MAX_CUSTOM_FILE_OPENERS),
+	})
+	.strict()
+	.superRefine((value, ctx) => {
+		const ids = new Set(value.openers.map((o) => o.id));
+		if (ids.size !== value.openers.length) {
+			ctx.addIssue({ code: "custom", path: ["openers"], message: "Duplicate opener ids" });
+		}
+		for (const [category, ref] of Object.entries(value.defaults)) {
+			if (
+				ref &&
+				ref !== INTERNAL_FILE_OPENER_ID &&
+				ref !== SYSTEM_FILE_OPENER_ID &&
+				!ids.has(ref)
+			) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["defaults", category],
+					message: `Unknown custom opener id: ${ref}`,
+				});
+			}
+		}
+		if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_FILE_OPEN_CONFIG_BYTES) {
+			ctx.addIssue({
+				code: "custom",
+				path: [],
+				message: "fileOpenConfig exceeds the 16 KiB budget",
+			});
+		}
+	});
 
 /**
  * Narrator header toolbar layout: same flat-list-plus-divider shape as
@@ -253,6 +338,7 @@ export const updateUserPreferencesSchema = z.object({
 	gatewayConfig: gatewayConfigSchema.optional(),
 	// Sidebar navigation layout: order = display order, hidden:true = tucked into "More" menu
 	navLayout: navLayoutSchema.optional(),
+	fileOpenConfig: fileOpenConfigSchema.optional(),
 	// Narrator header toolbar layout: order = priority, position vs divider = surfaced or tucked
 	narratorToolbarLayout: narratorToolbarLayoutSchema.optional(),
 	// 提交身份入口的显示位置。跟账号走，不是浏览器本地偏好；默认关，叙述者详情里始终能选身份。

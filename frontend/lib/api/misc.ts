@@ -1319,6 +1319,15 @@ export const miscApi = {
 		return result;
 	},
 	/**
+	 * Open a file in an external application on the server host's desktop.
+	 * `openerId` is "system" or an opener id saved in the user's fileOpenConfig.
+	 */
+	fsOpenExternal: (path: string, openerId: string) =>
+		request<{ ok: true }>("/fs/open-external", {
+			method: "POST",
+			body: JSON.stringify({ path, openerId }),
+		}),
+	/**
 	 * Fetch a file for saving to disk.
 	 *
 	 * Not a plain link: `/api/fs/download` is behind the session gate, so the bytes

@@ -3541,7 +3541,13 @@
 		"expired": "订阅已过期",
 		"expiresAt": "到期时间",
 		"remainingAmount": "剩余 {{amount}}",
-		"window": { "5h": "5小时", "daily": "日", "weekly": "周", "monthly": "月", "other": "额度" }
+		"window": {
+			"5h": "5小时",
+			"daily": "日",
+			"weekly": "周",
+			"monthly": "月",
+			"other": "额度"
+		}
 	},
 	"quotaPanel": {
 		"short5h": "5h",
@@ -3855,5 +3861,13 @@
 		"decline": "不打开",
 		"adminOnly": "只有管理员可以打开",
 		"failed": "没有打开，请再试一次"
-	}
+	},
+	"fileTree.openWith": "打开方式",
+	"fileTree.openWithInternal": "NarraFork 内部打开",
+	"fileTree.openWithSystem": "系统默认应用",
+	"fileTree.openWithSettings": "打开方式设置…",
+	"fileTree.openWithFailed": "外部打开失败",
+	"fileTree.setAsDefault": "设为默认",
+	"fileTree.defaultBadge": "默认",
+	"fileTree.defaultSaved": "已更新默认打开方式：{{opener}}"
 }

@@ -36,9 +36,11 @@ import { isLocalBrowserSession } from "@frontend/lib/local-origin";
 import { fileRevealDirectory } from "@frontend/lib/reveal-directory";
 import { Menu } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
+import { SYSTEM_FILE_OPENER_ID } from "@shared/file-open";
 import type { FileTarget } from "@shared/file-reference";
-import { IconClipboardCopy, IconDownload, IconFolder } from "@tabler/icons-react";
+import { IconClipboardCopy, IconDownload, IconExternalLink, IconFolder } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import { useFileOpenActions } from "../file-tree/use-file-open-actions";
 
 /** Basename without a path module: the server sends a name, this is only the fallback. */
 function fileLinkBaseName(path: string): string {
@@ -58,6 +60,7 @@ export function FileLinkMenuItems({
 	const { t: tNarrator } = useTranslation("narrator");
 	const { data: userPrefs } = useUserPreferences();
 	const platform = usePlatform();
+	const fileOpen = useFileOpenActions();
 
 	if (!target || target.deviceId !== "local") return null;
 
@@ -130,6 +133,36 @@ export function FileLinkMenuItems({
 
 	return (
 		<>
+			{localBrowser && (
+				<Menu.Sub position="right-start" offset={4} transitionProps={{ duration: 0 }}>
+					<Menu.Sub.Target>
+						<Menu.Item leftSection={<IconExternalLink size={14} />}>
+							{tNarrator("fileTree.openWith")}
+						</Menu.Item>
+					</Menu.Sub.Target>
+					<Menu.Sub.Dropdown miw={180}>
+						<Menu.Item
+							onClick={() => {
+								onClose();
+								void fileOpen.openWith(target.path, SYSTEM_FILE_OPENER_ID);
+							}}
+						>
+							{tNarrator("fileTree.openWithSystem")}
+						</Menu.Item>
+						{fileOpen.config.openers.map((opener) => (
+							<Menu.Item
+								key={opener.id}
+								onClick={() => {
+									onClose();
+									void fileOpen.openWith(target.path, opener.id);
+								}}
+							>
+								{opener.label}
+							</Menu.Item>
+						))}
+					</Menu.Sub.Dropdown>
+				</Menu.Sub>
+			)}
 			{canReveal && (
 				<Menu.Item
 					leftSection={<IconFolder size={14} />}
