@@ -119,9 +119,11 @@ describe("Live Compact projection", () => {
 		setLiveCompact({ localCut: false, ingressMinTokens: 3_000 });
 		const big = "A".repeat(30_000);
 		const failed = "B".repeat(30_000);
+		const readback = "R".repeat(30_000);
 		const rows = rowsWithSteps([
 			{ id: "c1", output: big },
 			{ id: "c2", output: failed, isError: true },
+			{ id: "c3", output: readback, name: "LiveCompact" },
 		]);
 		const { turns } = await projectHistory(rows, TARGET, NARRATOR);
 		const texts = resultTexts(turns);
@@ -133,6 +135,8 @@ describe("Live Compact projection", () => {
 		expect(readArchive(NARRATOR, id!)).toBe(big);
 		// Failure diagnostics are never folded.
 		expect(texts[1]).toBe(failed);
+		// A LiveCompact read-back stays as read; folding it again would loop.
+		expect(texts[2]).toBe(readback);
 		// Stored rows keep the original output.
 		expect(JSON.stringify(rows)).toContain(big.slice(0, 100));
 	});

@@ -308,6 +308,9 @@ function applyCuts(turns: readonly NeutralTurn[], cuts: readonly PlannedCut[]): 
 }
 
 function foldable(result: NeutralToolResult): boolean {
+	// A LiveCompact result is what the model just asked to read back (or a fold
+	// confirmation). Folding it again would turn a read-back into another card and loop.
+	if (result.name === "LiveCompact") return false;
 	return !result.isError && !result.text.startsWith(LIVE_COMPACT_CARD_MARKER);
 }
 
