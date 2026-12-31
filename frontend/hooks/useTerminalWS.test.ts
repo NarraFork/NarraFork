@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { withSocketTimers } from "../lib/ws-test-utils";
 import { CONNECT_TIMEOUT_MS, TerminalWSManager } from "./useTerminalWS";
 
@@ -209,4 +209,35 @@ test("a manual retry keeps the lost state until the new socket opens", () => {
 			expect(manager.disconnected).toBe(false);
 		}),
 	);
+});
+
+test("coming back replaces a terminal handshake that is already stuck, then allows it more time", () => {
+	jest.useFakeTimers();
+	try {
+		withManager(() => {
+			const doc = document as unknown as EventTarget & { visibilityState: string };
+			const setVisibility = (state: string) => {
+				doc.visibilityState = state;
+				doc.dispatchEvent(new Event("visibilitychange"));
+			};
+			jest.advanceTimersByTime(100);
+			const first = Socket.instances[0];
+			if (!first) throw new Error("Missing socket");
+			first.open();
+			setVisibility("hidden");
+			first.readyState = 3;
+			first.onclose?.({ code: 1006 });
+			jest.advanceTimersByTime(11_000);
+			expect(Socket.instances).toHaveLength(2);
+			setVisibility("visible");
+			jest.advanceTimersByTime(1);
+			expect(Socket.instances).toHaveLength(3);
+			expect(Socket.instances[1]?.readyState).toBe(3);
+			// The replacement hangs as well: each further one gets twice the time.
+			jest.advanceTimersByTime(60_000);
+			expect(Socket.instances.length).toBeLessThanOrEqual(6);
+		});
+	} finally {
+		jest.useRealTimers();
+	}
 });

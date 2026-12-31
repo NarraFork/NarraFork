@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import {
 	createNarratorForegroundRecoveryCoalescer,
 	decideNarratorForegroundRecovery,
@@ -468,5 +468,203 @@ describe("narrator foreground recovery", () => {
 			manager.disconnect();
 			harness.restore();
 		}
+	});
+});
+
+/** Runs the manager on a fake clock, so the real deadlines can be asserted without waiting. */
+function withFakeClock(
+	run: (tab: {
+		manager: NarratorWSManager;
+		harness: ReturnType<typeof installBrowserHarness>;
+		hide: () => void;
+		show: () => void;
+		sockets: () => FakeWebSocket[];
+	}) => void,
+): void {
+	const harness = installBrowserHarness(true);
+	jest.useFakeTimers();
+	const manager = new NarratorWSManager();
+	const setVisibility = (state: DocumentVisibilityState) => {
+		harness.documentTarget.visibilityState = state;
+		harness.documentTarget.dispatchEvent(new Event("visibilitychange"));
+	};
+	try {
+		run({
+			manager,
+			harness,
+			hide: () => setVisibility("hidden"),
+			show: () => setVisibility("visible"),
+			sockets: () => FakeWebSocket.instances,
+		});
+	} finally {
+		manager.disconnect();
+		jest.useRealTimers();
+		harness.restore();
+	}
+}
+
+/** The server or a proxy closed this socket. */
+function dropSocket(socket: FakeWebSocket): void {
+	socket.readyState = FakeWebSocket.CLOSED;
+	socket.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+}
+
+describe("回到前台时换掉卡死的握手", () => {
+	it("后台发起、已经卡住的握手在回来时立即换新，不等满 30 秒", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(11_000);
+			expect(sockets()).toHaveLength(2);
+
+			show();
+			jest.advanceTimersByTime(300);
+			expect(sockets()).toHaveLength(3);
+			// 不留宽限：Chromium 对同一地址一次只放行一个握手，旧的不关，新的就排队。
+			expect(sockets()[1].readyState).toBe(FakeWebSocket.CLOSED);
+			sockets()[2].open();
+			expect(manager.connected).toBe(true);
+		});
+	});
+
+	it("回来时网络还没恢复，第一次握手卡住后几秒内再试", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			jest.advanceTimersByTime(70_000);
+			show();
+			jest.advanceTimersByTime(300);
+			const pending = sockets().length;
+			expect(sockets().at(-1)?.readyState).toBe(FakeWebSocket.CONNECTING);
+			jest.advanceTimersByTime(3_000);
+			expect(sockets()).toHaveLength(pending + 1);
+		});
+	});
+
+	it("连续卡住时期限翻倍，握手慢的服务器仍能连上", () => {
+		// Chromium 把每次提前关掉的握手记为失败，累积十来次后会推迟这个标签页之后的握手。
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			jest.advanceTimersByTime(70_000);
+			show();
+			jest.advanceTimersByTime(300);
+			const before = sockets().length;
+			jest.advanceTimersByTime(60_000);
+			expect(sockets().length - before).toBeLessThanOrEqual(4);
+		});
+	});
+
+	it("上次握手就很慢时按那次的耗时放宽，不提前掐断", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(12_000);
+			sockets()[0].open();
+			hide();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(1_000);
+			show();
+			jest.advanceTimersByTime(25_000);
+			expect(sockets()).toHaveLength(2);
+			expect(sockets()[1].readyState).toBe(FakeWebSocket.CONNECTING);
+		});
+	});
+
+	it("只是窗口获得焦点、标签页没离开过时，不动正在进行的握手", () => {
+		withFakeClock(({ manager, harness, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(1_000);
+			for (let i = 0; i < 5; i++) {
+				jest.advanceTimersByTime(4_000);
+				harness.windowTarget.dispatchEvent(new Event("focus"));
+			}
+			expect(sockets()).toHaveLength(2);
+			expect(sockets()[1].readyState).toBe(FakeWebSocket.CONNECTING);
+		});
+	});
+
+	it("回来时正在退避等待，就立即重试", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			for (let i = 0; i < 5; i++) {
+				const socket = sockets().at(-1);
+				if (socket) dropSocket(socket);
+				if (i < 4) jest.advanceTimersByTime(1_000 * 2 ** i);
+			}
+			const before = sockets().length;
+			show();
+			jest.advanceTimersByTime(300);
+			expect(sockets()).toHaveLength(before + 1);
+		});
+	});
+});
+
+describe("短时离开后探测还显示为打开的连接", () => {
+	const openWindow = (manager: NarratorWSManager, socket: FakeWebSocket) => {
+		const phases: string[] = [];
+		manager.subscribe(["narrator-1"], {
+			kind: "messages",
+			onHistoryRecovery: (phase) => phases.push(phase),
+		});
+		socket.open();
+		const { requestId } = JSON.parse(socket.sent[0]) as { requestId: string };
+		socket.deliver({
+			type: "streaming_snapshot",
+			narratorId: "narrator-1",
+			subscriptionRequestId: requestId,
+		});
+		return phases;
+	};
+
+	it("会话窗口也发探测帧，没有回应就换连接", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			openWindow(manager, sockets()[0]);
+			hide();
+			jest.advanceTimersByTime(20_000);
+			show();
+			jest.advanceTimersByTime(300);
+			expect(syncCheckCount(sockets()[0])).toBe(1);
+			expect(sockets()).toHaveLength(1);
+			jest.advanceTimersByTime(3_000);
+			expect(sockets()).toHaveLength(2);
+		});
+	});
+
+	it("探测的回应只证明连接还活着，不会让窗口重读历史", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			const phases = openWindow(manager, sockets()[0]);
+			const received: unknown[] = [];
+			manager.addListener({ narratorIds: "*" }, (frame) => received.push(frame.type));
+			hide();
+			jest.advanceTimersByTime(20_000);
+			show();
+			jest.advanceTimersByTime(300);
+			const probe = JSON.parse(sockets()[0].sent.at(-1) ?? "{}") as { requestId: string };
+			phases.length = 0;
+			sockets()[0].deliver({
+				type: "full_reload",
+				narratorId: "narrator-1",
+				subscriptionRequestId: probe.requestId,
+			});
+			jest.advanceTimersByTime(5_000);
+			expect(sockets()).toHaveLength(1);
+			expect(phases).toEqual([]);
+			expect(received).toEqual([]);
+		});
 	});
 });
