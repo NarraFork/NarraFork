@@ -41,6 +41,7 @@ import {
 	ReasoningTranslationIndicator,
 	useVisibleReasoningSource,
 } from "../reasoning-translation-visibility";
+import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
@@ -286,12 +287,17 @@ function ExpandedBody({
 		<Box
 			data-vlist-reasoning-viewport
 			ref={visibleRef}
-			py={REASONING_BODY_PADDING_Y}
 			style={{
 				position: "relative",
+				// In px like the height that reserves it; `py` would grow with the browser's font.
+				paddingBlock: REASONING_BODY_PADDING_Y,
 				height: measured.height - measured.headerHeight,
 				boxSizing: "border-box",
-				overflow: "auto",
+				// A wrapped line keeps the space it broke at, which hangs past the box: never a
+				// reason to scroll sideways. Only a diagram the reader enlarged is, because the bar
+				// it brings up at the right covers the ends of the lines.
+				overflowX: hasUnpredictableBlock(measured.blocks) ? "auto" : "hidden",
+				overflowY: "auto",
 				scrollbarWidth: "thin",
 				// Match the measured body geometry (pl="md" = 16px + 2px rail).
 				paddingLeft: REASONING_BODY_PADDING_LEFT,

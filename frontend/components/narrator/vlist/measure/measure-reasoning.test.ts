@@ -177,6 +177,21 @@ describe("measureReasoning — the translation toggle flips the measured body", 
 		expect(original.hasTranslationToggle).toBe(true);
 	});
 
+	it("lays a translation that has to scroll out clear of its scrollbar", async () => {
+		const { measureReasoning, reasoningBodyInnerWidth, REASONING_BODY_SCROLL_GUTTER } =
+			await import("./measure-reasoning");
+		const inner = reasoningBodyInnerWidth(240);
+		const longer = measureReasoning({ text: RAW, translatedText: TRANSLATED }, 240, 5, {
+			expanded: true,
+		});
+		expect(longer.contentWidth).toBe(inner - REASONING_BODY_SCROLL_GUTTER);
+		// One that fits its original has no bar and keeps the whole width.
+		const shorter = measureReasoning({ text: TRANSLATED, translatedText: RAW }, 240, 5, {
+			expanded: true,
+		});
+		expect(shorter.contentWidth).toBe(inner);
+	});
+
 	it("reports the char count of the text actually shown", async () => {
 		const { measureReasoning } = await import("./measure-reasoning");
 		// The adapter precomputes charCount for the DEFAULT (translated) side, so a

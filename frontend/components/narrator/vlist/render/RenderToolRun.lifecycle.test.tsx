@@ -115,7 +115,8 @@ describe("live reasoning row label", () => {
 		expect(toggles).toBe(1);
 		const viewport = host.querySelector<HTMLElement>("[data-vlist-reasoning-viewport]");
 		expect(viewport?.style.height).toBe(`${measured.height - measured.headerHeight}px`);
-		expect(viewport?.style.overflow).toBe("auto");
+		expect(viewport?.style.overflowY).toBe("auto");
+		expect(viewport?.style.overflowX).toBe("hidden");
 		expect(viewport?.contains(toggle)).toBe(false);
 		act(() => root.unmount());
 	});
