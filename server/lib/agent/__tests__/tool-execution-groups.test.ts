@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sharesParallelGroup } from "@shared/tool-parallel-groups";
+import { getDbLockErrorStats, resetDbLockErrorStatsForTests } from "../../db-busy";
 import {
 	groupToolExecutions,
 	isAgentDependentToolExecutionGroup,
@@ -454,6 +455,22 @@ describe("settleToolExecutionResult", () => {
 		expect(settled.output).toBe("Tool error: boom");
 		expect(settled.durationMs).toBe(0);
 		expect(settled.fatal).toBeUndefined();
+	});
+
+	test("a held database lock reads as DB_BUSY and is counted; another database's text is not", async () => {
+		resetDbLockErrorStatsForTests();
+		const locked = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+		const settled = await settleToolExecutionResult(Promise.reject(locked));
+		expect(settled.output).toStartWith("Tool error: The database is busy");
+		expect(getDbLockErrorStats()).toMatchObject([
+			{ source: "tool", code: "SQLITE_BUSY", count: 1 },
+		]);
+		const theirs = new Error("sqlite3: database is locked");
+		expect((await settleToolExecutionResult(Promise.reject(theirs))).output).toBe(
+			"Tool error: sqlite3: database is locked",
+		);
+		expect(getDbLockErrorStats()).toHaveLength(1);
+		resetDbLockErrorStatsForTests();
 	});
 
 	test("stringifies non-Error rejection values", async () => {

@@ -23,6 +23,7 @@ import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachme
 import { SCRIPT_TOOL_NAME } from "@shared/nested-tool-call";
 import type { ZodError } from "zod/v4";
 import { COMPUTER_USE_DISABLED_MESSAGE, isComputerUseEnabled } from "../computer-use/access";
+import { toolErrorText } from "../db-busy";
 import { logger } from "../logger";
 import { runMainThreadEntry } from "../main-thread/entries";
 import {
@@ -1226,7 +1227,7 @@ async function executeToolUntraced(
 				seedPrevious,
 			);
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
+			const message = toolErrorText(err);
 			return {
 				output: `${err instanceof ExecutionTargetError || err instanceof ExecutionTargetAuthorizationError ? "Execution target error" : "Tool routing error"}: ${message}`,
 				isError: true,
@@ -1318,7 +1319,7 @@ async function executeToolUntraced(
 				}
 			}
 			return {
-				output: `Tool routing error: ${err instanceof Error ? err.message : String(err)}`,
+				output: `Tool routing error: ${toolErrorText(err)}`,
 				isError: true,
 				durationMs: 0,
 				permissionStartedAt,
@@ -1432,7 +1433,7 @@ async function executeToolUntraced(
 				frozenExecution = updatedFrozen;
 			} catch (err) {
 				return {
-					output: `Tool routing error: ${err instanceof Error ? err.message : String(err)}`,
+					output: `Tool routing error: ${toolErrorText(err)}`,
 					isError: true,
 					durationMs: Date.now() - start,
 					permissionStartedAt,
@@ -1941,8 +1942,7 @@ async function executeToolUntraced(
 				ctx.executionTarget?.backendKind === "local",
 			);
 			return {
-				output:
-					diskError?.output ?? `Tool error: ${err instanceof Error ? err.message : String(err)}`,
+				output: diskError?.output ?? `Tool error: ${toolErrorText(err)}`,
 				fatal: diskError?.fatal,
 				isError: true,
 				durationMs: Date.now() - start,

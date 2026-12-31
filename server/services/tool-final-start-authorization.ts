@@ -14,6 +14,7 @@ import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import { COMPUTER_USE_TOOL } from "./agent-runtime/policy";
 import { loadNarratorForAccess, NARRATOR_ACL_COLUMNS } from "./narrator-acl";
@@ -26,20 +27,23 @@ export async function persistPermissionResolvedInput(
 	binding: ToolCallBinding,
 	input: Record<string, unknown>,
 ): Promise<void> {
-	const changed = await db
-		.update(narratorToolCalls)
-		.set({ inputJson: input, inputChars: measureSerializedCharacters(input) })
-		.where(
-			and(
-				eq(narratorToolCalls.id, binding.toolCallId),
-				eq(narratorToolCalls.narratorId, narratorId),
-				eq(narratorToolCalls.toolUseId, toolUseId),
-				eq(narratorToolCalls.executionAttempt, binding.attempt),
-				isNull(narratorToolCalls.executionStartedAt),
-				inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
-			),
-		)
-		.returning({ id: narratorToolCalls.id, messageId: narratorToolCalls.messageId });
+	const changed = await withRunDbRetry("persistPermissionResolvedInput", () =>
+		db
+			.update(narratorToolCalls)
+			.set({ inputJson: input, inputChars: measureSerializedCharacters(input) })
+			.where(
+				and(
+					eq(narratorToolCalls.id, binding.toolCallId),
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.toolUseId, toolUseId),
+					eq(narratorToolCalls.executionAttempt, binding.attempt),
+					isNull(narratorToolCalls.executionStartedAt),
+					inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
+				),
+			)
+			.returning({ id: narratorToolCalls.id, messageId: narratorToolCalls.messageId })
+			.all(),
+	);
 	if (changed.length !== 1)
 		throw new Error(
 			"Permission canonicalization cannot change an expired/started execution receipt",

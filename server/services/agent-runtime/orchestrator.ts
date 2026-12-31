@@ -232,6 +232,7 @@ import {
 	clearActiveHistoryCompactPending,
 	clearPlanModePromptRebuild,
 	compactLocks,
+	discardUnsavedStop,
 	hasNarratorRuntimeClaim,
 	hasPendingHistoryCompact,
 	isNarratorRevertAdmissionBlocked,
@@ -635,6 +636,7 @@ export async function runAgentLoopUnlocked(
 				// A Stop that landed while a retry waited has recorded its own reason, which a
 				// later agent message reads to decide whether to wake the session: keep it.
 				if (active.abortController.signal.aborted) return;
+				discardUnsavedStop(narratorId);
 				db.update(narrators)
 					.set({ lastStopReason: "normal" })
 					.where(eq(narrators.id, narratorId))

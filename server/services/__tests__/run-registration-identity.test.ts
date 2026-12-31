@@ -30,7 +30,7 @@ import {
 	ensureNarrator,
 	startParentInboundContinuationIfPossible,
 } from "../narrator-session";
-import { activeNarrators } from "../narrator-session-state";
+import { activeNarrators, unsavedStops } from "../narrator-session-state";
 import { runSubagent } from "../subagent-runner";
 import { resetTraitLayerCaches } from "../trait-layer-service";
 import { settleWorkerRead } from "./file-worker-database";
@@ -242,6 +242,30 @@ test("S3 a pre-registration session wakes as its own owner", async () => {
 		expect(identities).toEqual([A]);
 		expect(stored().registration?.run?.principal).toEqual({ userId: A });
 	} finally {
+		execute.mockRestore();
+	}
+});
+
+test("a stop whose reason is not saved yet blocks the same wake a saved one does", async () => {
+	db.update(narrators)
+		.set({ ownerUserId: A, lastStopReason: "normal" })
+		.where(eq(narrators.id, TARGET))
+		.run();
+	notice();
+	const execute = spyOn(executor, "executeAgentLoop").mockResolvedValue(done);
+	unsavedStops.set(TARGET, new AbortController());
+	try {
+		expect(await startParentInboundContinuationIfPossible(TARGET)).toEqual({ started: false });
+		// A direct Send may still restart a stopped helper.
+		expect(
+			await startParentInboundContinuationIfPossible(TARGET, "en", false, {
+				resumeStopped: ["user_interrupt"],
+			}),
+		).toEqual({ started: true });
+		await settled(() => execute.mock.calls.length === 1);
+		expect(unsavedStops.has(TARGET)).toBe(false);
+	} finally {
+		unsavedStops.delete(TARGET);
 		execute.mockRestore();
 	}
 });

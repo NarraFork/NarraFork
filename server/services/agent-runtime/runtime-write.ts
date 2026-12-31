@@ -40,6 +40,7 @@
 
 import { WriteConflictError } from "../../db/backend/write-port";
 import { classifyPgError } from "../../db/pg-errors";
+import { runAtDbSite } from "../../lib/db-busy";
 import { withSeqFloorRaiseScope } from "../narrator-refs/seq-store";
 import type { RuntimeDb, RuntimeTx } from "./mailbox-types";
 
@@ -128,8 +129,11 @@ export function classifyRuntimeWriteError(error: unknown, label: string): Runtim
  * (the write-port shape) put `async` on their OWN method and return this call's
  * result; the Promise then wraps an already-committed value, never a pending one.
  *
- * `label` names the domain operation ("mailbox.enqueue") so the guard and the
- * conflict vocabulary can say WHICH fact failed.
+ * `label` names the domain operation ("mailbox.enqueue") so the guard, the
+ * conflict vocabulary and the lock diagnostics can say WHICH fact failed.
+ *
+ * This never retries: it returns synchronously, so a caller that can wait wraps the
+ * whole call in `withRunDbRetry` / `withDbRetry` (`lib/db-resilience.ts`).
  */
 export function runAtomicWrite<T>(
 	database: RuntimeDb,
@@ -140,28 +144,30 @@ export function runAtomicWrite<T>(
 		// Commit-then-mark for narrator seq floors: sections may claim/shift refs;
 		// `raiseSeqFloorForClaim` records into this scope, and marks apply only after
 		// the synchronous transaction returns (committed).
-		return withSeqFloorRaiseScope(() =>
-			database.transaction(
-				(tx) => {
-					const result = section(tx);
-					if (isThenable(result)) {
-						// Throwing INSIDE the callback rolls the section's writes back; returning the
-						// thenable would have committed whatever ran before its first await.
-						throw new Error(
-							`Atomic write section "${label}" returned a Promise: under bun:sqlite the ` +
-								"transaction commits when the callback returns, so an async section silently " +
-								"commits its prefix. Keep the section synchronous; the PostgreSQL adapter " +
-								"gets its own genuinely-async sibling.",
-						);
-					}
-					return result;
-				},
-				// Sections read, check, then write. Deferred, the first write would have to upgrade
-				// a read snapshot, and SQLite fails that at once ("database is locked",
-				// SQLITE_BUSY_SNAPSHOT, no busy wait) whenever a worker connection committed in
-				// between. IMMEDIATE takes the write lock at BEGIN, waiting the connection's short
-				// busy_timeout. Nested inside an outer transaction it is a savepoint.
-				{ behavior: "immediate" },
+		return runAtDbSite(label, () =>
+			withSeqFloorRaiseScope(() =>
+				database.transaction(
+					(tx) => {
+						const result = section(tx);
+						if (isThenable(result)) {
+							// Throwing INSIDE the callback rolls the section's writes back; returning the
+							// thenable would have committed whatever ran before its first await.
+							throw new Error(
+								`Atomic write section "${label}" returned a Promise: under bun:sqlite the ` +
+									"transaction commits when the callback returns, so an async section silently " +
+									"commits its prefix. Keep the section synchronous; the PostgreSQL adapter " +
+									"gets its own genuinely-async sibling.",
+							);
+						}
+						return result;
+					},
+					// Sections read, check, then write. Deferred, the first write would have to upgrade
+					// a read snapshot, and SQLite fails that at once ("database is locked",
+					// SQLITE_BUSY_SNAPSHOT, no busy wait) whenever a worker connection committed in
+					// between. IMMEDIATE takes the write lock at BEGIN, waiting the connection's short
+					// busy_timeout. Nested inside an outer transaction it is a savepoint.
+					{ behavior: "immediate" },
+				),
 			),
 		);
 	} catch (error) {

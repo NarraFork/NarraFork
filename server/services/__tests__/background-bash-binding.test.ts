@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -90,6 +91,8 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 	const { teamStatusTool } = await import("../../lib/agent/tools/team-status");
 	const { drainPendingInjections } = await import("../parent-injection-queue");
 	const { runtimePublication } = await import("../agent-runtime/publication");
+	const { getDbLockErrorStats, resetDbLockErrorStatsForTests, setDbLockContentionListener } =
+		await import("../../lib/db-busy");
 	// Exercise durable publication without waking the unmodeled narrator session runtime.
 	runtimePublication.setWake(undefined);
 	const PARENT = "binding-parent";
@@ -620,6 +623,133 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 				true,
 			);
 			expect(execCommand).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe("background Bash while another connection holds the write lock", () => {
+		let other: Database;
+		let met: string[];
+		beforeEach(() => {
+			met = [];
+			resetDbLockErrorStatsForTests();
+			setDbLockContentionListener((operation) => met.push(operation));
+			other = new Database(sqlite.filename);
+			other.run("BEGIN IMMEDIATE");
+		});
+		const release = () => {
+			if (other.inTransaction) other.run("ROLLBACK");
+		};
+		afterEach(() => {
+			release();
+			other.close();
+			setDbLockContentionListener(undefined);
+			// Every lock error here belonged to a retry loop.
+			expect(getDbLockErrorStats()).toEqual([]);
+		});
+		async function lockMet(operation: string, times = 1) {
+			const deadline = Date.now() + 2_000;
+			while (met.filter((name) => name === operation).length < times) {
+				if (Date.now() > deadline) throw new Error(`${operation} never met the lock`);
+				await Bun.sleep(5);
+			}
+		}
+
+		test("the start waits for the lock, then records one task and runs the command once", async () => {
+			release();
+			const binding = await seedCall();
+			other.run("BEGIN IMMEDIATE");
+			const starting = run(context(binding));
+			await lockMet("background-task.create", 2);
+			expect(execCommand).not.toHaveBeenCalled();
+			release();
+			expect((await bounded(starting)).isError).toBeFalsy();
+			await flush();
+			expect(execCommand).toHaveBeenCalledTimes(1);
+			expect(taskRow()).toMatchObject({ toolCallId: binding.toolCallId, status: "running" });
+		});
+
+		test("stopping the session ends the wait: no task, no command, no alias left", async () => {
+			const stop = new AbortController();
+			const starting = captureWorkerRejection(run(context(undefined, { signal: stop.signal })));
+			await lockMet("background-task.create");
+			stop.abort(new Error("stopped by the user"));
+			// The lock is still held: only the signal can have ended this.
+			expect(String(await bounded(starting))).toContain("stopped by the user");
+			release();
+			await flush();
+			expect(execCommand).not.toHaveBeenCalled();
+			expect(db.select().from(backgroundTasks).all()).toEqual([]);
+			// An alias nobody holds resolves to itself.
+			expect(aliases.resolveTaskAlias(PARENT, "bind-bash")).toBe("bind-bash");
+		});
+
+		test("permission withdrawn during the wait stops the start", async () => {
+			let allowed = true;
+			const starting = captureWorkerRejection(
+				run(
+					context(undefined, {
+						assertFinalExecutionPermission: () => {
+							if (!allowed) throw new Error("no longer allowed");
+						},
+					}),
+				),
+			);
+			await lockMet("background-task.create");
+			allowed = false;
+			release();
+			expect(String(await bounded(starting))).toContain("no longer allowed");
+			expect(execCommand).not.toHaveBeenCalled();
+			expect(db.select().from(backgroundTasks).all()).toEqual([]);
+		});
+
+		test("a command that ends meanwhile is settled, not left running", async () => {
+			release();
+			await run(context());
+			await flush();
+			other.run("BEGIN IMMEDIATE");
+			executions[0].send("done\n");
+			executions[0].finish(0);
+			await lockMet("background-task.commitTerminalTask", 2);
+			expect(taskRow().status).toBe("running");
+			release();
+			await drainCollectors();
+			expect(taskRow()).toMatchObject({ status: "completed", exitCode: 0, output: "done\n" });
+		});
+
+		test("a completion and a cancel that both waited leave one outcome and no failure", async () => {
+			release();
+			await create(undefined, "bash-race");
+			other.run("BEGIN IMMEDIATE");
+			const outcomes = [
+				backgroundTaskService.markCompleted("bash-race", "done", 0),
+				backgroundTaskService.markCancelled("bash-race"),
+			];
+			await lockMet("background-task.commitTerminalTask", 2);
+			release();
+			expect((await bounded(Promise.all(outcomes))).filter(Boolean)).toHaveLength(1);
+			expect(["completed", "cancelled"]).toContain(taskRow().status);
+		});
+
+		test("a foreground command that runs out of time moves to the background, not stopped", async () => {
+			const running = bashTool.execute({ command: "fixture-command", timeout: 30 }, context());
+			await lockMet("background-task.create", 2);
+			expect(executions[0].kill).not.toHaveBeenCalled();
+			release();
+			expect((await bounded(running)).output).toContain("goes on in the background");
+			expect(executions[0].kill).not.toHaveBeenCalled();
+			expect(taskRow().status).toBe("running");
+		});
+
+		test("the executor session is bound once the lock is free", async () => {
+			release();
+			await create(undefined, "bash-session");
+			other.run("BEGIN IMMEDIATE");
+			const binding = { deviceId: "device", sessionId: "nf-bash-session", startedAt: now };
+			const bound = backgroundTaskService.bindExecutorSession("bash-session", binding);
+			await lockMet("background-task.bindExecutorSession");
+			release();
+			await bounded(bound);
+			expect(taskRow().executorSessionJson).toEqual(binding);
 		});
 	});
 

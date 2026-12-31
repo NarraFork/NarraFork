@@ -24,6 +24,7 @@ import {
 	type ToolExecutionGroupItem,
 } from "@shared/tool-parallel-groups";
 import { isCheckpointStop } from "../../services/agent-runtime/checkpoint-stop";
+import { toolErrorText } from "../db-busy";
 import type { ToolExecResult } from "./tool-executor";
 
 export {
@@ -86,7 +87,7 @@ export async function settleToolExecutionResult(
 	} catch (err) {
 		if (isCheckpointStop(err)) throw err;
 		return {
-			output: `Tool error: ${err instanceof Error ? err.message : String(err)}`,
+			output: `Tool error: ${toolErrorText(err)}`,
 			isError: true,
 			durationMs: 0,
 		};

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { asc, eq } from "drizzle-orm";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
@@ -95,6 +96,7 @@ mock.module("../../lib/agent/provider", () => ({
 const { writeSpecFile } = await import("../spec-vfs-service");
 const { closeNarrator, interruptAndWaitForIdle, interruptNarrator, isLoopRunning, sendMessage } =
 	await import("../narrator-session");
+const { activeNarrators, unsavedStops } = await import("../narrator-session-state");
 
 async function waitFor(
 	predicate: () => boolean | Promise<boolean>,
@@ -408,4 +410,61 @@ describe("interrupt task guard", () => {
 		expect(block?.modelText).not.toContain("taskCount");
 		closeNarrator(narratorId);
 	});
+});
+
+describe("Stop while another connection holds the write lock", () => {
+	const stopReason = (narratorId: string) =>
+		db.select().from(narrators).where(eq(narrators.id, narratorId)).get()?.lastStopReason;
+
+	function holdWriteLock(): () => void {
+		const other = new Database(sqlite.filename);
+		other.run("BEGIN IMMEDIATE");
+		return () => {
+			other.run("ROLLBACK");
+			other.close();
+		};
+	}
+
+	test("aborts the run at once and saves the reason when the lock is free", async () => {
+		const narratorId = "stop-while-locked";
+		await insertIdleNarrator(narratorId);
+		releaseChat = () => {};
+		const sendPromise = sendMessage(narratorId, "hello", undefined, "en", false, null, null);
+		await waitFor(() => providerCalls.length === 1);
+		const signal = activeNarrators.get(narratorId)?.abortController.signal;
+
+		const release = holdWriteLock();
+		try {
+			expect(interruptNarrator(narratorId)).toBe(true);
+			expect(signal?.aborted).toBe(true);
+			expect(stopReason(narratorId)).toBe("normal");
+		} finally {
+			release();
+		}
+		releaseChat?.();
+		await sendPromise;
+		releaseChat = null;
+		await waitFor(
+			() => stopReason(narratorId) === "user_interrupt" && !unsavedStops.has(narratorId),
+		);
+		await waitForIdle(narratorId, 15_000);
+		expect(providerCalls).toHaveLength(1);
+
+		closeNarrator(narratorId);
+	}, 15_000);
+
+	test("a new run gives up the unsaved reason of the stop it replaces", async () => {
+		const narratorId = "stop-replaced-by-run";
+		await insertIdleNarrator(narratorId);
+		const unsaved = new AbortController();
+		unsavedStops.set(narratorId, unsaved);
+
+		await sendMessage(narratorId, "go on", undefined, "en", false, null, null);
+		await waitForIdle(narratorId, 15_000);
+
+		expect(unsaved.signal.aborted).toBe(true);
+		expect(unsavedStops.has(narratorId)).toBe(false);
+		expect(stopReason(narratorId)).toBe("normal");
+		closeNarrator(narratorId);
+	}, 15_000);
 });

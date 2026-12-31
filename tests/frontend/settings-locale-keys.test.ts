@@ -77,6 +77,7 @@ const TEMPLATE_PREFIXES = [
 	"storageDatabaseUsageCategory_",
 	"storageIntegrityRepair_",
 	"storageIntegrityStatus_",
+	"storageLockSource.",
 	"storageRetentionDescription_",
 	"storageRetentionStatus_",
 	"storageRetentionTarget_",

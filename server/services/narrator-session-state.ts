@@ -694,6 +694,22 @@ export const narratorCreationLocks = hotSafe<Map<string, Promise<ActiveNarrator>
 	() => new Map(),
 );
 
+/**
+ * Stops whose `user_interrupt` reason is still being written, because another connection held the
+ * write lock when the user pressed Stop. Until the write lands the row shows the old reason, so
+ * wake checks read this too. Aborting an entry gives up its write: a new run has replaced the stop.
+ */
+export const unsavedStops = hotSafe<Map<string, AbortController>>(
+	"narrafork.unsavedStops",
+	() => new Map(),
+);
+
+/** A new run starts: a late write must not mark it as stopped. */
+export function discardUnsavedStop(narratorId: string): void {
+	unsavedStops.get(narratorId)?.abort(new Error("A new run replaced this stop"));
+	unsavedStops.delete(narratorId);
+}
+
 export const pendingPermissions = hotSafe<Map<string, PendingPermission>>(
 	"narrafork.pendingPermissions",
 	() => new Map(),

@@ -2,9 +2,11 @@ import { api } from "@frontend/lib/api";
 import { copyTextToClipboard } from "@frontend/lib/clipboard";
 import { formatFullLocaleDateTime } from "@frontend/lib/format";
 import { Button, Group, Loader, Paper, Stack, Text } from "@mantine/core";
-import type {
-	DatabaseLockDiagnostics,
-	DatabaseLockVerdict,
+import {
+	type DatabaseLockDiagnostics,
+	type DatabaseLockErrorStat,
+	type DatabaseLockVerdict,
+	UNKNOWN_LOCK_SITE,
 } from "@shared/database-lock-diagnostics";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -32,6 +34,38 @@ function useHolderText() {
 	};
 }
 
+/** Lines shown for lock errors nothing retried; the copied report has them all. */
+const MAX_UNRETRIED_LINES = 5;
+
+/** Lock errors that failed their operation at once: how many, and the latest ones by name. */
+function UnretriedLockErrors({ errors }: { errors: readonly DatabaseLockErrorStat[] }) {
+	const { t } = useTranslation("settings");
+	const newest = [...errors].sort((a, b) => b.lastAt - a.lastAt);
+	const time = (at: number) => formatFullLocaleDateTime(new Date(at));
+	return (
+		<div data-database-lock-unretried>
+			<Text size="sm" aria-live="polite">
+				{t("storageLockUnretried", {
+					count: errors.reduce((sum, error) => sum + error.count, 0),
+					time: time(newest[0].lastAt),
+				})}
+			</Text>
+			{newest.slice(0, MAX_UNRETRIED_LINES).map((error) => (
+				<Text key={`${error.source}|${error.site}|${error.code}`} size="xs" c="dimmed">
+					{t("storageLockUnretriedLine", {
+						operation:
+							error.site === UNKNOWN_LOCK_SITE
+								? t(`storageLockSource.${error.source}`)
+								: error.site,
+						count: error.count,
+						time: time(error.lastAt),
+					})}
+				</Text>
+			))}
+		</div>
+	);
+}
+
 /**
  * When sessions end with "the database is busy", what the server knows about who held the
  * write lock, and a button that copies it for a bug report. Nothing is read until opened.
@@ -50,6 +84,7 @@ export function DatabaseLockDiagnosticsCard() {
 	const data: DatabaseLockDiagnostics | undefined = query.data;
 	const latest = data?.recentGiveUps[0];
 	const latestHolder = holderText(latest?.lockHolder);
+	const unretried = data?.lockErrorsOutsideRetry ?? [];
 	const others = data?.otherProcesses?.status === "found" ? data.otherProcesses.processes : [];
 
 	// Copies what the card shows, with no request first: a clipboard write after a network
@@ -82,7 +117,7 @@ export function DatabaseLockDiagnosticsCard() {
 						{t("storageLockLoadError", { error: query.error.message })}
 					</Text>
 				)}
-				{data && (
+				{data && (latest || unretried.length === 0) && (
 					<Text size="sm" aria-live="polite">
 						{latest
 							? t("storageLockGiveUps", {
@@ -97,6 +132,7 @@ export function DatabaseLockDiagnosticsCard() {
 						{latestHolder}
 					</Text>
 				)}
+				{unretried.length > 0 && <UnretriedLockErrors errors={unretried} />}
 				{data?.journalMode && data.journalMode !== "wal" && (
 					<Text size="sm" c="orange">
 						{t("storageLockNotWal", { mode: data.journalMode })}

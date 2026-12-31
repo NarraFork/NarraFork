@@ -5175,14 +5175,17 @@ const sqliteNarratorPersistence = {
 		// projection: old clients must not mistake a symlink/junction-canonical path for the
 		// path the user actually supplied), so the JSON column stores it as a marker.
 		const flat = flatColumnsForTarget(normalizedTarget);
-		await db
-			.update(narratorToolCalls)
-			.set({
-				...flat,
-				executionTargetsJson: compactStoredExecutionTargets(executionTargets, flat) as
-					ToolExecutionPlan | ToolExecutionTarget[],
-			})
-			.where(eq(narratorToolCalls.id, existing.id));
+		await withRunDbRetry("updateToolCallExecutionTarget", () =>
+			db
+				.update(narratorToolCalls)
+				.set({
+					...flat,
+					executionTargetsJson: compactStoredExecutionTargets(executionTargets, flat) as
+						ToolExecutionPlan | ToolExecutionTarget[],
+				})
+				.where(eq(narratorToolCalls.id, existing.id))
+				.run(),
+		);
 	},
 
 	async updateToolCallExecutionPlan(
@@ -5264,15 +5267,18 @@ const sqliteNarratorPersistence = {
 		await this.updateToolCallExecutionTarget(narratorId, toolUseId, primary.target, binding);
 		// The target writer just stored the primary target in the flat columns.
 		const flat = flatColumnsForTarget(primary.target);
-		await db
-			.update(narratorToolCalls)
-			.set({
-				executionTargetsJson: compactStoredExecutionTargets(
-					normalizedPlan,
-					flat,
-				) as ToolExecutionPlan,
-			})
-			.where(eq(narratorToolCalls.id, existing.id));
+		await withRunDbRetry("updateToolCallExecutionPlan", () =>
+			db
+				.update(narratorToolCalls)
+				.set({
+					executionTargetsJson: compactStoredExecutionTargets(
+						normalizedPlan,
+						flat,
+					) as ToolExecutionPlan,
+				})
+				.where(eq(narratorToolCalls.id, existing.id))
+				.run(),
+		);
 	},
 
 	async updateToolCallResult(

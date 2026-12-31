@@ -25,7 +25,13 @@
  * Nothing here retries, waits or touches a connection; the time budget is the retry loop's.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { DatabaseLockGiveUp, DatabaseLockVerdict } from "@shared/database-lock-diagnostics";
+import {
+	type DatabaseLockErrorSource,
+	type DatabaseLockErrorStat,
+	type DatabaseLockGiveUp,
+	type DatabaseLockVerdict,
+	UNKNOWN_LOCK_SITE,
+} from "@shared/database-lock-diagnostics";
 import { ERROR_CATALOG, type ErrorMessageCode, renderErrorMessage } from "@shared/error-catalog";
 import { sqliteLockCode } from "./db-worker/failure";
 import { AppError } from "./errors";
@@ -294,29 +300,11 @@ export function noticeDbLockContention(operation: string): void {
 
 // ─── Lock errors outside a retry loop ─────────────────────────────────────────
 
-/** Where a lock error outside a retry loop was observed. */
-export type DbLockErrorSource =
-	/** A main-database transaction (`db/immediate-transactions.ts`). */
-	| "transaction"
-	/** A read on a reader worker (`db-worker/pool.ts`): the whole file was locked, not one write. */
-	| "read"
-	/** Reached the global HTTP error handler. */
-	| "http"
-	/** Ended an agent run (`agent-runtime/orchestrator.ts`). */
-	| "agent_loop"
-	/** Failed a narrator event write (`narrator-event-handler.ts`, `narrator-executor.ts`). */
-	| "event_persistence";
+export type DbLockErrorSource = DatabaseLockErrorSource;
+export type DbLockErrorStat = DatabaseLockErrorStat;
 
-export interface DbLockErrorStat {
-	source: DbLockErrorSource;
-	site: string;
-	code: string;
-	count: number;
-	lastAt: number;
-	maxWaitMs: number | null;
-}
-
-interface StatEntry extends DbLockErrorStat {
+type Writable<T> = { -readonly [Key in keyof T]: T[Key] };
+interface StatEntry extends Writable<DbLockErrorStat> {
 	lastLoggedAt: number;
 	suppressed: number;
 }
@@ -341,13 +329,13 @@ const REPO_FRAME = /(?:^|[\\/(\s])((?:server|shared)[\\/][\w./\\-]{1,160}\.tsx?)
  * anything else (a compiled binary's virtual path, a missing stack) reads `unknown`.
  */
 export function dbCallSiteFromStack(stack: string | undefined): string {
-	if (!stack) return "unknown";
+	if (!stack) return UNKNOWN_LOCK_SITE;
 	for (const line of stack.split("\n").slice(0, 40)) {
 		if (!line.includes(":") || PLUMBING_FRAME.test(line)) continue;
 		const match = REPO_FRAME.exec(line);
 		if (match) return `${match[1].replaceAll("\\", "/")}:${match[2]}`;
 	}
-	return "unknown";
+	return UNKNOWN_LOCK_SITE;
 }
 
 /** Where a compiled binary keeps its bundled modules in stack frames. */
@@ -407,7 +395,8 @@ function stackOf(error: unknown): string | undefined {
 		let current: unknown = error;
 		for (let depth = 0; depth < 4 && current; depth++) {
 			const stack = (current as { stack?: unknown }).stack;
-			if (typeof stack === "string" && dbCallSiteFromStack(stack) !== "unknown") return stack;
+			if (typeof stack === "string" && dbCallSiteFromStack(stack) !== UNKNOWN_LOCK_SITE)
+				return stack;
 			current = (current as { cause?: unknown }).cause;
 		}
 	} catch {
@@ -438,7 +427,7 @@ export function recordDbLockError(
 		const errorStack = stackOf(error);
 		const label = siteScope.getStore();
 		const site = label ?? dbCallSiteFromStack(errorStack ?? callerStack);
-		noticeDbLockContention(site === "unknown" ? context.source : site);
+		noticeDbLockContention(site === UNKNOWN_LOCK_SITE ? context.source : site);
 		const now = context.now ?? Date.now();
 		const waitMs =
 			context.waitMs !== undefined && Number.isFinite(context.waitMs)
@@ -474,9 +463,10 @@ export function recordDbLockError(
 		entry.suppressed = 0;
 		// A compiled binary's stacks name no source file: keep where in the bundle it happened.
 		let frames: string[] = [];
-		if (!label && (site === "unknown" || !errorStack)) {
+		if (!label && (site === UNKNOWN_LOCK_SITE || !errorStack)) {
 			frames = dbBundleFramesFromStack(fullStackOf(error));
-			if (frames.length === 0 && site === "unknown") frames = dbBundleFramesFromStack(callerStack);
+			if (frames.length === 0 && site === UNKNOWN_LOCK_SITE)
+				frames = dbBundleFramesFromStack(callerStack);
 		}
 		logger.warn("Database lock error outside retry", {
 			source: entry.source,
@@ -535,4 +525,20 @@ export function dbBusyErrorFrom(
 	if (!code) return undefined;
 	recordDbLockError(error, { source });
 	return new DbBusyError({ operation: source, sqliteCode: code, cause: error });
+}
+
+/**
+ * The text a failed tool call shows for `error`: the `DB_BUSY` sentence for a lock failure (counted
+ * under `tool` unless an inner layer did), the error's own text for anything else.
+ *
+ * Only an error that carries the SQLite code counts. A tool's error text is not ours: a command, a
+ * remote device or an MCP server may report "database is locked" about a database of its own.
+ */
+export function toolErrorText(error: unknown): string {
+	const lock =
+		error instanceof DbBusyError || sqliteLockCode(error) !== undefined
+			? dbBusyErrorFrom(error, "tool")
+			: undefined;
+	if (lock) return lock.message;
+	return error instanceof Error ? error.message : String(error);
 }
