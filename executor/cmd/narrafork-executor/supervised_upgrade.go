@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,10 @@ the way the Windows installer does: the running program is renamed aside (a
 running image can be renamed, not overwritten), the new one takes its path, and
 an upgrade-request asks the supervisor to hand over. That works with any
 supervisor that knows upgrade-request, also one older than this executor.
+
+The request names the program set aside, so that the supervisor can put it back
+when the new one keeps failing (an older supervisor, or the request of an
+installer, which names none, does without).
 */
 type supervisedUpgrade struct {
 	// program is the path supervise starts executors from.
@@ -27,13 +32,43 @@ type supervisedUpgrade struct {
 	slot         int
 }
 
-func (u *supervisedUpgrade) stem() string {
-	return strings.TrimSuffix(filepath.Base(u.program), filepath.Ext(u.program))
+func (u *supervisedUpgrade) stagedPattern() string { return besideProgram(u.program, "*", "new") }
+
+// besideProgram names a file next to program: <stem>.<middle>.<kind><ext>. The
+// extension makes it runnable on Windows.
+func besideProgram(program, middle, kind string) string {
+	ext := filepath.Ext(program)
+	return strings.TrimSuffix(filepath.Base(program), ext) + "." + middle + "." + kind + ext
 }
 
-func (u *supervisedUpgrade) stagedPattern() string {
-	// The extension makes it runnable on Windows.
-	return u.stem() + ".*.new" + filepath.Ext(u.program)
+// setAside renames program, which may be running, out of the way.
+func setAside(program string) (string, error) {
+	name := besideProgram(program, time.Now().UTC().Format("20060102150405.000000000"), "old")
+	path := filepath.Join(filepath.Dir(program), name)
+	return path, os.Rename(program, path)
+}
+
+// putBackProgram undoes an upgrade: previous, set aside by it, becomes program
+// again.
+func putBackProgram(program, previous string) error {
+	ours, _ := filepath.Match(besideProgram(program, "*", "old"), filepath.Base(previous))
+	if !ours || filepath.Dir(previous) != filepath.Dir(program) {
+		return fmt.Errorf("%s was not set aside for %s", previous, program)
+	}
+	if _, err := os.Stat(previous); err != nil {
+		return err
+	}
+	// It may be gone: that is one way for a new program to fail.
+	failed, err := setAside(program)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(previous, program); err != nil {
+		_ = os.Rename(failed, program)
+		return err
+	}
+	_ = os.Remove(failed)
+	return nil
 }
 
 func (u *supervisedUpgrade) clean() {
@@ -41,7 +76,7 @@ func (u *supervisedUpgrade) clean() {
 	removeMatching(dir, u.stagedPattern())
 	// Set aside by earlier upgrades, the installer's included; one that still
 	// runs stays until next time.
-	removeMatching(dir, u.stem()+".*.old"+filepath.Ext(u.program))
+	removeMatching(dir, besideProgram(u.program, "*", "old"))
 }
 
 func (u *supervisedUpgrade) stage() (*os.File, error) {
@@ -52,11 +87,8 @@ func (u *supervisedUpgrade) install(file, _, _ string) (bool, error) {
 	if err := checkSuperviseProgram(file); err != nil {
 		return false, err
 	}
-	retired := filepath.Join(
-		filepath.Dir(u.program),
-		fmt.Sprintf("%s.%s.old%s", u.stem(), time.Now().UTC().Format("20060102150405.000"), filepath.Ext(u.program)),
-	)
-	if err := os.Rename(u.program, retired); err != nil {
+	retired, err := setAside(u.program)
+	if err != nil {
 		return false, fmt.Errorf("setting the running program aside: %w", err)
 	}
 	restore := func(err error) (bool, error) {
@@ -73,7 +105,7 @@ func (u *supervisedUpgrade) install(file, _, _ string) (bool, error) {
 	other := otherSlot(u.slot)
 	queued := readDrainMarker(drainMarker(u.registration, other)) != "" ||
 		slotHasRecords(slotSessionsDir(u.registration, other))
-	if err := os.WriteFile(filepath.Join(u.configDir, upgradeRequestName), nil, 0o600); err != nil {
+	if err := writeFileAtomic(filepath.Join(u.configDir, upgradeRequestName), []byte(retired)); err != nil {
 		return restore(fmt.Errorf("asking the supervisor to upgrade: %w", err))
 	}
 	return queued, nil

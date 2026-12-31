@@ -58,6 +58,20 @@ func (s *fakeDeviceServer) versionConnected(t *testing.T, version string) *fakeD
 	return nil
 }
 
+// nextConnected waits for another connection than previous, from that version.
+func (s *fakeDeviceServer) nextConnected(t *testing.T, previous *fakeDeviceConn, version string) *fakeDeviceConn {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if c := s.versionConnected(t, version); c != previous {
+			return c
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("no executor %s connected again", version)
+	return nil
+}
+
 func deviceConfig(t *testing.T, serverURL, dir, stateDir string) []string {
 	t.Helper()
 	tokenFile, configFile := filepath.Join(dir, "device-token"), filepath.Join(dir, "executor.json")
@@ -177,24 +191,16 @@ func TestUpgradeOverTheConnectionInPlace(t *testing.T) {
 	server.versionConnected(t, "3.0.0")
 }
 
-// Under supervise (Windows) the program takes the installed one's place and the
-// supervisor hands over: the old executor keeps its session until it ends.
-func TestUpgradeOverTheConnectionUnderSupervise(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds and runs the executor")
-	}
-	old, next := buildExecutorVersion(t, "1.0.0"), buildExecutorVersion(t, "2.0.0")
-	server := &fakeDeviceServer{added: make(chan struct{}, 1)}
-	http := httptest.NewServer(server)
-	defer http.Close()
-	configDir := t.TempDir()
-	args := deviceConfig(t, http.URL, configDir, t.TempDir())
-	supervise := exec.Command(old, append([]string{"supervise", "--program", old}, args...)...)
+// startSupervise runs program under supervise, and returns how to stop it and
+// its executors.
+func startSupervise(t *testing.T, program, configDir string, args []string) (stop func()) {
+	t.Helper()
+	supervise := exec.Command(program, append([]string{"supervise", "--program", program}, args...)...)
 	if err := supervise.Start(); err != nil {
 		t.Fatal(err)
 	}
 	statusPath := filepath.Join(configDir, supervisorStatusName)
-	defer func() {
+	return func() {
 		_ = supervise.Process.Kill()
 		_ = supervise.Wait()
 		if status, ok := readSupervisorStatus(t, statusPath); ok {
@@ -211,7 +217,22 @@ func TestUpgradeOverTheConnectionUnderSupervise(t *testing.T) {
 				}
 			}
 		}
-	}()
+	}
+}
+
+// Under supervise (Windows) the program takes the installed one's place and the
+// supervisor hands over: the old executor keeps its session until it ends.
+func TestUpgradeOverTheConnectionUnderSupervise(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the executor")
+	}
+	old, next := buildExecutorVersion(t, "1.0.0"), buildExecutorVersion(t, "2.0.0")
+	server := &fakeDeviceServer{added: make(chan struct{}, 1)}
+	http := httptest.NewServer(server)
+	defer http.Close()
+	configDir := t.TempDir()
+	args := deviceConfig(t, http.URL, configDir, t.TempDir())
+	defer startSupervise(t, old, configDir, args)()
 
 	first := server.versionConnected(t, "1.0.0")
 	argv := []string{"sleep", "60"}
@@ -237,5 +258,98 @@ func TestUpgradeOverTheConnectionUnderSupervise(t *testing.T) {
 	// Its session still runs: the next upgrade has to wait.
 	if result := upgradeOverConnection(t, successor, "2.0.0", nextProgram); result["queued"] != true {
 		t.Fatalf("upgradeCommit = %v, want queued true", result)
+	}
+}
+
+// failingProgram passes the checks an executor makes before it switches, and
+// then fails as soon as it is started.
+func failingProgram(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(source, []byte(`package main
+
+import "os"
+
+func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "--handoff-version" || os.Args[1] == "--supervise-version") {
+		os.Stdout.WriteString("1\n")
+		return
+	}
+	os.Exit(2)
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(dir, "failing.exe")
+	if out, err := exec.Command("go", "build", "-o", program, source).CombinedOutput(); err != nil {
+		t.Fatalf("building the failing program: %v\n%s", err, out)
+	}
+	return readProgram(t, program)
+}
+
+// A new program that stops at once is given up after a few service restarts,
+// and the device is back with the one it ran before.
+func TestFailingUpgradeOverTheConnectionIsUndone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the executor")
+	}
+	if !session.HandoffSupported {
+		t.Skip("no exec in place here")
+	}
+	installed := buildExecutorVersion(t, "1.0.0")
+	server := &fakeDeviceServer{added: make(chan struct{}, 1)}
+	http := httptest.NewServer(server)
+	defer http.Close()
+	args := deviceConfig(t, http.URL, t.TempDir(), t.TempDir())
+
+	var output bytes.Buffer
+	run := func() *exec.Cmd {
+		t.Helper()
+		cmd := exec.Command(installed, args...)
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	service := run()
+	defer func() {
+		_ = service.Process.Kill()
+		_ = service.Wait()
+		if t.Failed() {
+			t.Logf("executor output:\n%s", output.String())
+		}
+	}()
+	first := server.versionConnected(t, "1.0.0")
+	upgradeOverConnection(t, first, "2.0.0", failingProgram(t))
+	for n := range maxUnsettledStarts {
+		if err := service.Wait(); err == nil || service.ProcessState.ExitCode() != 2 {
+			t.Fatalf("start %d of the failing program ended with %v", n+1, err)
+		}
+		service = run()
+	}
+	server.nextConnected(t, first, "1.0.0")
+}
+
+// The supervisor puts the program back that the failing one replaced.
+func TestFailingUpgradeUnderSuperviseIsUndone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the executor")
+	}
+	program := buildExecutorVersion(t, "1.0.0")
+	original := readProgram(t, program)
+	server := &fakeDeviceServer{added: make(chan struct{}, 1)}
+	http := httptest.NewServer(server)
+	defer http.Close()
+	configDir := t.TempDir()
+	stop := startSupervise(t, program, configDir, deviceConfig(t, http.URL, configDir, t.TempDir()))
+	defer stop()
+
+	first := server.versionConnected(t, "1.0.0")
+	upgradeOverConnection(t, first, "2.0.0", failingProgram(t))
+	server.nextConnected(t, first, "1.0.0")
+	if !bytes.Equal(readProgram(t, program), original) {
+		t.Fatal("the program the supervisor starts is not the one from before the upgrade")
 	}
 }

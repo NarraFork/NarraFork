@@ -170,6 +170,8 @@ func run(ctx context.Context, ready func()) error {
 			if program == installed && handoff == nil {
 				stored.runStoredUpgrade()
 			}
+			settled := time.AfterFunc(settleAfter, stored.settle)
+			defer settled.Stop()
 		}
 	}
 	// Under supervise: set once this executor drains (see slots.go).

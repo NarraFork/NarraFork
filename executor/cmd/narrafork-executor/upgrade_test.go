@@ -218,6 +218,26 @@ func TestStoredUpgradeAppliesOnlyToTheProgramItUpgraded(t *testing.T) {
 		t.Fatalf("switched to %v, a restart would run %s", ran, upgraded)
 	}
 
+	if rec, ok := u.read(); !ok || rec.UnsettledStarts != 1 || rec.Previous != nil {
+		t.Fatalf("record of the first upgrade: %+v", rec)
+	}
+	// Upgraded again: goes back to the last program that worked, which stays.
+	settled := newStoredUpgrades(filepath.Join(dir, "registration"), installed, upgraded)
+	settled.reexec = u.reexec
+	settled.settle()
+	for _, version := range []string{"2.1.0", "2.2.0"} {
+		if err := apply(settled, version); err != nil {
+			t.Fatal(err)
+		}
+		if rec, ok := u.read(); !ok || rec.Previous == nil || rec.Previous.Version != "2.0.0" {
+			t.Fatalf("record of %s: %+v", version, rec)
+		}
+	}
+	if _, err := os.Stat(upgraded); err != nil {
+		t.Fatalf("the program to go back to is gone: %v", err)
+	}
+	upgraded = u.current()
+
 	// A later upgrade that cannot take over leaves the earlier one in place.
 	u.reexec = func(string, string) error { return errors.New("busy") }
 	if err := apply(u, "3.0.0"); err == nil {
@@ -245,6 +265,73 @@ func TestStoredUpgradeAppliesOnlyToTheProgramItUpgraded(t *testing.T) {
 	write(installed, "version zero")
 	if got := u.current(); got != installed {
 		t.Fatalf("the installed program lost to an upgrade of another one: %s", got)
+	}
+}
+
+// A new program that keeps stopping is given up for the last one that worked.
+func TestStoredUpgradeIsGivenUpForTheOneItReplaced(t *testing.T) {
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "installed")
+	if err := os.WriteFile(installed, []byte("installed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registration := filepath.Join(dir, "registration")
+	// store records version as applied while running, without switching to it.
+	store := func(running, version string, starts int, previous *storedProgram) string {
+		t.Helper()
+		u := newStoredUpgrades(registration, installed, running)
+		if err := os.MkdirAll(u.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		name := storedProgramPrefix + version
+		if err := os.WriteFile(filepath.Join(u.dir, name), []byte(version), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := u.write(upgradeRecord{
+			InstalledSha256: digestOf([]byte("installed")),
+			storedProgram:   storedProgram{Program: name, Sha256: digestOf([]byte(version)), Version: version},
+			UnsettledStarts: starts,
+			Previous:        previous,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(u.dir, name)
+	}
+	service := newStoredUpgrades(registration, installed, installed)
+
+	first := store(installed, "2.0.0", maxUnsettledStarts-1, nil)
+	service.giveUpFailing()
+	if got := service.current(); got != first {
+		t.Fatalf("given up too early for %s", got)
+	}
+	// Settling is for the program that runs, and ends the count.
+	service.settle()
+	if rec, _ := service.read(); rec.UnsettledStarts == 0 {
+		t.Fatal("the installed program settled an upgrade that does not run")
+	}
+	newStoredUpgrades(registration, installed, first).settle()
+	worked, ok := service.read()
+	if !ok || worked.UnsettledStarts != 0 {
+		t.Fatalf("record after settling: %+v", worked)
+	}
+
+	second := store(first, "3.0.0", maxUnsettledStarts, &worked.storedProgram)
+	service.giveUpFailing()
+	if got := service.current(); got != first {
+		t.Fatalf("went back to %s, want the stored program that worked", got)
+	}
+	if _, err := os.Stat(second); !os.IsNotExist(err) {
+		t.Fatal("the failing program was kept")
+	}
+	service.giveUpFailing()
+	if got := service.current(); got != first {
+		t.Fatalf("the program that worked was given up too, for %s", got)
+	}
+
+	store(installed, "4.0.0", maxUnsettledStarts, nil)
+	service.giveUpFailing()
+	if got := service.current(); got != installed {
+		t.Fatalf("went back to %s, want the installed program", got)
 	}
 }
 
@@ -285,8 +372,31 @@ func TestSupervisedUpgradePutsTheProgramWhereTheSupervisorStartsIt(t *testing.T)
 	if err != nil || queued || installed() != next {
 		t.Fatalf("install = %v, %v; the path holds %q", queued, err, installed())
 	}
-	if _, err := os.Stat(request); err != nil {
+	previous, err := os.ReadFile(request)
+	if err != nil {
 		t.Fatalf("the supervisor was not asked: %v", err)
+	}
+	// The program it names can be put back, also when the new one is gone.
+	if err := putBackProgram(u.program, string(previous)); err != nil || installed() != "old" {
+		t.Fatalf("putting the previous program back: %v; the path holds %q", err, installed())
+	}
+	for _, other := range []string{string(previous), request, filepath.Join(configDir, filepath.Base(string(previous)))} {
+		if err := putBackProgram(u.program, other); err == nil || installed() != "old" {
+			t.Fatalf("%s was put in the program's place (error %v)", other, err)
+		}
+	}
+	if _, err := apply(next); err != nil {
+		t.Fatal(err)
+	}
+	if previous, err = os.ReadFile(request); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(u.program)
+	if err := putBackProgram(u.program, string(previous)); err != nil || installed() != "old" {
+		t.Fatalf("with the new program gone: %v; the path holds %q", err, installed())
+	}
+	if _, err := apply(next); err != nil {
+		t.Fatal(err)
 	}
 	if err := writeDrainMarker(drainMarker(registration, 1), drainConfirmed); err != nil {
 		t.Fatal(err)

@@ -67,6 +67,10 @@ commands keep running; foreground commands and transfers in progress are interru
   own `/usr/local/bin`. The installed program starts it again after a restart.
   Installing any other version with the install command replaces it.
 - On Windows it replaces the installed program, and `supervise` hands over to it.
+- A new program that stops three times before it has run for a minute is given up,
+  and the one it replaced runs again. On Windows the supervisor does this; one still
+  running from an older version can do it only once the service has been restarted.
+  A program that runs but cannot connect is not detected.
 - An executor started with `--disable-shell` refuses: a server that could replace it
   could run anything after all. Such a device, and one whose executor predates this,
   is upgraded by re-running the install command.
