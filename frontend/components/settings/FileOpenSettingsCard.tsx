@@ -114,7 +114,7 @@ export function FileOpenSettingsCard() {
 		if (errKind) {
 			setFormError(
 				errKind === "limit"
-					? t("fileOpenEmpty")
+					? t("fileOpenLimit")
 					: errKind === "label"
 						? t("fileOpenValidationLabel")
 						: errKind === "command"
