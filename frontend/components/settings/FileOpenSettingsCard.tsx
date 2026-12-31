@@ -125,7 +125,7 @@ export function FileOpenSettingsCard() {
 		}
 		setFormError(null);
 		const next = addOrUpdateOpener(config, { label, command, args }, editingId);
-		if ((await persistResult(next)) !== false) resetForm();
+		if ((await persist(next)) !== false) resetForm();
 	};
 
 	const removeOpener = async (id: string) => {

@@ -66,6 +66,7 @@ const uiPreferences: UIPreferences = {
 	composerPasteAttachmentChars: 5_000,
 	setupWizardCompleted: true,
 	navLayout: { items: [] },
+	fileOpenConfig: { defaults: {}, openers: [] },
 	narratorToolbarLayout: { items: [] },
 	hiddenPluginOverlays: [],
 	gitIdentityContextMenu: false,

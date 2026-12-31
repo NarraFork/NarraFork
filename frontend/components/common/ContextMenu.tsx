@@ -90,19 +90,13 @@ export function ContextMenu({ x, y, items, onClose, ariaLabel }: ContextMenuProp
 				<div style={{ position: "fixed", left: x, top: y, width: 0, height: 0 }} />
 			</Menu.Target>
 			<Menu.Dropdown aria-label={ariaLabel} miw={160}>
-				<ContextMenuEntries items={items} zIndex={Z.contextMenu + 1} />
+				<ContextMenuEntries items={items} />
 			</Menu.Dropdown>
 		</Menu>
 	);
 }
 
-function ContextMenuEntries({
-	items,
-	zIndex,
-}: {
-	items: readonly ContextMenuItem[];
-	zIndex: number;
-}) {
+function ContextMenuEntries({ items }: { items: readonly ContextMenuItem[] }) {
 	return items.map((item) => (
 		<Fragment key={item.key}>
 			{item.dividerBefore && <Menu.Divider />}
@@ -117,8 +111,8 @@ function ContextMenuEntries({
 							{item.label}
 						</Menu.Item>
 					</Menu.Sub.Target>
-					<Menu.Sub.Dropdown withinPortal zIndex={zIndex} miw={200}>
-						<ContextMenuEntries items={item.children} zIndex={zIndex} />
+					<Menu.Sub.Dropdown miw={200}>
+						<ContextMenuEntries items={item.children} />
 					</Menu.Sub.Dropdown>
 				</Menu.Sub>
 			) : (
