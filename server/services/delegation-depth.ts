@@ -22,6 +22,11 @@ export { MAX_DELEGATION_DEPTH };
  * nesting is refused rather than walked.
  */
 export async function delegationDepthOf(narratorId: string): Promise<number> {
+	return delegationDepthNow(narratorId, db);
+}
+
+/** The same walk inside the caller's transaction. */
+export function delegationDepthNow(narratorId: string, store: Pick<typeof db, "select">): number {
 	let depth = 0;
 	let currentId: string | null = narratorId;
 	const seen = new Set<string>();
@@ -29,7 +34,7 @@ export async function delegationDepthOf(narratorId: string): Promise<number> {
 		if (seen.has(currentId) || seen.size >= MAX_POLICY_SOURCE_DEPTH)
 			throw new Error("Subagent parent chain is cyclic or too deep");
 		seen.add(currentId);
-		const row: { type: string; parentNarratorId: string | null } | undefined = await db
+		const row: { type: string; parentNarratorId: string | null } | undefined = store
 			.select({ type: narrators.type, parentNarratorId: narrators.parentNarratorId })
 			.from(narrators)
 			.where(eq(narrators.id, currentId))

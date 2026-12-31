@@ -594,12 +594,20 @@ export async function resolveNarratorGitTarget(
 		await cacheLocalWorkspaceContext(
 			narratorId,
 			narrator,
-			localWorkspaceContext(workspace.cwd, narrator.workspaceRevision, projectId, {
-				rootPath: probe.rootPath,
-				repositoryPath: probe.repositoryPath,
-				workspaceKey: workspace.workspaceKey,
-				repositoryKey: workspace.repositoryKey,
-			}),
+			// Same project rule as `workspaceContextService.get`, the other writer of this cache: the
+			// session's own `contextProjectId`, never the project derived from its directory. With
+			// different rules the two rewrite the row in turn for as long as a Git view is open.
+			localWorkspaceContext(
+				workspace.cwd,
+				narrator.workspaceRevision,
+				narrator.contextProjectId ?? undefined,
+				{
+					rootPath: probe.rootPath,
+					repositoryPath: probe.repositoryPath,
+					workspaceKey: workspace.workspaceKey,
+					repositoryKey: workspace.repositoryKey,
+				},
+			),
 		);
 	}
 	if (backend.kind === "local" && (!metadataDiscovery || !binding)) {

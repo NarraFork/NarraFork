@@ -7,6 +7,7 @@ import {
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
+	projects,
 } from "../../db/schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
@@ -19,6 +20,7 @@ import * as alias from "../subagent-alias";
 // Real creation and worker reads use only the file-backed tests/preload.ts database.
 let parentId: string;
 let restore: Array<() => void> = [];
+const projectIds: string[] = [];
 let warnings: Array<Record<string, unknown>> = [];
 
 beforeEach(async () => {
@@ -54,6 +56,7 @@ afterEach(async () => {
 	])
 		await db.delete(table).where(eq(table.narratorId, parentId));
 	await db.delete(narrators).where(eq(narrators.id, parentId));
+	for (const id of projectIds.splice(0)) await db.delete(projects).where(eq(projects.id, id));
 });
 
 const children = () =>
@@ -72,6 +75,20 @@ function duringCreation(change: (attempt: number) => void) {
 	restore.push(() => spy.mockRestore());
 	return () => attempt;
 }
+async function newProject() {
+	const id = generateId();
+	const now = new Date().toISOString();
+	await db.insert(projects).values({
+		id,
+		name: "Subagent project",
+		gitPath: process.env.HOME as string,
+		createdAt: now,
+		updatedAt: now,
+	});
+	// After the narrators that point at it.
+	projectIds.push(id);
+	return id;
+}
 const create = ({ originToolCallId, title }: { originToolCallId?: string; title?: string } = {}) =>
 	narratorService.createSubagent({
 		parentNarratorId: parentId,
@@ -82,36 +99,90 @@ const create = ({ originToolCallId, title }: { originToolCallId?: string; title?
 	});
 
 describe("subagent creation while its parent changes", () => {
-	test("a tightened permission mode reaches the child, which is created once", async () => {
-		const attempts = duringCreation((attempt) => {
-			if (attempt === 1) setParent({ permissionMode: "readOnly" });
-		});
+	test("the child takes what the parent has at the insert, without another attempt", async () => {
+		const attempts = duringCreation(() =>
+			setParent({ permissionMode: "readOnly", reasoningEffort: "high", codeModeOverride: "on" }),
+		);
 		const child = await create();
-		expect(attempts()).toBe(2);
-		expect(child.permissionMode).toBe("readOnly");
+		expect(attempts()).toBe(1);
+		expect(child).toMatchObject({ permissionMode: "readOnly", codeModeOverride: "on" });
 		expect(children().map((row) => row.id)).toEqual([child.id]);
+		expect(warnings).toEqual([]);
+	});
+
+	test("a parent that may no longer delegate refuses at the insert", async () => {
+		const attempts = duringCreation(() =>
+			setParent({ traits: withRuntimePolicyTrait([], { version: 1, deny: ["spawnAgent"] }) }),
+		);
+		await expect(create()).rejects.toThrow("does not allow spawning agents");
+		expect(attempts()).toBe(1);
+		expect(children()).toEqual([]);
+	});
+
+	test("a project that stops allowing agents refuses at the insert too", async () => {
+		const projectId = await newProject();
+		setParent({ contextProjectId: projectId });
+		duringCreation(() => {
+			db.update(projects)
+				.set({ traits: withRuntimePolicyTrait([], { version: 1, deny: ["spawnAgent"] }) })
+				.where(eq(projects.id, projectId))
+				.run();
+		});
+		await expect(create()).rejects.toThrow("does not allow spawning agents");
+		expect(children()).toEqual([]);
+	});
+
+	test("a parent deleted meanwhile gets no child", async () => {
+		duringCreation(() => setParent({ deletedAt: new Date().toISOString() }));
+		await expect(create()).rejects.toMatchObject({ code: "NOT_FOUND" });
+		expect(children()).toEqual([]);
+	});
+
+	test("refilling the parent's cached workspace is not a change", async () => {
+		const cached = (contextProjectId?: string) => ({
+			revision: 0,
+			deviceId: "local",
+			cwd: process.env.HOME as string,
+			pathFlavor: "posix" as const,
+			contextKey: "same-directory",
+			contextProjectId,
+			capabilities: { switchDirectory: true },
+		});
+		const attempts = duringCreation((attempt) =>
+			setParent({ workspaceContext: cached(attempt % 2 ? "derived-project" : undefined) }),
+		);
+		const child = await create();
+		expect(attempts()).toBe(1);
+		expect(warnings).toEqual([]);
+		expect(children().map((row) => row.id)).toEqual([child.id]);
+	});
+
+	test("a switched project is read again, and the child joins the new one", async () => {
+		const projectId = await newProject();
+		const attempts = duringCreation((attempt) => {
+			if (attempt === 1) setParent({ contextProjectId: projectId });
+		});
+		expect((await create()).contextProjectId).toBe(projectId);
+		expect(attempts()).toBe(2);
 		expect(warnings).toEqual([
 			{
 				operation: "narrator.createSubagent",
 				parentNarratorId: parentId,
 				originToolCallId: null,
-				fields: ["permissionMode"],
+				fields: ["contextProjectId"],
 				attempt: 1,
 				retry: true,
 			},
 		]);
 	});
 
-	test("a parent that may no longer delegate refuses instead of retrying past it", async () => {
-		duringCreation((attempt) => {
-			if (attempt === 1)
-				setParent({
-					traits: withRuntimePolicyTrait([], { version: 1, deny: ["spawnAgent"] }),
-				});
+	test("a caller that names no device gets the one the parent switched to", async () => {
+		const attempts = duringCreation((attempt) => {
+			if (attempt === 1) setParent({ defaultDeviceId: "remote-box", workspaceRevision: 1 });
 		});
-		await expect(create()).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
-		expect(children()).toEqual([]);
-		expect(warnings).toMatchObject([{ fields: ["traits"], retry: true }]);
+		expect((await create()).defaultDeviceId).toBe("remote-box");
+		expect(attempts()).toBe(2);
+		expect(warnings).toMatchObject([{ fields: ["defaultDeviceId"] }]);
 	});
 
 	async function executingAgent() {
@@ -151,11 +222,12 @@ describe("subagent creation while its parent changes", () => {
 		return callId;
 	}
 
-	test("a local Agent keeps its admitted directory when the parent switches devices", async () => {
+	test("a local Agent keeps its admitted directory when the parent switches directory and device", async () => {
 		const { agentTool } = await import("../../lib/agent/tools/task");
 		const callId = await executingAgent();
 		const attempts = duringCreation((attempt) => {
-			if (attempt === 1) setParent({ defaultDeviceId: "remote-box" });
+			if (attempt === 1)
+				setParent({ cwd: "/moved", defaultDeviceId: "remote-box", workspaceRevision: 1 });
 		});
 		// Exercise the real tool, runner and insert, but do not start a model run.
 		const insert = narratorService.createSubagent.bind(narratorService);
@@ -184,7 +256,7 @@ describe("subagent creation while its parent changes", () => {
 			},
 		);
 		expect(result.output).toContain("stop after insert");
-		expect(attempts()).toBe(2);
+		expect(attempts()).toBe(1);
 		expect(children().map((row) => [row.defaultDeviceId, row.cwd])).toEqual([["local", cwd]]);
 	});
 
@@ -202,11 +274,11 @@ describe("subagent creation while its parent changes", () => {
 	});
 
 	test("a parent that never settles fails after a few attempts and says what changed", async () => {
-		const attempts = duringCreation((attempt) => setParent({ cwd: `/moved-${attempt}` }));
+		const attempts = duringCreation((attempt) => setParent({ defaultDeviceId: `box-${attempt}` }));
 		await expect(create()).rejects.toMatchObject({
 			code: "RUNTIME_READ_CONFLICT",
-			message: "Runtime state changed while reading (cwd)",
-			fields: ["cwd"],
+			message: "Runtime state changed while reading (defaultDeviceId)",
+			fields: ["defaultDeviceId"],
 		});
 		expect(attempts()).toBe(4);
 		expect(children()).toEqual([]);

@@ -59,6 +59,7 @@ import { FileWorktreeJournal } from "./narrator-worktree-journal";
 import { worktreeResourceId } from "./narrator-worktree-resource-store";
 import { narratorWorktreeService } from "./narrator-worktree-runtime";
 import { NarratorWorktreeService } from "./narrator-worktree-service";
+import { syncNarratorProjectLinks } from "./project-index";
 import { cacheLocalWorkspaceContext, workspaceContextService } from "./workspace-context-service";
 
 // The singleton starts asynchronously; await it before a fixture captures its handle.
@@ -271,6 +272,36 @@ describe("missing checkout durable worktree listing", () => {
 		expect(await cacheLocalWorkspaceContext(narratorId, snapshot, reordered)).toBe(true);
 		const stored = await db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) });
 		expect(JSON.stringify(stored?.workspaceContext)).toBe(JSON.stringify(context));
+	});
+	test("Git reads and session reads leave one cached workspace for a directory's project", async () => {
+		// The usual session: no project of its own, its directory belongs to one.
+		await syncNarratorProjectLinks(narratorId);
+		const stored = async () =>
+			(await db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) }))
+				?.workspaceContext;
+		const readGit = () => authorizeGitTargetForPrincipal(actor(), { narratorId }, "read", signal());
+
+		const derivedProjectId = (await readGit()).contextProjectId;
+		if (!derivedProjectId) throw new Error("Fixture directory has no project");
+		scanProjectIds.push(derivedProjectId);
+		const first = await stored();
+		expect(first?.git?.repositoryPath).toBe(join(repo, ".git"));
+		expect(first?.contextProjectId).toBeUndefined();
+		await workspaceContextService.get(narratorId);
+		expect(await stored()).toEqual(first);
+		await readGit();
+		expect(await stored()).toEqual(first);
+	});
+	test("a session's own project stays in its cached workspace", async () => {
+		const projectId = await project(repo);
+		await db
+			.update(narrators)
+			.set({ contextProjectId: projectId })
+			.where(eq(narrators.id, narratorId));
+		await authorizeGitTargetForPrincipal(actor(), { narratorId }, "read", signal());
+		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) });
+		expect(row?.workspaceContext?.contextProjectId).toBe(projectId);
+		expect((await workspaceContextService.get(narratorId)).contextProjectId).toBe(projectId);
 	});
 	test("late discovery CAS cannot overwrite a committed cwd/revision transition", async () => {
 		const snapshot = await db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) });

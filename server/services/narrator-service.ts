@@ -9,6 +9,7 @@ import {
 import type { MessageOriginOptions } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { foldHandle } from "@shared/narrator-handle";
+import type { ReplyContext } from "@shared/reply-context";
 import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	inferWorkspacePathFlavor,
@@ -2261,11 +2262,11 @@ export const narratorService = {
 	},
 
 	/**
-	 * Creates a subagent from its parent's current state. Permission mode, ceiling, workspace and
-	 * ownership are read before the insert and compared inside it. When one of them changed in
-	 * between, nothing was written, so the whole preparation runs again: the child gets what the
-	 * parent has now, never the values of the lost attempt, and a parent that may no longer
-	 * create it (stopped call, tightened ceiling) refuses with its own error.
+	 * Creates a subagent from its parent's current state. What the child inherits is read from
+	 * the parent inside the insert transaction, so it is always what the parent has at that
+	 * moment, and a parent that may no longer delegate refuses there. Only facts that need work
+	 * before the transaction (`preparedFrom`) are read earlier and compared inside it; when one
+	 * of them changed, nothing was written and the preparation runs again.
 	 */
 	async createSubagent(input: CreateSubagentInput) {
 		return withNarratorWorkAdmission(input.parentNarratorId, async () => {
@@ -2285,24 +2286,14 @@ export const narratorService = {
 		if (input.subagentOriginKind === "standalone" && input.originToolCallId != null) {
 			throw new ValidationError("Standalone subagents cannot have an Agent tool-call origin");
 		}
-		const parent = await this.getById(input.parentNarratorId);
-
-		// Creation backstop for nesting: the level comes from the parent chain as well as
-		// from the parent's stamped ceiling, so neither a lost stamp nor a loosened layer
-		// lets a subagent at the deepest level create a third one.
-		const { delegationDepthOf, DELEGATION_DEPTH_LIMIT_MESSAGE } =
+		const { delegationDepthNow, DELEGATION_DEPTH_LIMIT_MESSAGE } =
 			await import("./delegation-depth");
-		const { resolveNarratorRuntimePolicy } = await import("./trait-layer-service");
-		const parentPolicy = await resolveNarratorRuntimePolicy(parent.id);
-		const parentDepth = Math.max(await delegationDepthOf(parent.id), parentPolicy.delegationDepth);
-		if (parentDepth >= MAX_DELEGATION_DEPTH) {
-			throw new ValidationError(DELEGATION_DEPTH_LIMIT_MESSAGE);
-		}
-		if (!parentPolicy.capabilities.spawnAgent) {
-			throw new ValidationError(
-				"This narrator's capability ceiling does not allow spawning agents",
-			);
-		}
+		const { resolveNarratorRuntimePolicyNow } = await import("./trait-layer-service");
+		const preparedFrom = await this.getColumns(input.parentNarratorId, {
+			contextProjectId: true,
+			taskBackend: true,
+			defaultDeviceId: true,
+		});
 		let assertOrigin: ((tx: NarratorCreationTransaction) => void) | undefined;
 		if (input.originToolCallId != null) {
 			const origin = await readQueryFirst(
@@ -2361,73 +2352,18 @@ export const narratorService = {
 		const now = new Date().toISOString();
 		const id = generateId();
 
-		let basePermMode = input.permissionMode ?? parent.permissionMode ?? "default";
-		if (parseTraits(parent.traits).includes("plan")) {
-			const parentRelaxed = resolveInitialRelaxedPlan({
-				permissionMode: parent.permissionMode,
-				explicit: parent.relaxedPlan ?? undefined,
-				defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
-			});
-			basePermMode = parentRelaxed ? (parent.permissionMode ?? "default") : "readOnly";
-		}
-		const resolvedPermMode = basePermMode as
-			"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
-		const resolvedRelaxedPlan = resolveInitialRelaxedPlan({
-			permissionMode: resolvedPermMode,
-			explicit: parent.relaxedPlan ?? undefined,
-			defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
-		});
-
 		// Store the pool-authorized reference, never the provider chosen during preflight.
 		const storedModel = formatModelSelection(
 			requireModelSelection(input.model?.trim() || FOLLOW_PARENT_MODEL),
 		);
-		// A following child stores no tier of its own: it reads the parent's override
-		// live at run time (subagentRunReasoningEffort), so a later parent change
-		// reaches it. Copying it here would freeze a snapshot that then outranks the
-		// parent forever. Pinned children keep the creation-time copy.
-		// Never固化 the resolved default here.
-		const resolvedReasoningEffort =
-			input.reasoningEffort ??
-			(storedModel === FOLLOW_PARENT_MODEL ? null : (parent.reasoningEffort ?? null));
-
 		// The template is compiled into an ordinary ceiling trait; the parent's own
 		// restrictions are not copied but followed live through the registered
 		// policy source, so a later tightening of the parent reaches the child.
 		const preset =
 			input.runtimePolicy ??
 			(await compileDelegationCeiling(input.subagentType, {
-				outlineSession: parent.taskBackend === "outline",
+				outlineSession: preparedFrom.taskBackend === "outline",
 			}));
-		const runtimePolicy = nestedCeiling(
-			withDelegationDepth(
-				editDelegationPolicy(preset, { capabilities: input.capabilities }),
-				parentDepth + 1,
-			),
-			parentDepth > 0 ? parentPolicy : null,
-		);
-		const parentLineage = codexLineageFromTraits(parent.traits);
-		const rootTurnId = input.rootTurnId ?? input.parentTurnId ?? parentLineage?.rootTurnId;
-		const rootSessionId =
-			parentLineage?.sessionId ??
-			promptCacheKeyFromTraits(parent.traits) ??
-			parent.apiConversationId ??
-			undefined;
-		const lineage = {
-			kind: "subagent" as const,
-			// Codex-only root session/cache lineage. The generic prompt-cache-key trait
-			// belongs to full-prefix side forks and must not leak into other providers.
-			...(rootSessionId ? { sessionId: rootSessionId } : {}),
-			...(parent.apiConversationId ? { parentThreadId: parent.apiConversationId } : {}),
-			...(input.parentTurnId ? { parentTurnId: input.parentTurnId } : {}),
-			...(rootTurnId ? { rootTurnId } : {}),
-			agentName: `${parentLineage?.agentName ?? "/root"}/${id}`,
-		};
-		const subTraits = withCodexLineageTrait(
-			withRuntimePolicyTrait(["standalone"], runtimePolicy),
-			lineage,
-		);
-		const preloadTools = subagentPreloadTools(runtimePolicy, parentPolicy);
 		// The delegator is the policy/model source and the controller; the model pool
 		// the child follows the source within is fixed now, from the template.
 		const runtimeRegistration = {
@@ -2436,146 +2372,188 @@ export const narratorService = {
 		};
 
 		const creationWorkspace: CreationWorkspace = {
-			contextProjectId: parent.contextProjectId,
+			contextProjectId: preparedFrom.contextProjectId,
 			cwd: input.cwd,
-			defaultDeviceId: input.defaultDeviceId ?? parent.defaultDeviceId ?? null,
+			defaultDeviceId: input.defaultDeviceId ?? preparedFrom.defaultDeviceId ?? null,
 			...(input.workspaceDirectories && { workspaceDirectories: input.workspaceDirectories }),
 		};
 		const creationTarget = await narratorCreationWorkspaceTarget(creationWorkspace);
+		const insertChild = (tx: NarratorCreationTransaction, replyContext: ReplyContext) => {
+			assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
+			const parent = tx
+				.select()
+				.from(narrators)
+				.where(and(eq(narrators.id, input.parentNarratorId), isNull(narrators.deletedAt)))
+				.get();
+			if (!parent) throw new NotFoundError("Narrator", input.parentNarratorId);
+			assertNarratorSurfaceObservation(preparedFrom, parent, [
+				"contextProjectId",
+				"taskBackend",
+				// The Agent tool names its device; only other callers take the parent's.
+				...(input.defaultDeviceId == null ? (["defaultDeviceId"] as const) : []),
+			]);
+			assertOrigin?.(tx);
+
+			// Creation backstop for nesting: the level comes from the parent chain as well as
+			// from the parent's stamped ceiling, so neither a lost stamp nor a loosened layer
+			// lets a subagent at the deepest level create a third one.
+			const parentPolicy = resolveNarratorRuntimePolicyNow(parent.id, null, tx);
+			const parentDepth = Math.max(delegationDepthNow(parent.id, tx), parentPolicy.delegationDepth);
+			if (parentDepth >= MAX_DELEGATION_DEPTH) {
+				throw new ValidationError(DELEGATION_DEPTH_LIMIT_MESSAGE);
+			}
+			if (!parentPolicy.capabilities.spawnAgent) {
+				throw new ValidationError(
+					"This narrator's capability ceiling does not allow spawning agents",
+				);
+			}
+
+			let basePermMode = input.permissionMode ?? parent.permissionMode ?? "default";
+			if (parseTraits(parent.traits).includes("plan")) {
+				const parentRelaxed = resolveInitialRelaxedPlan({
+					permissionMode: parent.permissionMode,
+					explicit: parent.relaxedPlan ?? undefined,
+					defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
+				});
+				basePermMode = parentRelaxed ? (parent.permissionMode ?? "default") : "readOnly";
+			}
+			const resolvedPermMode = basePermMode as
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
+			const resolvedRelaxedPlan = resolveInitialRelaxedPlan({
+				permissionMode: resolvedPermMode,
+				explicit: parent.relaxedPlan ?? undefined,
+				defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
+			});
+
+			// A following child stores no tier of its own: it reads the parent's override
+			// live at run time (subagentRunReasoningEffort), so a later parent change
+			// reaches it. Copying it here would freeze a snapshot that then outranks the
+			// parent forever. Pinned children keep the creation-time copy.
+			// Never固化 the resolved default here.
+			const resolvedReasoningEffort =
+				input.reasoningEffort ??
+				(storedModel === FOLLOW_PARENT_MODEL ? null : (parent.reasoningEffort ?? null));
+
+			const runtimePolicy = nestedCeiling(
+				withDelegationDepth(
+					editDelegationPolicy(preset, { capabilities: input.capabilities }),
+					parentDepth + 1,
+				),
+				parentDepth > 0 ? parentPolicy : null,
+			);
+			const parentLineage = codexLineageFromTraits(parent.traits);
+			const rootTurnId = input.rootTurnId ?? input.parentTurnId ?? parentLineage?.rootTurnId;
+			const rootSessionId =
+				parentLineage?.sessionId ??
+				promptCacheKeyFromTraits(parent.traits) ??
+				parent.apiConversationId ??
+				undefined;
+			const lineage = {
+				kind: "subagent" as const,
+				// Codex-only root session/cache lineage. The generic prompt-cache-key trait
+				// belongs to full-prefix side forks and must not leak into other providers.
+				...(rootSessionId ? { sessionId: rootSessionId } : {}),
+				...(parent.apiConversationId ? { parentThreadId: parent.apiConversationId } : {}),
+				...(input.parentTurnId ? { parentTurnId: input.parentTurnId } : {}),
+				...(rootTurnId ? { rootTurnId } : {}),
+				agentName: `${parentLineage?.agentName ?? "/root"}/${id}`,
+			};
+			const subTraits = withCodexLineageTrait(
+				withRuntimePolicyTrait(["standalone"], runtimePolicy),
+				lineage,
+			);
+			const preloadTools = subagentPreloadTools(runtimePolicy, parentPolicy);
+			const created = tx
+				.insert(narrators)
+				.values({
+					id,
+					type: "subagent",
+					replyContext,
+					subagentType: input.subagentType,
+					variant: subagentVariant(input.subagentType),
+					traits: subTraits,
+					enabledTools: preloadTools.length > 0 ? preloadTools : undefined,
+					title: input.title ?? null,
+					titleSlug: storedTitleSlug(input.title),
+					model: storedModel,
+					permissionMode: resolvedPermMode,
+					reasoningEffort: resolvedReasoningEffort,
+					fastModeOverride: "inherit",
+					fastMode: legacyFastModeMirror("inherit"),
+					relaxedPlan: resolvedRelaxedPlan,
+					planReflectionAutoApproveOverride:
+						input.planReflectionAutoApproveOverride ??
+						parent.planReflectionAutoApproveOverride ??
+						"inherit",
+					dangerReflectionOverride: parent.dangerReflectionOverride ?? "inherit",
+					questionReflectionOverride:
+						input.questionReflectionOverride ?? parent.questionReflectionOverride ?? "inherit",
+					compactUsePrimaryModelOverride:
+						input.compactUsePrimaryModelOverride ??
+						parent.compactUsePrimaryModelOverride ??
+						"inherit",
+					codeModeOverride: input.codeModeOverride ?? parent.codeModeOverride ?? "inherit",
+					autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
+					behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
+					behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
+					// Its session's (D31): the task source reads the root's anyway; the copy keeps
+					// the row from claiming a backend its session does not have.
+					taskBackend: parent.taskBackend,
+					parentNarratorId: input.parentNarratorId,
+					originToolCallId: input.originToolCallId ?? null,
+					subagentOriginKind:
+						input.originToolCallId != null ? "tool" : (input.subagentOriginKind ?? null),
+					cwd: creationWorkspace.cwd,
+					contextProjectId: creationWorkspace.contextProjectId,
+					defaultDeviceId: creationWorkspace.defaultDeviceId,
+					...(creationWorkspace.workspaceDirectories && {
+						workspaceDirectories: creationWorkspace.workspaceDirectories,
+					}),
+					// A subagent is part of its parent's work, so its access is DELEGATED to the
+					// root rather than copied: `acl_root_narrator_id` is the only thing consulted
+					// when deciding who may read or drive it. That is what makes a later sharing
+					// change on the main session reach its subagents — there is nothing to
+					// propagate, because there is no copy. Copying used to be the approach, and
+					// sharing a parent afterwards silently left its subagents unreachable.
+					//
+					// Nested subagents point at the same root, so the chain is never walked on a
+					// decision path.
+					aclRootNarratorId: parent.aclRootNarratorId ?? input.parentNarratorId,
+					runtimeRegistrationJson: runtimeRegistration,
+					policySourceNarratorId: input.parentNarratorId,
+					// Kept because "whose work is this" is still read for listings, attribution
+					// and user deletion — it just no longer decides access.
+					ownerUserId: parent.ownerUserId,
+					// Frozen at their strictest values ON PURPOSE, not copied from the parent.
+					// Delegation means these are never consulted, and a copy that cannot follow
+					// the root is a trap: any future code path that reads them instead of the
+					// judged row would get a stale snapshot that may be WIDER than the root.
+					// Pinning them here makes such a mistake fail closed instead of leaking.
+					visibility: "private",
+					writeAudience: "owner",
+					inheritMode: "fresh",
+					status: "working",
+					createdAt: now,
+					updatedAt: now,
+				})
+				.returning()
+				.all();
+			const blobs = insertNarratorContextBlobsSync(tx, id, {
+				systemPrompt: input.systemPrompt ?? null,
+			});
+			ensureCommunicationNodeTx(tx, id, input.parentNarratorId);
+			return created.map((row) => narratorRecordFromRow(row, blobs));
+		};
 		return withWorkspaceAdmission(creationTarget, async () => {
 			// Legacy initialization is a write: resource admission must accept creation first.
-			const replyContext = await ensureReplyContext(parent.id);
+			const replyContext = await ensureReplyContext(input.parentNarratorId);
 			// IMMEDIATE + retry: this section reads (parent, origin, project) before it inserts.
 			// Deferred, the insert has to upgrade a read snapshot, which SQLite refuses at once
 			// ("database is locked") when a worker connection committed in between — parallel
 			// Agent calls made that routine. The id is fixed above, so a retry is the same row.
 			const [narrator] = await withDbRetry(
 				async () =>
-					db.transaction(
-						(tx) => {
-							assertCreationProject(tx, creationProjectObservations.get(creationWorkspace));
-							assertNarratorSurfaceObservation(
-								parent,
-								decodeNarratorBlobJson(
-									tx.query.narrators
-										.findFirst({
-											...narratorRecordQueryOptions(),
-											where: eq(narrators.id, parent.id),
-										})
-										.sync(),
-								),
-								[
-									"runtimeRegistrationJson",
-									"policySourceNarratorId",
-									"cwd",
-									"workspaceContext",
-									"workspaceRevision",
-									"id",
-									"permissionMode",
-									"traits",
-									"relaxedPlan",
-									"reasoningEffort",
-									"taskBackend",
-									"contextProjectId",
-									"defaultDeviceId",
-									"planReflectionAutoApproveOverride",
-									"dangerReflectionOverride",
-									"questionReflectionOverride",
-									"compactUsePrimaryModelOverride",
-									"codeModeOverride",
-									"autoContinuationOverride",
-									"behaviorFenceIntervalOverride",
-									"behaviorFenceAttachOverride",
-									"aclRootNarratorId",
-									"ownerUserId",
-								],
-							);
-							assertOrigin?.(tx);
-							const created = tx
-								.insert(narrators)
-								.values({
-									id,
-									type: "subagent",
-									replyContext,
-									subagentType: input.subagentType,
-									variant: subagentVariant(input.subagentType),
-									traits: subTraits,
-									enabledTools: preloadTools.length > 0 ? preloadTools : undefined,
-									title: input.title ?? null,
-									titleSlug: storedTitleSlug(input.title),
-									model: storedModel,
-									permissionMode: resolvedPermMode,
-									reasoningEffort: resolvedReasoningEffort,
-									fastModeOverride: "inherit",
-									fastMode: legacyFastModeMirror("inherit"),
-									relaxedPlan: resolvedRelaxedPlan,
-									planReflectionAutoApproveOverride:
-										input.planReflectionAutoApproveOverride ??
-										parent.planReflectionAutoApproveOverride ??
-										"inherit",
-									dangerReflectionOverride: parent.dangerReflectionOverride ?? "inherit",
-									questionReflectionOverride:
-										input.questionReflectionOverride ??
-										parent.questionReflectionOverride ??
-										"inherit",
-									compactUsePrimaryModelOverride:
-										input.compactUsePrimaryModelOverride ??
-										parent.compactUsePrimaryModelOverride ??
-										"inherit",
-									codeModeOverride: input.codeModeOverride ?? parent.codeModeOverride ?? "inherit",
-									autoContinuationOverride: parent.autoContinuationOverride ?? "inherit",
-									behaviorFenceIntervalOverride: parent.behaviorFenceIntervalOverride ?? null,
-									behaviorFenceAttachOverride: parent.behaviorFenceAttachOverride ?? "inherit",
-									// Its session's (D31): the task source reads the root's anyway; the copy keeps
-									// the row from claiming a backend its session does not have.
-									taskBackend: parent.taskBackend,
-									parentNarratorId: input.parentNarratorId,
-									originToolCallId: input.originToolCallId ?? null,
-									subagentOriginKind:
-										input.originToolCallId != null ? "tool" : (input.subagentOriginKind ?? null),
-									cwd: creationWorkspace.cwd,
-									contextProjectId: creationWorkspace.contextProjectId,
-									defaultDeviceId: creationWorkspace.defaultDeviceId,
-									...(creationWorkspace.workspaceDirectories && {
-										workspaceDirectories: creationWorkspace.workspaceDirectories,
-									}),
-									// A subagent is part of its parent's work, so its access is DELEGATED to the
-									// root rather than copied: `acl_root_narrator_id` is the only thing consulted
-									// when deciding who may read or drive it. That is what makes a later sharing
-									// change on the main session reach its subagents — there is nothing to
-									// propagate, because there is no copy. Copying used to be the approach, and
-									// sharing a parent afterwards silently left its subagents unreachable.
-									//
-									// Nested subagents point at the same root, so the chain is never walked on a
-									// decision path.
-									aclRootNarratorId: parent.aclRootNarratorId ?? input.parentNarratorId,
-									runtimeRegistrationJson: runtimeRegistration,
-									policySourceNarratorId: input.parentNarratorId,
-									// Kept because "whose work is this" is still read for listings, attribution
-									// and user deletion — it just no longer decides access.
-									ownerUserId: parent.ownerUserId,
-									// Frozen at their strictest values ON PURPOSE, not copied from the parent.
-									// Delegation means these are never consulted, and a copy that cannot follow
-									// the root is a trap: any future code path that reads them instead of the
-									// judged row would get a stale snapshot that may be WIDER than the root.
-									// Pinning them here makes such a mistake fail closed instead of leaking.
-									visibility: "private",
-									writeAudience: "owner",
-									inheritMode: "fresh",
-									status: "working",
-									createdAt: now,
-									updatedAt: now,
-								})
-								.returning()
-								.all();
-							const blobs = insertNarratorContextBlobsSync(tx, id, {
-								systemPrompt: input.systemPrompt ?? null,
-							});
-							ensureCommunicationNodeTx(tx, id, input.parentNarratorId);
-							return created.map((row) => narratorRecordFromRow(row, blobs));
-						},
-						{ behavior: "immediate" },
-					),
+					db.transaction((tx) => insertChild(tx, replyContext), { behavior: "immediate" }),
 				{ label: "narrator.createSubagent" },
 			);
 
