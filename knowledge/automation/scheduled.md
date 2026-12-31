@@ -67,7 +67,7 @@ verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
 - `update` 只在 cron、时区、次数、最后一天或 `enabled` 变了时才写 `nextRunAt`，否则不写，避免拿 Worker 读到的旧值盖掉运行的认领（`update`）。
 - 一次运行就是计划派给会话的一张单，`scheduled_task_runs` 那一行即派单本身（`scheduled-task-runs.ts`；`agent_message_tasks` 的派单人只能是会话，人没有收件箱，所以不用它）。状态（`shared/scheduled-task-run.ts`）：`running` 已派出、还没回单；`delivered` 会话用 `Send({resolve: 运行 ID, message})` 交回，正文存 `result`（截到 4000 字）；`undelivered` 会话停下了没交；`failed` 发不出去或会话出错；`skipped` 没派出去，`error` 写原因；`success` 只剩旧行，意思是「已派出」。
   - 行在发提示词之前写入，模型从消息任务段读到运行 ID（`scheduledRunContext`，有未交的运行时才出现），提示词正文不变。不依赖大纲开关。
-  - 没回单时先提醒一次再记 `undelivered`，和会话之间的派单共用一套（见[子代理](../agent/subagents.md)）。等后台任务、等自己派出去的活、等人回答时保持 `running`。迟到的回单仍会把 `undelivered`/`failed` 改成 `delivered`。
+  - 没回单时先提醒一次再记 `undelivered`，提醒只给定时任务，会话之间的派单不提醒（见[子代理](../agent/subagents.md)）。等后台任务、等自己派出去的活、等人回答时保持 `running`。迟到的回单仍会把 `undelivered`/`failed` 改成 `delivered`。
   - 崩溃或会话被删时没有运行结束可依，调度器每轮看未结束的运行（部分索引 `idx_scheduled_task_runs_open`），连续两轮都没动静才记 `undelivered`（`settleQuietRuns`），所以启动时不扫描。
   - 同一任务同时只有一次运行，`new` 模式也一样：上一次还在动就把这次记 `skipped`，已经不动了就先结束它再派（`skipWhilePreviousRunGoes`）。只剩后台任务在跑的，最多等 24 小时。
   - `lastStatus` 只由 `recordScheduledRun`、`settleScheduledRun` 跟着最近一次没被跳过的运行更新。

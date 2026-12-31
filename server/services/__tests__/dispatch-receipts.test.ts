@@ -5,8 +5,10 @@ import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import {
 	agentMessageTasks,
 	narratorBufferedMessages,
+	narratorCommunicationNodes,
 	narratorMessages,
 	narrators,
+	narratorToolCalls,
 	scheduledTaskRuns,
 	scheduledTasks,
 	users,
@@ -31,6 +33,8 @@ const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
 const { activeNarrators } = await import("../narrator-session-state");
+const { buildAgentMessageTaskContext, listAgentMessageTasks } =
+	await import("../agent-message-task-view");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const { compileDelegationCeiling } = await import("../custom-subagent-service");
@@ -67,6 +71,7 @@ const done: ExecuteLoopResult = {
 	completedAssistantTurn: true,
 	completedNaturally: true,
 };
+const says = (finalText: string): ExecuteLoopResult => ({ ...done, finalText });
 type Step = ExecuteLoopResult | ((options: ExecuteLoopOptions) => Promise<ExecuteLoopResult>);
 let wakes: string[] = [];
 
@@ -79,14 +84,17 @@ beforeEach(async () => {
 	settings.outline.replaceSpec = false;
 	const now = new Date().toISOString();
 	db.insert(users).values({ id: "u", username: "u", passwordHash: "x", createdAt: now }).run();
-	for (const id of ids)
+	for (const id of ids) {
+		const parentNarratorId = id === "boss" ? null : id === "child" ? "boss" : "child";
 		db.insert(narrators)
 			.values({
 				id,
 				title: `${id} title`,
 				type: id === "boss" ? "primary" : "subagent",
 				variant: id === "boss" ? "primary" : "subagent:general",
-				parentNarratorId: id === "boss" ? null : id === "child" ? "boss" : "child",
+				ownerUserId: "u",
+				aclRootNarratorId: id === "boss" ? null : "boss",
+				parentNarratorId,
 				traits: id === "boss" ? [] : ceiling,
 				model: MODEL,
 				cwd: process.env.HOME,
@@ -95,6 +103,15 @@ beforeEach(async () => {
 				updatedAt: now,
 			})
 			.run();
+		db.insert(narratorCommunicationNodes)
+			.values({
+				narratorId: id,
+				parentNarratorId,
+				originalParentNarratorId: parentNarratorId,
+				version: 1,
+			})
+			.run();
+	}
 	wakes = [];
 	spyOn(inbox, "wakeInboxIfEligible").mockImplementation(async (id) => {
 		wakes.push(id);
@@ -133,6 +150,56 @@ const receipt = (id: string) =>
 		.set({ receiptInboxId: `${id}-receipt` })
 		.where(eq(agentMessageTasks.sourceInboxId, id))
 		.run();
+let calls = 0;
+/** The rows of one tool call the session makes. */
+function toolCall(narratorId: string, toolName: string): string {
+	const id = `call-${++calls}`;
+	const createdAt = new Date().toISOString();
+	db.insert(narratorMessages)
+		.values({ id, narratorId, role: "assistant", contentJson: [], createdAt })
+		.run();
+	db.insert(narratorToolCalls)
+		.values({
+			id: `${id}-tool`,
+			narratorId,
+			messageId: id,
+			toolUseId: `${id}-use`,
+			toolName,
+			executionAttempt: 1,
+			executionIdentityVersion: 1,
+			status: "running",
+			createdAt,
+		})
+		.run();
+	return id;
+}
+/** A real Send from one session to another; the recipient reads it on its next run. */
+async function send(
+	callerNarratorId: string,
+	input: { id?: string; message: string; task?: string; resolve?: string },
+) {
+	const id = toolCall(callerNarratorId, "Send");
+	const result = await sendSubagentMessageDetailed({
+		callerNarratorId,
+		...input,
+		toolUseId: `${id}-use`,
+		toolCallBinding: { toolCallId: `${id}-tool`, attempt: 1 },
+		signal: new AbortController().signal,
+		locale: "en",
+	});
+	const [target] = result.targets;
+	if (target?.status === "failed") throw new Error(target.error);
+	return target;
+}
+/** Open message tasks, as "assigner>recipient". */
+const openTasks = () =>
+	db
+		.select()
+		.from(agentMessageTasks)
+		.all()
+		.filter((task) => task.receiptInboxId === null)
+		.map((task) => `${task.senderId}>${task.recipientId}`)
+		.sort();
 /** Notices about dispatches still queued for a session. */
 const queued = (narratorId: string) =>
 	db
@@ -199,40 +266,221 @@ test("a session without open dispatches ends in one pass", async () => {
 	expect(queued("boss")).toHaveLength(0);
 });
 
-test("a missing receipt is asked for once, and answered in time the assigner hears nothing", async () => {
+test("a session that stops to wait is left idle, and its last words reach the assigner", async () => {
 	dispatch("t1", "boss", "child");
-	const { passes } = await run("child", [
-		done,
+	const waiting = "The tests are written.\nI wait for the production change before I run them.";
+	expect((await run("child", [says(waiting)])).passes).toBe(1);
+	expect(reminders("child")).toHaveLength(0);
+	expect(queued("child")).toHaveLength(0);
+	const [notice, ...rest] = queued("boss");
+	expect(rest).toHaveLength(0);
+	expect(notice.text).toContain('Session "child title" (child) stopped');
+	expect(notice.text).toContain('- t1: "task t1"');
+	expect(notice.text).toContain(
+		"> The tests are written.\n> I wait for the production change before I run them.",
+	);
+	expect(notice.text).toContain(`Send({ resolve: "${notice.recipientMessageId}"`);
+	expect(wakes.filter((id) => id === "boss")).toHaveLength(1);
+	// The dispatch itself stays open for its receipt; the request is a task the other way round.
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+});
+
+test("the whole exchange: assigned, waiting, given the result, going on, receipt", async () => {
+	const { taskId } = await send("boss", { id: "child", message: "write the tests", task: "tests" });
+	await run("child", [says("Written. I wait for the change.")]);
+	const [request] = queued("boss");
+	await run("boss", [
 		async () => {
-			receipt("t1");
+			await send("boss", {
+				resolve: request.recipientMessageId ?? "",
+				message: "the change is in",
+			});
 			return done;
 		},
 	]);
-	expect(passes).toBe(2);
-	const [reminder] = reminders("child");
-	expect(reminder.contentText).toContain('Send({ resolve: "t1"');
-	expect(reminder.contentText).toContain("task t1");
+	expect(openTasks()).toEqual(["boss>child"]);
+	const { passes } = await run("child", [
+		async () => {
+			await send("child", { resolve: taskId, message: "all 12 pass" });
+			return done;
+		},
+	]);
+	expect(passes).toBe(1);
 	expect(queued("boss")).toHaveLength(0);
-	expect(wakes).not.toContain("boss");
+	const [inboxRow, ...more] = db
+		.select()
+		.from(narratorBufferedMessages)
+		.where(
+			and(
+				eq(narratorBufferedMessages.narratorId, "boss"),
+				eq(narratorBufferedMessages.state, "queued"),
+			),
+		)
+		.all();
+	expect(more).toHaveLength(0);
+	expect(inboxRow).toMatchObject({ kind: "agent_message", text: "all 12 pass" });
+	expect(openTasks()).toEqual([]);
 });
 
-test("still no receipt: the assigner is told once and woken; later runs repeat neither", async () => {
+test("while its request is open, no message to it starts another notice", async () => {
 	dispatch("t1", "boss", "child");
-	expect((await run("child", [done, done])).passes).toBe(2);
-	const [notice, ...rest] = queued("boss");
-	expect(rest).toHaveLength(0);
-	expect(notice.text).toContain("Not delivered");
-	expect(notice.text).toContain('"child title" (child)');
-	expect(notice.text).toContain("t1");
-	expect(wakes).toContain("boss");
+	await run("child", [says("waiting for the change")]);
+	const [request] = queued("boss");
+	await run("boss", [done]);
+	for (let round = 0; round < 5; round++) {
+		await send("boss", { id: "child", message: "not yet" });
+		await run("child", [says("still waiting")]);
+	}
+	// Nor does a person who chats with it.
+	await run("child", [says("hello, person")]);
+	expect(queued("boss")).toHaveLength(0);
+	expect(await inbox.hasWakeEligibleInboxWork("boss")).toBe(false);
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
 
-	wakes = [];
-	expect((await run("child", [done])).passes).toBe(1);
-	expect(reminders("child")).toHaveLength(1);
+	// Handed over: what it leaves unfinished now is news again.
+	await send("boss", { resolve: request.recipientMessageId ?? "", message: "the change is in" });
+	await run("child", [says("All 12 pass.")]);
 	expect(queued("boss")).toHaveLength(1);
-	expect(wakes).not.toContain("boss");
-	// The dispatch itself stays open for a late receipt.
-	expect(db.select().from(agentMessageTasks).get()?.receiptInboxId).toBeNull();
+	expect(queued("boss")[0].text).toContain("> All 12 pass.");
+	expect(await inbox.hasWakeEligibleInboxWork("boss")).toBe(true);
+});
+
+test("what a third session sends may be what it waited for: its next stop is told", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("waiting for the helper's schema")]);
+	await run("boss", [done]);
+	await send("helper", { id: "child", message: "here is the schema" });
+	await run("child", [says("All done, 12 pass.")]);
+	expect(queued("boss")).toHaveLength(1);
+	expect(queued("boss")[0].text).toContain("> All done, 12 pass.");
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+	await run("child", [says("anything else?")]);
+	expect(queued("boss")).toHaveLength(1);
+});
+
+test("a message sent before the request was read, and the receipt, take it back", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("waiting for the change")]);
+	await send("boss", { id: "child", message: "the change is in" });
+	expect(queued("boss")).toHaveLength(0);
+	expect(openTasks()).toEqual(["boss>child"]);
+
+	await run("child", [says("one test fails, I wait for a fix")]);
+	await run("boss", [done]);
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+	await send("child", { resolve: "t1", message: "it was the environment, all pass" });
+	expect(openTasks()).toEqual([]);
+});
+
+test("answering a request does not clear the assigner's own steps", async () => {
+	settings.outline.replaceSpec = true;
+	dispatch("t1", "boss", "child");
+	await writeAgentSteps("boss", [{ text: "change production", status: "doing" }]);
+	await run("child", [says("waiting")]);
+	const [request] = queued("boss");
+	await send("boss", { resolve: request.recipientMessageId ?? "", message: "here" });
+	await drainCommunicationWork();
+	expect((await readAgentSteps(["boss"])).get("boss")).toHaveLength(1);
+	settings.outline.replaceSpec = false;
+});
+
+test("handed over with a plain message, and the receipt forgotten: work done since is told", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("waiting for the change")]);
+	await run("boss", [done]);
+	await send("boss", { id: "child", message: "the change is in" });
+	await run("child", [
+		async () => {
+			toolCall("child", "Bash");
+			return says("All 12 pass.");
+		},
+	]);
+	expect(queued("boss")).toHaveLength(1);
+	expect(queued("boss")[0].text).toContain("> All 12 pass.");
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+
+	// Telling others and planning is what a waiting session does too.
+	await run("boss", [done]);
+	await send("boss", { id: "child", message: "not yet" });
+	await run("child", [
+		async () => {
+			toolCall("child", "Send");
+			toolCall("child", "Steps");
+			return says("still waiting");
+		},
+	]);
+	// Nor is work a person asked of it an answer to the request.
+	await run("child", [
+		async () => {
+			toolCall("child", "Read");
+			return says("here you are, person");
+		},
+	]);
+	expect(queued("boss")).toHaveLength(1);
+});
+
+test("a request is no debt: the assigner that leaves it open is neither reminded nor reported", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("waiting")]);
+	for (let round = 0; round < 3; round++)
+		expect((await run("boss", [says("later")])).passes).toBe(1);
+	expect(queued("child")).toHaveLength(0);
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+	// Also when the notice itself is gone, as in a restored backup.
+	db.delete(narratorBufferedMessages).run();
+	await run("boss", [says("later")]);
+	expect(queued("child")).toHaveLength(0);
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+});
+
+test("the request of an archived session leaves the lists, and comes back with it", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("waiting")]);
+	const listed = async (id: string) =>
+		(await listAgentMessageTasks(id)).tasks.map((task) => `${task.direction} ${task.peerId}`);
+	const status = (value: "archived" | "idle") =>
+		db.update(narrators).set({ status: value }).where(eq(narrators.id, "child")).run();
+	expect(await listed("boss")).toEqual(["received child", "sent child"]);
+	status("archived");
+	expect(await listed("boss")).toEqual(["sent child"]);
+	expect(await buildAgentMessageTaskContext("boss", "en")).not.toContain('"received"');
+	status("idle");
+	expect(await listed("boss")).toHaveLength(2);
+});
+
+test("several dispatches of one assigner make one request; each assigner gets its own", async () => {
+	dispatch("t1", "boss", "child");
+	dispatch("t2", "boss", "child");
+	dispatch("t3", "helper", "child");
+	await run("child", [says("waiting")]);
+	expect(queued("boss")).toHaveLength(1);
+	expect(queued("boss")[0].text).toContain("- t1:");
+	expect(queued("boss")[0].text).toContain("- t2:");
+	expect(queued("helper")).toHaveLength(1);
+	expect(queued("helper")[0].text).not.toContain("- t1:");
+});
+
+test("a session that asked with a task of its own is not asked for a second time", async () => {
+	dispatch("t1", "boss", "child");
+	dispatch("t2", "child", "boss");
+	for (let round = 0; round < 3; round++) {
+		await run("child", [says("I wait for t2")]);
+		await run("boss", [says("not now")]);
+	}
+	expect(openTasks()).toEqual(["boss>child", "child>boss"]);
+	expect(queued("boss")).toHaveLength(0);
+	expect(queued("child")).toHaveLength(0);
+});
+
+test("long or missing last words", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("x".repeat(5000))]);
+	expect(queued("boss")[0].text).toContain(`${"x".repeat(2000)}…`);
+	expect(queued("boss")[0].text).not.toContain("x".repeat(2001));
+	dispatch("t2", "boss", "helper");
+	await run("helper", [says("")]);
+	expect(queued("boss")[1].text).toContain("It left no words.");
+	expect(queued("boss")[1].text).not.toContain("(no output)");
 });
 
 test("the notice says how far the agent got, by its own step list", async () => {
@@ -242,7 +490,7 @@ test("the notice says how far the agent got, by its own step list", async () => 
 		{ text: "read the code", status: "done" },
 		{ text: "write the fix", status: "doing" },
 	]);
-	await run("child", [done, done]);
+	await run("child", [done]);
 	expect(queued("boss")[0].text).toContain(
 		'1/2 of its steps are done; it stopped at "write the fix".',
 	);
@@ -251,32 +499,41 @@ test("the notice says how far the agent got, by its own step list", async () => 
 
 test("the assigner reads the notice as a labelled system message on its next run", async () => {
 	dispatch("t1", "boss", "child");
-	await run("child", [done, done]);
+	await run("child", [done]);
 	await run("boss", [done]);
 	const row = db
 		.select()
 		.from(narratorMessages)
 		.where(eq(narratorMessages.narratorId, "boss"))
 		.all()
-		.find((message) => message.contentText?.includes("Not delivered"));
+		.find((message) => message.contentText?.includes("has no receipt yet"));
 	expect(row?.role).toBe("sys");
 	expect(JSON.stringify(readTestMessageContent(sqlite, row?.id ?? ""))).toContain(
-		"dispatch_undelivered",
+		"dispatch_stopped",
 	);
 	expect(queued("boss")).toHaveLength(0);
 });
 
-test("a session waiting for its own dispatch is left alone until that one is known undelivered", async () => {
+test("a session waiting for its own dispatch is left alone until that one stops too", async () => {
 	dispatch("t1", "boss", "child");
 	dispatch("t2", "child", "helper");
 	expect((await run("child", [done])).passes).toBe(1);
 	expect(reminders("child")).toHaveLength(0);
 	expect(queued("boss")).toHaveLength(0);
 
-	await run("helper", [done, done]);
+	// Each waits for the one above it: the top hears of it instead of nobody.
+	await run("helper", [says("I need the schema from you")]);
 	expect(queued("child")).toHaveLength(1);
-	expect((await run("child", [done, done])).passes).toBe(2);
+	await run("child", [says("I do not have the schema")]);
 	expect(queued("boss")).toHaveLength(1);
+	expect(queued("boss")[0].text).toContain("I do not have the schema");
+
+	// Set to work again, the helper may come back by itself: nothing to tell above.
+	await send("boss", { id: "child", message: "here it is" });
+	await send("child", { id: "helper", message: "here it is" });
+	db.update(narrators).set({ status: "working" }).where(eq(narrators.id, "helper")).run();
+	await run("child", [done]);
+	expect(queued("boss")).toHaveLength(0);
 });
 
 test("background work and an open question to a person count as waiting", async () => {
@@ -321,7 +578,7 @@ test("a run someone stopped leaves a note that does not start the assigner", asy
 	expect(await inbox.hasWakeEligibleInboxWork("boss")).toBe(false);
 
 	// Continued later and ended by itself: the assigner is told, this time to act on it.
-	await run("child", [done, done]);
+	await run("child", [done]);
 	expect(queued("boss")).toHaveLength(2);
 	expect(wakes).toContain("boss");
 });

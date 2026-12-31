@@ -58,6 +58,11 @@ import {
 	type RuntimeMailboxRow,
 } from "./runtime-queue-port";
 import { runAtomicWrite } from "./runtime-write";
+import {
+	openDispatchesBetween,
+	withdrawStopRequests,
+	withdrawUnreadStopRequests,
+} from "./stop-requests";
 
 // Resolve the current DB binding per operation (hot reload and isolated test repositories).
 export const inboxProcessTokenPrefix = hotSafe(
@@ -206,10 +211,14 @@ export async function enqueueInboxAgent(
 	if (result.status === "accepted") {
 		notifyAgentInboxChanged(delivery.recipientNarratorId);
 		if (options.messageTask) notifyAgentInboxChanged(delivery.sender.id);
-		if (options.messageTask?.kind === "resolve")
+		if (options.messageTask?.kind === "resolve") {
+			const { sourceMessageId } = options.messageTask;
 			void trackCommunicationWork(
-				import("../agent-steps").then((steps) => steps.clearStepsAfterReceipt(delivery.sender.id)),
+				import("../agent-steps").then((steps) =>
+					steps.clearStepsAfterReceipt(delivery.sender.id, sourceMessageId),
+				),
 			);
+		}
 	}
 	return result;
 }
@@ -339,6 +348,12 @@ function enqueueInboxAgentSqlite(
 					.where(eq(agentMessageTasks.sourceInboxId, task.sourceMessageId))
 					.run();
 			}
+		}
+		if (result.status === "accepted") {
+			const [from, to] = [delivery.sender.id, delivery.recipientNarratorId];
+			for (const statement of withdrawUnreadStopRequests(from, to)) tx.run(statement);
+			if (task?.kind === "resolve" && !tx.all(openDispatchesBetween(to, from)).length)
+				for (const statement of withdrawStopRequests(from, to)) tx.run(statement);
 		}
 		return result;
 	});

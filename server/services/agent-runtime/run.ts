@@ -660,6 +660,7 @@ interface RunOutcome {
 	separateHumanInput?: boolean;
 }
 
+const NO_OUTPUT = "(no output)";
 /** The reason of a cancel that only lets a queued message in. */
 const CUT_IN_REASON = "Interrupted by message";
 
@@ -690,6 +691,7 @@ async function reportDispatchesAtRunEnd(
 					: "ended",
 		locale,
 		result.hasError && !result.timedOut ? result.finalText : undefined,
+		result.finalText === NO_OUTPUT ? "" : result.finalText,
 	);
 }
 
@@ -712,7 +714,7 @@ async function finishRun(
 				? "Error: context length exceeded"
 				: cancelled && !outcome.finalText?.trim()
 					? cancelReason(run.cancel.signal)
-					: outcome.finalText) || "(no output)";
+					: outcome.finalText) || NO_OUTPUT;
 	const result: RunResult = {
 		started: true,
 		logicalRunId: run.logicalRunId,
