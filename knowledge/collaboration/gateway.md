@@ -29,7 +29,7 @@ keywords:
   - /new
   - /approve
 status: draft
-verified_at: 08c8a8e823a0141eb2c4cb31b096d8ddaad05a8d
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # IM 网关
 

@@ -35,7 +35,7 @@ keywords:
   - settings.codex.groups
   - Codex 账号分组
 status: draft
-verified_at: 18e3c147c
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # Codex
 

@@ -70,6 +70,8 @@ keywords:
   - TTFT
   - 上传耗时
   - uploadMs
+  - gatewayReceiveMs
+  - X-NarraFork-Request-Receive-Ms
   - 费用估算
   - token 重算
   - TOKEN_ACCOUNTING_VERSION
@@ -85,15 +87,16 @@ keywords:
   - ModelRouting.history
   - listModelRoutingHistory
 status: draft
-verified_at: 18e3c147c
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 用量与费用
 
 每次模型请求在 `api_requests` 留一行明细（token 分桶、费用、耗时、提供商/凭证/模型、归属），同时在同一事务里累加两个汇总：按用户的终身合计 `user_usage_totals` 和按日汇总 `usage_daily`。明细可以被清理，汇总不依赖明细存活。
 
 ## 关键规则
-- 使用记录中的 `upload_ms` 是 NarraFork 服务端本地发送请求的耗时，不是远端确认收到的时间。HTTP 只计 `undici:client:sendHeaders` 到同一请求的 `undici:request:bodySent`，WebSocket 计发送请求帧到写回调成功。系统缓冲、代理等会影响观测，不能把等到响应头的时间当上传，也不能据此断定带宽不足。
-- 桌面与移动端在 TTFT 下展示上传耗时。TTFT 为正且上传未超过它时显示占比；上传至少 1 秒且占比严格超过 50% 才提示上行带宽可能不足。缺失值不显示，CSV 留空，区别于真实的 0ms。此列只用于明细，不参与统计聚合和费用计算。
+- 使用记录中的 `upload_ms` 是 NarraFork 本地发送耗时。HTTP 配对同一请求的 `undici:client:sendHeaders` 和 `undici:request:bodySent`，WebSocket 计请求帧发送到写回调成功。若任一段与[主线程停顿](../platform/main-thread.md)重叠，本次请求的本地读数留空。传输可能在停顿期间继续，不能简单相减。
+- 本地缓冲可能掩盖代理转发时间。支持此约定的 HTTP 网关可在响应头 `X-NarraFork-Request-Receive-Ms` 中给出接收该请求体的耗时，不含排队或推理。例如 `X-NarraFork-Request-Receive-Ms: 1250`。只接受单个非负十进制整数，不能超过本次 HTTP 调用已用时间或 PostgreSQL 整数上限。`gateway_receive_ms` 只累计明确报告的值。未报告时留空，不拿等待响应头的时间推算。
+- 桌面、移动端和 CSV 分列两项。两段可能重叠，不能相加。TTFT 为正时，只取不超过 TTFT 的较大有效耗时算占比。耗时至少 1 秒且占比严格超过 50% 才提示上行带宽可能不足。旧记录不回填，缺失值在 CSV 留空，区别于实测的 0ms。这两项不参与统计聚合或费用计算。
 - `api_request_end` 写入 `api_requests` 的是请求当时的窗口和占比。若请求中途改窗口，回复元数据与[自动压缩](../flows/compaction.md)按当前有效窗口计算，不回写历史请求。
 - [主请求发起](loop.md)的 `api_request_start` 经 `narrator-event-handler.ts` 传给 `startApiRequest`。只有 `kind=narrator` 接纳经 `modelRouteSnapshotSchema` 筛选的 `startedAt`、可选 `selection` 和 `routeReason`。`finishApiRequest` 把 `modelRoute` 随本次尝试写进既有 `api_requests.diagnostics_json`，无需另建历史表。
   - 有错误诊断：合并后按 16 KiB 预算缩减诊断文本，保留路由证据。用量详情剥除 `modelRoute`，不把它当作错误内容。
