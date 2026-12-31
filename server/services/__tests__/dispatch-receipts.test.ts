@@ -448,6 +448,28 @@ test("the request of an archived session leaves the lists, and comes back with i
 	expect(await listed("boss")).toHaveLength(2);
 });
 
+test("stopped early or without the receipt: the assigner sends it back to finish the task", async () => {
+	dispatch("t1", "boss", "child");
+	await run("child", [says("Half of the tests are written.")]);
+	const [first] = queued("boss");
+	expect(first.text).toContain("tell it now to finish");
+	await run("boss", [done]);
+	await send("boss", { resolve: first.recipientMessageId ?? "", message: "finish it" });
+	await run("child", [says("All written, 12 pass.")]);
+	const [second] = queued("boss");
+	expect(second.text).toContain("ask it for the receipt");
+	await run("boss", [done]);
+	await send("boss", { resolve: second.recipientMessageId ?? "", message: "send the receipt" });
+	expect(openTasks()).toEqual(["boss>child"]);
+	await run("child", [
+		async () => {
+			await send("child", { resolve: "t1", message: "12 pass" });
+			return done;
+		},
+	]);
+	expect(openTasks()).toEqual([]);
+});
+
 test("several dispatches of one assigner make one request; each assigner gets its own", async () => {
 	dispatch("t1", "boss", "child");
 	dispatch("t2", "boss", "child");

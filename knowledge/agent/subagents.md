@@ -118,7 +118,7 @@ verified_at: 05bc0a7bc36eb56ad83ffd8f7d20430b44bc6058
 - 与子代理通信用 Send；它的最终回复留在自己的会话，只有派单没回单就停下时才由系统转给派活的会话。收到任务的会话要主动发回单。单独的 Agent 启动回执只返回标识和会话链接，不能用 Watch 等它的结果。
 - 派单没有回单就停下（`agent-runtime/dispatch-receipts.ts`、`stop-requests.ts`，测试 `dispatch-receipts.test.ts`、`tests/server/services/agent-runtime/pg-stop-requests.test.ts`）：
   - 收到派单的会话自然结束一轮就让它空闲，不提醒，因为它可能在等别人的成果。`run.ts:reportDispatchesAtRunEnd` 调 `reportUndeliveredDispatches`，替它向派活的会话提一个「停下请求」，内容是它的最后回复（最多 2000 字），并唤醒对方。
-  - 停下请求就是一条反方向的消息任务（`agent_message_tasks`，与通知同一事务写入，ID 以 `stopreq-` 开头），没有新表。派活的一方把东西备好后用 `Send({ resolve: 请求ID, message })` 办结，会话随之继续。普通的 `Send` 不办结它，回执里会提一句请求还开着。
+  - 停下请求就是一条反方向的消息任务（`agent_message_tasks`，与通知同一事务写入，ID 以 `stopreq-` 开头），没有新表。通知让派活的一方按最后回复判断：没做完就催它做完，做完了就要回单，在等东西就备好再给。它用 `Send({ resolve: 请求ID, message })` 办结，会话随之继续。普通的 `Send` 不办结它，回执里会提一句请求还开着。
   - 请求没办结前，会话再停下不再通知，所以「再等等」不会引出一轮又一轮通知。只有可能是新进展时才换一条新的请求（`ASKED`）：它读到了第三个会话的消息；或者读到派活方的消息后调用过干活的工具（`Send`、`Steps`、`Watch`、`TeamStatus` 不算）。人和它聊天不算。没有次数上限。
   - 同一派活方的多个派单合成一个请求，一对会话最多开着一个。收回请求的情形：派单全部回单；派活方还没读到请求就又发来消息（会话会接着跑，再停时重新提）。任一端归档后，开着的请求不出现在列表和上下文里（`agent-message-task-view.ts:readView`）。
   - 请求不是派活方的欠账：它停下时不因此提醒、不再反向提请求，也不影响步骤清空；`awaitsOwnDispatch` 不把它当成在等的派单。

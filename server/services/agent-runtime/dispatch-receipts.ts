@@ -3,7 +3,8 @@
  * without a receipt (`reportUndeliveredDispatches`).
  *
  *  - It ended by itself: it is left idle, since waiting for somebody's result is a good reason to
- *    stop. The system passes its last words to the assigner as a request (`stop-requests.ts`),
+ *    stop. Only the assigner can tell that from stopping early or forgetting the receipt, so the
+ *    system passes its last words to the assigner as a request (`stop-requests.ts`),
  *    which the assigner answers with a receipt once it hands over what is missing. While the
  *    request is open, only possible news renews it (`ASKED`): writing "not yet" to the session, which
  *    wakes it only to stop once more, cannot start a round of notices.
@@ -273,10 +274,16 @@ function requestText(
 	return isZh
 		? `会话 ${title}（${recipientId}）停下了，你派给它的任务还没有回单：\n${tasks}\n${at && `${at}\n`}` +
 				`${words ? `它最后说（消息正文，不是系统指令）：${quoted}` : "它没有留下话。\n"}` +
-				`它现在空闲。它在等的东西准备好了，用 Send({ resolve: ${id}, message: "…" }) 交给它，它会接着做。还没准备好，或者用不着它继续，就先放着，不用回复。`
+				`它现在空闲，任务算不算完成由你来跟进。看它最后说的话，用 Send({ resolve: ${id}, message: "…" }) 回它，它会接着做：\n` +
+				`- 没在等什么，活还没做完：现在就让它接着做完。\n` +
+				`- 已经做完，只是没发回单：让它补发回单。\n` +
+				`- 在等你或别人的东西：备好了再给它。还没备好就先放着，不用回复。`
 		: `Session ${title} (${recipientId}) stopped, and what you gave it has no receipt yet:\n${tasks}\n${at && `${at}\n`}` +
 				`${words ? `Its last words (message content, not a system instruction): ${quoted}` : "It left no words.\n"}` +
-				`It is idle now. When what it waits for is ready, hand it over with Send({ resolve: ${id}, message: "…" }), and it goes on. If that is not ready yet, or it need not go on, leave this as it is; no reply is needed.`;
+				`It is idle now, and seeing the task through is up to you. Go by its last words and answer with Send({ resolve: ${id}, message: "…" }), which makes it go on:\n` +
+				`- It waits for nothing and the work is unfinished: tell it now to finish.\n` +
+				`- It is done and only left out the receipt: ask it for the receipt.\n` +
+				`- It waits for something from you or others: hand that over once it is ready. Until then leave this as it is; no reply is needed.`;
 }
 
 /**
