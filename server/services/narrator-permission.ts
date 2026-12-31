@@ -333,6 +333,18 @@ async function refreshPermissionContextCharacters(
 const RECORDED_ONLY_INPUT_KEYS = ["__geminiThoughtSignature", "__geminiThoughtSignatureSource"];
 
 /**
+ * A ledger row's input as the tool receives it, for comparing with `input`. A reserved key that
+ * `input` itself carries is an argument like any other, so it stays and must match.
+ */
+function recordedArguments(stored: Record<string, unknown>, input: Record<string, unknown>) {
+	const recorded = { ...stored };
+	for (const key of RECORDED_ONLY_INPUT_KEYS) {
+		if (!Object.hasOwn(input, key)) delete recorded[key];
+	}
+	return recorded;
+}
+
+/**
  * The input columns a permission state write sets: none while the call's ledger row already
  * records this input (ignoring ledger-only provider metadata, which is kept). Setting it again
  * would serialize a possibly large Write/Edit payload and rewrite it unchanged, and queue a
@@ -349,13 +361,13 @@ async function changedInputColumns(toolCallId: string, input: Record<string, unk
 		{ ...narratorSurfaceReadOptions({ timeoutMs: 30_000 }), maxRows: 1 },
 	);
 	const stored = row?.inputJson;
-	if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-		const recorded = { ...(stored as Record<string, unknown>) };
-		for (const key of RECORDED_ONLY_INPUT_KEYS) {
-			if (!(key in input)) delete recorded[key];
-		}
-		if (isDeepStrictEqual(recorded, input)) return null;
-	}
+	if (
+		stored &&
+		typeof stored === "object" &&
+		!Array.isArray(stored) &&
+		isDeepStrictEqual(recordedArguments(stored as Record<string, unknown>, input), input)
+	)
+		return null;
 	return { inputJson: input, inputChars: measureSerializedCharacters(input) };
 }
 
@@ -6112,6 +6124,9 @@ export async function recheckFinalToolExecutionPermission(
 		} catch {
 			finalPermissionDeny("invalid persisted input");
 		}
+		// The row may also hold the provider's signature of the call, which the tool never receives.
+		if (persisted && typeof persisted === "object" && !Array.isArray(persisted))
+			persisted = recordedArguments(persisted as Record<string, unknown>, check.input);
 		if (stableJson(persisted) !== stableJson(check.input))
 			finalPermissionDeny("approved input changed");
 	} else if (

@@ -18,6 +18,7 @@ import { bashTool } from "../lib/agent/tools/bash";
 import { computerUseTool } from "../lib/agent/tools/computer-use";
 import { modelRoutingTool } from "../lib/agent/tools/model-routing";
 import { readTool } from "../lib/agent/tools/read";
+import { sendTool } from "../lib/agent/tools/send";
 import { webFetchTool } from "../lib/agent/tools/web-fetch";
 import { writeTool } from "../lib/agent/tools/write";
 import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../lib/agent/types";
@@ -56,6 +57,7 @@ toolRegistry.register(writeTool);
 toolRegistry.register(bashTool);
 toolRegistry.register(readTool);
 toolRegistry.register(webFetchTool);
+toolRegistry.register(sendTool);
 toolRegistry.register(modelRoutingTool);
 toolRegistry.register(computerUseTool);
 let cwd: string, owner: string, parentId: string;
@@ -122,7 +124,7 @@ async function actor(kind: "primary" | "subagent") {
 }
 async function fixture(
 	kind: "primary" | "subagent" | { narratorId: string },
-	toolName: "Write" | "Bash" | "Read" | "WebFetch" | "ModelRouting" | "ComputerUse",
+	toolName: "Write" | "Bash" | "Read" | "WebFetch" | "Send" | "ModelRouting" | "ComputerUse",
 	explicitGuard = true,
 ) {
 	const id = typeof kind === "string" ? await actor(kind) : kind.narratorId,
@@ -135,6 +137,7 @@ async function fixture(
 		Read: { file_path: output, offset: 1, limit: 1 },
 		Bash: { command: "printf spawned > effect.txt", timeout: 2000 },
 		WebFetch: { url: "https://example.invalid", mode: "readability" },
+		Send: { id: "recipient", message: "# 审阅意见\n\n1. **第一项**：`a.py#L1` 通过\r\n" },
 		ModelRouting: {
 			action: "set",
 			scope: "global",
@@ -699,6 +702,87 @@ describe("real final-start policy after snapshot/slot waits", () => {
 		]);
 		return { ...f, running, pending: pendingPermissions.get(f.callId) };
 	}
+	describe("a call recorded with its Gemini thought signature", () => {
+		let send: ReturnType<typeof spyOn>;
+		beforeEach(() => {
+			send = spyOn(sendTool, "execute").mockResolvedValue({ output: "sent", isError: false });
+		});
+		afterEach(() => send.mockRestore());
+
+		const signature = { __geminiThoughtSignature: "sig", __geminiThoughtSignatureSource: "src" };
+		const recorded = async (callId: string) =>
+			(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, callId),
+				})
+			)?.inputJson;
+		async function signedSend() {
+			const f = await fixture("primary", "Send");
+			await db
+				.update(narratorToolCalls)
+				.set({ inputJson: { ...f.tu.input, ...signature } })
+				.where(eq(narratorToolCalls.id, f.callId));
+			return f;
+		}
+		/** Change the recorded input once the call is approved and claimed. */
+		function rewriteOnStart(
+			f: Awaited<ReturnType<typeof signedSend>>,
+			inputJson: Record<string, unknown>,
+		) {
+			f.config.onToolExecutionStarting = async (useId, binding, startedAt) => {
+				const claimed = await narratorPersistence.claimToolCallExecution(
+					f.id,
+					useId,
+					binding,
+					startedAt,
+				);
+				await db
+					.update(narratorToolCalls)
+					.set({ inputJson })
+					.where(eq(narratorToolCalls.id, f.callId));
+				return claimed;
+			};
+		}
+
+		test("runs when approved automatically, without passing the signature on", async () => {
+			const f = await signedSend();
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result).toMatchObject({ isError: false });
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send.mock.calls[0][0]).toEqual(f.tu.input);
+			expect(await recorded(f.callId)).toEqual({ ...f.tu.input, ...signature });
+		});
+
+		test("runs when a person approves it", async () => {
+			const f = await startPending(await signedSend());
+			await resolvePermission(f.callId, "allow");
+			expect(await f.running).toMatchObject({ isError: false });
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(await recorded(f.callId)).toEqual({ ...f.tu.input, ...signature });
+		});
+
+		for (const [change, input] of [
+			["message", { message: "something else" }],
+			["recipient", { id: "somebody-else" }],
+			["extra argument", { model: "other:model" }],
+		] as const) {
+			test(`is still refused when its ${change} differs from what was approved`, async () => {
+				const f = await signedSend();
+				rewriteOnStart(f, { ...f.tu.input, ...signature, ...input });
+				const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+				expect(result.output).toContain("approved input changed");
+				expect(send).not.toHaveBeenCalled();
+			});
+		}
+
+		test("is refused when the executing input carries another signature", async () => {
+			const f = await signedSend();
+			f.tu.input = { ...f.tu.input, __geminiThoughtSignature: "forged" };
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.output).toContain("approved input changed");
+			expect(send).not.toHaveBeenCalled();
+		});
+	});
 	async function delegate(parentNarratorId: string) {
 		const row = await narratorService.createSubagent({
 			subagentOriginKind: "standalone",

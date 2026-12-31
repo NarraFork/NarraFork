@@ -51,7 +51,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: 083fdbc5523c793b760c860681fda39c1653fc52
+verified_at: d3e62a1c76e76f4df2bb5fc2c0328e8c53f0b001
 ---
 # 审批流程
 
@@ -74,7 +74,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
   - 个人预授权放行会记 `decidedBy=auto` 和原因；内存回执绑定批准对象、实际执行人、`grantId`、调用 ID 与尝试号。最终启动与设置锁内同步复核，撤权后重新授权也不能沿用旧回执。本人逐次批准不依赖这份预授权；两条路径都要过管理员、会话权限与运行时能力检查（`tool-final-start-authorization.test.ts`）。
 - `ExitPlanMode`、`AskUserQuestion` 始终询问（`ALWAYS_ASK_TOOLS`）；异步提问和只撤回的提问不需要审批。
 - 路由类工具必须带冻结的执行目标上下文，缺失或校验失败即 deny（`handlePermission` 的 `freezePermissionExecutionContext` 段）；工具调用记录有歧义或缺失也 deny。
-- 执行前复核（`recheckFinalToolExecutionPermission`）：`finalPermissionSnapshot` 校验本次调用与已落库的批准，取得最新合并规则。编译直接用这份规则，不再独立加载；异步判定完成及工具主体开始前，`assertStillCurrent` 同步重读，对比会话、调用、内部 Read 和 OAuth 凭据、规则与审批相关设置。设置保存次数不参与比较；目录或命令规则变化会拒绝，WebFetch、Notification 等还核对各自的权限设置。`Stop` 不做路径策略编译，仍复核权限快照和适用的任务控制授权。
+- 执行前复核（`recheckFinalToolExecutionPermission`）：`finalPermissionSnapshot` 校验本次调用与已落库的批准，取得最新合并规则。账本行记录的输入必须与即将执行的输入逐字段一致，否则拒绝；比较时忽略 `__geminiThoughtSignature` 等只存在账本里的元数据（`recordedArguments`，与 `changedInputColumns` 共用），执行输入自己带了这些键时照常比较。编译直接用这份规则，不再独立加载；异步判定完成及工具主体开始前，`assertStillCurrent` 同步重读，对比会话、调用、内部 Read 和 OAuth 凭据、规则与审批相关设置。设置保存次数不参与比较；目录或命令规则变化会拒绝，WebFetch、Notification 等还核对各自的权限设置。`Stop` 不做路径策略编译，仍复核权限快照和适用的任务控制授权。
 - `Agent` 不是路由类工具，没有冻结上下文。会话在远程设备上时，`loadSubagentDecision` 从会话的工作区上下文取设备目录，按设备语法算出子代理将用的目录（`execution/subagent-directory.ts:subagentDecisionDirectory`，与工具本身同一算法），判定和审批提示都比这对目录；目录无法确定时按「不同目录」处理。首次判定与启动前复核（`recheckFinalToolExecutionPermission`）取同一结果。workdir 是协调者所在团队某个未认领工作项的 worktree 时（`unclaimedTeamWorktree`，与 `task.ts` 用同一 `workItemAtWorktree` 匹配，会跟随符号链接），worker 会在服务器上那个登记的 worktree 里启动，所以不论会话在本地还是远程，判定都改比登记的 worktree 路径而不是 workdir 的写法，并且整条判定（团队 worktree 放行、目录白名单、服务器目录比较）按服务器规则走。
 - 计划提醒和审批共用 `isReadOnlyAgentLaunch`，按显式写入能力、只读简写和兼容预设判定；`update`、归档和隔离工作项创建都不是只读启动。`Agent` 更新还需独立的控制鉴权与用户锁检查，不能通过先只读委派到别的目录再授权写入跳过工作区准入。
 - 权限请求记录在 `narrator_tool_calls`（含 `permissionDecidedBy`、`permissionDecisionReason`），不另设表。挂起（pending）、AskUserQuestion 参数无效的拒绝与规则申请只在输入与账本行已记录的不同时才重写 `inputJson` / `inputChars`（`narrator-permission.ts:changedInputColumns`，比较时忽略 `__geminiThoughtSignature` 等只存在账本里的元数据）；相同时保留原值与这些元数据。执行前的 `persistPermissionResolvedInput` 仍是无条件写入。叙述者被中止时，待批请求按 `permissionDecidedBy: "aborted"` 记失败并 deny。
