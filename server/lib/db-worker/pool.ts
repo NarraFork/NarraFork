@@ -1623,7 +1623,8 @@ export async function assertDbReadersReady(
 	if (disabled) throw new WorkersUnavailableError(disabled);
 	const timeoutMs = options.timeoutMs ?? 30_000;
 	const deadlineAt = Date.now() + timeoutMs;
-	const identity = getReadDatabaseIdentity(dbPath);
+	// A probe re-verifies the path against the filesystem: a symlink may have moved.
+	const identity = getReadDatabaseIdentity(dbPath, { refresh: true });
 	identity.ready = false;
 	try {
 		await runReadTask(

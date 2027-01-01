@@ -625,6 +625,24 @@ describe("admission and identity", () => {
 		expect(getDbWorkerAvailability(path).available).toBe(true);
 		expect(getDbWorkerAvailability(alias).available).toBe(true);
 	});
+	test("read dispatch reuses the resolved database path between probes", async () => {
+		await assertDbReadersReady(path);
+		const realpath = spyOn(realpathSync, "native").mockImplementation(() => {
+			throw new Error("dispatch must not resolve the database path");
+		});
+		try {
+			expect(
+				await runReadTask(path, {
+					kind: "selectRows",
+					sql: "SELECT value FROM marker",
+					params: [],
+					maxRows: 1,
+				}),
+			).toEqual({ columns: ["value"], rows: [["original"]] });
+		} finally {
+			realpath.mockRestore();
+		}
+	});
 	test("main stream queue keeps its quota while compatible ephemeral retains its separate path", async () => {
 		const entered = deferred();
 		const held = deferred();

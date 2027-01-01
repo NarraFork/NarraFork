@@ -11,6 +11,7 @@ anchors:
   - server/lib/diff-worker/client.test.ts
   - server/lib/diff-worker/worker.compiled.test.ts
   - server/lib/db-worker/pool.ts
+  - server/lib/db-worker/database-identity.ts
   - server/lib/db-worker/scheduling.ts
   - server/lib/db-worker/read-scope.ts
   - server/lib/db-worker/worker-entry.ts
@@ -58,7 +59,7 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: d7e427973897ce51c4a5d59a637a0d0531633c3e
+verified_at: 482f36a446696b67451929271e50157699cc3d61
 ---
 # Worker 隔离
 
@@ -72,6 +73,7 @@ verified_at: d7e427973897ce51c4a5d59a637a0d0531633c3e
 - 主读池公平性：叙述者工作（`withNarratorWorkAdmission`）把读放进 `narrator:<根会话>` 读范围（`db-worker/read-scope.ts`），同一个团队的父子会话共用一个范围；主池按范围轮转，每个范围最多排 256 个（不超过总上限），超出只拒这个团队。页面请求和后台读不带范围。已知的长读（回忆、历史分页、显示分页、块回填切片、分块与领域流读，见 `scheduling.ts:isLongReadTask`）走主池里的 `long` 通道，最多同时占“普通线程数 − 1”个线程（至少 1 个）；它们和其他读在同一个队列里排队，总数、字节和每个范围的上限都照算；存储扫描不算长读，它按普通线程数分片是有意的。
 - 整表统计用独立的 `scans` 画像（`runScanReadTask`，`readQuery` 的 `scan: true`）：自己的 1 个读线程，最多排 64 个，不占主读池的线程和队列；`readQuery` 用语句和参数作 `dedupeKey`，同时到达的相同统计共用一次执行。现在只有用量统计用它（`services/usage-history-service.ts`）。
 - 数据库读：`readQuery`（`server/db/worker-read.ts`）把 Drizzle 查询交给 `lib/db-worker/` 的只读池执行。注释与实现一致：任务派发之后失败就向上抛，不会在主连接上重跑同一查询。
+- 读数据库身份的解析（`server/lib/db-worker/database-identity.ts`）：`getReadDatabaseIdentity` 用 `realpathSync.native` 把库路径规范到同一身份，解析结果按路径缓存，普通读任务派发不再每次走同步文件 IO；`assertDbReadersReady` 探针传 `{ refresh: true }` 重新核实，`resumeReadDatabase` 先刷新上一代再清空缓存，所以符号链接被换目标后下一次查找会重新解析；`peekReadDatabaseIdentity` 仍是纯状态查询，不碰文件系统。
 - 每个读线程都各有一份代码和 SQLite 页缓存，所以要保持轻：入口的模块图不能带 npm 包（`module-boundary.test.ts` 检查；要校验的数据作为文本带回主线程校验，如 `execution-policy-query.ts` 的 `registrations`），页缓存上限 4 MB（主连接是 16 MB）。在 Bun 1.5 源码运行下，一个刚启动的读线程约占 6 MiB。
 - 热路径上形状固定的查询用 `readQueryTemplate`：每个连接只编译一次，之后只填参数；第二个参数 `source` 给定时连查询对象也不再重建，数据库可能换掉的调用点（如 `narrator-acl.ts`）不要给。PG 与主连接上的读仍走 `readQuery`。
 - 派发前才判断「兼容」：内存库、事务内（需要看到未提交数据）等来源在 `executionPolicy: "compatible"` 下仍用主连接；`"worker-required"` 遇到这些来源直接抛 `DB_READ_UNSUPPORTED`（`worker-read.ts:inlineReason/requireSupported`）。需要隔离的调用点应使用 `worker-required`，如 `http-dispatcher.ts` 的 WS 升级读用户。
@@ -104,7 +106,7 @@ verified_at: d7e427973897ce51c4a5d59a637a0d0531633c3e
 - 新增 Worker：入口文件登记进 `COMPILED_WORKER_ENTRIES`，spawn 走 `compiledWorkerSpecifiers` 与 `WorkerHandle`（原生构造器只允许在 Handle 内）；`server/lib/compiled-worker.guard.test.ts` 逐名比对入口注册表与独立的 owner 覆盖清单，并验证唯一性、条目文件存在、构建脚本展开注册表及不得在别处直接构造 Worker；不以易在并行合并时过时的固定数字替代逐项覆盖。
 - 新增 Worker 客户端：失败要明确抛错或进入冷却，不得在 catch 里调用原任务实现；`tests/worker-main-thread-fallback.guard.test.ts` 会扫描并拦下退役的回退标识；还要像 `fs-scan-worker/__tests__/client-failures.test.ts` 那样补创建/运行/超时/禁用的故障注入测试，并断言原任务没在主线程跑（CLAUDE.md 要求）。
 - 新增数据库读任务：走 `readQuery` 或 `lib/db-worker/` 的域任务注册；需要隔离的调用点传 `executionPolicy: "worker-required"`；不要在 `worker-read-adapter.ts` 之外碰 Drizzle 私有字段。
-- 改读池就绪逻辑：`db-reader-readiness.test.ts`、`db-reader-startup.test.ts`；`requiresDatabaseReaders` 的放行名单变动要同步 `http-dispatcher.ts` 的行为。
+- 改读池就绪逻辑：`db-reader-readiness.test.ts`、`db-reader-startup.test.ts`；`requiresDatabaseReaders` 的放行名单变动要同步 `http-dispatcher.ts` 的行为。改数据库读身份解析：`server/lib/db-worker/__tests__/database-identity.test.ts`（一次解析、`refresh` 重新解析、恢复后重解析别名）和 `reader-lifecycle.test.ts`（读任务派发不解析路径）。
 
 ## 相关
 - [主线程性能规则](main-thread.md)

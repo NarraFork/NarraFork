@@ -609,6 +609,78 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 		expect(JSON.stringify(page)).toContain('"_truncated":true');
 		expect(JSON.stringify(page).length).toBeLessThan(50_000);
 	});
+
+	test("owner lookup uses one scoped query and its origin index for many calls", async () => {
+		const own = narrator();
+		const parents = Array.from({ length: 12 }, (_, index) =>
+			tool(own.id, `scoped-agent-${index}`, { toolName: "Agent" }),
+		);
+		const owner = child(own, parents[6]);
+		const activity = tool(owner.id, "scoped-child-activity", {
+			parentToolUseId: parents[6].toolUseId,
+			inputJson: { file_path: "/visible/scoped.ts" },
+		});
+		const spy = spyOnSql(sqlite);
+		let catchUp: unknown;
+		try {
+			catchUp = await narratorService.getMessagesAfter(own.id, {
+				childAnchors: parents.map((parent) => ({ parentToolUseId: parent.toolUseId })),
+			});
+		} finally {
+			spy.restore();
+		}
+		expect(JSON.stringify(catchUp)).toContain(owner.id);
+		expect(JSON.stringify(catchUp)).toContain(activity.id);
+		const asked = spy.asked.mock.calls.map(([query]) => query as string);
+		const ownerQuery = asked.find((query) => query.includes("owner_scope"));
+		expect(ownerQuery).toBeDefined();
+		expect(ownerQuery).toContain("INDEXED BY idx_narrators_origin_tool_call");
+		// The query has no `?` literals, so the placeholder count is its bind count.
+		const params = Array.from({ length: (ownerQuery?.match(/\?/g) ?? []).length }, () => "x");
+		const plan = sqlite
+			.query<{ detail: string }, string[]>(`EXPLAIN QUERY PLAN ${ownerQuery}`)
+			.all(...params)
+			.map((row) => row.detail)
+			.join("\n");
+		expect(plan).toContain("USING INDEX idx_narrators_origin_tool_call");
+		expect(plan).not.toContain("MULTI-INDEX OR");
+	});
+
+	test("owner lookup keeps its read transactions deferred", async () => {
+		const own = narrator();
+		const parent = tool(own.id, "deferred-scope-parent", { toolName: "Agent" });
+		const owner = child(own, parent);
+		tool(owner.id, "deferred-child-activity", { parentToolUseId: parent.toolUseId });
+		const original = sqlite.transaction.bind(sqlite) as unknown as (
+			fn: () => unknown,
+		) => Record<string, (...args: unknown[]) => unknown>;
+		const behaviors: string[] = [];
+		const spy = spyOn(sqlite, "transaction").mockImplementation(((fn: () => unknown) => {
+			const tx = original(fn);
+			const record =
+				(name: string) =>
+				(...args: unknown[]) => {
+					behaviors.push(name);
+					return tx[name](...args);
+				};
+			return Object.assign((...args: unknown[]) => record("default")(...args), {
+				deferred: record("deferred"),
+				immediate: record("immediate"),
+				exclusive: record("exclusive"),
+			});
+		}) as never);
+		try {
+			await narratorService.getMessagesAfter(own.id, {
+				childAnchors: [{ parentToolUseId: parent.toolUseId }],
+			});
+			await narratorService.getPretextDocumentPage(own.id, { limit: 20 });
+		} finally {
+			spy.mockRestore();
+		}
+		expect(behaviors.length).toBeGreaterThan(0);
+		expect(behaviors).toContain("deferred");
+		expect(behaviors).not.toContain("immediate");
+	});
 });
 
 describe("tool detail references and durable child origins", () => {
