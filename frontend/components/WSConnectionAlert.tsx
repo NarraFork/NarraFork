@@ -60,6 +60,9 @@ const MOBILE_STYLE: CSSProperties = {
 /**
  * Global banner shown at the top of the app when any WebSocket connection is lost.
  *
+ * Coming back to the tab is not handled here: each connection recovers itself, and a
+ * second reconnect from this component would close the handshake it has just started.
+ *
  * - The reconnect button retries every disconnected connection now and shows a spinner
  *   until the connection is back (the banner then disappears) or the attempt has had
  *   its time.
@@ -75,16 +78,6 @@ export function WSConnectionAlert() {
 	const { t } = useTranslation("common");
 	const [reconnectingOutage, setReconnectingOutage] = useState(0);
 	const reconnecting = outage !== 0 && reconnectingOutage === outage;
-
-	// When the page regains visibility while disconnected, auto-reconnect all
-	useEffect(() => {
-		if (!outage) return;
-		function handleVisibility() {
-			if (document.visibilityState === "visible") reconnectDisconnected();
-		}
-		document.addEventListener("visibilitychange", handleVisibility);
-		return () => document.removeEventListener("visibilitychange", handleVisibility);
-	}, [outage]);
 
 	useEffect(() => {
 		if (!reconnecting) return;

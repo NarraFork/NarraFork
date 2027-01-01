@@ -9,7 +9,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getToken } from "../lib/api";
 import { observePageLifecycle } from "../lib/page-lifecycle";
-import { buildWsUrl, safeCloseWs } from "../lib/ws";
+import {
+	abandonHandshake,
+	buildWsUrl,
+	HandshakeDeadline,
+	type HandshakeHistory,
+	pageHandshakes,
+	safeCloseWs,
+} from "../lib/ws";
 import { removeWSStatus, setWSStatus } from "../lib/ws-status";
 
 // === Types ===
@@ -55,12 +62,6 @@ const SERVER_RESTART_CLOSE_CODES = new Set([1001, 1012]);
 /** Close the connection if no server ping is received within this window. */
 const CLIENT_PING_TIMEOUT_MS = 60_000;
 /**
- * How long a handshake may stay pending. Kept generous, and a pending handshake is
- * never aborted for anything weaker, because Chromium counts each one closed early
- * as a failure for the whole tab, and that penalty survives a reload.
- */
-export const CONNECT_TIMEOUT_MS = 30_000;
-/**
  * How long the tab must be hidden before we force a reconnect on return.
  * Matches the server heartbeat interval — if we missed at least one ping
  * cycle, the connection state is unreliable.
@@ -69,8 +70,8 @@ const VISIBILITY_RECONNECT_THRESHOLD_MS = 30_000;
 
 export class TerminalWSManager {
 	private ws: WebSocket | null = null;
-	private connectTimer: ReturnType<typeof setTimeout> | undefined;
-	private connectingAt = 0;
+	private handshake: HandshakeDeadline;
+
 	private onOnline = () => {
 		// An open socket is kept, and so is a pending handshake: it already runs on the
 		// network that came back, and closing it would count as a failed handshake.
@@ -88,6 +89,27 @@ export class TerminalWSManager {
 	// --- Page lifecycle tracking ---
 	private _unobservePageLifecycle: (() => void) | null = null;
 	private _hiddenAt = 0;
+
+	constructor(handshakes: HandshakeHistory = pageHandshakes) {
+		this.handshake = new HandshakeDeadline(handshakes, "terminal", (misses) =>
+			this.abandonHandshake(misses),
+		);
+	}
+
+	private abandonHandshake(misses: number | undefined) {
+		const ws = this.ws;
+		if (this.disposed || ws?.readyState !== WebSocket.CONNECTING) return;
+		this.ws = null;
+		abandonHandshake(ws);
+		// One miss after coming back is routine; a second one is an outage worth the banner.
+		if (misses === undefined || misses > 1) {
+			this._disconnected = true;
+			this.notifyStatus();
+			this.syncGlobalStatus();
+		}
+		if (misses === undefined) this.scheduleReconnect();
+		else this.connect();
+	}
 
 	get connected() {
 		return this._connected;
@@ -116,16 +138,7 @@ export class TerminalWSManager {
 		const tokenQuery = `token=${encodeURIComponent(token)}`;
 		const ws = new WebSocket(buildWsUrl("/ws/terminal", tokenQuery));
 		this.ws = ws;
-		this.connectingAt = Date.now();
-		this.connectTimer = setTimeout(() => {
-			if (this.disposed || this.ws !== ws || ws.readyState !== WebSocket.CONNECTING) return;
-			this.detachSocket();
-			this._connected = false;
-			this._disconnected = true;
-			this.notifyStatus();
-			this.syncGlobalStatus();
-			this.scheduleReconnect();
-		}, CONNECT_TIMEOUT_MS);
+		this.handshake.start();
 
 		ws.onopen = () => {
 			if (this.disposed || this.ws !== ws) {
@@ -133,7 +146,7 @@ export class TerminalWSManager {
 				return;
 			}
 			this._connected = true;
-			this.clearConnectTimeout();
+			this.handshake.opened();
 			this._disconnected = false;
 			this.reconnectAttempts = 0;
 			// Defensive: a live socket must not leave a retry armed behind it.
@@ -167,7 +180,7 @@ export class TerminalWSManager {
 
 		ws.onclose = (ev) => {
 			if (this.disposed || this.ws !== ws) return;
-			this.clearConnectTimeout();
+			this.handshake.stop();
 			this.ws = null;
 			clearTimeout(this.pingTimeoutTimer);
 			this._connected = false;
@@ -239,14 +252,8 @@ export class TerminalWSManager {
 		this.connect();
 	}
 
-	private clearConnectTimeout() {
-		clearTimeout(this.connectTimer);
-		this.connectTimer = undefined;
-		this.connectingAt = 0;
-	}
-
 	private detachSocket() {
-		this.clearConnectTimeout();
+		this.handshake.stop();
 		clearTimeout(this.pingTimeoutTimer);
 		const ws = this.ws;
 		this.ws = null;
@@ -284,6 +291,7 @@ export class TerminalWSManager {
 			// reads 0 and the threshold never triggers.
 			onHidden: () => {
 				if (!this._hiddenAt) this._hiddenAt = Date.now();
+				this.handshake.rejudge();
 			},
 			// Restored from the back/forward cache or resumed from a freeze: the socket
 			// is definitively gone even if it still reports OPEN. Reconnect
@@ -305,16 +313,9 @@ export class TerminalWSManager {
 
 	private _handleForeground(): void {
 		if (this.disposed) return;
-		if (
-			this.ws?.readyState === WebSocket.CONNECTING &&
-			Date.now() - this.connectingAt >= CONNECT_TIMEOUT_MS
-		) {
-			this.resetReconnect();
-			return;
-		}
-
 		const elapsed = this._hiddenAt ? Date.now() - this._hiddenAt : 0;
 		this._hiddenAt = 0;
+		this.handshake.rejudge();
 
 		// No socket means we are between retries (the backoff saturates at 30s), so
 		// try again right away when the user comes back to the tab instead of leaving
@@ -325,7 +326,7 @@ export class TerminalWSManager {
 		}
 
 		// Only act if the tab was hidden long enough for messages to be lost. A pending
-		// handshake is left to its own deadline (see CONNECT_TIMEOUT_MS).
+		// handshake is left to its own deadline (see HandshakeDeadline).
 		if (elapsed < VISIBILITY_RECONNECT_THRESHOLD_MS) return;
 		if (this.ws.readyState === WebSocket.CONNECTING) return;
 

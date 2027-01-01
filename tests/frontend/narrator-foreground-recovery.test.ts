@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
+import { businessTransport } from "../../frontend/lib/business-transport";
 import {
 	createNarratorForegroundRecoveryCoalescer,
 	decideNarratorForegroundRecovery,
@@ -171,7 +172,6 @@ describe("narrator foreground recovery", () => {
 			decideNarratorForegroundRecovery({
 				hiddenElapsedMs: 5_000,
 				socketState: "open",
-				hasPendingReconnect: false,
 			}),
 		).toBe("sync");
 	});
@@ -181,29 +181,14 @@ describe("narrator foreground recovery", () => {
 			decideNarratorForegroundRecovery({
 				hiddenElapsedMs: 60_000,
 				socketState: "open",
-				hasPendingReconnect: true,
 			}),
 		).toBe("reconnect");
 	});
 
-	it("连接缺失且没有有效重连任务时立即重连", () => {
+	it("连接缺失时立即重连，不等退避到点", () => {
 		expect(
-			decideNarratorForegroundRecovery({
-				hiddenElapsedMs: 1_000,
-				socketState: "missing",
-				hasPendingReconnect: false,
-			}),
+			decideNarratorForegroundRecovery({ hiddenElapsedMs: 1_000, socketState: "missing" }),
 		).toBe("reconnect");
-	});
-
-	it("已有退避重连任务时不绕过定时器", () => {
-		expect(
-			decideNarratorForegroundRecovery({
-				hiddenElapsedMs: 1_000,
-				socketState: "missing",
-				hasPendingReconnect: true,
-			}),
-		).toBe("none");
 	});
 
 	it("连接正在建立时不重复发起连接", () => {
@@ -211,7 +196,6 @@ describe("narrator foreground recovery", () => {
 			decideNarratorForegroundRecovery({
 				hiddenElapsedMs: 1_000,
 				socketState: "connecting",
-				hasPendingReconnect: false,
 			}),
 		).toBe("none");
 	});
@@ -270,7 +254,6 @@ describe("narrator foreground recovery", () => {
 			decideNarratorForegroundRecovery({
 				hiddenElapsedMs: 0,
 				socketState: "open",
-				hasPendingReconnect: true,
 				socketDiscarded: true,
 			}),
 		).toBe("reconnect");
@@ -467,6 +450,286 @@ describe("narrator foreground recovery", () => {
 		} finally {
 			manager.disconnect();
 			harness.restore();
+		}
+	});
+});
+
+/** Runs the manager on a fake clock, so the real deadlines can be asserted without waiting. */
+function withFakeClock(
+	run: (tab: {
+		manager: NarratorWSManager;
+		harness: ReturnType<typeof installBrowserHarness>;
+		hide: () => void;
+		show: () => void;
+		sockets: () => FakeWebSocket[];
+	}) => void,
+): void {
+	const harness = installBrowserHarness(true);
+	jest.useFakeTimers();
+	const manager = new NarratorWSManager();
+	const setVisibility = (state: DocumentVisibilityState) => {
+		harness.documentTarget.visibilityState = state;
+		harness.documentTarget.dispatchEvent(new Event("visibilitychange"));
+	};
+	try {
+		run({
+			manager,
+			harness,
+			hide: () => setVisibility("hidden"),
+			show: () => setVisibility("visible"),
+			sockets: () => FakeWebSocket.instances,
+		});
+	} finally {
+		manager.disconnect();
+		jest.useRealTimers();
+		harness.restore();
+	}
+}
+
+/** The server or a proxy closed this socket. */
+function dropSocket(socket: FakeWebSocket): void {
+	socket.readyState = FakeWebSocket.CLOSED;
+	socket.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+}
+
+describe("回到前台时换掉卡死的握手", () => {
+	it("后台发起、已经卡住的握手在回来时立即换新，不等满 30 秒", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(11_000);
+			expect(sockets()).toHaveLength(2);
+
+			show();
+			jest.advanceTimersByTime(300);
+			expect(sockets()).toHaveLength(3);
+			// 不留宽限：Chromium 对同一地址一次只放行一个握手，旧的不关，新的就排队。
+			expect(sockets()[1].readyState).toBe(FakeWebSocket.CLOSED);
+			sockets()[2].open();
+			expect(manager.connected).toBe(true);
+		});
+	});
+
+	it("回来时网络还没恢复，第一次握手卡住后几秒内再试", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			jest.advanceTimersByTime(70_000);
+			show();
+			jest.advanceTimersByTime(300);
+			const pending = sockets().length;
+			expect(sockets().at(-1)?.readyState).toBe(FakeWebSocket.CONNECTING);
+			jest.advanceTimersByTime(3_000);
+			expect(sockets()).toHaveLength(pending + 1);
+		});
+	});
+
+	it("服务器变慢后，来回切标签页也不会一直掐断：期限只增不减，直到连上", () => {
+		// Chromium 把每次提前关掉的握手记为失败，累积十来次后会推迟这个标签页之后的握手。
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			dropSocket(sockets()[0]);
+			// 每次握手都要 10 秒才答应。
+			const born = new Map<FakeWebSocket, number>();
+			for (let elapsed = 0; elapsed < 60_000 && !manager.connected; elapsed += 100) {
+				if (elapsed % 6_000 === 0) show();
+				if (elapsed % 6_000 === 5_000) hide();
+				jest.advanceTimersByTime(100);
+				for (const socket of sockets().slice(1)) {
+					if (!born.has(socket)) born.set(socket, elapsed);
+					const age = elapsed - (born.get(socket) ?? 0);
+					if (age >= 10_000 && socket.readyState === FakeWebSocket.CONNECTING) socket.open();
+				}
+			}
+			expect(manager.connected).toBe(true);
+			expect(sockets().length).toBeLessThanOrEqual(7);
+		});
+	});
+
+	it("标签页藏起来以后，正在进行的握手有足够的时间", () => {
+		withFakeClock(({ manager, hide, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(1_000);
+			hide();
+			jest.advanceTimersByTime(29_000);
+			expect(sockets()).toHaveLength(2);
+			expect(sockets()[1].readyState).toBe(FakeWebSocket.CONNECTING);
+		});
+	});
+
+	it("上次握手就很慢时按那次的耗时放宽，不提前掐断", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(12_000);
+			sockets()[0].open();
+			hide();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(1_000);
+			show();
+			jest.advanceTimersByTime(25_000);
+			expect(sockets()).toHaveLength(2);
+			expect(sockets()[1].readyState).toBe(FakeWebSocket.CONNECTING);
+		});
+	});
+
+	it("窗口反复获得焦点不会重新计时，慢下来的握手仍能完成", () => {
+		withFakeClock(({ manager, harness, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			dropSocket(sockets()[0]);
+			jest.advanceTimersByTime(1_000);
+			for (let i = 0; i < 23; i++) {
+				jest.advanceTimersByTime(500);
+				harness.windowTarget.dispatchEvent(new Event("focus"));
+			}
+			// 3 秒、3 秒，之后这一次有 6 秒。
+			expect(sockets()).toHaveLength(4);
+		});
+	});
+
+	it("回来时正在退避等待，就立即重试", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			jest.advanceTimersByTime(100);
+			sockets()[0].open();
+			hide();
+			for (let i = 0; i < 5; i++) {
+				const socket = sockets().at(-1);
+				if (socket) dropSocket(socket);
+				if (i < 4) jest.advanceTimersByTime(1_000 * 2 ** i);
+			}
+			const before = sockets().length;
+			show();
+			jest.advanceTimersByTime(300);
+			expect(sockets()).toHaveLength(before + 1);
+		});
+	});
+});
+
+describe("短时离开后探测还显示为打开的连接", () => {
+	const openWindow = (manager: NarratorWSManager, socket: FakeWebSocket) => {
+		const phases: string[] = [];
+		manager.subscribe(["narrator-1"], {
+			kind: "messages",
+			onHistoryRecovery: (phase) => phases.push(phase),
+		});
+		socket.open();
+		const { requestId } = JSON.parse(socket.sent[0]) as { requestId: string };
+		socket.deliver({
+			type: "streaming_snapshot",
+			narratorId: "narrator-1",
+			subscriptionRequestId: requestId,
+		});
+		return phases;
+	};
+
+	it("会话窗口也发探测帧，没有回应就换连接", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			openWindow(manager, sockets()[0]);
+			hide();
+			jest.advanceTimersByTime(20_000);
+			show();
+			jest.advanceTimersByTime(300);
+			expect(syncCheckCount(sockets()[0])).toBe(1);
+			expect(sockets()).toHaveLength(1);
+			jest.advanceTimersByTime(5_000);
+			expect(sockets()).toHaveLength(2);
+		});
+	});
+
+	it("探测的回应只证明连接还活着，不会让窗口重读历史", () => {
+		withFakeClock(({ manager, hide, show, sockets }) => {
+			manager.connect();
+			const phases = openWindow(manager, sockets()[0]);
+			const received: unknown[] = [];
+			manager.addListener({ narratorIds: "*" }, (frame) => received.push(frame.type));
+			hide();
+			jest.advanceTimersByTime(20_000);
+			show();
+			jest.advanceTimersByTime(300);
+			const probe = JSON.parse(sockets()[0].sent.at(-1) ?? "{}") as { requestId: string };
+			phases.length = 0;
+			sockets()[0].deliver({
+				type: "full_reload",
+				narratorId: "narrator-1",
+				subscriptionRequestId: probe.requestId,
+			});
+			jest.advanceTimersByTime(5_000);
+			expect(sockets()).toHaveLength(1);
+			expect(phases).toEqual([]);
+			expect(received).toEqual([]);
+		});
+	});
+});
+
+describe("静默断线后重发没有回应的读取请求", () => {
+	it("新连接打开时，先取消并重发断网期间卡住的 GET；POST 不动", () => {
+		const sent: { path: string; signal?: AbortSignal | null }[] = [];
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = ((path: string, init?: RequestInit) => {
+			sent.push({ path, signal: init?.signal });
+			return new Promise(() => {});
+		}) as typeof fetch;
+		try {
+			withFakeClock(({ manager, hide, show, sockets }) => {
+				manager.connect();
+				jest.advanceTimersByTime(100);
+				sockets()[0].open();
+				hide();
+				jest.advanceTimersByTime(70_000);
+				void businessTransport.request("/api/read").catch(() => {});
+				void businessTransport.request("/api/write", { method: "POST" }).catch(() => {});
+				show();
+				jest.advanceTimersByTime(300);
+				expect(sent[0].signal?.aborted).toBe(false);
+				// 有人听到“已连接”之前就要腾出浏览器的连接名额。
+				let abortedBeforeNotice = false;
+				manager.onConnectionChange((connected) => {
+					if (connected) abortedBeforeNotice = sent[0].signal?.aborted === true;
+				});
+				sockets().at(-1)?.open();
+				expect(abortedBeforeNotice).toBe(true);
+				expect(sent[1].signal?.aborted ?? false).toBe(false);
+			});
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+
+	it("服务器正常关闭后的重连不重发，免得刚启动就被重复请求压住", () => {
+		const sent: (AbortSignal | null | undefined)[] = [];
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = ((_path: string, init?: RequestInit) => {
+			sent.push(init?.signal);
+			return new Promise(() => {});
+		}) as typeof fetch;
+		try {
+			withFakeClock(({ manager, sockets }) => {
+				manager.connect();
+				jest.advanceTimersByTime(100);
+				sockets()[0].open();
+				dropSocket(sockets()[0]);
+				void businessTransport.request("/api/read").catch(() => {});
+				jest.advanceTimersByTime(1_000);
+				sockets()[1].open();
+				expect(manager.connected).toBe(true);
+				expect(sent[0]?.aborted).toBe(false);
+			});
+		} finally {
+			globalThis.fetch = realFetch;
 		}
 	});
 });

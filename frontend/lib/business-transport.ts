@@ -3,12 +3,14 @@ import type {
 	BusinessUploadOptions,
 } from "@shared/remote-access/business-transport";
 import { leaveForStartupPageIfStarting } from "./pwa";
+import { fetchRead } from "./stalled-reads";
 import { buildWsUrl } from "./ws";
 
 /** Native implementation. The remote build substitutes this entire module. */
 export const businessTransport: BusinessTransport = {
 	async request(path, init) {
-		const response = await fetch(path, init);
+		const isRead = !init?.method || init.method.toUpperCase() === "GET";
+		const response = await (isRead ? fetchRead : fetch)(path, init);
 		leaveForStartupPageIfStarting(response);
 		return response;
 	},

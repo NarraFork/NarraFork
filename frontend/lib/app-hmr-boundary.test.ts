@@ -352,9 +352,11 @@ describe("the entry's import graph stays small", () => {
 	 * module adds dozens at once, and nothing about that is visible at runtime.
 	 *
 	 * 26 includes `shared/pretext-layout/intl-segmenter-fallback`: `legacy-browser-polyfills`
-	 * has to install it before any other module runs.
+	 * has to install it before any other module runs. The 27th is `lib/stalled-reads`, one
+	 * file with no imports: the transport every request goes through needs it, and the
+	 * socket manager cannot reach into the transport because the remote build replaces it.
 	 */
-	const BUDGET = 26;
+	const BUDGET = 27;
 
 	it(`keeps at most ${BUDGET} local modules on the reload path`, () => {
 		const reachable = modulesReachableFromEntry();
