@@ -40,6 +40,8 @@ function record(overrides: Partial<UsageHistoryRecord> = {}): UsageHistoryRecord
 		cacheCreation1hTokens: 0,
 		reasoningTokens: 0,
 		ttftMs: null,
+		uploadMs: null,
+		gatewayReceiveMs: null,
 		durationMs: null,
 		costUsd: null,
 		contextPercent: null,
@@ -140,6 +142,78 @@ function tokenTexts(): string[] {
 	if (!cell) throw new Error("Missing tokens cell");
 	return [...cell.querySelectorAll("p")].map((node) => node.textContent ?? "");
 }
+
+describe("request upload time", () => {
+	async function timingCells(records: UsageHistoryRecord[]) {
+		await render(<UsageHistoryTable records={records} />);
+		return [...container.querySelectorAll("tbody tr")].map(
+			(row) => row.querySelectorAll("td")[8].textContent ?? "",
+		);
+	}
+
+	test("distinguishes shares just over half, exactly half and close to zero", async () => {
+		const cells = await timingCells([
+			record({ id: "over", ttftMs: 2000, uploadMs: 1001 }),
+			record({ id: "half", ttftMs: 2000, uploadMs: 1000 }),
+			record({ id: "fast", ttftMs: 1100, uploadMs: 999 }),
+			record({ id: "tiny", ttftMs: 2000, uploadMs: 1 }),
+		]);
+		expect(cells[0]).toContain(">50% of TTFT");
+		expect(cells[0]).toContain(locale.usageHistoryUploadWarning);
+		expect(cells[1]).toContain("Local send 1.00s · 50% of TTFT");
+		expect(cells[3]).toContain("<1% of TTFT");
+		for (const text of cells.slice(1)) expect(text).not.toContain(locale.usageHistoryUploadWarning);
+	});
+
+	test("uses the larger valid timing, never the sum of overlapping measurements", async () => {
+		const cells = await timingCells([
+			record({ id: "local", ttftMs: 2000, uploadMs: 1250, gatewayReceiveMs: 1100 }),
+			record({ id: "gateway", ttftMs: 2000, uploadMs: 0, gatewayReceiveMs: 1500 }),
+			record({ id: "overlap", ttftMs: 2000, uploadMs: 900, gatewayReceiveMs: 800 }),
+			record({ id: "invalid", ttftMs: 2000, uploadMs: 2500, gatewayReceiveMs: 1200 }),
+		]);
+		expect(cells[0]).toContain("Local send 1.25s · 63% of TTFT");
+		expect(cells[0]).toContain("Gateway receive 1.10s");
+		expect(cells[1]).toContain("Local send <1ms");
+		expect(cells[1]).toContain("Gateway receive 1.50s · 75% of TTFT");
+		expect(cells[2]).toContain("Local send 900ms · 45% of TTFT");
+		expect(cells[2]).not.toContain(locale.usageHistoryUploadWarning);
+		expect(cells[3]).toContain("Gateway receive 1.20s · 60% of TTFT");
+		for (const text of [cells[0], cells[1], cells[3]]) {
+			expect(text.split(locale.usageHistoryUploadWarning)).toHaveLength(2);
+			expect(text.match(/% of TTFT/g)).toHaveLength(1);
+		}
+	});
+
+	test("omits unavailable measurements and avoids invalid or misleading shares", async () => {
+		const cells = await timingCells([
+			record({ id: "untimed", uploadMs: 1500 }),
+			record({ id: "impossible", ttftMs: 500, gatewayReceiveMs: 1200 }),
+			record({ id: "zero", ttftMs: 2000, uploadMs: 0 }),
+			record({ id: "legacy", ttftMs: 2000 }),
+		]);
+		expect(cells[0]).toContain("Local send 1.50s");
+		expect(cells[1]).toContain("Gateway receive 1.20s");
+		expect(cells[2]).toContain("Local send <1ms");
+		expect(cells[3]).toBe("2.00s");
+		for (const text of cells) {
+			expect(text).not.toContain("%");
+			expect(text).not.toContain(locale.usageHistoryUploadWarning);
+		}
+	});
+
+	test("shows the gateway source and bandwidth warning on mobile without hovering", async () => {
+		const media = globalThis.matchMedia;
+		globalThis.matchMedia = (query) => ({ ...media(query), matches: true });
+		await render(
+			<UsageHistoryTable records={[record({ gatewayReceiveMs: 1000, ttftMs: 1250 })]} />,
+		);
+		expect(container.querySelector("tbody")).toBeNull();
+		expect(container.textContent).not.toContain("Local send");
+		expect(container.textContent).toContain("Gateway receive 1.00s · 80% of TTFT");
+		expect(container.textContent).toContain(locale.usageHistoryUploadWarning);
+	});
+});
 
 describe("UsageHistoryTable normalized token accounting", () => {
 	test("shows OpenAI ordinary input without subtracting its cache read again", async () => {

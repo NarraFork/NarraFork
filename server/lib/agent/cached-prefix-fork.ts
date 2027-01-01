@@ -5,6 +5,7 @@ import { generateId } from "../id";
 import { logger } from "../logger";
 import { registerMemoryHolder } from "../memory/holders";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "./provider";
+import { RequestUploadTiming } from "./request-upload";
 import { attemptedToolCall } from "./stream-completion";
 
 const INCOMPLETE_FORK_STOP_REASONS = new Set([
@@ -401,6 +402,7 @@ export async function runCachedPrefixFork(
 	});
 
 	const startedAt = Date.now();
+	const uploadTiming = new RequestUploadTiming();
 	let firstContentAt: number | undefined;
 	let text = "";
 	let reasoning = "";
@@ -428,7 +430,7 @@ export async function runCachedPrefixFork(
 	let errorMessage: string | null = null;
 	let incompleteStopReason: string | null = null;
 	try {
-		for await (const event of anchor.adapter.chat(params)) {
+		for await (const event of anchor.adapter.chat({ ...params, uploadTiming })) {
 			signal.throwIfAborted();
 			options.onProgress?.();
 
@@ -462,13 +464,15 @@ export async function runCachedPrefixFork(
 				incompleteStopReason = event.stopReason;
 			}
 
+			if (firstContentAt === undefined && (event.reasoning || event.text)) {
+				firstContentAt = Date.now();
+				uploadTiming.freeze();
+			}
 			if (event.reasoning) {
-				if (firstContentAt === undefined) firstContentAt = Date.now();
 				reasoning += event.reasoning;
 				if (!signal.aborted) options.onReasoningDelta?.(event.reasoning);
 			}
 			if (event.text) {
-				if (firstContentAt === undefined) firstContentAt = Date.now();
 				text += event.text;
 				if (!signal.aborted) options.onTextDelta?.(event.text);
 			}
@@ -506,6 +510,8 @@ export async function runCachedPrefixFork(
 					usage: buildUsageDataFromSnapshot(usage),
 					credentialId: credentialId ?? null,
 					ttftMs,
+					uploadMs: uploadTiming.ms,
+					gatewayReceiveMs: uploadTiming.gatewayReceiveMs,
 					durationMs,
 					decodeMs,
 					contextPercent: contextPercent ?? null,

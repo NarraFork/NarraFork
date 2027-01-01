@@ -1,0 +1,1 @@
+ALTER TABLE "api_requests" ADD COLUMN "upload_ms" integer;

@@ -48,7 +48,7 @@ keywords:
   - 执行设备
   - 定时
 status: draft
-verified_at: 51c3236fd20f4b7304148b541e8ca216982c9e6e
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 定时任务
 

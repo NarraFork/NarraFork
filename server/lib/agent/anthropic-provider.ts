@@ -65,6 +65,7 @@ import {
 	sanitizeHeaders,
 } from "./request-dump";
 import { stringifyRequestBody } from "./request-json";
+import { withHttpUploadTiming } from "./request-upload";
 import { parseJsonResponseWithBody } from "./response-body";
 import { extractReasoningSummary, parseToolArguments } from "./response-format";
 import { isToolCallStopReason, requireTextCompletion } from "./stream-completion";
@@ -1553,6 +1554,7 @@ export class AnthropicProvider implements ProviderAdapter {
 		collector?: ApiRequestDumpCollector,
 		progress?: StreamProgress,
 		beforeRetry?: () => void,
+		uploadTiming?: ChatParams["uploadTiming"],
 	): Promise<Response> {
 		const baseUrl = this.getBaseUrl();
 		const url = `${baseUrl}${path}`;
@@ -1568,7 +1570,9 @@ export class AnthropicProvider implements ProviderAdapter {
 			});
 			progress?.beginAttempt();
 			try {
-				const response = await this.pfetch(actualUrl, requestInit);
+				const response = await withHttpUploadTiming(uploadTiming, () =>
+					this.pfetch(actualUrl, requestInit),
+				);
 				progress?.onHeaders(response.status);
 				collector?.setResponseMeta({
 					status: response.status,
@@ -2100,6 +2104,7 @@ export class AnthropicProvider implements ProviderAdapter {
 			params.requestDump,
 			params.streamProgress,
 			validateCredential,
+			params.uploadTiming,
 		);
 		try {
 			if (!response.ok) {

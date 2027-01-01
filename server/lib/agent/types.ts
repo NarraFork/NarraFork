@@ -925,6 +925,8 @@ export type AgentEvent =
 				cacheReported?: boolean;
 			};
 			ttftMs?: number;
+			uploadMs?: number;
+			gatewayReceiveMs?: number;
 			durationMs?: number;
 			/** First persistable content → request end; absent when no content arrived. */
 			decodeMs?: number;

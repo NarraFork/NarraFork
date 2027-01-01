@@ -32,6 +32,7 @@ import {
 import type { ParsedStreamEvent } from "./provider";
 import { type ApiRequestDumpCollector, sanitizeHeaders } from "./request-dump";
 import { createRequestBodyEncoder } from "./request-json";
+import type { RequestUploadTiming } from "./request-upload";
 import { parseUnsupportedParameter } from "./unsupported-parameter-fallback";
 
 const RESPONSES_WS_BETA_HEADER = "responses_websockets=2026-02-06";
@@ -216,6 +217,7 @@ export interface StreamCodexResponsesWebSocketOptions {
 	extraHeaders?: Record<string, string>;
 	/** Optional, request-scoped raw transcript capture (not attached to the cached session). */
 	requestDump?: ApiRequestDumpCollector;
+	uploadTiming?: RequestUploadTiming;
 	/** Observe the first exact request envelope and effective handshake headers. */
 	onRequestPrepared?: (request: {
 		url: string;
@@ -1468,7 +1470,10 @@ export async function* streamCodexResponsesWebSocket(
 					body: frame.body,
 				});
 			}
-			await connection?.send(frame.text);
+			if (!connection) throw new Error("Codex WebSocket connection is not open");
+			const sendStartedAt = performance.now();
+			await connection.send(frame.text);
+			options.uploadTiming?.recordSend(sendStartedAt, performance.now());
 			requestDispatched = true;
 		};
 

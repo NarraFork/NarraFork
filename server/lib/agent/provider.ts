@@ -158,6 +158,8 @@ export interface ChatParams extends ProtocolChatParams {
 	 * HTTP attempt. Diagnostic only: it never counts as provider activity.
 	 */
 	streamProgress?: StreamProgress;
+	/** Completed local sends for the current API request, excluding the response wait. */
+	uploadTiming?: import("./request-upload").RequestUploadTiming;
 	/**
 	 * Reset any reusable upstream transport state before this request. Used when the
 	 * agent loop rebuilt history (e.g. after compact) so WebSocket/previous-response

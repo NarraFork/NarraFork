@@ -73,7 +73,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 08c8a8e823a0141eb2c4cb31b096d8ddaad05a8d
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 适配器与历史构造
 
@@ -83,6 +83,7 @@ verified_at: 08c8a8e823a0141eb2c4cb31b096d8ddaad05a8d
 - 备用地址：自定义 API 供应商可填 `backupBaseUrls`（同一家服务、同样的路径结构、同一个密钥，最多 5 个）。四个适配器的 `pfetch` 和各路由刷新模型列表都经 `backup-address.ts:fetchWithBackupAddresses`，没填备用地址时直接发送。只有连不上才换下一个：没有 HTTP 响应，或网关回 502、504、521 至 523、530（与[自动选源](../model-catalog/sourcing.md)的判断相同）；其他回答来自服务本身，照常返回。不走代理时先试 TCP 连接，5 秒不通就跳过，请求不会发给它。换到的地址用 10 分钟，之后再从主地址试起；状态只在内存里。全部连不上时报最后一个地址的错误，这时自动选源才把这个来源计为连不上。Responses WebSocket 不使用备用地址。
 - Codex HTTP 的 `x-codex-turn-state`：`OpenAIProvider.pfetch` 在备用地址选择后才按实际请求 URL 附加令牌。同一轮每个地址只记最终返回给调用方的响应里的首个有效令牌，含触发去参数重试的 400；切换地址不带走令牌，切回原地址可复用。聊天的工具续写共享这份状态，辅助生成只在本次调用重试时共享，见 `codex-http-turn-state.test.ts`。
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
+- 四种 HTTP 聊天适配器仅在模型请求的 `pfetch` 外使用 `withHttpUploadTiming`，以异步上下文限定采样范围、以请求对象配对原生发送事件，不替换请求体或改变重试策略。可选响应头 `X-NarraFork-Request-Receive-Ms` 提供独立的[网关接收读数](../usage.md)，不是等待响应的时间。
 - `ChatParams.additionalMessages` 是在历史、工具结果和当前输入之后追加的普通用户文本。OpenAI 在 `messages` / `input` 末尾追加，Anthropic 在原缓存断点之后追加文本块，Gemini 两套协议分别追加 `contents` / `user_input`。`textOnly` 与工具声明分开：不允许将禁用执行的 `tool_choice: "none"` 作为可选参数剥离重试。见[缓存前缀分叉](../cached-prefix-fork.md)。
 - Anthropic 从历史提取顶层 `system` 并清理空消息后，若对话为空且有压缩摘要对应的 `compactContinuation`，在计费和缓存断点前补一条 user 续接。追加分叉后缀后 `messages` 仍为空则在本地报 `invalid_request_body`，不序列化也不发请求。HTTP 400 不探测 `/v1` 备用路径；SSE 的通用 `error.type: "error"` 不能覆盖网关给出的具体原因。共享错误诊断单独保留 `category`，使 [Agent Loop](../loop.md) 能区分明确的 `bad_request` 与只报 400 的不透明错误。
 - `parseErrorDiagnostics` 读取 `retryable`、`resumable` 时依次检查 `diagnostics`、响应顶层、`error`、`diagnostics.error`；显式 `false` 不会被后面的字段覆盖。

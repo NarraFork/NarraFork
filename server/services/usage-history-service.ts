@@ -363,6 +363,8 @@ export interface UsageHistoryRecord {
 	cacheCreation1hTokens: number;
 	reasoningTokens: number;
 	ttftMs: number | null;
+	uploadMs: number | null;
+	gatewayReceiveMs: number | null;
 	durationMs: number | null;
 	costUsd: number | null;
 	costStatus: CostStatus | null;
@@ -399,6 +401,8 @@ interface UsageHistoryListRow {
 	cacheCreation1hTokens: number | null;
 	reasoningTokens: number | null;
 	ttftMs: number | null;
+	uploadMs: number | null;
+	gatewayReceiveMs: number | null;
 	durationMs: number | null;
 	costUsd: number | null;
 	costStatus: CostStatus | null;
@@ -577,6 +581,8 @@ export class UsageHistoryService {
 				cacheCreation1hTokens: apiRequests.cacheCreation1hTokens,
 				reasoningTokens: apiRequests.reasoningTokens,
 				ttftMs: apiRequests.ttftMs,
+				uploadMs: apiRequests.uploadMs,
+				gatewayReceiveMs: apiRequests.gatewayReceiveMs,
 				durationMs: apiRequests.durationMs,
 				costUsd: apiRequests.costUsd,
 				costStatus: apiRequests.costStatus,
@@ -646,6 +652,8 @@ export class UsageHistoryService {
 				cacheCreation1hTokens: apiRequests.cacheCreation1hTokens,
 				reasoningTokens: apiRequests.reasoningTokens,
 				ttftMs: apiRequests.ttftMs,
+				uploadMs: apiRequests.uploadMs,
+				gatewayReceiveMs: apiRequests.gatewayReceiveMs,
 				durationMs: apiRequests.durationMs,
 				costUsd: apiRequests.costUsd,
 				costStatus: apiRequests.costStatus,
@@ -887,6 +895,8 @@ export class UsageHistoryService {
 				cacheCreation1hTokens: apiRequests.cacheCreation1hTokens,
 				reasoningTokens: apiRequests.reasoningTokens,
 				ttftMs: apiRequests.ttftMs,
+				uploadMs: apiRequests.uploadMs,
+				gatewayReceiveMs: apiRequests.gatewayReceiveMs,
 				durationMs: apiRequests.durationMs,
 				costUsd: apiRequests.costUsd,
 				costStatus: apiRequests.costStatus,

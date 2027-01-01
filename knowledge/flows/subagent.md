@@ -21,7 +21,7 @@ keywords:
   - subagent_type
   - 委派深度
 status: draft
-verified_at: 05bc0a7bc36eb56ad83ffd8f7d20430b44bc6058
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 一次子代理委派
 

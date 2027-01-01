@@ -10,6 +10,7 @@ import {
 } from "@server/lib/agent/modeltrace-request";
 import { OutputContentAccumulator } from "@server/lib/agent/output-content";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "@server/lib/agent/provider";
+import { RequestUploadTiming } from "@server/lib/agent/request-upload";
 import { attemptedToolCall } from "@server/lib/agent/stream-completion";
 import type { AgentEvent } from "@server/lib/agent/types";
 import { finishApiRequest, startApiRequest } from "@server/lib/api-request-tracker";
@@ -338,6 +339,7 @@ async function runSample(
 	let persistedMessageId: string | undefined;
 	let credentialId: string | undefined;
 	let ttftMs: number | undefined;
+	const uploadTiming = new RequestUploadTiming();
 	let metering: ParsedStreamEvent["metering"];
 	let contextPercent: number | undefined;
 	let failure: ModelTraceResultBlock | undefined;
@@ -386,7 +388,7 @@ async function runSample(
 	try {
 		try {
 			signal.throwIfAborted();
-			stream = plan.adapter.chat(params);
+			stream = plan.adapter.chat({ ...params, uploadTiming });
 			let nextEvent = stream.next();
 			while (true) {
 				// Keep one outstanding iterator read. A short pause still publishes the
@@ -432,8 +434,10 @@ async function runSample(
 				credentialId = event.credentialId ?? credentialId;
 				metering = event.metering ?? metering;
 				contextPercent = event.contextUsagePercentage ?? contextPercent;
-				if ((event.text || event.reasoning) && ttftMs === undefined)
+				if ((event.text || event.reasoning) && ttftMs === undefined) {
 					ttftMs = Date.now() - startedAt;
+					uploadTiming.freeze();
+				}
 				if (event.text) {
 					if (text.length + event.text.length > MODELTRACE_MAX_TEXT_LENGTH) {
 						throw new PermanentSampleError("ModelTrace failed: answer exceeds 10,000 characters");
@@ -569,6 +573,8 @@ async function runSample(
 			credentialId,
 			usage: buildUsageDataFromSnapshot(usage),
 			ttftMs,
+			uploadMs: uploadTiming.ms,
+			gatewayReceiveMs: uploadTiming.gatewayReceiveMs,
 			durationMs: Date.now() - startedAt,
 			contextPercent,
 			meterUsage: metering?.usage,

@@ -4131,6 +4131,9 @@ export const apiRequests = sqliteTable(
 		cacheUsageReported: integer("cache_usage_reported", { mode: "boolean" }),
 		// 性能指标
 		ttftMs: integer("ttft_ms"), // Time to first token
+		// 本地发送与网关接收可能重叠。各自缺失时留空，不能相加。
+		uploadMs: integer("upload_ms"),
+		gatewayReceiveMs: integer("gateway_receive_ms"),
 		durationMs: integer("duration_ms"), // 总耗时
 		// 首个内容输出 → 请求结束（不含排队与 prefill），用于输出速度；旧记录为 null
 		decodeMs: integer("decode_ms"),

@@ -250,6 +250,63 @@ function TokensCell({
 	);
 }
 
+// A high share of a very fast request is not an actionable network problem.
+const MIN_SLOW_UPLOAD_MS = 1_000;
+const HIGH_UPLOAD_SHARE = 0.5;
+
+function formatUploadPercent(share: number) {
+	const rounded = Math.round(share * 100);
+	if (rounded === 0) return "<1";
+	if (rounded === 50 && share !== HIGH_UPLOAD_SHARE)
+		return share > HIGH_UPLOAD_SHARE ? ">50" : "<50";
+	return String(rounded);
+}
+
+function UploadTiming({ record }: { record: UsageHistoryRecord }) {
+	const { t } = useTranslation("common");
+	const { uploadMs, gatewayReceiveMs, ttftMs } = record;
+	const timings = [
+		{ label: t("usageHistoryUpload"), ms: uploadMs },
+		{ label: t("usageHistoryGatewayReceive"), ms: gatewayReceiveMs },
+	].flatMap(({ label, ms }) => {
+		if (ms == null || !Number.isFinite(ms) || ms < 0) return [];
+		const share =
+			ttftMs != null && Number.isFinite(ttftMs) && ms > 0 && ms <= ttftMs ? ms / ttftMs : null;
+		return [{ label, ms, share }];
+	});
+	if (!timings.length) return null;
+	// The two observations may cover the same transfer. Compare only the larger valid share.
+	const largest = timings.reduce((a, b) => ((a.share ?? 0) > (b.share ?? 0) ? a : b));
+	const warn =
+		largest.ms >= MIN_SLOW_UPLOAD_MS && largest.share != null && largest.share > HIGH_UPLOAD_SHARE;
+	const hint = t("usageHistoryUploadHint");
+	return (
+		<Tooltip
+			label={warn ? `${hint} ${t("usageHistoryUploadAdvice")}` : hint}
+			events={{ hover: true, focus: true, touch: true }}
+			multiline
+			maw={300}
+			withArrow
+		>
+			<Stack gap={1}>
+				{timings.map((timing) => (
+					<Text key={timing.label} size="xs" c={warn && timing === largest ? "orange" : "dimmed"}>
+						{timing.label} {timing.ms < 1 ? "<1ms" : formatDuration(timing.ms)}
+						{timing === largest &&
+							timing.share != null &&
+							` · ${t("usageHistoryUploadShare", { percent: formatUploadPercent(timing.share) })}`}
+					</Text>
+				))}
+				{warn && (
+					<Text size="xs" c="orange" fw={500}>
+						{t("usageHistoryUploadWarning")}
+					</Text>
+				)}
+			</Stack>
+		</Tooltip>
+	);
+}
+
 function DetailField({
 	label,
 	value,
@@ -630,11 +687,14 @@ export function UsageHistoryTable({ records, loading }: UsageHistoryTableProps) 
 								</Paper>
 
 								<SimpleGrid cols={2} spacing="xs">
-									<DetailField
-										label={t("usageHistoryTableTTFT")}
-										value={formatDuration(record.ttftMs)}
-										compact
-									/>
+									<Stack gap={1}>
+										<DetailField
+											label={t("usageHistoryTableTTFT")}
+											value={formatDuration(record.ttftMs)}
+											compact
+										/>
+										<UploadTiming record={record} />
+									</Stack>
 									<DetailField
 										label={t("usageHistoryTableDuration")}
 										value={formatDuration(record.durationMs)}
@@ -809,6 +869,7 @@ export function UsageHistoryTable({ records, loading }: UsageHistoryTableProps) 
 											<IconClock size={14} />
 											<Text size="sm">{formatDuration(record.ttftMs)}</Text>
 										</Group>
+										<UploadTiming record={record} />
 									</Table.Td>
 									<Table.Td>
 										<Group gap={4} wrap="nowrap">

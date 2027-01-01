@@ -19,6 +19,8 @@ function record(ownership: Pick<UsageHistoryRecord, "userId" | "username">): Usa
 		cacheCreation1hTokens: 0,
 		reasoningTokens: 0,
 		ttftMs: null,
+		uploadMs: null,
+		gatewayReceiveMs: null,
 		durationMs: null,
 		costUsd: null,
 		contextPercent: null,
@@ -47,6 +49,28 @@ describe("usage CSV ownership", () => {
 		expect(rows).toHaveLength(4);
 	});
 
+	test("separates local send and gateway receive, preserving zeros and unknowns", () => {
+		const [header, both, local, gateway, unknown] = usageHistoryCsv(
+			[
+				{ ...record({}), uploadMs: 1200, gatewayReceiveMs: 1900 },
+				{ ...record({}), uploadMs: 0 },
+				{ ...record({}), gatewayReceiveMs: 0 },
+				record({}),
+			],
+			"Unattributed",
+		)
+			.split("\n")
+			.map((row) => row.split(","));
+		const send = header.indexOf("Local Send (ms)");
+		const receive = header.indexOf("Gateway Receive (ms)");
+		expect([both[send], local[send], gateway[send], unknown[send]]).toEqual(["1200", "0", "", ""]);
+		expect([both[receive], local[receive], gateway[receive], unknown[receive]]).toEqual([
+			"1900",
+			"",
+			"0",
+			"",
+		]);
+	});
 	test("escapes labels and prevents user-controlled spreadsheet formulas", () => {
 		expect(usageHistoryCsv([record({ username: 'Alice,"A"' })], "Unattributed")).toContain(
 			'"Alice,""A"""',

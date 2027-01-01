@@ -77,7 +77,7 @@ keywords:
   - team_upgrade
   - team_disband
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 团队与成员
 

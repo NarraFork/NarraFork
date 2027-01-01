@@ -121,6 +121,7 @@ import {
 } from "./recovery-gate";
 import { usageInCurrentWindow } from "./request-context-window";
 import { ApiRequestDumpCollector } from "./request-dump";
+import { RequestUploadTiming } from "./request-upload";
 import { detectShell } from "./shell";
 import { isToolCallStopReason } from "./stream-completion";
 import {
@@ -1368,6 +1369,8 @@ async function recordReflectionApiRequestEnd(
 			usage: normalizeApiRequestUsage(event.usage),
 			credentialId: event.credentialId,
 			ttftMs: event.ttftMs ?? null,
+			uploadMs: event.uploadMs ?? null,
+			gatewayReceiveMs: event.gatewayReceiveMs ?? null,
 			durationMs: event.durationMs ?? null,
 			decodeMs: event.decodeMs ?? null,
 			contextPercent: event.contextPercent ?? null,
@@ -4600,6 +4603,7 @@ async function* agentLoopInMetadataSnapshot(
 			let requestId = "";
 			let requestStartTime = 0;
 			let requestTtftMs: number | undefined;
+			let uploadTiming: RequestUploadTiming;
 			/**
 			 * When this attempt's first persistable content (text / reasoning / named tool
 			 * call / search / image) arrived. Unlike TTFT it ignores queue notices, so
@@ -4958,6 +4962,8 @@ async function* agentLoopInMetadataSnapshot(
 					contextSnapshot:
 						contextSnapshot ?? snapshotContext("estimate", null, attemptContextWindow(), null),
 					ttftMs: requestTtftMs,
+					uploadMs: uploadTiming.ms,
+					gatewayReceiveMs: uploadTiming.gatewayReceiveMs,
 					durationMs: Date.now() - requestStartTime,
 					...(requestFirstContentAt !== undefined
 						? { decodeMs: Math.max(0, Date.now() - requestFirstContentAt) }
@@ -5459,6 +5465,7 @@ async function* agentLoopInMetadataSnapshot(
 				requestStartPending = false;
 				modelRoute = undefined;
 				requestTtftMs = undefined;
+				uploadTiming = new RequestUploadTiming();
 				requestFirstContentAt = undefined;
 				requestUsage = undefined;
 				inputCharacters = null;
@@ -5782,6 +5789,7 @@ async function* agentLoopInMetadataSnapshot(
 						metadata: config.metadata,
 						requestDump,
 						streamProgress,
+						uploadTiming,
 						resetUpstreamSession,
 						onRequestStart: (info) => {
 							if (!config.reflectionLoop) {
@@ -5918,6 +5926,7 @@ async function* agentLoopInMetadataSnapshot(
 						if (requestTtftMs === undefined && hasMeaningfulEvent) {
 							noteSourceReached(effectiveProvider, effectiveModel);
 							requestTtftMs = Date.now() - requestStartTime;
+							uploadTiming.freeze();
 						}
 
 						if (hasMeaningfulEvent) {

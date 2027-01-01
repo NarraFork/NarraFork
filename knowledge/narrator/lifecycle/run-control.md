@@ -44,7 +44,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: e172e541789f2cf90631a05a27a11d030e499fff
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 运行与停止
 

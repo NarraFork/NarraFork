@@ -90,7 +90,7 @@ keywords:
   - /api/narrators/:id/gen-ui/requests/:requestId
   - UI_CANVAS_REQUEST_OPEN
 status: draft
-verified_at: 543f951a03f235d6829c4366b923e11e7a87346f
+verified_at: ad239d84a582cd76d099627e43c369f2fde1c6fd
 ---
 # 提问与计划模式
 
