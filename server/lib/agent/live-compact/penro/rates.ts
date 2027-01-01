@@ -1,4 +1,4 @@
-// Derived from Penro Loop v1.2.0 by Xiangjin Xie (muzhi-xie/penro-loop).
+// Derived from Penro Loop v1.2.1 (via dsh-live-compact v1.4.3) by Xiangjin Xie (muzhi-xie/penro-loop).
 // Apache-2.0, see licenses/extra/penro-loop.txt. Adapted for NarraFork Live Compact.
 import { DEFAULT_ACTIVE_WORK_HYSTERESIS, type PenroPreset } from "./priors";
 
@@ -201,6 +201,8 @@ export function isZeroCostCard(cost?: CostCard): boolean {
 function referenceCard(model?: string): { rates: PriceRates; pricingCliffTokens?: number } | undefined {
 	const key = normalizeModelId(model);
 	if (Object.hasOwn(MODEL_CATALOG, key)) return MODEL_CATALOG[key];
+	if (/^deepseek-v4\b/.test(key))
+		return MODEL_CATALOG[/\bflash\b/.test(key) ? "deepseek-v4-flash" : "deepseek-v4-pro"];
 	if (/^gemini-4-./.test(key))
 		return MODEL_CATALOG[key.includes("flash") ? "gemini-4-flash" : "gemini-4-pro"];
 	if (/^(?:tencent-)?hy4\b/.test(key)) return MODEL_CATALOG.hy4;
@@ -221,6 +223,9 @@ const positiveRates = (p: unknown): p is PriceRates =>
 const zeroRates = (p: unknown): boolean =>
 	Array.isArray(p) && p.length === 3 && p[0] === 0 && p[1] === 0 && p[2] === 0;
 
+const validHostCost = (cost?: CostCard): boolean =>
+	!isZeroCostCard(cost) && positiveRates([cost?.input, cost?.cacheRead, cost?.output]);
+
 export function resolveBillingRegime(
 	route: BillingRoute = {},
 	sources: readonly (BillingRoute | undefined)[] = [],
@@ -228,7 +233,7 @@ export function resolveBillingRegime(
 	const { billingMode, cost, model, explicitRates = route.priceRates } = route;
 	if (billingMode === "local" || billingMode === "free") return "local";
 	if (billingMode === "flat" || billingMode === "subscription") return "flat";
-	const priced =
+	const hasPositiveTariff =
 		(!isZeroCostCard(cost) && Number.isFinite(cost?.input) && (cost?.input ?? 0) > 0) ||
 		positiveRates(explicitRates);
 	if (billingMode !== "metered") {
@@ -242,10 +247,12 @@ export function resolveBillingRegime(
 			)
 				return "local";
 			const transport = localTransport(source);
-			if (transport === "local" || (transport === "address" && !priced)) return "local";
+			if (transport === "local" || (transport === "address" && !hasPositiveTariff)) return "local";
 		}
 	}
-	return priced || referenceCard(model) ? "known_cloud" : "unlisted_cloud";
+	return validHostCost(cost) || positiveRates(explicitRates) || referenceCard(model)
+		? "known_cloud"
+		: "unlisted_cloud";
 }
 
 export function resolvePriceRates(

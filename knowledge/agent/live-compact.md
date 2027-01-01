@@ -34,7 +34,7 @@ verified_at: 05bc0a7bc36eb56ad83ffd8f7d20430b44bc6058
 - 决策按 `<最后 envelopeId>|<估算 tokens>|<folds 数>` 缓存：同一视图重复投影不会重复计租；`onNoticeDelivered` 在通知真正写入视图时调用。节点 id（`r1`、`r2`…）由 `workIds` 按 envelopeId 保持稳定，折叠后不重新编号；摘要节点直接用 fold id（`f1`、`f2`…）。
 - `usableWindow` = 模型窗口 × `contextThresholds`（`compactStartForWindow`），即宿主整段压缩的压力线（`liveCompactUsableWindow`），Penro 的紧急阀与 `triggerMidTurnCompact` 共用这条线。费率与计费模式来自 `penro/rates.ts`（本地/包月 `rentCost: () => 0`，不累计虚拟租金）。
 - `LiveCompact` 工具：`read`（回读归档并记一次 archive miss / 实验预设的 reread）、`list`、`fold`（只接受最近一次通知授权的边界，`deletionBoundaryError` 校验连续性与归属）、`stats`、`config`（`config` 在权限层按写操作分类，其余按只读）。
-- Penro 核心在 `server/lib/agent/live-compact/penro/`，派生自 Penro Loop v1.2.0（Apache-2.0，见 `licenses/extra/penro-loop.txt`）。
+- Penro 核心在 `server/lib/agent/live-compact/penro/`，派生自 Penro Loop v1.2.1（经 dsh-live-compact v1.4.3，Apache-2.0，见 `licenses/extra/penro-loop.txt`）。
 
 ## 从哪读起
 - `server/lib/agent/live-compact/projection.ts:applyLiveCompactToTurns`：三层入口。

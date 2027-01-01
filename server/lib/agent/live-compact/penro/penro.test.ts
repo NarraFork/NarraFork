@@ -177,6 +177,24 @@ describe("Penro price accounting", () => {
 		expect(resolvePriceRates("m", undefined, undefined, { regime: "local" })).toEqual(LOCAL_COMPUTE_RATES);
 	});
 
+	test("DeepSeek V4 aliases use the family card and incomplete host rates stay unlisted", () => {
+		for (const [model, rates] of [
+			["deepseek-v4-flash-vision-exp", [0.15, 0.003, 0.6]],
+			["deepseek-v4-pro-vision-exp", [0.66, 0.022, 1.98]],
+		] as const) {
+			expect(resolveBillingRegime({ model })).toBe("known_cloud");
+			expect(resolvePriceRates(model, undefined, undefined)).toEqual([...rates]);
+		}
+		expect(resolveBillingRegime({ model: "unlisted", cost: { input: 1, output: 5 } })).toBe(
+			"unlisted_cloud",
+		);
+		const local = { provider: "x", model: "m", baseUrl: "http://127.0.0.1:11434/v1" };
+		expect(resolveBillingRegime({ ...local, cost: { input: 1 } })).toBe("unlisted_cloud");
+		expect(resolveBillingRegime({ ...local, cost: { input: 1, cacheRead: 0.05, output: 5 } })).toBe(
+			"known_cloud",
+		);
+	});
+
 	test("unlisted cloud models start at lambda 2 and rise to 3 after uncached prompts", () => {
 		const start = resolveModelConservatism("unknown-model", "auto", "latest", undefined, {
 			regime: "unlisted_cloud",

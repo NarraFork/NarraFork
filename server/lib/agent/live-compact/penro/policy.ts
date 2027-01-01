@@ -1,4 +1,4 @@
-// Derived from Penro Loop v1.2.0 by Xiangjin Xie (muzhi-xie/penro-loop).
+// Derived from Penro Loop v1.2.1 (via dsh-live-compact v1.4.3) by Xiangjin Xie (muzhi-xie/penro-loop).
 // Apache-2.0, see licenses/extra/penro-loop.txt. Adapted for NarraFork Live Compact.
 /**
  * Penro Loop paper-v1 Unified Expected-Value Context Policy Core (Low-Coupling 3-Layer Module)
@@ -285,7 +285,6 @@ interface DeliveryChanges {
 interface PendingDelivery {
 	generation: number;
 	changes: DeliveryChanges;
-	checkWindow: (relief: number, removed: number, retained: number) => boolean;
 }
 
 export class PolicyController {
@@ -417,12 +416,6 @@ export class PolicyController {
 	// delivered authorization and all accrued rent available to the next step.
 	#deliveries = new WeakMap<PolicyDecision, PendingDelivery>();
 	#generation = 0;
-
-	getNoticeWindowCheck(decision: PolicyDecision): PendingDelivery["checkWindow"] | undefined {
-		const pending = this.#deliveries.get(decision);
-		if (pending?.generation === this.#generation) return pending.checkWindow;
-		return;
-	}
 
 	onNoticeDelivered(decision: PolicyDecision): void {
 		const pending = this.#deliveries.get(decision);
@@ -580,19 +573,19 @@ export class PolicyController {
 		);
 		const activeTotalCost = lambda * (cFixActiveAll + Math.round(expectedReworkActive));
 		const doneMissRate = this.est.getDoneMissRate();
-		const doneReworkCost = (removed: number): number =>
+		const expectedReworkDone =
 			doneMissRate > 0
 				? Math.round(
 						doneMissRate *
 							computeReworkCost(
 								l3Rates,
 								cw,
-								Math.max(0, latestTokens - removed),
+								Math.max(0, latestTokens - completedTokens),
 								POLICY_PRIORS.DEFAULT_RELOAD_SLICE_TOKENS,
 							),
 					)
 				: 0;
-		const doneTotalCost = lambda * (cFixDone + doneReworkCost(completedTokens));
+		const doneTotalCost = lambda * (cFixDone + expectedReworkDone);
 		const donePaybackCalls = Math.max(
 			POLICY_PRIORS.MIN_PAYBACK_CALLS,
 			Math.round(POLICY_PRIORS.PAYBACK_TAU_MULT * this.est.getDonePaybackTau()),
@@ -875,40 +868,8 @@ export class PolicyController {
 			if (deferNotice) decision.urgentHeadroom = hardHeadroom;
 		}
 		if (deferNotice) {
-			if (shouldNotify) {
-				// Re-price a smaller, displayable offer using this step's rates and horizons.
-				const checkWindow = (relief: number, removed: number, retained: number): boolean => {
-					const output = mode === "fold" ? this.est.expectedFoldOut(removed) : compactOut;
-					const fixed = computeFixedCompactionCost(
-						l3Rates,
-						cw,
-						latestTokens,
-						output,
-						POLICY_PRIORS.SUFFIX_TEXT_TOKENS + retained,
-					);
-					const earned = (rentValue: number, total: number) =>
-						rentValue * Math.min(1, relief / total);
-					if (mode === "done") {
-						const cost = lambda * (fixed + doneReworkCost(removed));
-						return earned(this.rentDone, netDone) >= cost && relief * donePaybackCalls >= cost;
-					}
-					if (mode === "active") {
-						const cost = lambda * (fixed + Math.round(expectedReworkActive));
-						const factor = this.activeSplitUnlocked ? 1 : this.settings.activeWorkHysteresis;
-						return (
-							earned(this.rentActive, netDoneAndOlder) >= factor * cost &&
-							relief * maxPaybackCalls >= cost
-						);
-					}
-					return (
-						earned(this.rentSummary, netFold) >= lambda * fixed &&
-						relief * maxPaybackCalls >= lambda * fixed
-					);
-				};
-				this.#deliveries.set(decision, { generation, changes: delivery, checkWindow });
-			}
+			if (shouldNotify) this.#deliveries.set(decision, { generation, changes: delivery });
 		} else {
-			// Legacy callers also retire obsolete boundaries on a quiet step.
 			Object.assign(this, delivery);
 		}
 		return decision;
