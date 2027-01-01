@@ -142,6 +142,17 @@ export const DEFAULTS: NarraForkSettings = {
 		compactUsePrimaryModel: false,
 		codeMode: false,
 		contextThresholds: cloneDefaultContextThresholds(),
+		liveCompact: {
+			enabled: false,
+			localCut: true,
+			stageFold: true,
+			preset: "latest",
+			ingressMinTokens: 0,
+			minTokens: 0,
+			keepRounds: 3,
+			maxRewriteRatio: 8,
+			minResultTokens: 1_000,
+		},
 	},
 	workspace: {
 		localExecutor: true,
@@ -884,6 +895,53 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "使用当前会话的主模型进行上下文压缩：通过复用主模型最近一次请求的 prompt 缓存前缀分叉生成摘要，在复用缓存的同时获得主模型的高质量压缩结果。不可复用时自动回退到摘要模型。叙述者可单独覆盖此默认值。",
 		type: "boolean",
 		valid: "true / false，默认 false",
+	},
+
+	// ── liveCompact ─────────────────────────────────────────────────────
+	"agent.liveCompact.enabled": {
+		desc: "边做边压（Live Compact）总开关。开启后在送给模型的投影里，把已完成的陈旧工具结果折叠成可回读的卡片：单条超大结果入站即折叠（L1），上下文超过起步线后把更早轮次的结果折叠（L2），Penro Loop 判定划算时邀请模型折叠已完成阶段（L3）。只改模型视图，数据库行与界面原文不变；原文存入归档库，模型用 LiveCompact 工具按归档 ID 读回。每个会话可用状态栏胶囊或 LiveCompact 的 config 动作单独开启/关闭（覆盖全局开关）。默认关闭。",
+		type: "boolean",
+		valid: "true / false，默认 false",
+	},
+	"agent.liveCompact.localCut": {
+		desc: "Live Compact 的 L2 本地小切：上下文估算用量超过起步线后，把最近 keepRounds 轮之外的工具结果折叠为卡片，并尽量保留切点之前的前缀缓存。关闭后仍保留 L1 入站折叠。默认 true。",
+		type: "boolean",
+		valid: "true / false，默认 true",
+	},
+	"agent.liveCompact.stageFold": {
+		desc: "Live Compact 的 L3 阶段折叠：Penro Loop 策略按租金与固定成本计算折叠已完成工作组是否划算（或窗口临近压力线时强制放行），划算时在模型视图末尾追加 <live_compact_notice>，模型用 LiveCompact 的 fold 动作把授权的组折叠为摘要并写入 <penro_directory>。摘要只存在于模型视图，原文仍可回读；宿主整段压缩仍保留作最后刹车。默认 true。",
+		type: "boolean",
+		valid: "true / false，默认 true",
+	},
+	"agent.liveCompact.preset": {
+		desc: "Penro Loop 预设：latest（默认，合并不相邻纯摘要时合计净收益、archive-miss 累计刹车）、paper-v1（固定 λ=1，各段分别校验净收益）、experimental（回读反馈随时间衰减，复用间隔 τ 向基线回归）。切换预设会重建该会话的估算器状态。",
+		type: "string",
+		valid: 'latest / paper-v1 / experimental，默认 latest',
+	},
+	"agent.liveCompact.ingressMinTokens": {
+		desc: "L1 入站折叠门槛（估算 token）：单条非错误工具结果达到该值即折叠为卡片并归档原文。0 表示使用 Penro 动态门槛（按复用周期 τ 与回读概率 q 计算期望收益），正整数时取动态门槛与该值的较大者。默认 0。",
+		type: "number",
+		valid: "非负整数，默认 0",
+	},
+	"agent.liveCompact.minTokens": {
+		desc: "L2 本地小切的起步线（估算 token）。0 表示按模型上下文窗口自动推算（窗口的 25%，且不低于 48000）。默认 0。",
+		type: "number",
+		valid: "非负整数，默认 0",
+	},
+	"agent.liveCompact.keepRounds": {
+		desc: "L2 本地小切始终原样保留的最近已结束工具轮数（一轮 = 一次助手步骤及其全部工具结果）。默认 3。",
+		type: "number",
+		valid: "非负整数，默认 3",
+	},
+	"agent.liveCompact.maxRewriteRatio": {
+		desc: "L2 本地小切的重写保护：一批折叠要重写的后缀（自第一个切点起的 token）超过净节省量的这个倍数时，推迟这一批，避免缓存重写成本高于收益。0 表示不设保护。默认 8。",
+		type: "number",
+		valid: "非负整数，默认 8",
+	},
+	"agent.liveCompact.minResultTokens": {
+		desc: "L2 本地小切不折叠短于该估算 token 数的工具结果（小结果留在原文里）。默认 1000。",
+		type: "number",
+		valid: "正整数，默认 1000",
 	},
 
 	// ── workspace ───────────────────────────────────────────────────────

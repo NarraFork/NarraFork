@@ -1069,6 +1069,36 @@ export interface NarraForkSettings {
 		compactUsePrimaryModel?: boolean;
 		/** Default for sessions: offer the Script tool, whose programs call the other tools. */
 		codeMode?: boolean;
+		/**
+		 * Live Compact (边做边压): fold finished tool results into read-back cards in the
+		 * model-only projection, so the history grows slower and the whole-history summary
+		 * runs later. Database rows stay unchanged; originals live in the archive vault and
+		 * are read back with the LiveCompact tool. Off by default.
+		 */
+		liveCompact?: {
+			/** Master switch. */
+			enabled?: boolean;
+			/** L2 local cut: fold stale tool results from finished rounds once above the start line. */
+			localCut?: boolean;
+			/**
+			 * L3 stage fold: the Penro Loop PolicyController prices folding completed work
+			 * groups (rent vs. fixed cost) and, when it pays or the window is urgent, appends
+			 * a <live_compact_notice>; the model folds authorized groups with LiveCompact.
+			 */
+			stageFold?: boolean;
+			/** Penro preset: "latest" (default), "paper-v1" or "experimental". */
+			preset?: string;
+			/** L1 ingress: a single tool result this many estimated tokens or larger is folded at once. 0 = Penro dynamic threshold. */
+			ingressMinTokens?: number;
+			/** L2 start line in estimated tokens. 0 = derive from the model window. */
+			minTokens?: number;
+			/** Completed tool rounds kept verbatim at the tail of the view. */
+			keepRounds?: number;
+			/** Defer a batch when the rewritten suffix exceeds this multiple of its net saving. 0 = no guard. */
+			maxRewriteRatio?: number;
+			/** A tool result shorter than this many estimated tokens is never folded. */
+			minResultTokens?: number;
+		};
 	};
 	workspace: {
 		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */

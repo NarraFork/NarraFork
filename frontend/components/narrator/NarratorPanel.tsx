@@ -155,6 +155,7 @@ import type { FileReferenceScopeValue } from "./composer/FileReferenceScope";
 import type { NarratorComposerHandle, NarratorRemoteDraft } from "./composer/NarratorComposer";
 import { ContentViewerEnvironmentProvider } from "./content/ContentViewer";
 import { ContextCompositionMenu } from "./context-management/ContextCompositionMenu";
+import { LiveCompactPill } from "./context-management/LiveCompactPill";
 import {
 	type ContextManagementDraft,
 	DEFAULT_AUTO_COMPACT_KEEP_PAIRS,
@@ -3496,7 +3497,12 @@ function NarratorPanelBody({
 									: "1px solid var(--mantine-color-default-border)",
 							t,
 							tt,
-							contextIndicator,
+							contextIndicator: (
+								<>
+									{contextIndicator}
+									<LiveCompactPill narratorId={narratorId} />
+								</>
+							),
 							viewers,
 							currentUser,
 							workIndicator: {

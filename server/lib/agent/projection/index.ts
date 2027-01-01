@@ -7,6 +7,7 @@
 
 import { decodeLegacyContent } from "@shared/narrator-blocks/decode";
 import { historyInputMessageIds } from "@shared/native-injection";
+import { applyLiveCompactToTurns } from "../live-compact";
 import type { DbMessage } from "../provider";
 import { toolLoadingChangeOf } from "../tool-loading";
 import { resolveProjectionAssets } from "./assets";
@@ -38,9 +39,16 @@ export async function projectHistory(
 		await new Promise<void>((resolve) => setTimeout(resolve, 0));
 	const assets = await resolveProjectionAssets(envelopes, narratorId, omittedMediaOf(rows));
 	const projected = toTurns(envelopes, target, assets);
+	// Live Compact folds finished tool results into read-back cards on these copies only;
+	// the rows and envelopes stay as stored. Off unless settings.agent.liveCompact.enabled.
+	const turns = applyLiveCompactToTurns(projected.turns, {
+		narratorId,
+		model: target.model,
+	});
 	const emitted = new Set(projected.emittedInputIds);
 	return {
 		...projected,
+		turns: turns as NeutralHistory["turns"],
 		replayedInjectionMessageIds: historyInputMessageIds(rows.filter((row) => emitted.has(row.id))),
 	};
 }

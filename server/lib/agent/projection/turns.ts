@@ -35,6 +35,11 @@ export interface ProjectionTarget {
 	strict: boolean;
 	/** Identity of the upstream the request goes to (reasoning credential source). */
 	reasoningSource?: string;
+	/**
+	 * Model the request targets (wire value or bare id). Only context budgeting reads it —
+	 * Live Compact derives its start line from the model window. Absent = default window.
+	 */
+	model?: string;
 }
 
 /** An image ready for the wire. */

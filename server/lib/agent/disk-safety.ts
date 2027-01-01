@@ -24,6 +24,7 @@ const READ_ONLY_TOOLS = new Set([
 	"TeamStatus",
 	"Watch",
 	"Recall",
+	"LiveCompact",
 	...OUTLINE_READ_TOOLS,
 ]);
 const warnedAt = new Map<string, number>();

@@ -153,6 +153,24 @@ export interface AgentSectionProps {
 	setCompactUsePrimaryModel: (v: boolean) => void;
 	queueDuringCompaction: boolean;
 	setQueueDuringCompaction: (v: boolean) => void;
+	liveCompactEnabled: boolean;
+	setLiveCompactEnabled: (v: boolean) => void;
+	liveCompactLocalCut: boolean;
+	setLiveCompactLocalCut: (v: boolean) => void;
+	liveCompactStageFold: boolean;
+	setLiveCompactStageFold: (v: boolean) => void;
+	liveCompactPreset: string;
+	setLiveCompactPreset: (v: string) => void;
+	liveCompactIngressMinTokens: number;
+	setLiveCompactIngressMinTokens: (v: number) => void;
+	liveCompactMinTokens: number;
+	setLiveCompactMinTokens: (v: number) => void;
+	liveCompactKeepRounds: number;
+	setLiveCompactKeepRounds: (v: number) => void;
+	liveCompactMaxRewriteRatio: number;
+	setLiveCompactMaxRewriteRatio: (v: number) => void;
+	liveCompactMinResultTokens: number;
+	setLiveCompactMinResultTokens: (v: number) => void;
 	globalWhitelistDirs: DirectoryWhitelistRuleInput[];
 	setGlobalWhitelistDirs: (v: DirectoryWhitelistRuleInput[]) => void;
 	globalBlacklistDirs: DirectoryBlacklistRuleInput[];
@@ -613,6 +631,89 @@ export function AgentSection(props: AgentSectionProps) {
 					max={Number.MAX_SAFE_INTEGER}
 					allowDecimal={false}
 				/>
+				<Switch
+					label={t("liveCompactEnabled")}
+					description={t("liveCompactEnabledDesc")}
+					checked={props.liveCompactEnabled}
+					onChange={(e) => props.setLiveCompactEnabled(e.currentTarget.checked)}
+				/>
+				{props.liveCompactEnabled && (
+					<>
+						<Select
+							label={t("liveCompactPreset")}
+							description={t("liveCompactPresetDesc")}
+							data={[
+								{ value: "latest", label: "latest" },
+								{ value: "paper-v1", label: "paper-v1" },
+								{ value: "experimental", label: "experimental" },
+							]}
+							value={props.liveCompactPreset}
+							onChange={(value) => value && props.setLiveCompactPreset(value)}
+							allowDeselect={false}
+						/>
+						<Switch
+							label={t("liveCompactStageFold")}
+							description={t("liveCompactStageFoldDesc")}
+							checked={props.liveCompactStageFold}
+							onChange={(e) => props.setLiveCompactStageFold(e.currentTarget.checked)}
+						/>
+						<Switch
+							label={t("liveCompactLocalCut")}
+							description={t("liveCompactLocalCutDesc")}
+							checked={props.liveCompactLocalCut}
+							onChange={(e) => props.setLiveCompactLocalCut(e.currentTarget.checked)}
+						/>
+						<Group grow>
+							<DraftNumberInput
+								label={t("liveCompactIngressMinTokens")}
+								description={t("liveCompactIngressMinTokensDesc")}
+								value={props.liveCompactIngressMinTokens}
+								onCommit={props.setLiveCompactIngressMinTokens}
+								min={0}
+								max={Number.MAX_SAFE_INTEGER}
+								allowDecimal={false}
+							/>
+							<DraftNumberInput
+								label={t("liveCompactMinTokens")}
+								description={t("liveCompactMinTokensDesc")}
+								value={props.liveCompactMinTokens}
+								onCommit={props.setLiveCompactMinTokens}
+								min={0}
+								max={Number.MAX_SAFE_INTEGER}
+								allowDecimal={false}
+							/>
+						</Group>
+						<Group grow>
+							<DraftNumberInput
+								label={t("liveCompactKeepRounds")}
+								description={t("liveCompactKeepRoundsDesc")}
+								value={props.liveCompactKeepRounds}
+								onCommit={props.setLiveCompactKeepRounds}
+								min={0}
+								max={50}
+								allowDecimal={false}
+							/>
+							<DraftNumberInput
+								label={t("liveCompactMinResultTokens")}
+								description={t("liveCompactMinResultTokensDesc")}
+								value={props.liveCompactMinResultTokens}
+								onCommit={props.setLiveCompactMinResultTokens}
+								min={1}
+								max={Number.MAX_SAFE_INTEGER}
+								allowDecimal={false}
+							/>
+							<DraftNumberInput
+								label={t("liveCompactMaxRewriteRatio")}
+								description={t("liveCompactMaxRewriteRatioDesc")}
+								value={props.liveCompactMaxRewriteRatio}
+								onCommit={props.setLiveCompactMaxRewriteRatio}
+								min={0}
+								max={1000}
+								allowDecimal={false}
+							/>
+						</Group>
+					</>
+				)}
 			</SettingsCard>
 			<Accordion variant="contained" radius="md" keepMounted={false}>
 				<Accordion.Item value="advanced">

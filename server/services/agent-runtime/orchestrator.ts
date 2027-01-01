@@ -1171,7 +1171,7 @@ export async function runAgentLoopUnlocked(
 					if (outlineEditCore && tool.name === OUTLINE_EDIT_TOOL) continue;
 					if (
 						OPTIONAL_TOOLS.has(tool.name) &&
-						(!tool.isAvailable || tool.isAvailable()) &&
+						(!tool.isAvailable || tool.isAvailable(narratorId)) &&
 						profileToolFilter(tool) &&
 						(!oauthRuntime || oauthRuntime.allowedTools.has(tool.name)) &&
 						!active._disabledTools.has(tool.name) &&
@@ -1239,7 +1239,7 @@ export async function runAgentLoopUnlocked(
 				// A session that cannot submit a plan never reviews one.
 				if (tool.reflectionOnly)
 					return runtimePolicy.capabilities.planApproval || !PLAN_DECISION_TOOLS.has(tool.name);
-				if (tool.isAvailable && !tool.isAvailable()) return false;
+				if (tool.isAvailable && !tool.isAvailable(narratorId)) return false;
 				// The Team tool is a coordinator's own: offered to team-trait primaries only.
 				if (tool.name === TEAM_TOOL_NAME && !teamCoordinator) return false;
 				if (tool.name === STEPS_TOOL && taskBackend !== "steps") return false;
