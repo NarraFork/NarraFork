@@ -2136,12 +2136,14 @@ async function resolveCatchUpChildAnchors(
 	messageAnchors: Map<string, ResolvedChildAnchor>;
 	subagentAnchors: Map<string, CatchUpChildAnchor>;
 }> {
-	const scope = db.transaction((tx) =>
-		resolveAggregateScopeTx(
-			tx,
-			parentNarratorId,
-			anchors.map((anchor) => anchor.parentToolUseId),
-		),
+	const scope = db.transaction(
+		(tx) =>
+			resolveAggregateScopeTx(
+				tx,
+				parentNarratorId,
+				anchors.map((anchor) => anchor.parentToolUseId),
+			),
+		{ behavior: "deferred" },
 	);
 	const messageAnchors = new Map<string, ResolvedChildAnchor>();
 	const subagentAnchors = new Map<string, CatchUpChildAnchor>();
@@ -2904,7 +2906,8 @@ function resolveAggregateScopeTx(tx: MessageTx, narratorId: string, toolUseIds: 
 	assertAggregateBudget(parentRows.length + originRows.length);
 	const originals = new Map([...parentRows, ...originRows].map((row) => [row.id, row]));
 	const inlineToolUseIds: string[] = [];
-	const ownerScopes: Array<SQL | undefined> = [];
+	// Valid parents of the same origin share its parent narrator and provider tool-use ID.
+	const ownerScopes = new Map<string, { parentNarratorId: string | null; toolUseId: string }>();
 	const parentByOrigin = new Map<string, string | null>();
 	for (const parent of parents.values()) {
 		if (!SUBAGENT_TOOL_NAMES.has(parent.toolName)) {
@@ -2927,43 +2930,60 @@ function resolveAggregateScopeTx(tx: MessageTx, narratorId: string, toolUseIds: 
 		// A deleted original cannot validate conflicting provider IDs on COW copies.
 		// Do not let the last copy bind an owner's EXISTS proof to another group.
 		parentByOrigin.set(originId, parentByOrigin.has(originId) ? null : parent.toolUseId);
-		ownerScopes.push(
-			and(
-				eq(narrators.originToolCallId, originId),
-				eq(narrators.type, "subagent"),
-				sql`${narrators.variant} GLOB 'subagent:*'`,
-				original
-					? eq(narrators.parentNarratorId, original.narratorId)
-					: isNotNull(narrators.parentNarratorId),
-				// Author refs prove that this owner still has real child history, but
-				// EXISTS never materializes its transcript merely to identify the owner.
-				sql`EXISTS (SELECT 1 FROM narrator_messages aggregate_child
-					INNER JOIN narrator_message_refs aggregate_author_ref
-					ON aggregate_author_ref.message_id = aggregate_child.id
-					AND aggregate_author_ref.narrator_id = ${narrators.id}
-					AND aggregate_author_ref.segment_compact_id IS NULL
-					WHERE aggregate_child.narrator_id = ${narrators.id}
-					AND aggregate_child.parent_tool_use_id = ${parent.toolUseId})`,
-			),
-		);
+		ownerScopes.set(originId, {
+			parentNarratorId: original ? original.narratorId : null,
+			toolUseId: parent.toolUseId,
+		});
 	}
+	// One owner lookup for the whole page: the scope values table joins narrators by origin and
+	// one correlated EXISTS proves each owner still has real child history through author refs,
+	// without materializing its transcript. SQLite pins the origin index for this join.
+	const sqliteOwnerLookup = modelHistoryDatabase.activeDatabaseBackend === "sqlite";
+	const ownerRows = ownerScopes.size
+		? tx.all<{
+				id: string;
+				originToolCallId: string | null;
+				parentNarratorId: string | null;
+				variant: string;
+				model: string | null;
+				reasoningEffort: string | null;
+			}>(sql`
+				WITH owner_scope(origin_id, parent_narrator_id, tool_use_id) AS (
+					VALUES ${sql.join(
+						[...ownerScopes].map(
+							([originId, scope]) =>
+								sql`(${originId}, ${scope.parentNarratorId}, ${scope.toolUseId})`,
+						),
+						sql`, `,
+					)}
+				)
+				SELECT ${narrators.id} AS id, ${narrators.originToolCallId} AS originToolCallId,
+					${narrators.parentNarratorId} AS parentNarratorId, ${narrators.variant} AS variant,
+					${narrators.model} AS model, ${narrators.reasoningEffort} AS reasoningEffort
+				FROM owner_scope
+				JOIN narrators ${
+					sqliteOwnerLookup ? sql`INDEXED BY idx_narrators_origin_tool_call` : sql``
+				} ON ${narrators.originToolCallId} = owner_scope.origin_id
+				WHERE ${narrators.type} = ${"subagent"}
+					AND ${narrators.variant} GLOB 'subagent:*'
+					AND ${narrators.parentNarratorId} IS NOT NULL
+					AND (
+						owner_scope.parent_narrator_id IS NULL
+						OR ${narrators.parentNarratorId} = owner_scope.parent_narrator_id
+					)
+					AND EXISTS (
+						SELECT 1 FROM narrator_messages aggregate_child
+						INNER JOIN narrator_message_refs aggregate_author_ref
+							ON aggregate_author_ref.message_id = aggregate_child.id
+							AND aggregate_author_ref.narrator_id = ${narrators.id}
+							AND aggregate_author_ref.segment_compact_id IS NULL
+						WHERE aggregate_child.narrator_id = ${narrators.id}
+							AND aggregate_child.parent_tool_use_id = owner_scope.tool_use_id
+					)
+				LIMIT ${AGGREGATE_METADATA_LIMIT + 1}`)
+		: [];
 	// Budget distinct owner entities separately from caller-referenced inline rows.
 	// A child with a long transcript must not exhaust either metadata budget.
-	const ownerRows = ownerScopes.length
-		? tx
-				.select({
-					id: narrators.id,
-					originToolCallId: narrators.originToolCallId,
-					parentNarratorId: narrators.parentNarratorId,
-					variant: narrators.variant,
-					model: narrators.model,
-					reasoningEffort: narrators.reasoningEffort,
-				})
-				.from(narrators)
-				.where(or(...ownerScopes))
-				.limit(AGGREGATE_METADATA_LIMIT + 1)
-				.all()
-		: [];
 	assertAggregateBudget(ownerRows.length);
 	// One `IN` list, not one `OR` branch per tool call: a page holds hundreds of calls, and
 	// SQLite compiled each branch's subqueries again on every read. The join order and index are
@@ -3116,7 +3136,9 @@ async function loadAggregateRefMessages(
 	onOutputBytes?: (bytes: number) => void,
 ) {
 	assertDisplayReadActive(signal, deadlineAt);
-	const refs = db.transaction((tx) => loadAggregateRefMessagesTx(tx, narratorId, messageIds));
+	const refs = db.transaction((tx) => loadAggregateRefMessagesTx(tx, narratorId, messageIds), {
+		behavior: "deferred",
+	});
 	const options = {
 		ioBudget,
 		boundedHistory: true,
@@ -3152,7 +3174,9 @@ async function loadAggregateRefMessages(
 		throw error;
 	});
 	assertDisplayReadActive(signal, deadlineAt);
-	const current = db.transaction((tx) => loadAggregateRefMessagesTx(tx, narratorId, messageIds));
+	const current = db.transaction((tx) => loadAggregateRefMessagesTx(tx, narratorId, messageIds), {
+		behavior: "deferred",
+	});
 	if (!sameAggregateRows(refs, current))
 		throw new AppError(
 			"History aggregation references changed; reload the history window.",
@@ -3163,7 +3187,9 @@ async function loadAggregateRefMessages(
 }
 
 async function loadAggregateInlineMessages(narratorId: string, toolUseIds: string[]) {
-	const scope = db.transaction((tx) => resolveAggregateScopeTx(tx, narratorId, toolUseIds));
+	const scope = db.transaction((tx) => resolveAggregateScopeTx(tx, narratorId, toolUseIds), {
+		behavior: "deferred",
+	});
 	const messages = await loadAggregateRefMessages(
 		narratorId,
 		scope.inlineRows.map((row) => row.id),
@@ -3171,7 +3197,9 @@ async function loadAggregateInlineMessages(narratorId: string, toolUseIds: strin
 	);
 	assertAggregateScopeUnchanged(
 		scope,
-		db.transaction((tx) => resolveAggregateScopeTx(tx, narratorId, toolUseIds)),
+		db.transaction((tx) => resolveAggregateScopeTx(tx, narratorId, toolUseIds), {
+			behavior: "deferred",
+		}),
 	);
 	return messages;
 }
@@ -3220,44 +3248,52 @@ async function loadSubagentActivitiesForToolUseIds(
 	if (toolUseIds.length === 0 && !initialScope) return new Map();
 	const scope =
 		initialScope ??
-		db.transaction((tx) => resolveAggregateScopeTx(tx, narratorId, scopeToolUseIds));
+		db.transaction((tx) => resolveAggregateScopeTx(tx, narratorId, scopeToolUseIds), {
+			behavior: "deferred",
+		});
 	const activities = await buildSubagentActivities(scope.owners, toolUseIds, signal, deadlineAt);
 	assertDisplayReadActive(signal, deadlineAt);
 	// Summary/file aggregation can await other services. A removed caller/child
 	// ref must revoke this response too, rather than publishing a stale owner.
-	db.transaction((tx) => {
-		assertAggregateScopeUnchanged(scope, resolveAggregateScopeTx(tx, narratorId, scopeToolUseIds));
-		const ownerByCall = new Map<string, string>();
-		for (const activity of activities.values()) {
-			if (!activity.subagentNarratorId) continue;
-			for (const call of activity.latestToolCalls) {
-				if (call.toolCallId) ownerByCall.set(call.toolCallId, activity.subagentNarratorId);
+	db.transaction(
+		(tx) => {
+			assertAggregateScopeUnchanged(
+				scope,
+				resolveAggregateScopeTx(tx, narratorId, scopeToolUseIds),
+			);
+			const ownerByCall = new Map<string, string>();
+			for (const activity of activities.values()) {
+				if (!activity.subagentNarratorId) continue;
+				for (const call of activity.latestToolCalls) {
+					if (call.toolCallId) ownerByCall.set(call.toolCallId, activity.subagentNarratorId);
+				}
 			}
-		}
-		const ids = [...ownerByCall.keys()];
-		for (let offset = 0; offset < ids.length; offset += 200) {
-			const batch = ids.slice(offset, offset + 200);
-			const visible = tx
-				.select({ id: narratorToolCalls.id, owner: narratorToolCalls.narratorId })
-				.from(narratorToolCalls)
-				.where(
-					and(
-						inArray(narratorToolCalls.id, batch),
-						toolMessageRefExists(narratorToolCalls.narratorId),
-					),
+			const ids = [...ownerByCall.keys()];
+			for (let offset = 0; offset < ids.length; offset += 200) {
+				const batch = ids.slice(offset, offset + 200);
+				const visible = tx
+					.select({ id: narratorToolCalls.id, owner: narratorToolCalls.narratorId })
+					.from(narratorToolCalls)
+					.where(
+						and(
+							inArray(narratorToolCalls.id, batch),
+							toolMessageRefExists(narratorToolCalls.narratorId),
+						),
+					)
+					.all();
+				if (
+					visible.length !== batch.length ||
+					visible.some(({ id, owner }) => ownerByCall.get(id) !== owner)
 				)
-				.all();
-			if (
-				visible.length !== batch.length ||
-				visible.some(({ id, owner }) => ownerByCall.get(id) !== owner)
-			)
-				throw new AppError(
-					"History activity references changed; reload the history window.",
-					409,
-					"HISTORY_AGGREGATE_UNAVAILABLE",
-				);
-		}
-	});
+					throw new AppError(
+						"History activity references changed; reload the history window.",
+						409,
+						"HISTORY_AGGREGATE_UNAVAILABLE",
+					);
+			}
+		},
+		{ behavior: "deferred" },
+	);
 	return activities;
 }
 
@@ -3335,8 +3371,9 @@ async function buildTreeFromTopLevelRefs(
 	);
 	const hydratedAt = performance.now();
 	const aggregateToolUseIds = [...subagentToolUseIds, ...inlineToolUseIds];
-	const scope = db.transaction((tx) =>
-		resolveAggregateScopeTx(tx, narratorId, aggregateToolUseIds),
+	const scope = db.transaction(
+		(tx) => resolveAggregateScopeTx(tx, narratorId, aggregateToolUseIds),
+		{ behavior: "deferred" },
 	);
 	const childMessages = await loadAggregateRefMessages(
 		narratorId,
@@ -5000,8 +5037,10 @@ const narratorMessageQueriesUnlocked = {
 			});
 			if (parentMessage?.parentToolUseId && !isTopLevelMessage(parentMessage, placement)) {
 				const childAnchorMessageId = parentLastMessageId;
-				const scope = db.transaction((tx) =>
-					resolveAggregateScopeTx(tx, narratorId, [parentMessage.parentToolUseId as string]),
+				const scope = db.transaction(
+					(tx) =>
+						resolveAggregateScopeTx(tx, narratorId, [parentMessage.parentToolUseId as string]),
+					{ behavior: "deferred" },
 				);
 				const toolParent = scope.parents.get(parentMessage.parentToolUseId);
 				const visibleInline = scope.inlineRows.some((row) => row.id === childAnchorMessageId);

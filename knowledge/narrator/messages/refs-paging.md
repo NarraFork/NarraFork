@@ -81,7 +81,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 36c358f66ec61fde9c1795753b1321f02e7db142
+verified_at: 482f36a446696b67451929271e50157699cc3d61
 ---
 # 消息与引用
 
@@ -126,6 +126,7 @@ verified_at: 36c358f66ec61fde9c1795753b1321f02e7db142
 - 测试：`narrator-messages-history.test.ts`、`narrator-refs/__tests__/seq-store-contract.test.ts`、`store-selection.test.ts`、`narrator-timeline.test.ts`、`narrator-rounds.test.ts`、`narrator-rounds-no-large-fields.test.ts`、`narrator-export.test.ts`。
 
 - `narrator-messages.ts` 补子代理历史卡片时保留原始模型值，未固定强度则从配置目标取默认值，`auto:` 用对应模型 ID，不为每张卡重跑选路。无法解析的旧值不阻止打开历史；跟随父模型只读上次继承决策。
+- 子代理所有者解析（`narrator-messages.ts:resolveAggregateScopeTx`）：页面与断线补拉的有效 Agent/Task 调用按 origin 收进 `(origin_id, parent_narrator_id, tool_use_id)` 的 `owner_scope` 值表 CTE，只用一个相关 `EXISTS` 校验作者引用；SQLite 下 `JOIN narrators` 固定 `INDEXED BY idx_narrators_origin_tool_call`。历史聚合读取的只读事务调用点（`resolveAggregateScopeTx`、`loadAggregateRefMessagesTx` 及一致性复核）传 `{ behavior: "deferred" }`，不为读拿主库写锁。
 
 ## 改它时
 - 动历史表的写入：只能经 `narratorStore` / `narratorPersistence`；新增直接写这些表的模块会被 `narrator-history-writers.guard.test.ts` 拦下（要登记为受审计的写入者）。
