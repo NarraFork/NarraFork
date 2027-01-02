@@ -325,19 +325,20 @@ export interface AgentGoalChange {
 /**
  * The session's own write: replaces the step list, finishes the goals named and edits its goals.
  * All of it or nothing: throws on a goal that is not open, and on rewording or dropping one
- * without a review. `closed` are the goals this took off the list.
+ * without a review. `closed` are the goals this took off the list, `previous` the steps it replaced.
  */
 export async function writeAgentSteps(
 	narratorId: string,
 	steps: readonly AgentStep[],
 	{ finished = [], edits = [], reviewed = false }: AgentGoalChange = {},
-): Promise<SessionWork & { closed: AgentGoal[] }> {
+): Promise<SessionWork & { closed: AgentGoal[]; previous: AgentStep[] }> {
 	const next = normalizeSteps(steps);
 	const named = [...finished, ...edits.flatMap((edit) => edit.goal ?? [])];
 	const twice = named.find((id, index) => named.indexOf(id) !== index);
 	if (twice) throw new ValidationError(`Goal "${twice}" is named twice in this call.`);
 	await readSessionWork(narratorId);
 	let closed: AgentGoal[] = [];
+	let previous: AgentStep[] = [];
 	const work = await update(narratorId, (row) => {
 		const goals = row?.goals ?? [];
 		for (const id of named)
@@ -352,10 +353,11 @@ export async function writeAgentSteps(
 			edits,
 		);
 		closed = goals.filter((goal) => !kept.some((item) => item.id === goal.id));
+		previous = row?.steps ?? [];
 		return { goals: kept, steps: next };
 	});
 	await announce(narratorId);
-	return { ...(work ?? { goals: [], steps: next }), closed };
+	return { ...(work ?? { goals: [], steps: next }), closed, previous };
 }
 
 /** A person's goal; one with the same text is not added twice. */

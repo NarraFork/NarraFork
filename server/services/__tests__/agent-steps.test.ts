@@ -87,6 +87,73 @@ describe("Steps", () => {
 		expect(await list("child")).toBeNull();
 	});
 
+	test("the result shows what a call took off the list and put on it", async () => {
+		const output = async (list: [string, string][]) => (await steps("child", list)).output;
+		await steps("child", [
+			["read", "done"],
+			["fix", "doing"],
+			["add tests", "todo"],
+			["update docs", "todo"],
+		]);
+		// Left out by mistake.
+		const lost = await output([
+			["read", "done"],
+			["fix", "done"],
+			["update docs", "doing"],
+		]);
+		expect(String(lost).split("\n")).toEqual([
+			"Steps saved: 2/3 done.",
+			"Changes to the list:",
+			"- [todo] add tests",
+			expect.stringContaining("send the whole list again"),
+		]);
+		// Put back; nothing open is gone, so nothing to check.
+		expect(
+			await output([
+				["read", "done"],
+				["fix", "done"],
+				["add tests", "todo"],
+				["update docs", "doing"],
+			]),
+		).toBe("Steps saved: 2/4 done.\nChanges to the list:\n+ [todo] add tests");
+		// Moves, statuses and whitespace are no changes.
+		expect(
+			await output([
+				["update  docs", "done"],
+				["add tests", "doing"],
+				["read", "done"],
+				["fix", "done"],
+			]),
+		).toBe("Steps saved: 3/4 done.");
+		// Finished steps are only counted; a reworded one shows as both.
+		const next = await output([["add tests for the fix", "doing"]]);
+		expect(next).toStartWith(
+			"Steps saved: 0/1 done.\nChanges to the list:\n- [doing] add tests\n- 3 done steps\n+ [doing] add tests for the fix\n",
+		);
+		expect(await output([])).toStartWith(
+			"No steps listed.\nChanges to the list:\n- [doing] add tests for the fix\n",
+		);
+	});
+
+	test("the changes count repeated steps and see cut texts and steps others added", async () => {
+		const long = "x".repeat(500);
+		await steps("child", [
+			[long, "todo"],
+			["retry", "todo"],
+			["retry", "todo"],
+		]);
+		await addTask("child", "from a plugin", false);
+		const { output } = await steps("child", [
+			[long, "doing"],
+			["retry", "todo"],
+		]);
+		expect(String(output).split("\n").slice(1, -1)).toEqual([
+			"Changes to the list:",
+			"- [todo] retry",
+			"- [todo] from a plugin",
+		]);
+	});
+
 	test("long texts are cut; too many steps and empty ones are refused", async () => {
 		await steps("child", [["x".repeat(500), "todo"]]);
 		expect((await list("child"))?.[0].text).toHaveLength(200);
